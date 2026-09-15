@@ -126,7 +126,7 @@ class SessionSaveHook(LifecycleHook):
 
 
 async def save_snapshot(ctx: HookContext, proxy: StateProxy) -> None:
-    """Join actual storage I/O before propagating even repeated cancellation."""
+    """Join storage I/O before propagating repeated cancellation."""
     record_session_save(ctx, False)
     request = ctx.request
     session = ctx.workspace.session

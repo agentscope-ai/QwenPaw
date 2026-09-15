@@ -12,7 +12,7 @@ TURN_COMMIT_KEY = "_qwenpaw_turn_commit"
 
 @dataclass
 class SessionSaveResult:
-    """Run-local persistence fact; unknown cannot authorize history handover."""
+    """Run-local persistence fact used to authorize history handover."""
 
     status: Literal["unknown", "saved", "failed"] = "unknown"
 
