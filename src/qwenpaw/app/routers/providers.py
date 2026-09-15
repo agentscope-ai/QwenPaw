@@ -66,7 +66,6 @@ from ...providers.hub_managed import (
 )
 from ...providers.model_selection import resolve_disabled_provider_fallback
 from ...utils.io_utils import run_sync_io
-from ...utils.logging import sanitize_log_value
 from ...providers.openrouter_provider import OpenRouterProvider
 from ...config.config import ModelSlotConfig, ModelType
 
