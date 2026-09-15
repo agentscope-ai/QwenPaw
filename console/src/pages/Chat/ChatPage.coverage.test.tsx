@@ -136,6 +136,7 @@ vi.mock("./components/ChatSessionInitializer", () => ({
 }));
 
 vi.mock("@agentscope-ai/chat", () => ({
+  SESSION_TIMELINE_MODE_VERSION: 4,
   AgentScopeRuntimeWebUI: forwardRef((props: any, ref) => {
     capturedOptions = props.options;
     const actionAffix = props.options?.sender?.actionAffix;
@@ -229,6 +230,7 @@ vi.mock("@/api/modules/chat", () => ({
     uploadFile: mockUploadFile,
     filePreviewUrl: mockFilePreviewUrl,
     getChatStatus: mockGetChatStatus,
+    getChatSpec: vi.fn(() => Promise.resolve({ source: "chat" })),
     stopChat: vi.fn(async () => ({ stopped: true })),
     forkChat: vi.fn(),
     forkCapability: vi.fn(async () => ({ can_fork: true })),
@@ -314,6 +316,9 @@ vi.mock("./sessionApi", () => ({
     })),
     showLatestHistory: vi.fn(() => null),
     syncVisibleHistory: vi.fn(),
+    preloadSession: vi.fn(() =>
+      Promise.resolve({ session: { messages: [] }, realId: null }),
+    ),
     setVisibleSession: vi.fn(),
     getSession: vi.fn(async (id: string) => ({ id, messages: [] })),
     lastActiveChatId: "last-chat-1",
@@ -2049,7 +2054,7 @@ describe("ChatPage coverage", () => {
   });
 
   // ── responseParser: turn_usage → null ──────────────────────────────────
-  it("responseParser returns null for turn_usage payload", async () => {
+  it("responseParser maps turn_usage to a stream heartbeat", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -2060,12 +2065,12 @@ describe("ChatPage coverage", () => {
       const parsed = capturedOptions.api.responseParser(
         JSON.stringify({ type: "turn_usage", tokens: 1234 }),
       );
-      expect(parsed).toBeNull();
+      expect(parsed).toEqual({ object: "message", type: "heartbeat" });
     }
   });
 
   // ── responseParser: replay_end → heartbeat ─────────────────────────────
-  it("responseParser maps replay_end to heartbeat", async () => {
+  it("responseParser preserves replay_end for session timeline mode", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -2076,8 +2081,7 @@ describe("ChatPage coverage", () => {
       const parsed = capturedOptions.api.responseParser(
         JSON.stringify({ type: "replay_end" }),
       );
-      expect(parsed).toBeTruthy();
-      expect(parsed.type).toBe("heartbeat");
+      expect(parsed).toEqual({ type: "replay_end" });
     }
   });
 
@@ -2103,7 +2107,7 @@ describe("ChatPage coverage", () => {
           ],
         }),
       );
-      expect(parsed).toBeNull();
+      expect(parsed).toEqual({ object: "message", type: "heartbeat" });
     }
   });
 
@@ -3658,6 +3662,7 @@ describe("ChatPage coverage", () => {
   });
 
   it("allows a fresh SDK admission after switching sessions", async () => {
+    const { chatApi } = await import("@/api/modules/chat");
     const sourceChatId = "33322222-2222-4222-8222-222222222224";
     const targetChatId = "33322222-2222-4222-8222-222222222225";
 
@@ -3690,6 +3695,13 @@ describe("ChatPage coverage", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Switch session" }));
     });
+
+    await waitFor(() =>
+      expect(chatApi.getChatSpec).toHaveBeenCalledWith(
+        targetChatId,
+        expect.objectContaining({ include_app_owned: false }),
+      ),
+    );
 
     let second: unknown;
     await act(async () => {

@@ -1370,6 +1370,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             for view in self._task_tracker.conversation_views.values():
                 await view.close()
             self._task_tracker.conversation_views.clear()
+            self._task_tracker.close_input_contexts()
 
         # Revoke this instance's plugin bindings while its managers are alive.
         # Reload candidates and draining old instances may share an agent id.
