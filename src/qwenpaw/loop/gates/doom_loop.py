@@ -105,6 +105,10 @@ class DoomLoopGate(LoopGate):
 
     def reset_turn(self) -> None:
         """Clear history and counters for current session."""
+        self.reset_reply_cycle()
+
+    def reset_reply_cycle(self) -> None:
+        """Do not compare repeated tool patterns across user replies."""
         state = self._state()
         if state is not None:
             state.history.clear()
@@ -200,7 +204,7 @@ class DoomLoopGate(LoopGate):
             [],
         )
         if not context:
-            return
+            return False
         last_msg = context[-1]
         content = getattr(last_msg, "content", None)
         if not content or not isinstance(content, list):

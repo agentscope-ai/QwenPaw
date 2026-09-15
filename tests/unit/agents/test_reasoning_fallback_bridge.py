@@ -54,6 +54,8 @@ def _bare_agent(model: ChatModelBase) -> QwenPawAgent:
     agent = object.__new__(QwenPawAgent)
     agent.model = model
     agent._context_manager = None
+    agent._run_input_mailbox = None
+    agent.state = SimpleNamespace(reply_id="reply")
 
     async def _noop() -> None:
         return None

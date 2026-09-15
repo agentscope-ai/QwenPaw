@@ -261,6 +261,7 @@ vi.mock("@/api/modules/chat", () => ({
     resolveChat: mockResolveChat,
     uploadFile: mockUploadFile,
     getChatStatus: mockGetChatStatus,
+    getChatSpec: vi.fn(async (id: string) => ({ id, meta: {} })),
     filePreviewUrl: mockFilePreviewUrl,
     stopChat: mockStopChat,
   },
@@ -342,6 +343,10 @@ vi.mock("./sessionApi", async (importOriginal) => ({
     })),
     showLatestHistory: vi.fn(() => null),
     syncVisibleHistory: vi.fn(),
+    preloadSession: vi.fn(async () => ({
+      session: { id: "test-session", messages: [] },
+      realId: null,
+    })),
     setVisibleSession: vi.fn(),
     getSession: vi.fn(async (id: string) => ({ id, messages: [] })),
     lastActiveChatId: "last-chat-1",

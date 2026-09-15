@@ -17,6 +17,7 @@ interface ProviderGroupCardProps {
   onSaved: () => void;
   onOpenConfig: (provider: ProviderInfo) => void;
   onOpenModels: (provider: ProviderInfo) => void;
+  onOpenRealtimeVoice: (provider: ProviderInfo) => void;
 }
 
 const KNOWN_VARIANTS = new Set([
@@ -41,6 +42,7 @@ export const ProviderGroupCard = React.memo(function ProviderGroupCard({
   onSaved,
   onOpenConfig,
   onOpenModels,
+  onOpenRealtimeVoice,
 }: ProviderGroupCardProps) {
   const { t } = useTranslation();
   const openaiOrder = ["openai", "openai-response", "openai-chatgpt"];
@@ -136,6 +138,18 @@ export const ProviderGroupCard = React.memo(function ProviderGroupCard({
             {activeProvider.base_url || "—"}
           </div>
         </div>
+        {activeProvider.realtime_voice && (
+          <div className={styles.groupCardField}>
+            <span className={styles.groupCardFieldLabel}>
+              {t("realtimeVoice.settings")}
+            </span>
+            <span className={styles.groupCardFieldValue}>
+              {t("models.modelsCount", {
+                count: activeProvider.realtime_models.length,
+              })}
+            </span>
+          </div>
+        )}
 
         {activeProvider.id === "openai-chatgpt" ? (
           <ChatGPTCredentialField
@@ -169,6 +183,16 @@ export const ProviderGroupCard = React.memo(function ProviderGroupCard({
           </span>
           <ChevronRight size={16} />
         </button>
+        {activeProvider.realtime_voice && (
+          <button
+            type="button"
+            className={styles.selectedModelsLink}
+            onClick={() => onOpenRealtimeVoice(activeProvider)}
+          >
+            {t("realtimeVoice.settings")}
+            <ChevronRight size={16} />
+          </button>
+        )}
       </div>
     </InteractiveCard>
   );

@@ -1,6 +1,6 @@
 import type { SteerReceipt } from "../../pages/Chat/steerTimeline";
 export type ChatStatus = "idle" | "running";
-export type ChatSource = "chat" | "cron" | "subagent";
+export type ChatSource = "chat" | "cron" | "subagent" | "realtime_voice";
 export type ChatGroupKind = "default" | "cron" | "subagents" | "custom";
 
 export interface ChatGroup {
@@ -54,7 +54,7 @@ export interface HistorySteer {
   receipts_by_turn: Record<string, SteerReceipt[]>;
 }
 
-export interface ChatHistory {
+export interface ChatHistory extends ChatSpec {
   steer_scope?: string | null;
   steer?: HistorySteer | null;
   turn_fork_capabilities?: Record<string, boolean>;

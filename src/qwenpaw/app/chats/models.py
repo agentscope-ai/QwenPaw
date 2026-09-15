@@ -32,6 +32,7 @@ class SessionSource(str, Enum):
     chat = "chat"
     cron = "cron"
     subagent = "subagent"
+    realtime_voice = "realtime_voice"
 
 
 class ChatGroupKind(str, Enum):
@@ -286,7 +287,7 @@ class ChatContextState(BaseModel):
     usage: Optional[dict[str, Any]] = None
 
 
-class ChatHistory(BaseModel):
+class ChatHistory(ChatSpec):
     """Complete chat view with spec and state."""
 
     messages: list[Message] = Field(default_factory=list)

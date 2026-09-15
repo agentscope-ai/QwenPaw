@@ -122,12 +122,34 @@ export const chatApi = {
       body: JSON.stringify({ turn_id: turnId }),
     }),
 
+  getChatSpec: (
+    chatId: string,
+    options?: {
+      signal?: AbortSignal;
+      include_app_owned?: boolean;
+      agentId?: string;
+    },
+  ) => {
+    const searchParams = new URLSearchParams();
+    if (options?.include_app_owned !== undefined)
+      searchParams.append(
+        "include_app_owned",
+        String(options.include_app_owned),
+      );
+    const query = searchParams.toString();
+    return request<ChatSpec>(
+      `/chats/${encodeURIComponent(chatId)}/spec${query ? `?${query}` : ""}`,
+      { signal: options?.signal },
+    );
+  },
+
   getChat: (
     chatId: string,
     options?: {
       signal?: AbortSignal;
       include_app_owned?: boolean;
       agentId?: string;
+      fresh?: boolean;
     },
   ) => {
     const searchParams = new URLSearchParams({ full_history: "false" });
@@ -144,6 +166,7 @@ export const chatApi = {
         headers: options?.agentId
           ? { "X-Agent-Id": options.agentId }
           : undefined,
+        ...(options?.fresh ? { cache: "no-store" as RequestCache } : {}),
       },
     );
   },

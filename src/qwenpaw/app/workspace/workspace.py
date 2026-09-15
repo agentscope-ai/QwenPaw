@@ -1365,6 +1365,11 @@ class Workspace:  # pylint: disable=too-many-public-methods
             # Keep services available until request persistence and cleanup
             # complete. Reloads drain naturally and must not cancel requests.
             await self.cancel_active_requests()
+            for results in self._task_tracker.background_results.values():
+                await results.close()
+            for view in self._task_tracker.conversation_views.values():
+                await view.close()
+            self._task_tracker.conversation_views.clear()
 
         # Revoke this instance's plugin bindings while its managers are alive.
         # Reload candidates and draining old instances may share an agent id.
