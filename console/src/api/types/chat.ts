@@ -1,6 +1,6 @@
 import type { SteerReceipt } from "../../pages/Chat/steerTimeline";
 export type ChatStatus = "idle" | "running";
-export type ChatSource = "chat" | "cron" | "subagent" | "realtime_voice";
+export type ChatSource = "chat" | "cron" | "subagent";
 export type ChatGroupKind = "default" | "cron" | "subagents" | "custom";
 
 export interface ChatGroup {
@@ -33,6 +33,11 @@ export interface ChatSpec {
   parent_chat_id?: string | null;
   fork_turn_id?: string | null;
   fork_turn_seq?: number | null;
+}
+
+export function isRealtimeVoiceChat(chat: Pick<ChatSpec, "meta">): boolean {
+  const voice = chat.meta?.realtime_voice;
+  return typeof voice === "object" && voice !== null && !Array.isArray(voice);
 }
 
 export interface Message {
