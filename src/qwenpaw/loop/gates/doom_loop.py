@@ -132,6 +132,7 @@ class DoomLoopGate(LoopGate):
         state = self._ensure_state()
         self._auto_record_from_ctx(ctx, state)
         if not state.history_dirty:
+            state.prompt = ""
             return _bypass
         state.history_dirty = False
 
@@ -204,7 +205,7 @@ class DoomLoopGate(LoopGate):
             [],
         )
         if not context:
-            return False
+            return
         last_msg = context[-1]
         content = getattr(last_msg, "content", None)
         if not content or not isinstance(content, list):

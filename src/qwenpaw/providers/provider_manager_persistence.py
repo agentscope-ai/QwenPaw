@@ -24,6 +24,7 @@ from ..utils.io_utils import (
     run_async_to_completion,
     run_sync_io,
 )
+from . import provider_persistence
 from .anthropic_provider import AnthropicProvider
 from .dashscope_provider import DashScopeProvider
 from .gemini_provider import GeminiProvider
@@ -33,21 +34,26 @@ from .openai_response_provider import OpenAIResponseProvider
 from .openrouter_provider import OpenRouterProvider
 from .model_sync import invalidate_api_metadata
 from .provider import ModelInfo, Provider, ProviderInfo
-from .provider_manager_host import ProviderManagerHost
 from .provider_discovery import (
     DISCOVERY_MODEL_FIELDS as _DISCOVERY_MODEL_FIELDS,
 )
+from .provider_discovery_policy import apply_custom_discovery_policy
+from .provider_manager_host import ProviderManagerHost
 from .provider_model_state import (
     migrate_provider_snapshot,
     restore_model_state,
     serialize_model_state,
 )
-from .provider_discovery_policy import apply_custom_discovery_policy
-from . import provider_persistence
 from .provider_update_fields import (
     AVAILABILITY_MODEL_FIELDS as _AVAILABILITY_MODEL_FIELDS,
+)
+from .provider_update_fields import (
     CAPABILITY_MODEL_FIELDS as _CAPABILITY_MODEL_FIELDS,
+)
+from .provider_update_fields import (
     CONNECTION_CONFIG_FIELDS as _CONNECTION_CONFIG_FIELDS,
+)
+from .provider_update_fields import (
     PluginUpdateKind,
 )
 
@@ -210,9 +216,7 @@ class ProviderManagerPersistenceMixin(
 
         Sensitive fields (``api_key``) are encrypted before writing.
         """
-        storage_kind: ProviderStorageKind = (
-            "builtin" if is_builtin else "custom"
-        )
+        storage_kind: ProviderStorageKind = "builtin" if is_builtin else "custom"
         provider_path = self._provider_path_for_kind(
             storage_kind,
             provider.id,
@@ -284,8 +288,7 @@ class ProviderManagerPersistenceMixin(
             return latest
         if update_kind == "discovery":
             latest.discovered_models = [
-                model.model_copy(deep=True)
-                for model in result.discovered_models
+                model.model_copy(deep=True) for model in result.discovered_models
             ]
             latest.models_last_synced_at = result.models_last_synced_at
             latest.models_last_sync_error = result.models_last_sync_error
@@ -337,18 +340,12 @@ class ProviderManagerPersistenceMixin(
                 item for item in latest.removed_model_ids if item != model_id
             ]
             added = next(
-                (
-                    model
-                    for model in result.extra_models
-                    if model.id == model_id
-                ),
+                (model for model in result.extra_models if model.id == model_id),
                 None,
             )
             if added is not None:
                 latest.extra_models = [
-                    model
-                    for model in latest.extra_models
-                    if model.id != model_id
+                    model for model in latest.extra_models if model.id != model_id
                 ]
                 latest.extra_models.append(added.model_copy(deep=True))
         elif update_kind == "configured_delete":
@@ -359,9 +356,7 @@ class ProviderManagerPersistenceMixin(
                 model for model in latest.extra_models if model.id != model_id
             ]
             latest.discovered_models = [
-                model
-                for model in latest.discovered_models
-                if model.id != model_id
+                model for model in latest.discovered_models if model.id != model_id
             ]
         elif update_kind == "configured_update":
             model_fields = set(fields or set())
@@ -579,8 +574,7 @@ class ProviderManagerPersistenceMixin(
             return latest
         if update_kind == "discovery":
             latest.discovered_models = [
-                model.model_copy(deep=True)
-                for model in result.discovered_models
+                model.model_copy(deep=True) for model in result.discovered_models
             ]
             latest.models_last_synced_at = result.models_last_synced_at
             latest.models_last_sync_error = result.models_last_sync_error
@@ -865,9 +859,7 @@ class ProviderManagerPersistenceMixin(
         Encrypted fields are transparently decrypted.  If a legacy
         plaintext ``api_key`` is detected it is re-encrypted in place.
         """
-        storage_kind: ProviderStorageKind = (
-            "builtin" if is_builtin else "custom"
-        )
+        storage_kind: ProviderStorageKind = "builtin" if is_builtin else "custom"
         if provider_path is None:
             provider_path = self._provider_path_for_kind(
                 storage_kind,
@@ -909,8 +901,7 @@ class ProviderManagerPersistenceMixin(
                     )
                 except Exception as enc_err:
                     logger.debug(
-                        "Deferred plaintext->encrypted migration"
-                        " for provider '%s': %s",
+                        "Deferred plaintext->encrypted migration for provider '%s': %s",
                         provider_id,
                         enc_err,
                     )
@@ -1144,26 +1135,8 @@ class ProviderManagerPersistenceMixin(
                 except OSError:
                     pass
 
-    def save_active_realtime_model(
-        self, active_model: ModelSlotConfig
-    ) -> None:
+    def save_active_realtime_model(self, active_model: ModelSlotConfig) -> None:
         self._save_voice_model_slot("active_realtime_model.json", active_model)
-
-    def save_active_voice_router_model(
-        self,
-        active_model: ModelSlotConfig,
-    ) -> None:
-        self._save_voice_model_slot(
-            "active_voice_router_model.json",
-            active_model,
-        )
-
-    def clear_active_voice_router_model(self) -> None:
-        self.active_voice_router_model = None
-        try:
-            (self.root_path / "active_voice_router_model.json").unlink()
-        except (FileNotFoundError, OSError):
-            pass
 
     def _load_voice_model_slot(self, filename: str) -> ModelSlotConfig | None:
         path = self.root_path / filename
@@ -1177,9 +1150,6 @@ class ProviderManagerPersistenceMixin(
 
     def load_active_realtime_model(self) -> ModelSlotConfig | None:
         return self._load_voice_model_slot("active_realtime_model.json")
-
-    def load_active_voice_router_model(self) -> ModelSlotConfig | None:
-        return self._load_voice_model_slot("active_voice_router_model.json")
 
     def _migrate_copaw_config(self) -> None:
         """Keep legacy model selections and move local provider settings."""
@@ -1396,10 +1366,6 @@ class ProviderManagerPersistenceMixin(
         active_realtime_model = self.load_active_realtime_model()
         if active_realtime_model:
             self.active_realtime_model = active_realtime_model
-        active_voice_router_model = self.load_active_voice_router_model()
-        if active_voice_router_model:
-            self.active_voice_router_model = active_voice_router_model
-
         # Migrate copaw-local to qwenpaw-local for backwards compatibility
         self._migrate_copaw_config()
 
