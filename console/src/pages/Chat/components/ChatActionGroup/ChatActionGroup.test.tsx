@@ -17,7 +17,7 @@ describe("ChatActionGroup", () => {
     expect(document.querySelector(".anticon-more")).not.toBeInTheDocument();
   });
 
-  it("replaces the new task action with the terminal before the workspace toggle", () => {
+  it("keeps the terminal before the workspace toggle alongside new chat", () => {
     const onToggleTerminal = vi.fn();
     renderWithProviders(
       <ChatActionGroup
@@ -37,7 +37,12 @@ describe("ChatActionGroup", () => {
     const phone = screen.getByRole("button", {
       name: "platformAccess.addToPhone",
     });
-    expect(screen.getAllByRole("button")).toEqual([phone, terminal, workspace]);
+    expect(screen.getAllByRole("button")).toEqual([
+      phone,
+      screen.getByRole("button", { name: "chat.newTask" }),
+      terminal,
+      workspace,
+    ]);
     expect(terminal).toHaveAttribute("aria-expanded", "false");
     expect(terminal).toHaveStyle({
       width: "32px",
