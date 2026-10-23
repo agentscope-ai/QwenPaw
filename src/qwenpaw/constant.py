@@ -164,9 +164,6 @@ SYNTHETIC_USER_MESSAGE_TAGS = frozenset(
         RUBRIC_EVALUATION_MESSAGE_TAG,
     },
 )
-# User-role messages that remain part of Agent context but are represented by
-# another durable user event in the Chat timeline.
-TIMELINE_HIDDEN_USER_MESSAGE_TAGS = SYNTHETIC_USER_MESSAGE_TAGS
 
 # Subdirectory name inside each agent's workspace that holds cloned / imported
 # coding projects.

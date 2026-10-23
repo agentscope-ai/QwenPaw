@@ -111,9 +111,10 @@ class Runtime:
         if reply_cycle_context is not None:
             input_metadata = reply_cycle_context.snapshot.metadata()
             for message in ctx.input_msgs:
-                metadata = dict(getattr(message, "metadata", None) or {})
-                metadata.update(input_metadata)
-                message.metadata = metadata
+                message.metadata = {
+                    **(getattr(message, "metadata", None) or {}),
+                    **input_metadata,
+                }
         control = current_steer.get()
         if control is not None and control.owns_request(request):
             control.envelope = envelope
