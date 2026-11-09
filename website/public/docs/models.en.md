@@ -6,13 +6,14 @@ Before using QwenPaw, you need to configure at least one available model. QwenPa
 
 QwenPaw supports various LLM providers:
 
-- **Local Providers** (llama.cpp / Ollama / LM Studio)
+- **Local Providers** (llama.cpp / MLX / Ollama / LM Studio)
 - **Cloud Providers** (usually require an API Key)
 - **Custom Providers** (if the preset local and cloud providers do not meet your needs)
 
 Currently supported local providers include:
 
 - [QwenPaw Local (llama.cpp)](https://github.com/ggml-org/llama.cpp)
+- QwenPaw Local (MLX, Apple Silicon)
 - [Ollama](https://ollama.com/)
 - [LM Studio](https://lmstudio.ai/)
 
@@ -20,20 +21,27 @@ QwenPaw Local is available as an optional plugin. Install Ollama or LM Studio se
 
 QwenPaw also provides the QwenPaw-Flash series for local deployment. It includes 2B, 4B, and 9B variants, with original, 4-bit, and 8-bit versions for different VRAM and performance requirements. These models are open-sourced on [ModelScope](https://www.modelscope.cn/organization/AgentScope?tab=model) and [Hugging Face](https://huggingface.co/agentscope-ai/models). The following sections explain how to use QwenPaw-Flash with each local provider.
 
-## QwenPaw Local (llama.cpp) Configuration
+## QwenPaw Local Configuration
 
-> QwenPaw Local is currently still in the testing phase, and there may be issues with stability. If you are looking for a more stable local model experience, Ollama or LM Studio are worth considering in the short term.
+QwenPaw Local runs models with one of two built-in inference engines. Choose the engine in the **Inference engine** selector on the **Models** page:
 
-On a fresh installation, **Settings → Models → Local & Custom** lists Ollama and LM Studio. These connect to services that you run separately. To have QwenPaw manage llama.cpp and its GGUF files instead:
+- **llama.cpp** works on macOS, Windows, and Linux. On Apple Silicon it uses Metal; CUDA when the installed runtime includes a CUDA backend; otherwise it falls back to CPU.
+- **MLX** is available on Apple Silicon Macs (macOS 14 or newer) and uses Apple's MLX framework for GPU inference.
 
-![Local & Custom before installing QwenPaw Local](https://img.alicdn.com/imgextra/i3/O1CN01jnH9eVHuqvF3FPfU_!!6000000002438-2-tps-1600-1000.png)
+Only one local engine can serve a model at a time. Starting a model with one engine stops the other engine's server.
+
+Runtime auto-update is on by default. Turn off **Automatically update engine runtimes** in **Advanced local model settings** to disable it. When enabled, QwenPaw checks periodically and installs a newer llama.cpp runtime (from the QwenPaw runtime release) or a newer `mlx-lm` release from PyPI when no local server is running. A running server is left untouched and the update is deferred.
 
 1. Open **Settings → Extension → Plugins → Official Plugins** and install **QwenPaw Local** (`local-llamacpp`). If it is already installed, check that it is enabled under **Installed Plugins**.
 2. Return to **Models → Local & Custom** and open the model manager on the **QwenPaw Local** card. Click **Install llama.cpp** if the inference engine is missing. Installing the plugin does not download the engine or a model.
 3. Download a recommended model, or choose ModelScope or Hugging Face and enter a GGUF repository ID. Already have the weights? [Import your GGUF files](./models#Local-Models) instead of downloading them again.
 4. Click **Start** beside the downloaded model. Flash sets the default chat model; Piccolo sets the default decision model. The two share one server: wait for active requests to finish before switching. **Stop** shuts down the server without deleting the weights.
 
-QwenPaw Local runs on Metal on Apple Silicon, on CUDA when the installed runtime includes a CUDA backend, and on the CPU otherwise. The engine panel shows the detected accelerator, for example `Metal · Apple M5 Max`. To force CPU inference, open **Advanced Local Settings** and turn off **GPU acceleration**; the setting applies the next time the local server starts.
+When configuring QwenPaw Local for the first time, install the selected engine runtime. Click **Install llama.cpp** or **Install MLX**, and QwenPaw downloads and configures the runtime automatically. The engine panel shows the detected accelerator (for example `Metal · Apple M5 Max`) and the installed version.
+
+### GPU acceleration
+
+llama.cpp offloads model layers to the GPU automatically (`--gpu-layers auto`). To force CPU inference, open **Advanced local model settings** and turn off **GPU acceleration**; the setting applies the next time the local server starts. MLX always uses the Apple GPU.
 
 When QwenPaw restarts, it tries to restore a previously started local model selected by an enabled agent. If you use only cloud models, llama.cpp stays stopped.
 
@@ -47,6 +55,16 @@ Under **Models → Default models → Decision model**, check that Piccolo is se
 
 - **Tool review**. Choose **Decision Model Mode** in the agent's security settings and enable tool review in the conversation.
 - **Context compaction**. Turn on automatic context compaction in the agent's context settings, then select **Enable decision model compaction**.
+
+When you do not need to use a model temporarily, you can click **Stop** to stop the model service.
+
+![Stop Model](https://img.alicdn.com/imgextra/i2/O1CN01fkeHhn1onG0ItKjT5_!!6000000005269-2-tps-1358-1786.png)
+
+QwenPaw Local will automatically record the model's running state, including the selected engine. If you close the QwenPaw process while a QwenPaw Local model is running, it will attempt to restart the last used model with the same engine the next time you open QwenPaw, so you do not need to start the model manually each time.
+
+### MLX models
+
+MLX uses directory-based model repositories (for example `mlx-community/Qwen3-4B-Instruct-2507-4bit`) that contain `config.json` and safetensors weights, not GGUF files. QwenPaw recommends 4-bit MLX models based on unified memory. MLX is chat-only; decision models such as Piccolo continue to use llama.cpp.
 
 ## Ollama Configuration
 
@@ -223,7 +241,7 @@ All provider configurations in QwenPaw are saved in the `$QWENPAW_SECRET_DIR/pro
 
 ### Local Models
 
-To import a GGUF file, first find the plugin’s data directory. Relative paths below start at `$QWENPAW_WORKING_DIR` (default `~/.qwenpaw`).
+If you use the QwenPaw Local provider, QwenPaw saves the engine runtime, downloaded models and logs in the `$QWENPAW_WORKING_DIR/local_models` folder (default `~/.qwenpaw/local_models`). The llama.cpp runtime lives in `bin/`, the MLX virtual environment in `mlx/venv/`, and models in `models/`.
 
 | Setup                               | Data directory                                      |
 | ----------------------------------- | --------------------------------------------------- |

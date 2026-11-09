@@ -18,9 +18,10 @@ class LocalModelConfig:
     port: int | None = None
     gpu_acceleration: bool = True
     auto_update: bool = True
+    engine: str = "llamacpp"
 
 
-@dataclass(frozen=True)
+@dataclass
 class LocalModelInfo:
     """Local files, download source and server capability probes."""
 
@@ -34,12 +35,15 @@ class LocalModelInfo:
     supports_video: bool | None = None
     probe_source: str | None = None
     model_type: Literal["chat", "decision"] = "chat"
+    format: Literal["gguf", "mlx"] = "gguf"
+    local_path: str | None = None
 
 
 @dataclass(frozen=True)
 class LocalServerInfo:
     port: int
     model_info: LocalModelInfo
+    engine: str = "llamacpp"
 
 
 PICCOLO_REPO_IDS = {

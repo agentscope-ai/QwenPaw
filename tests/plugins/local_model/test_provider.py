@@ -788,6 +788,7 @@ async def test_local_dataclasses_preserve_management_http_responses(tmp_path):
             "port": 43111,
             "gpu_acceleration": True,
             "auto_update": True,
+            "engine": "llamacpp",
         }
         models = await host.request("GET", "/api/local-models/models")
         assert models.status == 200
