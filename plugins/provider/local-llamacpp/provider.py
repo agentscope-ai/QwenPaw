@@ -89,12 +89,18 @@ class LocalProvider:
         saved = await self.context.storage.aread_json("data-root.json", {})
         return self._resolve_data_directory(saved)
 
-    def runtime_status(self):
+    def runtime_status(self, engine=None):
         """Describe this owner's server without starting or probing it."""
         self._guard()
         if not self._started:
             return {"running": False, "initialized": False}
-        return {"initialized": True, **self._manager.get_server_status()}
+        describe = getattr(self._manager, "get_engine_server_status", None)
+        status = (
+            describe(engine)
+            if callable(describe)
+            else (self._manager.get_server_status())
+        )
+        return {"initialized": True, **status}
 
     async def _start(self):
         if self._manager is not None:
@@ -161,12 +167,19 @@ class LocalProvider:
         await self.handle.clear_selection()
         await self.handle.clear_selection(model_type="decision")
 
-    async def start_server(self, model_id):
+    async def start_server(self, model_id, engine=None):
         async with self._operation() as manager:
-            result = await manager.ensure_server(
-                model_id,
-                before_restart=self._check_restart,
-            )
+            if engine is None:
+                result = await manager.ensure_server(
+                    model_id,
+                    before_restart=self._check_restart,
+                )
+            else:
+                result = await manager.setup_server(
+                    model_id,
+                    engine=engine,
+                    before_restart=self._check_restart,
+                )
             model = result.model_info
             info = ModelInfo(
                 id=model.id,
@@ -181,41 +194,73 @@ class LocalProvider:
             )
             return await self._publish(result, info)
 
-    async def stop_server(self):
+    async def stop_server(self, engine=None):
         async with self._operation() as manager:
 
             async def stop():
-                await manager.stop_server()
+                if engine:
+                    await manager.stop_engine_server(engine)
+                else:
+                    await manager.stop_server()
                 await self._stopped()
 
             await finish(stop())
 
-    async def start_runtime_download(self):
+    async def start_runtime_download(self, engine=None):
         async with self._operation() as manager:
 
             async def start():
-                if await manager.start_runtime_download():
+                started = (
+                    await manager.start_engine_download(engine)
+                    if engine
+                    else await manager.start_runtime_download()
+                )
+                if started:
                     await self._stopped()
 
             # Finish applying the stopped state before releasing the lock
             # if the request is cancelled during runtime download setup.
             await finish(start())
 
-    async def cancel_runtime_download(self):
+    async def cancel_runtime_download(self, engine=None):
         async with self._operation() as manager:
-            await run_io(manager.cancel_runtime_download)
+            if engine:
+                await run_io(manager.cancel_engine_download, engine)
+            else:
+                await run_io(manager.cancel_runtime_download)
 
-    async def start_model_download(self, model_id, *, source=None):
+    async def start_model_download(
+        self,
+        model_id,
+        *,
+        source=None,
+        engine=None,
+    ):
         async with self._operation() as manager:
-            await run_io(manager.start_model_download, model_id, source=source)
+            if engine is None:
+                await run_io(
+                    manager.start_model_download,
+                    model_id,
+                    source=source,
+                )
+            else:
+                await run_io(
+                    manager.start_model_download,
+                    model_id,
+                    source=source,
+                    engine=engine,
+                )
 
     async def cancel_model_download(self):
         async with self._operation() as manager:
             await run_io(manager.cancel_model_download)
 
-    async def remove_downloaded_model(self, model_id):
+    async def remove_downloaded_model(self, model_id, engine=None):
         async with self._operation() as manager:
-            await run_io(manager.remove_downloaded_model, model_id)
+            if engine is None:
+                await run_io(manager.remove_downloaded_model, model_id)
+            else:
+                await run_io(manager.remove_downloaded_model, model_id, engine)
 
     def _check_restart(self, pid):
         active = sum(current == pid for current in self._users.values())

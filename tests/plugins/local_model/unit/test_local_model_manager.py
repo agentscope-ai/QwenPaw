@@ -450,6 +450,7 @@ async def test_set_max_context_length_persists_local_model_config(
         "port": None,
         "gpu_acceleration": True,
         "auto_update": True,
+        "engine": "llamacpp",
     }
 
 
@@ -472,6 +473,7 @@ async def test_set_port_persists_local_model_config(
         "port": 43110,
         "gpu_acceleration": True,
         "auto_update": True,
+        "engine": "llamacpp",
     }
 
 
@@ -494,6 +496,7 @@ async def test_set_gpu_acceleration_persists_local_model_config(
         "port": None,
         "gpu_acceleration": False,
         "auto_update": True,
+        "engine": "llamacpp",
     }
 
 
@@ -516,6 +519,7 @@ async def test_set_auto_update_persists_local_model_config(
         "port": None,
         "gpu_acceleration": True,
         "auto_update": False,
+        "engine": "llamacpp",
     }
 
 

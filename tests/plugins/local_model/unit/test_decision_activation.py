@@ -87,4 +87,5 @@ async def test_start_restore_and_stop_local_decision_preserves_chat(
 def test_start_request_keeps_existing_shape():
     assert StartServerRequest(model_id="existing/model").model_dump() == {
         "model_id": "existing/model",
+        "engine": None,
     }
