@@ -219,6 +219,7 @@ class OpenAIProvider(Provider):
                 "max_model_len",
                 "max_context_length",
                 f"context_window",
+                "max_input_tokens",
             ):
                 value = getattr(row, field, None)
                 if isinstance(value, (int, float)) and value >= 1000:
