@@ -698,8 +698,8 @@ skill。
 | `/model`                         | 显示当前使用的模型     | ✅   |
 | `/model -h` 或 `/model help`     | 显示帮助信息           | ✅   |
 | `/model list`                    | 列出所有可用模型       | ✅   |
-| `/model <provider>:<model>`      | 修改 Agent 默认模型    | ✅   |
-| `/model reset`                   | 重置为全局默认模型     | ✅   |
+| `/model <provider>:<model>`      | 切换当前会话的模型               | ✅   |
+| `/model reset`                   | 恢复当前会话的默认模型和思考设置 | ✅   |
 | `/model info <provider>:<model>` | 显示指定模型的详细信息 | ✅   |
 
 ---
@@ -744,14 +744,14 @@ Use `/model list` to see all available models.
 ```
 **Model Management Commands**
 
-Manage and switch AI models for the current agent.
+Manage the model for this conversation.
 
 **Available Commands:**
 
 `/model` - Show current active model
 `/model list` - List all available models
-`/model <provider>:<model>` - Switch to specified model
-`/model reset` - Reset to global default model
+`/model <provider>:<model>` - Switch this conversation's model
+`/model reset` - Restore the default model and thinking
 `/model info <provider>:<model>` - Show model information
 `/model help` or `/model -h` - Show this help message
 
@@ -759,8 +759,8 @@ Manage and switch AI models for the current agent.
 
 `/model` - Show current model
 `/model list` - List all models
-`/model openai:gpt-4o` - Switch to GPT-4o
-`/model reset` - Reset to global default
+`/model openai:gpt-4o` - Use GPT-4o in this conversation
+`/model reset` - Inherit the default model again
 `/model info openai:gpt-4o` - Show GPT-4o information
 
 **Capability Indicators:**
@@ -775,7 +775,7 @@ Manage and switch AI models for the current agent.
 
 显示所有已配置的 Provider 及其可用模型。当前激活的模型会标记为 **[ACTIVE]**。
 
-`/model` 和 **[ACTIVE]** 标记会显示当前会话覆盖后生效的模型。通过 `/model` 切换或重置模型修改的是 Agent 默认值，已有的会话模型覆盖仍然生效；在会话模型选择器中清除覆盖后，才会继承 Agent 默认值。
+`/model` 和 **[ACTIVE]** 标记会显示当前会话生效的模型。通过 `/model <provider>:<model>` 切换或 `/model reset` 重置模型仅作用于当前会话，不会修改 Agent 默认值或全局默认值。
 
 **用法：**
 
@@ -816,9 +816,9 @@ Example: `/model openai:gpt-4o`
 
 ---
 
-### `/model <provider>:<model>` - 切换模型
+### `/model <provider>:<model>` - 切换当前会话模型
 
-修改当前 Agent 的默认模型。已有会话模型覆盖的会话会保留原有选择；如果当前会话存在覆盖，命令会明确提示。
+切换并持久化当前会话使用的模型，不会影响其他会话或 Agent 默认模型。
 
 **用法：**
 
@@ -842,16 +842,16 @@ Example: `/model openai:gpt-4o`
 Provider: `anthropic`
 Model: `claude-3-5-sonnet-20241022`
 
-The new agent default will be used for subsequent messages that inherit it.
+Saved as the model for this conversation.
 ```
 
-> 💡 **提示**：模型切换只影响当前 Agent，其他 Agent 继续使用各自配置的模型。
+> 💡 **提示**：模型切换只影响当前会话。如需修改 Agent 默认模型，请在控制台的 **运行配置 → 主模型** 中编辑。
 
 ---
 
-### `/model reset` - 重置为全局默认模型
+### `/model reset` - 恢复默认模型
 
-将当前 Agent 的默认模型重置为在 Web UI 中配置的全局默认模型，已有的会话模型覆盖仍然生效。
+清除当前会话的模型和思考覆盖设置，使其重新继承 Agent 默认模型（若未配置 Agent 默认模型，则继承全局默认模型）。
 
 **用法：**
 
@@ -864,12 +864,12 @@ The new agent default will be used for subsequent messages that inherit it.
 ```
 **Model Reset**
 
-Agent now uses global default model:
-Provider: `openai`
-Model: `gpt-4o`
+This conversation now inherits the default model and thinking.
+
+Current model (global default): `openai:gpt-4o`
 ```
 
-> 💡 **提示**：使用此命令可以撤销 Agent 级别的模型覆盖设置。
+> 💡 **提示**：使用此命令可以撤销当前会话的模型与思考覆盖设置，与控制台中的恢复默认操作一致。
 
 ---
 
