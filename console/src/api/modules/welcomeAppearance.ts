@@ -20,11 +20,23 @@ export const DEFAULT_WELCOME_LAYOUT: WelcomeLayout = {
   spacing: "comfortable",
 };
 
+export const WELCOME_BACKGROUND_STYLES = ["plain", "tint", "gradient"] as const;
+export type WelcomeBackgroundStyle = (typeof WELCOME_BACKGROUND_STYLES)[number];
+export type WelcomeBackground = Record<
+  "light" | "dark",
+  WelcomeBackgroundStyle
+>;
+export const DEFAULT_WELCOME_BACKGROUND: WelcomeBackground = {
+  light: "plain",
+  dark: "plain",
+};
+
 export interface WelcomeAppearance {
   greeting: string | null;
   description: string | null;
   prompts: string[] | null;
   layout: WelcomeLayout | null;
+  background: WelcomeBackground | null;
 }
 
 export const DEFAULT_WELCOME_APPEARANCE: WelcomeAppearance = {
@@ -32,6 +44,7 @@ export const DEFAULT_WELCOME_APPEARANCE: WelcomeAppearance = {
   description: null,
   prompts: null,
   layout: null,
+  background: null,
 };
 
 const path = "/profile/welcome-appearance";

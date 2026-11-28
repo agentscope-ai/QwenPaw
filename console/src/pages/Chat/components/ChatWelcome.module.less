@@ -14,6 +14,32 @@
   --welcome-prompt-gap: 24px;
   --welcome-greeting-size: clamp(20px, 2vw, 26px);
 
+  &[data-background="tint"],
+  &[data-background="gradient"] {
+    border: 1px solid var(--app-border-subtle);
+    border-radius: 20px;
+    background-color: var(--app-surface);
+
+    .intro {
+      padding: 12px;
+      border-radius: 14px;
+      background-color: var(--app-bg);
+      color: var(--app-text);
+    }
+  }
+
+  &[data-background="tint"] {
+    background-color: color-mix(in srgb, var(--app-accent) 12%, var(--app-bg));
+  }
+
+  &[data-background="gradient"] {
+    background-image: linear-gradient(
+      140deg,
+      color-mix(in srgb, var(--app-accent) 20%, var(--app-bg)),
+      var(--app-bg) 80%
+    );
+  }
+
   &[data-align="left"] {
     align-items: flex-start;
     text-align: left;

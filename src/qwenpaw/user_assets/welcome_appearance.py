@@ -31,6 +31,18 @@ class WelcomeLayout(BaseModel):
     spacing: Literal["compact", "comfortable", "spacious"] = "comfortable"
 
 
+WelcomeBackgroundStyle = Literal["plain", "tint", "gradient"]
+
+
+class WelcomeBackground(BaseModel):
+    """Built-in welcome backgrounds for the two resolved theme modes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    light: WelcomeBackgroundStyle = "plain"
+    dark: WelcomeBackgroundStyle = "plain"
+
+
 class WelcomeAppearance(BaseModel):
     """Optional overrides for the localized built-in welcome."""
 
@@ -61,6 +73,15 @@ class WelcomeAppearance(BaseModel):
     ] | None = None
 
     layout: WelcomeLayout | None = None
+    background: WelcomeBackground | None = None
+
+    @field_validator("background")
+    @classmethod
+    def default_background_as_null(
+        cls,
+        value: WelcomeBackground | None,
+    ) -> WelcomeBackground | None:
+        return None if value == WelcomeBackground() else value
 
     @field_validator("layout")
     @classmethod
@@ -89,7 +110,7 @@ class WelcomeAppearanceStore:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS welcome_appearance ("
                 "owner TEXT PRIMARY KEY, greeting TEXT, description TEXT, "
-                "prompts TEXT, layout TEXT)",
+                "prompts TEXT, layout TEXT, background TEXT)",
             )
 
             columns = {
@@ -98,7 +119,7 @@ class WelcomeAppearanceStore:
                     "PRAGMA table_info(welcome_appearance)",
                 )
             }
-            for column in ("prompts", "layout"):
+            for column in ("prompts", "layout", "background"):
                 if column not in columns:
                     conn.execute(
                         f"ALTER TABLE welcome_appearance ADD COLUMN {column} TEXT",
@@ -110,7 +131,7 @@ class WelcomeAppearanceStore:
     def get(self, owner: str) -> WelcomeAppearance:
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT greeting, description, prompts, layout "
+                "SELECT greeting, description, prompts, layout, background "
                 "FROM welcome_appearance WHERE owner = ?",
                 (owner,),
             ).fetchone()
@@ -122,6 +143,9 @@ class WelcomeAppearanceStore:
             prompts=json.loads(row[2]) if row[2] is not None else None,
             layout=WelcomeLayout.model_validate_json(row[3])
             if row[3] is not None
+            else None,
+            background=WelcomeBackground.model_validate_json(row[4])
+            if row[4] is not None
             else None,
         )
 
@@ -135,13 +159,14 @@ class WelcomeAppearanceStore:
             else:
                 conn.execute(
                     "INSERT INTO welcome_appearance "
-                    "(owner, greeting, description, prompts, layout) "
-                    "VALUES (?, ?, ?, ?, ?) "
+                    "(owner, greeting, description, prompts, layout, background) "
+                    "VALUES (?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(owner) DO UPDATE SET "
                     "greeting = excluded.greeting, "
                     "description = excluded.description, "
                     "prompts = excluded.prompts, "
-                    "layout = excluded.layout",
+                    "layout = excluded.layout, "
+                    "background = excluded.background",
                     (
                         owner,
                         appearance.greeting,
@@ -151,6 +176,9 @@ class WelcomeAppearanceStore:
                         else None,
                         appearance.layout.model_dump_json()
                         if appearance.layout is not None
+                        else None,
+                        appearance.background.model_dump_json()
+                        if appearance.background is not None
                         else None,
                     ),
                 )

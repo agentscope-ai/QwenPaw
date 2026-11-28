@@ -494,6 +494,16 @@
       "description": "Welcome description",
       "prompts": "Suggested prompts",
       "promptLimit": "Enter up to 6 prompts, one per line, with at most 160 characters each.",
+      "backgroundTitle": "Welcome background",
+      "backgroundModes": {
+        "light": "Light mode",
+        "dark": "Dark mode"
+      },
+      "backgroundStyles": {
+        "plain": "Plain",
+        "tint": "Accent tint",
+        "gradient": "Soft gradient"
+      },
       "layoutTitle": "Welcome layout",
       "showAvatar": "Show avatar",
       "layoutFields": {
@@ -516,7 +526,7 @@
         "spacious": "Spacious"
       },
       "preview": "Preview",
-      "reset": "Reset text and layout",
+      "reset": "Reset welcome settings",
       "saved": "Welcome settings saved",
       "loadFailed": "Could not load welcome settings.",
       "saveFailed": "Could not save welcome settings."

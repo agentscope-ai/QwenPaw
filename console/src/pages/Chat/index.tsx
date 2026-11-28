@@ -5268,7 +5268,11 @@ export default function ChatPage() {
             {wrappedWelcomeRender ? (
               wrappedWelcomeRender(props)
             ) : (
-              <ChatWelcome {...props} layout={welcomeAppearance.layout} />
+              <ChatWelcome
+                {...props}
+                layout={welcomeAppearance.layout}
+                background={welcomeAppearance.background}
+              />
             )}
           </ReadyChatWelcome>
         ),

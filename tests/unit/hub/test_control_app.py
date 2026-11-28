@@ -2246,12 +2246,14 @@ def test_hub_welcome_appearance_is_scoped_to_authenticated_user(hub_client):
         "description": None,
         "prompts": None,
         "layout": None,
+        "background": None,
     }
     custom = {
         "greeting": "Owner's chat",
         "description": "Welcome!",
         "prompts": ["Plan my week"],
         "layout": None,
+        "background": None,
     }
     assert hub_client.get(endpoint).status_code == 401
     assert hub_client.put(endpoint, json=custom).status_code == 401

@@ -2,8 +2,10 @@ import type { ReactElement, ReactNode } from "react";
 import { ArrowUpRight, Sparkles } from "lucide-react";
 import {
   DEFAULT_WELCOME_LAYOUT,
+  type WelcomeBackground,
   type WelcomeLayout,
 } from "@/api/modules/welcomeAppearance";
+import { useTheme } from "@/contexts/ThemeContext";
 import styles from "./ChatWelcome.module.less";
 
 export function ChatWelcome({
@@ -12,6 +14,7 @@ export function ChatWelcome({
   avatar,
   prompts,
   layout,
+  background,
   onSubmit,
 }: {
   greeting?: ReactNode;
@@ -22,13 +25,17 @@ export function ChatWelcome({
     | { label?: ReactNode; value: string; icon?: ReactElement }
   )[];
   layout?: WelcomeLayout | null;
+  background?: WelcomeBackground | null;
   onSubmit?: (data: { query: string }) => void;
 }) {
+  const { isDark } = useTheme();
+  const backgroundStyle = background?.[isDark ? "dark" : "light"];
   const arrangement = layout ?? DEFAULT_WELCOME_LAYOUT;
   const showAvatar = arrangement.show_avatar && Boolean(avatar);
   return (
     <section
       className={styles.welcome}
+      data-background={backgroundStyle}
       data-align={arrangement.alignment}
       data-stack={arrangement.stacking}
       data-greeting-size={arrangement.greeting_size}

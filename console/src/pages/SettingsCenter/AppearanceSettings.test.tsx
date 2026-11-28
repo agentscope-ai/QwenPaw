@@ -6,6 +6,7 @@ import {
   DEFAULT_WELCOME_LAYOUT,
   welcomeAppearanceApi,
 } from "@/api/modules/welcomeAppearance";
+import { ThemeProvider, useTheme } from "@/contexts/ThemeContext";
 import { useWelcomeAvatar } from "@/stores/localAvatarStore";
 import AppearanceSettings from "./AppearanceSettings";
 
@@ -21,6 +22,11 @@ const renderSettings = () =>
       <AppearanceSettings />
     </App>,
   );
+
+function ChangePreviewTheme() {
+  const { setThemeMode } = useTheme();
+  return <button onClick={() => setThemeMode("dark")}>Switch to dark</button>;
+}
 
 describe("AppearanceSettings", () => {
   beforeEach(() => {
@@ -63,6 +69,7 @@ describe("AppearanceSettings", () => {
         description: null,
         prompts: null,
         layout: null,
+        background: null,
       }),
     );
     const reset = screen.getByRole("button", {
@@ -193,12 +200,67 @@ describe("AppearanceSettings", () => {
     ).toBeInTheDocument();
   });
 
+  it("previews and saves separate background presets and restores plain", async () => {
+    localStorage.setItem("qwenpaw-theme", "light");
+    try {
+      load.mockResolvedValueOnce({
+        ...DEFAULT_WELCOME_APPEARANCE,
+        background: { light: "tint", dark: "plain" },
+      });
+      render(
+        <ThemeProvider syncRemote={false}>
+          <App>
+            <ChangePreviewTheme />
+            <AppearanceSettings />
+          </App>
+        </ThemeProvider>,
+      );
+      const heading = await screen.findByRole("heading", {
+        name: "chat.greeting",
+      });
+      const preview = heading.closest("[data-align]");
+      expect(preview).toHaveAttribute("data-background", "tint");
+      const darkMode = screen.getByRole("combobox", {
+        name: "settingsCenter.appearance.backgroundModes.dark",
+      });
+      fireEvent.mouseDown(darkMode);
+      fireEvent.click(
+        await screen.findByText(
+          "settingsCenter.appearance.backgroundStyles.gradient",
+        ),
+      );
+      expect(preview).toHaveAttribute("data-background", "tint");
+      fireEvent.click(screen.getByRole("button", { name: "Switch to dark" }));
+      expect(preview).toHaveAttribute("data-background", "gradient");
+      expect(save).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+      await waitFor(() =>
+        expect(save).toHaveBeenCalledWith({
+          ...DEFAULT_WELCOME_APPEARANCE,
+          background: { light: "tint", dark: "gradient" },
+        }),
+      );
+      const reset = screen.getByRole("button", {
+        name: "settingsCenter.appearance.reset",
+      });
+      await waitFor(() => expect(reset).toBeEnabled());
+      fireEvent.click(reset);
+      await waitFor(() =>
+        expect(preview).not.toHaveAttribute("data-background"),
+      );
+      expect(save).toHaveBeenLastCalledWith(DEFAULT_WELCOME_APPEARANCE);
+    } finally {
+      localStorage.removeItem("qwenpaw-theme");
+    }
+  });
+
   it("allows retrying a failed load without overwriting the existing text", async () => {
     load.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
       greeting: "Existing greeting",
       description: null,
       prompts: null,
       layout: null,
+      background: null,
     });
     renderSettings();
     expect(await screen.findByRole("alert")).toHaveTextContent(

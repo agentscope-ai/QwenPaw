@@ -5,8 +5,11 @@ import { useTranslation } from "react-i18next";
 import {
   DEFAULT_WELCOME_APPEARANCE,
   DEFAULT_WELCOME_LAYOUT,
+  DEFAULT_WELCOME_BACKGROUND,
+  WELCOME_BACKGROUND_STYLES,
   welcomeAppearanceApi,
   type WelcomeAppearance,
+  type WelcomeBackgroundStyle,
   type WelcomeLayout,
 } from "@/api/modules/welcomeAppearance";
 import LocalAvatarPicker from "@/layouts/LocalAvatarPicker";
@@ -77,13 +80,21 @@ export default function AppearanceSettings() {
     const key = field as keyof WelcomeLayout;
     return layout[key] !== DEFAULT_WELCOME_LAYOUT[key];
   });
+  const background = draft.background ?? DEFAULT_WELCOME_BACKGROUND;
+  const storedBackground = stored?.background ?? DEFAULT_WELCOME_BACKGROUND;
+  const customBackground =
+    background.light !== DEFAULT_WELCOME_BACKGROUND.light ||
+    background.dark !== DEFAULT_WELCOME_BACKGROUND.dark;
   const draftAppearance: WelcomeAppearance = {
     greeting: draft.greeting?.trim() || null,
     description: draft.description?.trim() || null,
     prompts: prompts.length ? prompts : null,
     layout: customLayout ? layout : null,
+    background: customBackground ? background : null,
   };
   const changed =
+    background.light !== storedBackground.light ||
+    background.dark !== storedBackground.dark ||
     draftAppearance.greeting !== stored?.greeting ||
     draftAppearance.description !== stored?.description ||
     JSON.stringify(draftAppearance.prompts) !==
@@ -97,6 +108,8 @@ export default function AppearanceSettings() {
     draft.description ||
     promptLines ||
     customLayout ||
+    customBackground ||
+    stored?.background ||
     stored?.layout ||
     stored?.greeting ||
     stored?.description ||
@@ -256,6 +269,36 @@ export default function AppearanceSettings() {
                 </div>
               ))}
             </fieldset>
+            <fieldset className={styles.layoutFields}>
+              <legend>{t("settingsCenter.appearance.backgroundTitle")}</legend>
+              {(["light", "dark"] as const).map((mode) => (
+                <div key={mode}>
+                  <label htmlFor={`${fieldId}-background-${mode}`}>
+                    {t(`settingsCenter.appearance.backgroundModes.${mode}`)}
+                  </label>
+                  <Select<WelcomeBackgroundStyle>
+                    id={`${fieldId}-background-${mode}`}
+                    value={background[mode]}
+                    disabled={saving}
+                    options={WELCOME_BACKGROUND_STYLES.map((value) => ({
+                      value,
+                      label: t(
+                        `settingsCenter.appearance.backgroundStyles.${value}`,
+                      ),
+                    }))}
+                    onChange={(value) =>
+                      setDraft((current) => ({
+                        ...current,
+                        background: {
+                          ...(current.background ?? DEFAULT_WELCOME_BACKGROUND),
+                          [mode]: value,
+                        },
+                      }))
+                    }
+                  />
+                </div>
+              ))}
+            </fieldset>
             <div className={styles.actions}>
               <Button
                 type="primary"
@@ -283,6 +326,7 @@ export default function AppearanceSettings() {
                 avatar={welcomeAvatar ?? DEFAULT_WELCOME_AVATAR}
                 prompts={draftAppearance.prompts ?? defaultPrompts}
                 layout={layout}
+                background={draftAppearance.background}
               />
             </div>
           </div>

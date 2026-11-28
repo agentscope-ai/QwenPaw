@@ -494,6 +494,16 @@
       "changeAvatar": "更换欢迎页头像",
       "greeting": "欢迎标题",
       "description": "欢迎说明",
+      "backgroundTitle": "欢迎页背景",
+      "backgroundModes": {
+        "light": "浅色模式",
+        "dark": "深色模式"
+      },
+      "backgroundStyles": {
+        "plain": "默认",
+        "tint": "强调色底纹",
+        "gradient": "柔和渐变"
+      },
       "layoutTitle": "欢迎页布局",
       "showAvatar": "显示头像",
       "layoutFields": {
@@ -516,7 +526,7 @@
         "spacious": "宽松"
       },
       "preview": "预览",
-      "reset": "重置文案与布局",
+      "reset": "重置欢迎页设置",
       "saved": "欢迎页设置已保存",
       "loadFailed": "无法加载欢迎页设置。",
       "saveFailed": "无法保存欢迎页设置。"

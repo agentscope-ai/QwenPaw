@@ -20,6 +20,7 @@ DEFAULTS = {
     "description": None,
     "prompts": None,
     "layout": None,
+    "background": None,
 }
 ALICE = {"Authorization": "Bearer alice-token"}
 BOB = {"Authorization": "Bearer bob-token"}
@@ -163,6 +164,24 @@ def test_welcome_layout_persists_and_normalizes_defaults(appearance_client):
     assert client.get(ENDPOINT, headers=ALICE).json() == DEFAULTS
 
 
+def test_welcome_background_persists_per_account_and_resets(appearance_client):
+    client = appearance_client
+    payload = {
+        **DEFAULTS,
+        "greeting": "Hello",
+        "background": {"light": "tint", "dark": "gradient"},
+    }
+    assert client.put(ENDPOINT, headers=ALICE, json=payload).json() == payload
+    welcome_appearance.appearance_store.cache_clear()
+    assert client.get(ENDPOINT, headers=ALICE).json() == payload
+    assert client.get(ENDPOINT, headers=BOB).json() == DEFAULTS
+    payload["background"] = {"light": "plain", "dark": "plain"}
+    assert client.put(ENDPOINT, headers=ALICE, json=payload).json() == {
+        **DEFAULTS,
+        "greeting": "Hello",
+    }
+
+
 def test_welcome_appearance_store_reads_previous_schema(tmp_path):
     database = tmp_path / "appearance.sqlite3"
     with closing(sqlite3.connect(database)) as connection, connection:
@@ -194,6 +213,8 @@ def test_welcome_appearance_store_reads_previous_schema(tmp_path):
         {"layout": {"alignment": "right"}},
         {"layout": {"avatar_size": "100vw"}},
         {"layout": {"css": "position:fixed"}},
+        {"background": {"light": "url(example.test)"}},
+        {"background": {"system": "tint"}},
         {"owner": "bob", "greeting": "Wrong profile"},
     ],
 )
