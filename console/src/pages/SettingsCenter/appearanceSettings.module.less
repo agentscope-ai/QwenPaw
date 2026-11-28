@@ -31,6 +31,24 @@
   font-weight: 500;
 }
 
+.layoutFields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  legend {
+    margin-bottom: 8px;
+    font-weight: 600;
+  }
+
+  :global(.ant-select) {
+    width: 100%;
+  }
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

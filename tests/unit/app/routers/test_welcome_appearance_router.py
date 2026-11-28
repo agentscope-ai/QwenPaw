@@ -14,7 +14,12 @@ from qwenpaw.app.routers import welcome_appearance
 from qwenpaw.user_assets.welcome_appearance import WelcomeAppearanceStore
 
 ENDPOINT = "/api/profile/welcome-appearance"
-DEFAULTS = {"greeting": None, "description": None, "prompts": None}
+DEFAULTS = {
+    "greeting": None,
+    "description": None,
+    "prompts": None,
+    "layout": None,
+}
 ALICE = {"Authorization": "Bearer alice-token"}
 BOB = {"Authorization": "Bearer bob-token"}
 
@@ -91,6 +96,28 @@ def test_welcome_appearance_supports_console_without_login(
     assert appearance_client.get(ENDPOINT, headers=ALICE).json() == DEFAULTS
 
 
+def test_welcome_layout_persists_and_normalizes_defaults(appearance_client):
+    client = appearance_client
+    layout = {
+        "show_avatar": False,
+        "avatar_size": "small",
+        "alignment": "left",
+        "stacking": "beside",
+        "greeting_size": "large",
+        "spacing": "compact",
+    }
+    payload = {**DEFAULTS, "layout": layout}
+    assert client.put(ENDPOINT, headers=ALICE, json=payload).json() == payload
+    welcome_appearance.appearance_store.cache_clear()
+    assert client.get(ENDPOINT, headers=ALICE).json() == payload
+    assert client.get(ENDPOINT, headers=BOB).json() == DEFAULTS
+    assert (
+        client.put(ENDPOINT, headers=ALICE, json={"layout": {}}).json()
+        == DEFAULTS
+    )
+    assert client.get(ENDPOINT, headers=ALICE).json() == DEFAULTS
+
+
 def test_welcome_appearance_store_reads_previous_schema(tmp_path):
     database = tmp_path / "appearance.sqlite3"
     with closing(sqlite3.connect(database)) as connection, connection:
@@ -119,6 +146,9 @@ def test_welcome_appearance_store_reads_previous_schema(tmp_path):
         {"prompts": [str(index) for index in range(7)]},
         {"prompts": ["first line\nsecond line"]},
         {"prompts": [" "]},
+        {"layout": {"alignment": "right"}},
+        {"layout": {"avatar_size": "100vw"}},
+        {"layout": {"css": "position:fixed"}},
         {"owner": "bob", "greeting": "Wrong profile"},
     ],
 )

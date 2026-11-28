@@ -1,5 +1,9 @@
 import type { ReactElement, ReactNode } from "react";
 import { ArrowUpRight, Sparkles } from "lucide-react";
+import {
+  DEFAULT_WELCOME_LAYOUT,
+  type WelcomeLayout,
+} from "@/api/modules/welcomeAppearance";
 import styles from "./ChatWelcome.module.less";
 
 export function ChatWelcome({
@@ -7,6 +11,7 @@ export function ChatWelcome({
   description,
   avatar,
   prompts,
+  layout,
   onSubmit,
 }: {
   greeting?: ReactNode;
@@ -16,19 +21,32 @@ export function ChatWelcome({
     | string
     | { label?: ReactNode; value: string; icon?: ReactElement }
   )[];
+  layout?: WelcomeLayout | null;
   onSubmit?: (data: { query: string }) => void;
 }) {
+  const arrangement = layout ?? DEFAULT_WELCOME_LAYOUT;
+  const showAvatar = arrangement.show_avatar && Boolean(avatar);
   return (
-    <section className={styles.welcome}>
-      {typeof avatar === "string" ? (
-        <img src={avatar} alt="" className={styles.avatar} />
-      ) : (
-        avatar
-      )}
-      <div className={styles.greeting} role="heading" aria-level={2}>
-        {greeting}
+    <section
+      className={styles.welcome}
+      data-align={arrangement.alignment}
+      data-stack={arrangement.stacking}
+      data-greeting-size={arrangement.greeting_size}
+      data-spacing={arrangement.spacing}
+    >
+      <div className={styles.intro}>
+        {showAvatar && (
+          <div className={styles.avatar} data-size={arrangement.avatar_size}>
+            {typeof avatar === "string" ? <img src={avatar} alt="" /> : avatar}
+          </div>
+        )}
+        <div className={styles.copy}>
+          <div className={styles.greeting} role="heading" aria-level={2}>
+            {greeting}
+          </div>
+          {description && <p>{description}</p>}
+        </div>
       </div>
-      {description && <p>{description}</p>}
       {!!prompts?.length && (
         <div className={styles.prompts}>
           {prompts.map((item) => {

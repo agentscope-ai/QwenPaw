@@ -493,6 +493,27 @@
       "description": "Welcome description",
       "prompts": "Suggested prompts",
       "promptLimit": "Enter up to 6 prompts, one per line, with at most 160 characters each.",
+      "layoutTitle": "Welcome layout",
+      "showAvatar": "Show avatar",
+      "layoutFields": {
+        "avatar_size": "Avatar size",
+        "greeting_size": "Heading size",
+        "alignment": "Alignment",
+        "stacking": "Avatar position",
+        "spacing": "Spacing"
+      },
+      "layoutOptions": {
+        "small": "Small",
+        "medium": "Medium",
+        "large": "Large",
+        "center": "Centered",
+        "left": "Left",
+        "above": "Above the heading",
+        "beside": "Beside the heading",
+        "compact": "Compact",
+        "comfortable": "Comfortable",
+        "spacious": "Spacious"
+      },
       "preview": "Preview",
       "reset": "Restore defaults",
       "saved": "Welcome settings saved",

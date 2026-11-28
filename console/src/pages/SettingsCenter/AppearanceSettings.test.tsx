@@ -3,6 +3,7 @@ import { App } from "antd";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_WELCOME_APPEARANCE,
+  DEFAULT_WELCOME_LAYOUT,
   welcomeAppearanceApi,
 } from "@/api/modules/welcomeAppearance";
 import AppearanceSettings from "./AppearanceSettings";
@@ -47,6 +48,7 @@ describe("AppearanceSettings", () => {
         greeting: "Hello from this Console",
         description: null,
         prompts: null,
+        layout: null,
       }),
     );
     const reset = screen.getByRole("button", {
@@ -128,11 +130,61 @@ describe("AppearanceSettings", () => {
     },
   );
 
+  it("previews saved layout and hides the avatar until defaults are restored", async () => {
+    const layout = {
+      ...DEFAULT_WELCOME_LAYOUT,
+      avatar_size: "small" as const,
+      alignment: "left" as const,
+      stacking: "beside" as const,
+      greeting_size: "large" as const,
+      spacing: "compact" as const,
+    };
+    load.mockResolvedValueOnce({ ...DEFAULT_WELCOME_APPEARANCE, layout });
+    const { container } = renderSettings();
+    const heading = await screen.findByRole("heading", {
+      name: "chat.greeting",
+    });
+    const preview = heading.closest("[data-align]");
+    expect(preview).toHaveAttribute("data-align", "left");
+    expect(preview).toHaveAttribute("data-stack", "beside");
+    expect(preview).toHaveAttribute("data-spacing", "compact");
+    expect(preview).toHaveAttribute("data-greeting-size", "large");
+    expect(
+      container.querySelector('[data-size="small"] img'),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "settingsCenter.appearance.showAvatar",
+      }),
+    );
+    expect(container.querySelector("img")).not.toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({
+        ...DEFAULT_WELCOME_APPEARANCE,
+        layout: { ...layout, show_avatar: false },
+      }),
+    );
+    const reset = screen.getByRole("button", {
+      name: "settingsCenter.appearance.reset",
+    });
+    await waitFor(() => expect(reset).toBeEnabled());
+    fireEvent.click(reset);
+    await waitFor(() =>
+      expect(preview).toHaveAttribute("data-align", "center"),
+    );
+    expect(
+      container.querySelector('[data-size="medium"] img'),
+    ).toBeInTheDocument();
+  });
+
   it("allows retrying a failed load without overwriting the existing text", async () => {
     load.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
       greeting: "Existing greeting",
       description: null,
       prompts: null,
+      layout: null,
     });
     renderSettings();
     expect(await screen.findByRole("alert")).toHaveTextContent(

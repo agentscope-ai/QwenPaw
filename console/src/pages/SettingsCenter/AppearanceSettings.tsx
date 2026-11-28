@@ -1,11 +1,13 @@
 import { useEffect, useId, useState } from "react";
-import { Alert, App, Button, Input } from "antd";
+import { Alert, App, Button, Checkbox, Input, Select } from "antd";
 import { useTranslation } from "react-i18next";
 
 import {
   DEFAULT_WELCOME_APPEARANCE,
+  DEFAULT_WELCOME_LAYOUT,
   welcomeAppearanceApi,
   type WelcomeAppearance,
+  type WelcomeLayout,
 } from "@/api/modules/welcomeAppearance";
 import { ChatWelcome } from "../Chat/components/ChatWelcome";
 import { configProvider } from "../Chat/OptionsPanel/defaultConfig";
@@ -14,6 +16,15 @@ import {
   resolveWelcomeText,
 } from "../Chat/welcomeText";
 import styles from "./appearanceSettings.module.less";
+
+const sizes = ["small", "medium", "large"] as const;
+const layoutOptions = [
+  { field: "avatar_size", values: sizes },
+  { field: "greeting_size", values: sizes },
+  { field: "alignment", values: ["center", "left"] },
+  { field: "stacking", values: ["above", "beside"] },
+  { field: "spacing", values: ["compact", "comfortable", "spacious"] },
+] as const;
 
 export default function AppearanceSettings() {
   const { t } = useTranslation();
@@ -58,23 +69,48 @@ export default function AppearanceSettings() {
   const promptsInvalid =
     prompts.length > 6 ||
     prompts.some((prompt) => Array.from(prompt).length > 160);
-  const draftText: WelcomeAppearance = {
+  const layout = draft.layout ?? DEFAULT_WELCOME_LAYOUT;
+  const customLayout = Object.keys(DEFAULT_WELCOME_LAYOUT).some((field) => {
+    const key = field as keyof WelcomeLayout;
+    return layout[key] !== DEFAULT_WELCOME_LAYOUT[key];
+  });
+  const draftAppearance: WelcomeAppearance = {
     greeting: draft.greeting?.trim() || null,
     description: draft.description?.trim() || null,
     prompts: prompts.length ? prompts : null,
+    layout: customLayout ? layout : null,
   };
   const changed =
-    draftText.greeting !== stored?.greeting ||
-    draftText.description !== stored?.description ||
-    JSON.stringify(draftText.prompts) !==
-      JSON.stringify(stored?.prompts ?? null);
+    draftAppearance.greeting !== stored?.greeting ||
+    draftAppearance.description !== stored?.description ||
+    JSON.stringify(draftAppearance.prompts) !==
+      JSON.stringify(stored?.prompts ?? null) ||
+    Object.keys(DEFAULT_WELCOME_LAYOUT).some((field) => {
+      const key = field as keyof WelcomeLayout;
+      return layout[key] !== (stored?.layout ?? DEFAULT_WELCOME_LAYOUT)[key];
+    });
   const canReset =
     draft.greeting ||
     draft.description ||
     promptLines ||
+    customLayout ||
+    stored?.layout ||
     stored?.greeting ||
     stored?.description ||
     stored?.prompts;
+
+  function updateLayout<K extends keyof WelcomeLayout>(
+    field: K,
+    value: WelcomeLayout[K],
+  ) {
+    setDraft((current) => ({
+      ...current,
+      layout: {
+        ...(current.layout ?? DEFAULT_WELCOME_LAYOUT),
+        [field]: value,
+      },
+    }));
+  }
 
   async function save(appearance: WelcomeAppearance) {
     if (saving || !stored) return;
@@ -123,7 +159,7 @@ export default function AppearanceSettings() {
             aria-describedby={`${fieldId}-hint`}
             onSubmit={(event) => {
               event.preventDefault();
-              if (changed && !promptsInvalid) void save(draftText);
+              if (changed && !promptsInvalid) void save(draftAppearance);
             }}
           >
             <div>
@@ -178,6 +214,41 @@ export default function AppearanceSettings() {
                 {t("settingsCenter.appearance.promptLimit")}
               </div>
             </div>
+            <fieldset className={styles.layoutFields}>
+              <legend>{t("settingsCenter.appearance.layoutTitle")}</legend>
+              <Checkbox
+                checked={layout.show_avatar}
+                disabled={saving}
+                onChange={({ target }) =>
+                  updateLayout("show_avatar", target.checked)
+                }
+              >
+                {t("settingsCenter.appearance.showAvatar")}
+              </Checkbox>
+              {layoutOptions.map(({ field, values }) => (
+                <div key={field}>
+                  <label htmlFor={`${fieldId}-${field}`}>
+                    {t(`settingsCenter.appearance.layoutFields.${field}`)}
+                  </label>
+                  <Select
+                    id={`${fieldId}-${field}`}
+                    value={layout[field]}
+                    disabled={
+                      saving ||
+                      (!layout.show_avatar &&
+                        (field === "avatar_size" || field === "stacking"))
+                    }
+                    options={values.map((value) => ({
+                      value,
+                      label: t(
+                        `settingsCenter.appearance.layoutOptions.${value}`,
+                      ),
+                    }))}
+                    onChange={(value) => updateLayout(field, value)}
+                  />
+                </div>
+              ))}
+            </fieldset>
             <div className={styles.actions}>
               <Button
                 type="primary"
@@ -201,9 +272,10 @@ export default function AppearanceSettings() {
             </div>
             <div className={styles.preview}>
               <ChatWelcome
-                {...resolveWelcomeText(defaults, draftText)}
+                {...resolveWelcomeText(defaults, draftAppearance)}
                 avatar={DEFAULT_WELCOME_AVATAR}
-                prompts={draftText.prompts ?? defaultPrompts}
+                prompts={draftAppearance.prompts ?? defaultPrompts}
+                layout={layout}
               />
             </div>
           </div>

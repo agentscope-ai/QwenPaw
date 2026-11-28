@@ -1,15 +1,37 @@
 import { request } from "../request";
 
+export type WelcomeSize = "small" | "medium" | "large";
+
+export interface WelcomeLayout {
+  show_avatar: boolean;
+  avatar_size: WelcomeSize;
+  alignment: "center" | "left";
+  stacking: "above" | "beside";
+  greeting_size: WelcomeSize;
+  spacing: "compact" | "comfortable" | "spacious";
+}
+
+export const DEFAULT_WELCOME_LAYOUT: WelcomeLayout = {
+  show_avatar: true,
+  avatar_size: "medium",
+  alignment: "center",
+  stacking: "above",
+  greeting_size: "medium",
+  spacing: "comfortable",
+};
+
 export interface WelcomeAppearance {
   greeting: string | null;
   description: string | null;
   prompts: string[] | null;
+  layout: WelcomeLayout | null;
 }
 
 export const DEFAULT_WELCOME_APPEARANCE: WelcomeAppearance = {
   greeting: null,
   description: null,
   prompts: null,
+  layout: null,
 };
 
 const path = "/profile/welcome-appearance";
