@@ -2224,6 +2224,32 @@ def test_hub_avatar_identity_is_scoped_to_authenticated_user(hub_client):
     )
 
 
+def test_hub_welcome_appearance_is_scoped_to_authenticated_user(hub_client):
+    owner_token = _register(hub_client, "welcome-owner")
+    _, member_token = _create_user(hub_client, "welcome-member")
+    endpoint = "/api/profile/welcome-appearance"
+    defaults = {"greeting": None, "description": None}
+    custom = {"greeting": "Owner's chat", "description": "Welcome!"}
+    assert hub_client.get(endpoint).status_code == 401
+    assert hub_client.put(endpoint, json=custom).status_code == 401
+    assert (
+        hub_client.put(
+            endpoint,
+            headers=_headers(owner_token),
+            json=custom,
+        ).json()
+        == custom
+    )
+    assert (
+        hub_client.get(endpoint, headers=_headers(owner_token)).json()
+        == custom
+    )
+    assert (
+        hub_client.get(endpoint, headers=_headers(member_token)).json()
+        == defaults
+    )
+
+
 @pytest.mark.parametrize(
     "entry",
     ["direct_https", "trusted_proxy", "untrusted_proxy", "http"],

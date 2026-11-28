@@ -486,6 +486,17 @@
     "usageDetails": "详细用量"
   },
   "settingsCenter": {
+    "appearance": {
+      "welcomeTitle": "聊天欢迎页",
+      "welcomeHint": "留空即可使用当前语言的默认文案。插件可以覆盖欢迎页的显示内容。",
+      "greeting": "欢迎标题",
+      "description": "欢迎说明",
+      "preview": "预览",
+      "reset": "恢复默认",
+      "saved": "欢迎页设置已保存",
+      "loadFailed": "无法加载欢迎页设置。",
+      "saveFailed": "无法保存欢迎页设置。"
+    },
     "backToApp": "返回应用",
     "searchPlaceholder": "搜索设置",
     "noResults": "没有匹配的设置",
@@ -515,10 +526,12 @@
     },
     "pages": {
       "general": "通用",
+      "appearance": "外观",
       "navigation": "侧边栏"
     },
     "descriptions": {
       "general": "语言、主题和应用行为",
+      "appearance": "自定义聊天欢迎页",
       "navigation": "侧边栏显示内容",
       "agents": "QwenPaw、Codex 和 Qoder 配置",
       "models": "服务商、凭据和模型目录",

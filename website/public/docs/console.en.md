@@ -140,6 +140,12 @@ row to delete it.
 
 ---
 
+**Personalize the welcome text:** In **Settings Center → Appearance**, edit the
+heading and description shown on a new chat, preview your changes, and save.
+Leave a field blank to use the default for your current language.
+**Restore defaults** clears both overrides. Console plugins that customize the
+welcome screen can still override these settings.
+
 ## Inbox
 
 > Sidebar: **Inbox → Inbox**

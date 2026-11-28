@@ -486,6 +486,17 @@
     "usageDetails": "Usage details"
   },
   "settingsCenter": {
+    "appearance": {
+      "welcomeTitle": "Chat welcome screen",
+      "welcomeHint": "Leave a field blank to use the default text for your language. Plugins can override this preview.",
+      "greeting": "Welcome heading",
+      "description": "Welcome description",
+      "preview": "Preview",
+      "reset": "Restore defaults",
+      "saved": "Welcome settings saved",
+      "loadFailed": "Could not load welcome settings.",
+      "saveFailed": "Could not save welcome settings."
+    },
     "backToApp": "Back to app",
     "searchPlaceholder": "Search settings",
     "noResults": "No matching settings",
@@ -515,10 +526,12 @@
     },
     "pages": {
       "general": "General",
+      "appearance": "Appearance",
       "navigation": "Sidebar"
     },
     "descriptions": {
       "general": "Language, theme and application behavior",
+      "appearance": "Customize your chat welcome screen",
       "navigation": "Sidebar visibility",
       "agents": "QwenPaw, Codex and Qoder profiles",
       "models": "Providers, credentials and model catalog",
