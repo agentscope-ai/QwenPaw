@@ -9,6 +9,8 @@ import {
   type WelcomeAppearance,
   type WelcomeLayout,
 } from "@/api/modules/welcomeAppearance";
+import LocalAvatarPicker from "@/layouts/LocalAvatarPicker";
+import { selectAvatarImage, useWelcomeAvatar } from "@/stores/localAvatarStore";
 import { ChatWelcome } from "../Chat/components/ChatWelcome";
 import { configProvider } from "../Chat/OptionsPanel/defaultConfig";
 import {
@@ -29,6 +31,7 @@ const layoutOptions = [
 export default function AppearanceSettings() {
   const { t } = useTranslation();
   const { message } = App.useApp();
+  const welcomeAvatar = useWelcomeAvatar(selectAvatarImage);
   const fieldId = useId();
   const [stored, setStored] = useState<WelcomeAppearance | null>(null);
   const [draft, setDraft] = useState(DEFAULT_WELCOME_APPEARANCE);
@@ -225,6 +228,10 @@ export default function AppearanceSettings() {
               >
                 {t("settingsCenter.appearance.showAvatar")}
               </Checkbox>
+              <LocalAvatarPicker
+                welcome
+                disabled={saving || !layout.show_avatar}
+              />
               {layoutOptions.map(({ field, values }) => (
                 <div key={field}>
                   <label htmlFor={`${fieldId}-${field}`}>
@@ -273,7 +280,7 @@ export default function AppearanceSettings() {
             <div className={styles.preview}>
               <ChatWelcome
                 {...resolveWelcomeText(defaults, draftAppearance)}
-                avatar={DEFAULT_WELCOME_AVATAR}
+                avatar={welcomeAvatar ?? DEFAULT_WELCOME_AVATAR}
                 prompts={draftAppearance.prompts ?? defaultPrompts}
                 layout={layout}
               />

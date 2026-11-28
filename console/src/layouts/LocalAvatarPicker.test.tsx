@@ -3,13 +3,19 @@ import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import type { ReactNode } from "react";
 import LocalAvatarPicker from "./LocalAvatarPicker";
-import { avatarApi } from "../api/modules/avatars";
-import { useLocalAvatar } from "../stores/localAvatarStore";
+import { avatarApi, welcomeAvatarApi } from "../api/modules/avatars";
+import { useLocalAvatar, useWelcomeAvatar } from "../stores/localAvatarStore";
 vi.hoisted(() => vi.stubEnv("BASE_URL", "/qwenpaw/"));
 afterAll(() => vi.unstubAllEnvs());
 
 vi.mock("../api/modules/avatars", () => ({
   avatarApi: {
+    get: vi.fn(),
+    select: vi.fn(),
+    upload: vi.fn(),
+    image: vi.fn(),
+  },
+  welcomeAvatarApi: {
     get: vi.fn(),
     select: vi.fn(),
     upload: vi.fn(),
@@ -26,7 +32,9 @@ vi.mock("../components/interaction/SharedModal", () => ({
 beforeEach(() => {
   URL.createObjectURL = vi.fn(() => "blob:gif");
   URL.revokeObjectURL = vi.fn();
+  vi.clearAllMocks();
   useLocalAvatar.getState().reset();
+  useWelcomeAvatar.getState().reset();
   vi.mocked(avatarApi.get).mockResolvedValue({ selected: null, history: [] });
   const history = [{ id: "gif", mime: "image/gif", created_at: "2026-09-22" }];
   vi.mocked(avatarApi.upload).mockResolvedValue({ selected: "gif", history });
@@ -59,4 +67,42 @@ it("keeps uploaded GIF bytes instead of flattening animation through canvas", as
   );
   await waitFor(() => expect(useLocalAvatar.getState().selected).toBeNull());
   expect(useLocalAvatar.getState().history).toHaveLength(1);
+});
+
+it("uses the welcome avatar history and leaves the sidebar avatar alone", async () => {
+  const history = [
+    { id: "saved", mime: "image/gif", created_at: "2026-11-29" },
+  ];
+  vi.mocked(welcomeAvatarApi.get).mockResolvedValue({
+    selected: null,
+    history,
+  });
+  vi.mocked(welcomeAvatarApi.select).mockResolvedValue({
+    selected: "saved",
+    history,
+  });
+  vi.mocked(welcomeAvatarApi.image).mockResolvedValue(new Blob(["GIF89a"]));
+  useLocalAvatar.setState({ selected: "sidebar" });
+
+  render(<LocalAvatarPicker welcome />);
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "settingsCenter.appearance.changeAvatar",
+    }),
+  );
+  const saved = await screen.findByRole("button", {
+    name: "sidebar.historyAvatar",
+  });
+  await waitFor(() => expect(saved).toBeEnabled());
+  expect(
+    screen
+      .getByRole("button", { name: "sidebar.defaultAvatar" })
+      .querySelector("img"),
+  ).toHaveAttribute("src", "/qwenpaw/qwenpaw.png");
+
+  fireEvent.click(saved);
+  await waitFor(() => expect(saved).toHaveAttribute("aria-pressed", "true"));
+  expect(welcomeAvatarApi.select).toHaveBeenCalledWith("saved");
+  expect(avatarApi.select).not.toHaveBeenCalled();
+  expect(useLocalAvatar.getState().selected).toBe("sidebar");
 });

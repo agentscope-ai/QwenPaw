@@ -6,6 +6,7 @@ import {
   DEFAULT_WELCOME_LAYOUT,
   welcomeAppearanceApi,
 } from "@/api/modules/welcomeAppearance";
+import { useWelcomeAvatar } from "@/stores/localAvatarStore";
 import AppearanceSettings from "./AppearanceSettings";
 
 vi.mock("react-i18next", () => ({
@@ -23,8 +24,21 @@ const renderSettings = () =>
 
 describe("AppearanceSettings", () => {
   beforeEach(() => {
+    useWelcomeAvatar.setState({ selected: null, images: {} });
     load.mockReset().mockResolvedValue(DEFAULT_WELCOME_APPEARANCE);
     save.mockReset().mockImplementation(async (appearance) => appearance);
+  });
+
+  it("previews the selected welcome avatar", async () => {
+    useWelcomeAvatar.setState({
+      selected: "welcome-image",
+      images: { "welcome-image": "blob:welcome-image" },
+    });
+    const { container } = renderSettings();
+    await screen.findByRole("heading", { name: "chat.greeting" });
+    expect(
+      container.querySelector('img[src="blob:welcome-image"]'),
+    ).toBeVisible();
   });
 
   it("previews draft text, saves only on submit, and restores defaults", async () => {

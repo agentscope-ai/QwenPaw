@@ -2168,11 +2168,17 @@ def test_legacy_pawapp_grant_is_static_only(tmp_path):
         )
 
 
-def test_hub_avatar_identity_is_scoped_to_authenticated_user(hub_client):
+@pytest.mark.parametrize(
+    "endpoint",
+    ["/api/profile/avatars", "/api/profile/welcome-appearance/avatar"],
+)
+def test_hub_avatar_identity_is_scoped_to_authenticated_user(
+    hub_client,
+    endpoint,
+):
     """Avatar storage belongs to the Hub account, not its runtime."""
     owner_token = _register(hub_client, "avatar-owner")
     _, member_token = _create_user(hub_client, "avatar-member")
-    endpoint = "/api/profile/avatars"
     data = (
         Path(__file__).resolve().parents[3]
         / "console/public/qwenpaw-avatar.gif"
@@ -2185,6 +2191,13 @@ def test_hub_avatar_identity_is_scoped_to_authenticated_user(hub_client):
     )
     assert uploaded.status_code == 200
     identifier = uploaded.json()["selected"]
+    other_endpoint = (
+        "/api/profile/welcome-appearance/avatar"
+        if endpoint == "/api/profile/avatars"
+        else "/api/profile/avatars"
+    )
+    other = hub_client.get(other_endpoint, headers=_headers(owner_token))
+    assert other.json() == {"selected": None, "history": []}
     assert (
         hub_client.get(
             f"{endpoint}/{identifier}",

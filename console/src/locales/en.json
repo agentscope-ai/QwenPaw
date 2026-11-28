@@ -489,6 +489,7 @@
     "appearance": {
       "welcomeTitle": "Chat welcome screen",
       "welcomeHint": "Leave a field blank to use the default text for your language. Plugins can override this preview.",
+      "changeAvatar": "Change welcome avatar",
       "greeting": "Welcome heading",
       "description": "Welcome description",
       "prompts": "Suggested prompts",
@@ -515,7 +516,7 @@
         "spacious": "Spacious"
       },
       "preview": "Preview",
-      "reset": "Restore defaults",
+      "reset": "Reset text and layout",
       "saved": "Welcome settings saved",
       "loadFailed": "Could not load welcome settings.",
       "saveFailed": "Could not save welcome settings."

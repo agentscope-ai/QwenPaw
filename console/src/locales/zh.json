@@ -491,6 +491,7 @@
       "prompts": "建议提示词",
       "promptLimit": "每行填写一条提示词，最多 6 条，每条不超过 160 个字符。",
       "welcomeHint": "留空即可使用当前语言的默认文案。插件可以覆盖欢迎页的显示内容。",
+      "changeAvatar": "更换欢迎页头像",
       "greeting": "欢迎标题",
       "description": "欢迎说明",
       "layoutTitle": "欢迎页布局",
@@ -515,7 +516,7 @@
         "spacious": "宽松"
       },
       "preview": "预览",
-      "reset": "恢复默认",
+      "reset": "重置文案与布局",
       "saved": "欢迎页设置已保存",
       "loadFailed": "无法加载欢迎页设置。",
       "saveFailed": "无法保存欢迎页设置。"

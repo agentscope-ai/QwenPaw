@@ -145,9 +145,10 @@ heading, description, and suggested prompts shown on a new chat. Enter one
 prompt per line, up to six prompts of 160 characters each. You can also hide or
 resize the avatar and adjust alignment, avatar position, heading size, and
 spacing. Preview your changes and save them. Clear a text field to use the
-localized default, or select **Restore defaults** to reset the welcome settings.
-Console plugins that
-customize the welcome screen can still override these settings.
+localized default, or select **Reset text and layout** to restore those settings.
+Use **Change welcome avatar** to upload an image, choose a previously uploaded
+welcome avatar, or return to the default. Avatar choices apply immediately to
+the welcome screen. Console plugins can still override these settings.
 
 ## Inbox
 

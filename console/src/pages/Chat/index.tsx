@@ -11,6 +11,7 @@ import {
 } from "./components/ChatSessionTransition";
 import { ChatWelcome } from "./components/ChatWelcome";
 import { DEFAULT_WELCOME_AVATAR, resolveWelcomeText } from "./welcomeText";
+import { selectAvatarImage, useWelcomeAvatar } from "@/stores/localAvatarStore";
 import {
   DEFAULT_WELCOME_APPEARANCE,
   welcomeAppearanceApi,
@@ -1137,6 +1138,7 @@ const isLocalTimestampId = (id: string | null | undefined): boolean =>
 
 export default function ChatPage() {
   const { t, i18n } = useTranslation();
+  const welcomeAvatar = useWelcomeAvatar(selectAvatarImage);
   const [welcomeAppearance, setWelcomeAppearance] = useState(
     DEFAULT_WELCOME_APPEARANCE,
   );
@@ -5246,7 +5248,7 @@ export default function ChatPage() {
       welcome: {
         ...i18nConfig.welcome,
         nick: extNick ?? "QwenPaw",
-        avatar: extAvatar ?? DEFAULT_WELCOME_AVATAR,
+        avatar: extAvatar ?? welcomeAvatar ?? DEFAULT_WELCOME_AVATAR,
         ...resolveWelcomeText(i18nConfig.welcome, welcomeAppearance, {
           greeting: extGreeting,
           description: extDescription,
@@ -5865,6 +5867,7 @@ export default function ChatPage() {
     t,
     i18n.language,
     welcomeAppearance,
+    welcomeAvatar,
     isDark,
     previewTheme,
     multimodalCaps,

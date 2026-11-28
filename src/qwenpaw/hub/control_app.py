@@ -350,10 +350,21 @@ def create_hub_app(  # pylint: disable=too-many-statements
     appearance_store = WelcomeAppearanceStore(
         runtime_service.root_dir / "profile" / "welcome-appearance.sqlite3",
     )
-    app.include_router(
-        welcome_appearance_router(lambda: appearance_store, profile_owner),
-        prefix="/api",
+    appearance_router = welcome_appearance_router(
+        lambda: appearance_store,
+        profile_owner,
     )
+    welcome_avatar_store = AvatarStore(
+        runtime_service.root_dir / "profile" / "welcome-avatars.sqlite3",
+    )
+    appearance_router.include_router(
+        avatar_router(
+            lambda: welcome_avatar_store,
+            profile_owner,
+            prefix="/avatar",
+        ),
+    )
+    app.include_router(appearance_router, prefix="/api")
 
     def require_personal_runtime_user(
         path: str,

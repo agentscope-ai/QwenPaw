@@ -3,6 +3,7 @@
 
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -36,6 +37,7 @@ def make_appearance_client(monkeypatch, tmp_path):
     monkeypatch.setattr(auth, "_get_config_cached", lambda: (config, []))
     monkeypatch.setattr(welcome_appearance, "WORKING_DIR", tmp_path)
     welcome_appearance.appearance_store.cache_clear()
+    welcome_appearance.welcome_avatar_store.cache_clear()
     app = FastAPI()
     app.add_middleware(auth.AuthMiddleware)
     app.include_router(welcome_appearance.router, prefix="/api")
@@ -44,6 +46,7 @@ def make_appearance_client(monkeypatch, tmp_path):
             yield client
     finally:
         welcome_appearance.appearance_store.cache_clear()
+        welcome_appearance.welcome_avatar_store.cache_clear()
 
 
 def test_welcome_appearance_is_persistent_and_isolated(appearance_client):
@@ -94,6 +97,48 @@ def test_welcome_appearance_supports_console_without_login(
 
     monkeypatch.setenv("QWENPAW_AUTH_ENABLED", "true")
     assert appearance_client.get(ENDPOINT, headers=ALICE).json() == DEFAULTS
+
+
+def test_welcome_avatar_history_is_scoped_to_console_login(appearance_client):
+    client = appearance_client
+    endpoint = f"{ENDPOINT}/avatar"
+    data = (
+        Path(__file__).resolve().parents[4]
+        / "console/public/qwenpaw-avatar.gif"
+    ).read_bytes()
+    assert client.get(endpoint).status_code == 401
+    assert client.post(endpoint, content=data).status_code == 401
+
+    uploaded = client.post(endpoint, content=data, headers=ALICE)
+    assert uploaded.status_code == 200
+    avatar_id = uploaded.json()["selected"]
+    image = client.get(f"{endpoint}/{avatar_id}", headers=ALICE)
+    assert image.content == data
+    assert image.headers["content-type"] == "image/gif"
+    assert image.headers["cache-control"] == "private, no-store"
+    assert client.get(endpoint, headers=BOB).json() == {
+        "selected": None,
+        "history": [],
+    }
+    assert (
+        client.get(f"{endpoint}/{avatar_id}", headers=BOB).status_code == 404
+    )
+    assert (
+        client.put(
+            f"{endpoint}/selection",
+            headers=BOB,
+            json={"image_id": avatar_id},
+        ).status_code
+        == 404
+    )
+
+    selection = f"{endpoint}/selection"
+    default = client.put(selection, headers=ALICE, json={"image_id": None})
+    assert default.json()["selected"] is None
+    assert default.json()["history"][0]["id"] == avatar_id
+    reused = client.put(selection, headers=ALICE, json={"image_id": avatar_id})
+    assert reused.json()["selected"] == avatar_id
+    assert client.get(ENDPOINT, headers=ALICE).json() == DEFAULTS
 
 
 def test_welcome_layout_persists_and_normalizes_defaults(appearance_client):
