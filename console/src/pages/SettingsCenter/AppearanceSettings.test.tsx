@@ -281,7 +281,7 @@ describe("AppearanceSettings", () => {
       fireEvent.click(screen.getByRole("button", { name: "common.save" }));
       const saved = {
         ...DEFAULT_WELCOME_APPEARANCE,
-        background: { light: "#123abc", dark: "plain" },
+        background: { light: "#123abc", dark: "plain" } as const,
       };
       await waitFor(() => expect(save).toHaveBeenCalledWith(saved));
       unmount();
