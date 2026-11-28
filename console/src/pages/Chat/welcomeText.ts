@@ -15,7 +15,7 @@ interface PluginWelcomeText {
 
 export function resolveWelcomeText(
   defaults: LocalizedWelcomeText,
-  appearance: WelcomeAppearance,
+  appearance: Pick<WelcomeAppearance, "greeting" | "description">,
   plugin?: PluginWelcomeText,
 ) {
   return {

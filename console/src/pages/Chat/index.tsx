@@ -5251,7 +5251,11 @@ export default function ChatPage() {
           greeting: extGreeting,
           description: extDescription,
         }),
-        ...(extPrompts !== undefined ? { prompts: extPrompts } : {}),
+        prompts:
+          extPrompts !== undefined
+            ? extPrompts
+            : welcomeAppearance.prompts?.map((value) => ({ value })) ??
+              i18nConfig.welcome.prompts,
         // SDK uses `render` if present and ignores the other fields.
         render: (props: WelcomeRenderProps) => (
           <ReadyChatWelcome

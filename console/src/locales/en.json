@@ -491,6 +491,8 @@
       "welcomeHint": "Leave a field blank to use the default text for your language. Plugins can override this preview.",
       "greeting": "Welcome heading",
       "description": "Welcome description",
+      "prompts": "Suggested prompts",
+      "promptLimit": "Enter up to 6 prompts, one per line, with at most 160 characters each.",
       "preview": "Preview",
       "reset": "Restore defaults",
       "saved": "Welcome settings saved",

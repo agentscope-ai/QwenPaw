@@ -46,6 +46,7 @@ describe("AppearanceSettings", () => {
       expect(save).toHaveBeenCalledWith({
         greeting: "Hello from this Console",
         description: null,
+        prompts: null,
       }),
     );
     const reset = screen.getByRole("button", {
@@ -62,10 +63,76 @@ describe("AppearanceSettings", () => {
     expect(heading).toHaveValue("");
   });
 
+  it("previews one prompt per line, saves normalized prompts, and restores defaults", async () => {
+    const { unmount } = renderSettings();
+    const prompts = await screen.findByRole("textbox", {
+      name: "settingsCenter.appearance.prompts",
+    });
+    const saveButton = screen.getByRole("button", { name: "common.save" });
+    fireEvent.change(prompts, {
+      target: {
+        value: "  Summarize the notes  \n\nPlan my week\nPlan my week",
+      },
+    });
+    expect(
+      screen.getByRole("button", { name: "Summarize the notes" }),
+    ).toBeDisabled();
+    expect(
+      screen.getAllByRole("button", { name: "Plan my week" }),
+    ).toHaveLength(1);
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(saveButton);
+    const saved = {
+      ...DEFAULT_WELCOME_APPEARANCE,
+      prompts: ["Summarize the notes", "Plan my week"],
+    };
+    await waitFor(() => expect(save).toHaveBeenCalledWith(saved));
+    await waitFor(() =>
+      expect(prompts).toHaveValue("Summarize the notes\nPlan my week"),
+    );
+    unmount();
+
+    load.mockResolvedValueOnce(saved);
+    renderSettings();
+    expect(
+      await screen.findByRole("button", { name: "Plan my week" }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "settingsCenter.appearance.reset",
+      }),
+    );
+    await waitFor(() =>
+      expect(save).toHaveBeenLastCalledWith(DEFAULT_WELCOME_APPEARANCE),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Plan my week" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it.each(["a\nb\nc\nd\ne\nf\ng", "🙂".repeat(161)])(
+    "prevents saving prompt input beyond the configured limits",
+    async (value) => {
+      renderSettings();
+      const prompts = await screen.findByRole("textbox", {
+        name: "settingsCenter.appearance.prompts",
+      });
+      fireEvent.change(prompts, { target: { value } });
+      expect(prompts).toHaveAttribute("aria-invalid", "true");
+      expect(
+        screen.getByRole("button", { name: "common.save" }),
+      ).toBeDisabled();
+      expect(save).not.toHaveBeenCalled();
+    },
+  );
+
   it("allows retrying a failed load without overwriting the existing text", async () => {
     load.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
       greeting: "Existing greeting",
       description: null,
+      prompts: null,
     });
     renderSettings();
     expect(await screen.findByRole("alert")).toHaveTextContent(

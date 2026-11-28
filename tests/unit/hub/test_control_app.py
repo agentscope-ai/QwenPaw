@@ -2228,8 +2228,12 @@ def test_hub_welcome_appearance_is_scoped_to_authenticated_user(hub_client):
     owner_token = _register(hub_client, "welcome-owner")
     _, member_token = _create_user(hub_client, "welcome-member")
     endpoint = "/api/profile/welcome-appearance"
-    defaults = {"greeting": None, "description": None}
-    custom = {"greeting": "Owner's chat", "description": "Welcome!"}
+    defaults = {"greeting": None, "description": None, "prompts": None}
+    custom = {
+        "greeting": "Owner's chat",
+        "description": "Welcome!",
+        "prompts": ["Plan my week"],
+    }
     assert hub_client.get(endpoint).status_code == 401
     assert hub_client.put(endpoint, json=custom).status_code == 401
     assert (

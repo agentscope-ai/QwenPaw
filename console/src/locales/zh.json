@@ -488,6 +488,8 @@
   "settingsCenter": {
     "appearance": {
       "welcomeTitle": "聊天欢迎页",
+      "prompts": "建议提示词",
+      "promptLimit": "每行填写一条提示词，最多 6 条，每条不超过 160 个字符。",
       "welcomeHint": "留空即可使用当前语言的默认文案。插件可以覆盖欢迎页的显示内容。",
       "greeting": "欢迎标题",
       "description": "欢迎说明",

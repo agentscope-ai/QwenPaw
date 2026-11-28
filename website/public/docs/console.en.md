@@ -140,11 +140,12 @@ row to delete it.
 
 ---
 
-**Personalize the welcome text:** In **Settings Center → Appearance**, edit the
-heading and description shown on a new chat, preview your changes, and save.
-Leave a field blank to use the default for your current language.
-**Restore defaults** clears both overrides. Console plugins that customize the
-welcome screen can still override these settings.
+**Personalize the welcome screen:** In **Settings Center → Appearance**, edit the
+heading, description, and suggested prompts shown on a new chat. Enter one
+prompt per line, up to six prompts of 160 characters each. Preview your changes
+and save them. Clear a field to use the default for your current language, or
+select **Restore defaults** to reset all three fields. Console plugins that
+customize the welcome screen can still override these settings.
 
 ## Inbox
 

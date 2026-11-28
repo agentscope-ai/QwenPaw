@@ -16,7 +16,7 @@ export function ChatWelcome({
     | string
     | { label?: ReactNode; value: string; icon?: ReactElement }
   )[];
-  onSubmit: (data: { query: string }) => void;
+  onSubmit?: (data: { query: string }) => void;
 }) {
   return (
     <section className={styles.welcome}>
@@ -38,7 +38,8 @@ export function ChatWelcome({
                 key={prompt.value}
                 type="button"
                 data-press
-                onClick={() => onSubmit({ query: prompt.value })}
+                disabled={!onSubmit}
+                onClick={() => onSubmit?.({ query: prompt.value })}
               >
                 {prompt.icon ?? <Sparkles size={17} aria-hidden="true" />}
                 <span>{prompt.label || prompt.value}</span>

@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Welcome text stays local to the authenticated profile."""
 
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -9,9 +11,10 @@ from fastapi.testclient import TestClient
 
 from qwenpaw.app import auth
 from qwenpaw.app.routers import welcome_appearance
+from qwenpaw.user_assets.welcome_appearance import WelcomeAppearanceStore
 
 ENDPOINT = "/api/profile/welcome-appearance"
-DEFAULTS = {"greeting": None, "description": None}
+DEFAULTS = {"greeting": None, "description": None, "prompts": None}
 ALICE = {"Authorization": "Bearer alice-token"}
 BOB = {"Authorization": "Bearer bob-token"}
 
@@ -46,11 +49,19 @@ def test_welcome_appearance_is_persistent_and_isolated(appearance_client):
     assert initial.json() == DEFAULTS
     assert initial.headers["Cache-Control"] == "private, no-store"
 
-    alice_text = {"greeting": "Welcome Alice", "description": None}
+    alice_text = {
+        **DEFAULTS,
+        "greeting": "Welcome Alice",
+        "prompts": ["Summarize this", "Plan my day"],
+    }
     response = client.put(
         ENDPOINT,
         headers=ALICE,
-        json={"greeting": "  Welcome Alice  ", "description": " "},
+        json={
+            "greeting": "  Welcome Alice  ",
+            "description": " ",
+            "prompts": [" Summarize this ", "Plan my day", "Plan my day"],
+        },
     )
     assert response.status_code == 200
     assert response.json() == alice_text
@@ -58,7 +69,7 @@ def test_welcome_appearance_is_persistent_and_isolated(appearance_client):
     welcome_appearance.appearance_store.cache_clear()
     assert client.get(ENDPOINT, headers=ALICE).json() == alice_text
     assert client.get(ENDPOINT, headers=BOB).json() == DEFAULTS
-    bob_text = {"greeting": None, "description": "Bob's dashboard"}
+    bob_text = {**DEFAULTS, "description": "Bob's dashboard"}
     assert client.put(ENDPOINT, headers=BOB, json=bob_text).json() == bob_text
     assert (
         client.put(ENDPOINT, headers=ALICE, json=DEFAULTS).json() == DEFAULTS
@@ -72,7 +83,7 @@ def test_welcome_appearance_supports_console_without_login(
     monkeypatch,
 ):
     monkeypatch.setenv("QWENPAW_AUTH_ENABLED", "false")
-    text = {"greeting": "Local Console", "description": None}
+    text = {**DEFAULTS, "greeting": "Local Console"}
     assert appearance_client.put(ENDPOINT, json=text).json() == text
     assert appearance_client.get(ENDPOINT).json() == text
 
@@ -80,11 +91,34 @@ def test_welcome_appearance_supports_console_without_login(
     assert appearance_client.get(ENDPOINT, headers=ALICE).json() == DEFAULTS
 
 
+def test_welcome_appearance_store_reads_previous_schema(tmp_path):
+    database = tmp_path / "appearance.sqlite3"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE welcome_appearance "
+            "(owner TEXT PRIMARY KEY, greeting TEXT, description TEXT)",
+        )
+        connection.execute(
+            "INSERT INTO welcome_appearance VALUES (?, ?, ?)",
+            ("alice", "Previous greeting", None),
+        )
+
+    for _ in range(2):
+        assert WelcomeAppearanceStore(database).get("alice").model_dump() == {
+            **DEFAULTS,
+            "greeting": "Previous greeting",
+        }
+
+
 @pytest.mark.parametrize(
     "payload",
     [
         {"greeting": "x" * 121},
         {"description": "x" * 401},
+        {"prompts": ["x" * 161]},
+        {"prompts": [str(index) for index in range(7)]},
+        {"prompts": ["first line\nsecond line"]},
+        {"prompts": [" "]},
         {"owner": "bob", "greeting": "Wrong profile"},
     ],
 )

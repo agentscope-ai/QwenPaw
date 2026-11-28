@@ -21,6 +21,7 @@ export default function AppearanceSettings() {
   const fieldId = useId();
   const [stored, setStored] = useState<WelcomeAppearance | null>(null);
   const [draft, setDraft] = useState(DEFAULT_WELCOME_APPEARANCE);
+  const [promptLines, setPromptLines] = useState("");
   const [loadError, setLoadError] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -32,6 +33,7 @@ export default function AppearanceSettings() {
         if (controller.signal.aborted) return;
         setStored(appearance);
         setDraft(appearance);
+        setPromptLines(appearance.prompts?.join("\n") ?? "");
       },
       () => {
         if (!controller.signal.aborted) setLoadError(true);
@@ -44,18 +46,35 @@ export default function AppearanceSettings() {
     greeting: configProvider.getGreeting(t),
     description: configProvider.getDescription(t),
   };
-  const draftText = {
+  const defaultPrompts = configProvider.getPrompts(t);
+  const prompts = [
+    ...new Set(
+      promptLines
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const promptsInvalid =
+    prompts.length > 6 ||
+    prompts.some((prompt) => Array.from(prompt).length > 160);
+  const draftText: WelcomeAppearance = {
     greeting: draft.greeting?.trim() || null,
     description: draft.description?.trim() || null,
+    prompts: prompts.length ? prompts : null,
   };
   const changed =
     draftText.greeting !== stored?.greeting ||
-    draftText.description !== stored?.description;
+    draftText.description !== stored?.description ||
+    JSON.stringify(draftText.prompts) !==
+      JSON.stringify(stored?.prompts ?? null);
   const canReset =
     draft.greeting ||
     draft.description ||
+    promptLines ||
     stored?.greeting ||
-    stored?.description;
+    stored?.description ||
+    stored?.prompts;
 
   async function save(appearance: WelcomeAppearance) {
     if (saving || !stored) return;
@@ -64,6 +83,7 @@ export default function AppearanceSettings() {
       const result = await welcomeAppearanceApi.put(appearance);
       setStored(result);
       setDraft(result);
+      setPromptLines(result.prompts?.join("\n") ?? "");
       void message.success(t("settingsCenter.appearance.saved"));
     } catch {
       void message.error(t("settingsCenter.appearance.saveFailed"));
@@ -103,7 +123,7 @@ export default function AppearanceSettings() {
             aria-describedby={`${fieldId}-hint`}
             onSubmit={(event) => {
               event.preventDefault();
-              if (changed) void save(draftText);
+              if (changed && !promptsInvalid) void save(draftText);
             }}
           >
             <div>
@@ -137,11 +157,32 @@ export default function AppearanceSettings() {
                 }
               />
             </div>
+            <div>
+              <label htmlFor={`${fieldId}-prompts`}>
+                {t("settingsCenter.appearance.prompts")}
+              </label>
+              <Input.TextArea
+                id={`${fieldId}-prompts`}
+                aria-describedby={`${fieldId}-prompt-limit`}
+                aria-invalid={promptsInvalid}
+                value={promptLines}
+                placeholder={defaultPrompts
+                  .map(({ value }) => value)
+                  .join("\n")}
+                rows={4}
+                disabled={saving}
+                status={promptsInvalid ? "error" : undefined}
+                onChange={({ target: { value } }) => setPromptLines(value)}
+              />
+              <div id={`${fieldId}-prompt-limit`}>
+                {t("settingsCenter.appearance.promptLimit")}
+              </div>
+            </div>
             <div className={styles.actions}>
               <Button
                 type="primary"
                 htmlType="submit"
-                disabled={!changed}
+                disabled={!changed || promptsInvalid}
                 loading={saving}
               >
                 {t("common.save")}
@@ -162,7 +203,7 @@ export default function AppearanceSettings() {
               <ChatWelcome
                 {...resolveWelcomeText(defaults, draftText)}
                 avatar={DEFAULT_WELCOME_AVATAR}
-                onSubmit={() => {}}
+                prompts={draftText.prompts ?? defaultPrompts}
               />
             </div>
           </div>
