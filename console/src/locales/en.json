@@ -502,7 +502,12 @@
       "backgroundStyles": {
         "plain": "Plain",
         "tint": "Accent tint",
-        "gradient": "Soft gradient"
+        "gradient": "Soft gradient",
+        "custom": "Custom color"
+      },
+      "backgroundColors": {
+        "light": "Light background color",
+        "dark": "Dark background color"
       },
       "layoutTitle": "Welcome layout",
       "showAvatar": "Show avatar",

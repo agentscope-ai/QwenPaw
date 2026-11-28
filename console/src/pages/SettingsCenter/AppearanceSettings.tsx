@@ -7,9 +7,12 @@ import {
   DEFAULT_WELCOME_LAYOUT,
   DEFAULT_WELCOME_BACKGROUND,
   WELCOME_BACKGROUND_STYLES,
+  isWelcomeBackgroundColor,
   welcomeAppearanceApi,
   type WelcomeAppearance,
+  type WelcomeBackground,
   type WelcomeBackgroundStyle,
+  type WelcomeBackgroundValue,
   type WelcomeLayout,
 } from "@/api/modules/welcomeAppearance";
 import LocalAvatarPicker from "@/layouts/LocalAvatarPicker";
@@ -22,6 +25,8 @@ import {
 } from "../Chat/welcomeText";
 import styles from "./appearanceSettings.module.less";
 
+const defaultCustomColors = { light: "#f5ede7", dark: "#292326" } as const;
+const backgroundOptions = [...WELCOME_BACKGROUND_STYLES, "custom"] as const;
 const sizes = ["small", "medium", "large"] as const;
 const layoutOptions = [
   { field: "avatar_size", values: sizes },
@@ -124,6 +129,19 @@ export default function AppearanceSettings() {
       layout: {
         ...(current.layout ?? DEFAULT_WELCOME_LAYOUT),
         [field]: value,
+      },
+    }));
+  }
+
+  function updateBackground(
+    mode: keyof WelcomeBackground,
+    value: WelcomeBackgroundValue,
+  ) {
+    setDraft((current) => ({
+      ...current,
+      background: {
+        ...(current.background ?? DEFAULT_WELCOME_BACKGROUND),
+        [mode]: value,
       },
     }));
   }
@@ -271,33 +289,54 @@ export default function AppearanceSettings() {
             </fieldset>
             <fieldset className={styles.layoutFields}>
               <legend>{t("settingsCenter.appearance.backgroundTitle")}</legend>
-              {(["light", "dark"] as const).map((mode) => (
-                <div key={mode}>
-                  <label htmlFor={`${fieldId}-background-${mode}`}>
-                    {t(`settingsCenter.appearance.backgroundModes.${mode}`)}
-                  </label>
-                  <Select<WelcomeBackgroundStyle>
-                    id={`${fieldId}-background-${mode}`}
-                    value={background[mode]}
-                    disabled={saving}
-                    options={WELCOME_BACKGROUND_STYLES.map((value) => ({
-                      value,
-                      label: t(
-                        `settingsCenter.appearance.backgroundStyles.${value}`,
-                      ),
-                    }))}
-                    onChange={(value) =>
-                      setDraft((current) => ({
-                        ...current,
-                        background: {
-                          ...(current.background ?? DEFAULT_WELCOME_BACKGROUND),
-                          [mode]: value,
-                        },
-                      }))
-                    }
-                  />
-                </div>
-              ))}
+              {(["light", "dark"] as const).map((mode) => {
+                const selected = background[mode];
+                const custom = isWelcomeBackgroundColor(selected);
+                const inputId = `${fieldId}-background-${mode}`;
+                return (
+                  <div key={mode}>
+                    <label htmlFor={inputId}>
+                      {t(`settingsCenter.appearance.backgroundModes.${mode}`)}
+                    </label>
+                    <Select<WelcomeBackgroundStyle | "custom">
+                      id={inputId}
+                      value={custom ? "custom" : selected}
+                      disabled={saving}
+                      options={backgroundOptions.map((value) => ({
+                        value,
+                        label: t(
+                          `settingsCenter.appearance.backgroundStyles.${value}`,
+                        ),
+                      }))}
+                      onChange={(value) =>
+                        updateBackground(
+                          mode,
+                          value === "custom" ? defaultCustomColors[mode] : value,
+                        )
+                      }
+                    />
+                    {custom && (
+                      <div className={styles.backgroundColor}>
+                        <label htmlFor={`${inputId}-color`}>
+                          {t(`settingsCenter.appearance.backgroundColors.${mode}`)}
+                        </label>
+                        <input
+                          id={`${inputId}-color`}
+                          type="color"
+                          disabled={saving}
+                          value={selected}
+                          onChange={(event) => {
+                            const color = event.currentTarget.value;
+                            if (isWelcomeBackgroundColor(color)) {
+                              updateBackground(mode, color);
+                            }
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </fieldset>
             <div className={styles.actions}>
               <Button

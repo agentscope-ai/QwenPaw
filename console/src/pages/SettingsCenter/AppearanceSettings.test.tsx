@@ -254,6 +254,45 @@ describe("AppearanceSettings", () => {
     }
   });
 
+  it("previews, saves and reloads a custom background color", async () => {
+    localStorage.setItem("qwenpaw-theme", "light");
+    try {
+      const { unmount } = renderSettings();
+      const mode = await screen.findByRole("combobox", {
+        name: "settingsCenter.appearance.backgroundModes.light",
+      });
+      fireEvent.mouseDown(mode);
+      fireEvent.click(
+        await screen.findByText(
+          "settingsCenter.appearance.backgroundStyles.custom",
+        ),
+      );
+      const colorLabel = "settingsCenter.appearance.backgroundColors.light";
+      const color = screen.getByLabelText(colorLabel);
+      fireEvent.change(color, { target: { value: "#123abc" } });
+      const preview = screen
+        .getByRole("heading", { name: "chat.greeting" })
+        .closest<HTMLElement>("[data-align]");
+      expect(preview).toHaveAttribute("data-background", "custom");
+      expect(preview?.style.getPropertyValue("--welcome-background-color")).toBe(
+        "#123abc",
+      );
+      expect(save).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+      const saved = {
+        ...DEFAULT_WELCOME_APPEARANCE,
+        background: { light: "#123abc", dark: "plain" },
+      };
+      await waitFor(() => expect(save).toHaveBeenCalledWith(saved));
+      unmount();
+      load.mockResolvedValueOnce(saved);
+      renderSettings();
+      expect(await screen.findByLabelText(colorLabel)).toHaveValue("#123abc");
+    } finally {
+      localStorage.removeItem("qwenpaw-theme");
+    }
+  });
+
   it("allows retrying a failed load without overwriting the existing text", async () => {
     load.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
       greeting: "Existing greeting",

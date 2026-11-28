@@ -182,6 +182,27 @@ def test_welcome_background_persists_per_account_and_resets(appearance_client):
     }
 
 
+def test_welcome_background_normalizes_and_persists_hex_colors(
+    appearance_client,
+):
+    client = appearance_client
+    background = {"light": "#12ABCD", "dark": "#abcdef"}
+    assert client.put(
+        ENDPOINT,
+        headers=ALICE,
+        json={"background": background},
+    ).json() == {
+        **DEFAULTS,
+        "background": {"light": "#12abcd", "dark": "#abcdef"},
+    }
+    welcome_appearance.appearance_store.cache_clear()
+    assert client.get(ENDPOINT, headers=ALICE).json()["background"] == {
+        "light": "#12abcd",
+        "dark": "#abcdef",
+    }
+    assert client.get(ENDPOINT, headers=BOB).json() == DEFAULTS
+
+
 def test_welcome_appearance_store_reads_previous_schema(tmp_path):
     database = tmp_path / "appearance.sqlite3"
     with closing(sqlite3.connect(database)) as connection, connection:
@@ -214,6 +235,9 @@ def test_welcome_appearance_store_reads_previous_schema(tmp_path):
         {"layout": {"avatar_size": "100vw"}},
         {"layout": {"css": "position:fixed"}},
         {"background": {"light": "url(example.test)"}},
+        {"background": {"light": "#123"}},
+        {"background": {"light": "#12345678"}},
+        {"background": {"light": "#123456; color: red"}},
         {"background": {"system": "tint"}},
         {"owner": "bob", "greeting": "Wrong profile"},
     ],

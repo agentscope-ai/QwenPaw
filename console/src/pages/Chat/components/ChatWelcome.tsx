@@ -1,7 +1,8 @@
-import type { ReactElement, ReactNode } from "react";
+import type { CSSProperties, ReactElement, ReactNode } from "react";
 import { ArrowUpRight, Sparkles } from "lucide-react";
 import {
   DEFAULT_WELCOME_LAYOUT,
+  isWelcomeBackgroundColor,
   type WelcomeBackground,
   type WelcomeLayout,
 } from "@/api/modules/welcomeAppearance";
@@ -30,12 +31,20 @@ export function ChatWelcome({
 }) {
   const { isDark } = useTheme();
   const backgroundStyle = background?.[isDark ? "dark" : "light"];
+  const customColor =
+    backgroundStyle && isWelcomeBackgroundColor(backgroundStyle)
+      ? backgroundStyle
+      : undefined;
+  const backgroundVariables = customColor
+    ? ({ "--welcome-background-color": customColor } as CSSProperties)
+    : undefined;
   const arrangement = layout ?? DEFAULT_WELCOME_LAYOUT;
   const showAvatar = arrangement.show_avatar && Boolean(avatar);
   return (
     <section
       className={styles.welcome}
-      data-background={backgroundStyle}
+      data-background={customColor ? "custom" : backgroundStyle}
+      style={backgroundVariables}
       data-align={arrangement.alignment}
       data-stack={arrangement.stacking}
       data-greeting-size={arrangement.greeting_size}

@@ -31,11 +31,17 @@ class WelcomeLayout(BaseModel):
     spacing: Literal["compact", "comfortable", "spacious"] = "comfortable"
 
 
-WelcomeBackgroundStyle = Literal["plain", "tint", "gradient"]
+WelcomeBackgroundStyle = (
+    Literal["plain", "tint", "gradient"]
+    | Annotated[
+        str,
+        StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$", to_lower=True),
+    ]
+)
 
 
 class WelcomeBackground(BaseModel):
-    """Built-in welcome backgrounds for the two resolved theme modes."""
+    """Welcome backgrounds for the two resolved theme modes."""
 
     model_config = ConfigDict(extra="forbid")
 

@@ -22,10 +22,20 @@ export const DEFAULT_WELCOME_LAYOUT: WelcomeLayout = {
 
 export const WELCOME_BACKGROUND_STYLES = ["plain", "tint", "gradient"] as const;
 export type WelcomeBackgroundStyle = (typeof WELCOME_BACKGROUND_STYLES)[number];
+export type WelcomeBackgroundColor = `#${string}`;
+export type WelcomeBackgroundValue =
+  | WelcomeBackgroundStyle
+  | WelcomeBackgroundColor;
 export type WelcomeBackground = Record<
   "light" | "dark",
-  WelcomeBackgroundStyle
+  WelcomeBackgroundValue
 >;
+
+export function isWelcomeBackgroundColor(
+  value: string,
+): value is WelcomeBackgroundColor {
+  return /^#[0-9a-f]{6}$/i.test(value);
+}
 export const DEFAULT_WELCOME_BACKGROUND: WelcomeBackground = {
   light: "plain",
   dark: "plain",

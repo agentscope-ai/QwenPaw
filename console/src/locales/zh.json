@@ -502,7 +502,12 @@
       "backgroundStyles": {
         "plain": "默认",
         "tint": "强调色底纹",
-        "gradient": "柔和渐变"
+        "gradient": "柔和渐变",
+        "custom": "自定义颜色"
+      },
+      "backgroundColors": {
+        "light": "浅色背景颜色",
+        "dark": "深色背景颜色"
       },
       "layoutTitle": "欢迎页布局",
       "showAvatar": "显示头像",

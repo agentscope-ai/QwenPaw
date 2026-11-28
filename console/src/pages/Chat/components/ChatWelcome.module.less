@@ -15,7 +15,8 @@
   --welcome-greeting-size: clamp(20px, 2vw, 26px);
 
   &[data-background="tint"],
-  &[data-background="gradient"] {
+  &[data-background="gradient"],
+  &[data-background="custom"] {
     border: 1px solid var(--app-border-subtle);
     border-radius: 20px;
     background-color: var(--app-surface);
@@ -38,6 +39,10 @@
       color-mix(in srgb, var(--app-accent) 20%, var(--app-bg)),
       var(--app-bg) 80%
     );
+  }
+
+  &[data-background="custom"] {
+    background-color: var(--welcome-background-color);
   }
 
   &[data-align="left"] {

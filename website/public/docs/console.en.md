@@ -144,7 +144,8 @@ row to delete it.
 heading, description, and suggested prompts shown on a new chat. Enter one
 prompt per line, up to six prompts of 160 characters each. You can also hide or
 resize the avatar and adjust alignment, avatar position, heading size, and
-spacing. Choose a plain background, an accent tint, or a soft gradient separately
+spacing. Choose a plain background, an accent tint, a soft gradient, or a custom
+solid color separately
 for light and dark mode. The preview follows the Console's active mode. Clear a
 text field to use the localized default, or select **Reset welcome settings** to
 restore the text, layout, and backgrounds.
