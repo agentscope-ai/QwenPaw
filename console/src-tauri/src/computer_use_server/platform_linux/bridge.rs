@@ -102,14 +102,17 @@ fn parse_reply(reply: Value) -> Result<Value, (&'static str, String)> {
 fn static_code(code: &str) -> &'static str {
     match code {
         "accessibility_permission_required" => "accessibility_permission_required",
+        "ambiguous_option" => "ambiguous_option",
         "app_not_found" => "app_not_found",
         "capture_failed" => "capture_failed",
+        "element_changed" => "element_changed",
         "element_not_found" => "element_not_found",
         "element_unavailable" => "element_unavailable",
         "focus_failed" => "focus_failed",
         "focus_not_editable" => "focus_not_editable",
         "input_failed" => "input_failed",
         "invalid_request" => "invalid_request",
+        "option_not_found" => "option_not_found",
         "point_outside_viewport" => "point_outside_viewport",
         "postcondition_failed" => "postcondition_failed",
         "stale_observation" => "stale_observation",

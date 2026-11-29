@@ -15,12 +15,14 @@ use super::app_identity::{launch_at, resolve_launch_target};
 use super::approval::request_approval;
 #[cfg(target_os = "macos")]
 use super::platform_macos::element_is_transient_menu_item;
+use super::steps::{parse_steps, run_steps};
 use super::state::{
     accessibility_revision, Observation, PendingAction, ServerState, WindowInfo,
     INPUT_GUARD_GRACE_MS,
 };
 use super::{
     active_window, click, close_window, desktop_locked, drag, ensure_permissions, input_sequence,
+    is_forbidden,
     invoke_element, last_input_age_ms, list_apps, list_windows, observe_window, press_key,
     resolve_window, scroll, set_value, type_text, validate_observation, InputStep,
     PROTOCOL_VERSION,
@@ -55,6 +57,7 @@ const SERVED_METHODS: &[&str] = &[
     "list_windows",
     "observe_window",
     "press_key",
+    "run_steps",
     "scroll",
     "sequence",
     "set_value",
@@ -153,6 +156,11 @@ pub(super) fn dispatch_request(
         .unwrap_or_default();
     let sequence_steps = if method == "sequence" {
         Some(parse_input_steps(&params)?)
+    } else {
+        None
+    };
+    let batch_steps = if method == "run_steps" {
+        Some(parse_steps(&params)?)
     } else {
         None
     };
@@ -255,6 +263,9 @@ pub(super) fn dispatch_request(
     // after approval and the desktop guard, immediately before the action.
     if requires_stable_observation(method) {
         validate_observation(observation(state, observation_id)?)?;
+    }
+    if let (Some(steps), Some(id)) = (batch_steps.as_deref(), observation_id) {
+        return run_steps(connection, &meta, state, &window, id, steps, needs_user_idle);
     }
     if let Some(path) = launch_path {
         launch_at(&path)?;
@@ -367,7 +378,14 @@ pub(super) fn dispatch_request(
         )
     }) {
         state.note_action(active_after);
-        return Ok(action_handoff(result, active_after));
+        return Ok(observe_handoff(
+            connection,
+            &meta,
+            state,
+            &window,
+            result,
+            active_after,
+        ));
     }
     // Keep the safety boundary -- the input observation has already been
     // consumed -- but make the normal action cycle atomic for the caller. A
@@ -583,7 +601,7 @@ fn action_receipt(
 /// active window is the action's result. A background semantic action only
 /// hands off when the active window actually changed while it ran; an
 /// unrelated window the user was already using must not become the target.
-fn action_changed_active_window(
+pub(super) fn action_changed_active_window(
     target: &WindowInfo,
     active_before: Option<&WindowInfo>,
     active_after: Option<&WindowInfo>,
@@ -601,9 +619,46 @@ fn same_surface(left: &WindowInfo, right: &WindowInfo) -> bool {
     left.hwnd == right.hwnd && left.app_id == right.app_id
 }
 
+/// Hand the caller the window an action brought forward.
+///
+/// A dialog or second window of the same, already approved application is
+/// observed on the spot, screenshots included, so the next action does not
+/// first spend a round trip on observing it. The approval is asked again for
+/// that window rather than assumed, and a forbidden window, another
+/// application, or a failed observation fall back to the plain handoff that
+/// asks the caller to observe.
+pub(super) fn observe_handoff(
+    connection: &mut (impl Read + Write),
+    meta: &serde_json::Map<String, Value>,
+    state: &mut ServerState,
+    previous: &WindowInfo,
+    result: Value,
+    next: &WindowInfo,
+) -> Value {
+    let allowed = next.app_id == previous.app_id
+        && !is_forbidden(next)
+        && request_approval(connection, next, meta).is_ok();
+    let Some(mut observation) = allowed
+        .then(|| observe_window(state, next, true).ok())
+        .flatten()
+    else {
+        return action_handoff(result, next);
+    };
+    if let (Some(response), Value::Object(mut receipt)) = (observation.as_object_mut(), result) {
+        if receipt.remove("applied").is_some() {
+            receipt.insert("dispatched".to_string(), json!(true));
+        }
+        receipt.remove("next_action");
+        receipt.remove("window");
+        response.extend(receipt);
+        response.insert("window_changed".to_string(), json!(true));
+    }
+    observation
+}
+
 /// Preserve the action receipt while requiring a fresh observation of the
 /// window that replaced its target.
-fn action_handoff(mut result: Value, window: &WindowInfo) -> Value {
+pub(super) fn action_handoff(mut result: Value, window: &WindowInfo) -> Value {
     if let Some(object) = result.as_object_mut() {
         if object.remove("applied").is_some() {
             object.insert("dispatched".to_string(), json!(true));
@@ -650,7 +705,7 @@ fn observation_mut<'a>(
 /// approved request settle before replying, but the guard remains authoritative
 /// here: any input still inside the grace window is refused rather than waved
 /// through by client-held state.
-fn enforce_input_guard(state: &mut ServerState) -> Result<(), (&'static str, String)> {
+pub(super) fn enforce_input_guard(state: &mut ServerState) -> Result<(), (&'static str, String)> {
     enforce_input_guard_with_measurements(state, desktop_locked(), last_input_age_ms())
 }
 
@@ -699,6 +754,7 @@ fn changes_window_state(method: &str) -> bool {
             | "scroll"
             | "drag"
             | "press_key"
+            | "run_steps"
             | "sequence"
             | "type_text"
             | "invoke_element"
@@ -711,7 +767,12 @@ fn changes_window_state(method: &str) -> bool {
 /// Semantic AX/UIA mutations can run without pointer input, but only while the
 /// exact accessibility surface the model observed is still current.
 fn requires_stable_observation(method: &str) -> bool {
-    matches!(method, "invoke_element" | "set_value" | "close_window")
+    // A batch checks the whole observation once, before its first step; each
+    // later step checks only its own element (see `steps`).
+    matches!(
+        method,
+        "invoke_element" | "set_value" | "close_window" | "run_steps"
+    )
 }
 
 /// Whether this platform must take foreground input for the method.
@@ -737,7 +798,14 @@ fn requires_user_idle(method: &str, window: &WindowInfo) -> bool {
 fn requires_user_idle_on_mac(method: &str, target_is_frontmost: bool) -> bool {
     matches!(
         method,
-        "click" | "scroll" | "drag" | "press_key" | "sequence" | "type_text" | "launch_app"
+        "click"
+            | "scroll"
+            | "drag"
+            | "press_key"
+            | "run_steps"
+            | "sequence"
+            | "type_text"
+            | "launch_app"
     ) || (matches!(method, "invoke_element" | "set_value" | "close_window") && target_is_frontmost)
 }
 

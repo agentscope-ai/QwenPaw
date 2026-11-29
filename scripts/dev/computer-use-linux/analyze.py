@@ -99,6 +99,10 @@ def main():
     args = parser.parse_args()
     run = json.load(open(args.run))
     calls = load_calls(args.calls, run["started"], run["finished"])
+    # A rejected request (rate limit, server error) is retried by the client
+    # with the same messages; it is not a separate model turn.
+    rejected = [c for c in calls if c["status"] != 200]
+    calls = [c for c in calls if c["status"] == 200]
     agent = [c for c in calls if (c["request"] or {}).get("tools")]
     side = [c for c in calls if not (c["request"] or {}).get("tools")]
     rows = []
@@ -132,7 +136,7 @@ def main():
         "prompt_tokens": sum(r["prompt_tokens"] or 0 for r in rows),
         "completion_tokens": sum(r["completion_tokens"] or 0 for r in rows),
         "tool_calls_by_kind": dict(kinds),
-        "status_errors": [c["status"] for c in calls if c["status"] >= 400],
+        "rejected_requests": [c["status"] for c in rejected],
     }
     events_path = args.run.replace(".run.json", ".events.jsonl")
     try:

@@ -35,6 +35,7 @@ NATIVE_METHODS = frozenset(
         "list_windows",
         "observe_window",
         "press_key",
+        "run_steps",
         "scroll",
         "sequence",
         "set_value",

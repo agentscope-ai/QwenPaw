@@ -14,6 +14,7 @@ mod connection;
 mod dispatch;
 mod framing;
 mod state;
+mod steps;
 
 pub(super) use connection::run;
 
@@ -47,7 +48,8 @@ mod platform_linux;
 use platform_linux::{
     active_window, click, close_window, desktop_locked, drag, ensure_permissions, input_sequence,
     invoke_element, is_forbidden, last_input_age_ms, list_apps, list_windows, observe_window,
-    press_key, resolve_window, scroll, set_value, type_text, validate_observation,
+    press_key, related_surfaces, resolve_window, run_step, scroll, set_value, type_text,
+    validate_observation,
 };
 
 #[cfg(target_os = "macos")]

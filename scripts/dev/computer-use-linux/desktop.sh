@@ -6,6 +6,10 @@
 #
 # The display only accepts local connections. To watch it, tunnel port 5997
 # over SSH and attach any VNC client (no password).
+#
+# CU_HOME=<dir> gives the session its own home directory: applications started
+# on this desktop, services the session bus activates (xfconfd) and anything
+# that sources env.sh write their settings there instead of the real home.
 set -euo pipefail
 
 STATE="${CU_STATE:-$HOME/.cache/qwenpaw-cu-linux}"
@@ -26,6 +30,10 @@ stop() {
 
 start() {
   stop
+  if [[ -n "${CU_HOME:-}" ]]; then
+    mkdir -p "$CU_HOME"
+    export HOME="$CU_HOME"
+  fi
   Xvnc ":$DISPLAY_NUM" -geometry "$GEOMETRY" -depth 24 -localhost \
     -SecurityTypes None -rfbport "59$DISPLAY_NUM" -AlwaysShared \
     >"$STATE/xvnc.log" 2>&1 &
@@ -51,6 +59,9 @@ export SAL_USE_VCLPLUGIN=gtk3
 export GTK_A11Y=atspi
 unset NO_AT_BRIDGE
 EOF
+  if [[ -n "${CU_HOME:-}" ]]; then
+    echo "export HOME='$CU_HOME'" >>"$STATE/env.sh"
+  fi
   sleep 1
   echo "desktop ready on $DISPLAY; source $STATE/env.sh to join it"
 }

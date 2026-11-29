@@ -97,6 +97,27 @@ PRIMARY_ACTIONS = (
     "check",
     "uncheck",
 )
+# Roles whose checked state is part of their meaning. Applications report it
+# through the CHECKED state (toggle buttons sometimes through PRESSED); the
+# CHECKABLE state, where present, extends this to any other role.
+CHECKABLE_ROLES = (
+    "check box",
+    "check menu item",
+    "radio button",
+    "radio menu item",
+    "toggle button",
+    "switch",
+)
+RADIO_ROLES = ("radio button", "radio menu item")
+# Options a ``choose`` step can pick, searched a few levels below the control.
+OPTION_ROLES = (
+    "menu item",
+    "check menu item",
+    "radio menu item",
+    "list item",
+    "option",
+)
+MAX_OPTION_DEPTH = 3
 
 KEY_NAMES = {
     "CTRL": "Control_L",
@@ -836,6 +857,19 @@ def truncate_document_text(text):
     return text[:DOC_TEXT_MAX] + "… (truncated)"
 
 
+def is_checkable(role, states):
+    checkable = getattr(S, "CHECKABLE", None)
+    return role in CHECKABLE_ROLES or (
+        checkable is not None and states.contains(checkable)
+    )
+
+
+def is_checked(role, states):
+    return states.contains(S.CHECKED) or (
+        role == "toggle button" and states.contains(S.PRESSED)
+    )
+
+
 def element_value(node, role, states):
     if role == "password text":
         return None
@@ -863,6 +897,9 @@ class Collector(object):
         self.nodes = []
         self.visited = 0
         self.focused = None
+        # A popup such as a combo box's list is reachable both under its
+        # owner and as a top-level window; publish each object once.
+        self.seen = set()
 
     def publish(self, node, depth, role, states):
         try:
@@ -917,6 +954,8 @@ class Collector(object):
         }
         if identifier:
             record["identifier"] = identifier
+        if is_checkable(role, states):
+            record["checked"] = is_checked(role, states)
         value = element_value(node, role, states)
         if value is not None:
             record["value"] = value
@@ -928,6 +967,10 @@ class Collector(object):
     def visit(self, node, depth):
         if self.visited >= MAX_VISITED or depth > MAX_DEPTH:
             return
+        key = getattr(node, "path", None) or id(node)
+        if key in self.seen:
+            return
+        self.seen.add(key)
         self.visited += 1
         try:
             role = node.get_role_name()
@@ -1038,6 +1081,12 @@ def op_observe(args):
             "xid": window.get_xid(),
             "pid": window.get_pid(),
             "nodes": nodes,
+            # What each node was when published, so a batch step can tell
+            # the same live object from one an application reused.
+            "records": [
+                (record["role"], record["name"])
+                for record in accessibility.get("elements", [])
+            ],
         }
         while len(OBSERVATIONS) > CACHED_OBSERVATIONS:
             OBSERVATIONS.popitem(last=False)
@@ -1412,6 +1461,38 @@ def op_invoke(args):
     return {"applied": True}
 
 
+def commit_spin_button(node, value):
+    """Apply typed text the way Enter does, then check the numeric value.
+
+    A spin button keeps edited text pending until it is activated or loses
+    focus; until then the application never sees the new number.
+    """
+    try:
+        number = float(value)
+    except ValueError:
+        raise Failure("invalid_request", "This control takes a number.")
+    names = [name.lower() for name in action_names(node)]
+    action = node.get_action_iface()
+    if action is None or "activate" not in names:
+        raise Failure(
+            "action_failed",
+            "The spin button cannot commit the typed value.",
+        )
+    try:
+        action.do_action(names.index("activate"))
+        actual = value_iface(fresh(node)).get_current_value()
+    except Exception as error:
+        raise Failure(
+            "action_failed",
+            "AT-SPI value update failed: %s" % error,
+        )
+    if abs(actual - number) > 1e-6:
+        raise Failure(
+            "postcondition_failed",
+            "The control did not accept the requested value.",
+        )
+
+
 def op_set_value(args):
     node, states = observed_node(args)
     value = args["value"]
@@ -1423,6 +1504,9 @@ def op_set_value(args):
                 "action_failed",
                 "AT-SPI value update failed: %s" % error,
             )
+        if node.get_role_name() == "spin button":
+            commit_spin_button(node, value)
+            return {"applied": True, "value": value}
         actual = text_of(fresh(node))
         if actual != value:
             raise Failure(
@@ -1456,6 +1540,366 @@ def op_set_value(args):
     )
 
 
+# ---------------------------------------------------------- batch steps ----
+
+
+def wait_for(predicate, attempts=10, delay=0.05):
+    """Poll a postcondition; applications apply some changes from idle."""
+    for _ in range(attempts):
+        try:
+            if predicate():
+                return True
+        except Exception:
+            pass
+        time.sleep(delay)
+    try:
+        return bool(predicate())
+    except Exception:
+        return False
+
+
+def pointer_click(point):
+    X.move(point[0], point[1])
+    X.sync()
+    time.sleep(0.03)
+    X.button(1, True)
+    X.button(1, False)
+    X.sync()
+
+
+def perform_primary(node):
+    """Run the node's primary action; False when it has none."""
+    primary = primary_action(action_names(node))
+    if primary is None:
+        return False
+    try:
+        done = node.get_action_iface().do_action(primary[0])
+    except Exception as error:
+        raise Failure("action_failed", "AT-SPI action failed: %s" % error)
+    if not done:
+        raise Failure("action_failed", "The application refused the action.")
+    return True
+
+
+def step_node(args):
+    """The node a batch step targets, if it is still the observed control.
+
+    A batch acts on the observation it was written against after earlier
+    steps have already changed the window, so the whole-tree revision check
+    single actions rely on would refuse every step after the first. Each step
+    instead checks its own control: the same live object, still visible and
+    enabled, in the same process, with the same role and -- except for a
+    combo box, whose name is its current choice -- the same name.
+    """
+    node, states = observed_node(args)
+    if not states.contains(S.SHOWING):
+        raise Failure(
+            "element_unavailable",
+            "The element is no longer visible.",
+        )
+    entry = OBSERVATIONS[args["key"]]
+    records = entry.get("records") or []
+    index = args["element"]
+    if index >= len(records):
+        raise Failure("element_changed", "The element was not recorded.")
+    role, name = records[index]
+    try:
+        same = (
+            node.get_process_id() == entry["pid"]
+            and node.get_role_name() == role
+        )
+        if same and role != "combo box":
+            same = (node.get_name() or "") == name
+    except Exception:
+        same = False
+    if not same:
+        raise Failure(
+            "element_changed",
+            "The element is no longer the control that was observed.",
+        )
+    return node, states
+
+
+def step_click(args, node):
+    window = target_window(args)
+    pointer_click(element_point(args, window))
+    return {"result": "unverified"}
+
+
+def take_focus(args, node):
+    if wait_for(
+        lambda: fresh(node).get_state_set().contains(S.FOCUSED),
+        attempts=1,
+    ):
+        return
+    try:
+        component = node.get_component_iface()
+        if component is not None:
+            component.grab_focus()
+    except Exception:
+        pass
+    if wait_for(lambda: fresh(node).get_state_set().contains(S.FOCUSED)):
+        return
+    pointer_click(element_point(args, find_window(args["window"])))
+    if not wait_for(lambda: fresh(node).get_state_set().contains(S.FOCUSED)):
+        raise Failure(
+            "focus_failed",
+            "The field did not take keyboard focus.",
+        )
+
+
+def type_into(args, node, role, states, text):
+    """Replace a field's text by keyboard when it cannot be written directly.
+
+    Browsers expose form fields without a writable text interface. Focus is
+    confirmed before any key is sent, and a single-line field refuses line
+    breaks and tabs, which would move focus or press the default button.
+    """
+    if not (
+        states.contains(S.EDITABLE)
+        or role in ("entry", "text", "spin button", "password text")
+    ):
+        raise Failure(
+            "unsupported_operation",
+            "The element does not accept text.",
+        )
+    if not states.contains(S.MULTI_LINE) and ("\n" in text or "\t" in text):
+        raise Failure(
+            "invalid_request",
+            "A single-line field cannot take line breaks or tabs.",
+        )
+    target_window(args)
+    take_focus(args, node)
+    send_keys(parse_keys("CTRL+A"))
+    if text:
+        send_text(text)
+    else:
+        send_keys([X.keycode("BackSpace")])
+    if role == "spin button":
+        commit_spin_button(node, text)
+        return {"result": "verified", "via": "keyboard"}
+    if wait_for(lambda: text_of(fresh(node)) == text, attempts=20):
+        return {"result": "verified", "via": "keyboard"}
+    raise Failure(
+        "postcondition_failed",
+        "The field does not show the requested text.",
+    )
+
+
+def step_fill(args, node, states, text):
+    role = node.get_role_name()
+    writable = (
+        states.contains(S.EDITABLE)
+        and has_editable_text(node)
+        and not states.contains(S.READ_ONLY)
+    )
+    if writable:
+        try:
+            node.get_editable_text_iface().set_text_contents(text)
+            written = True
+        except Exception:
+            written = False
+        if written:
+            if role == "spin button":
+                commit_spin_button(node, text)
+                return {"result": "verified"}
+            if wait_for(lambda: text_of(fresh(node)) == text, attempts=4):
+                return {"result": "verified"}
+    elif role in ("spin button", "slider") and value_iface(node) is not None:
+        try:
+            number = float(text)
+        except ValueError:
+            raise Failure("invalid_request", "This control takes a number.")
+        try:
+            iface = value_iface(node)
+            iface.set_current_value(number)
+            actual = value_iface(fresh(node)).get_current_value()
+        except Exception as error:
+            raise Failure(
+                "action_failed",
+                "AT-SPI value update failed: %s" % error,
+            )
+        if abs(actual - number) > 1e-6:
+            raise Failure(
+                "postcondition_failed",
+                "The control did not accept the requested value.",
+            )
+        return {"result": "verified"}
+    return type_into(args, node, role, states, text)
+
+
+def option_nodes(root, limit_depth=MAX_OPTION_DEPTH):
+    """``(parent, index, node)`` for every option a few levels below root."""
+    found = []
+
+    def walk(parent, depth):
+        if depth > limit_depth or len(found) >= MAX_CHILDREN:
+            return
+        try:
+            count = min(fresh(parent).get_child_count(), MAX_CHILDREN)
+        except Exception:
+            return
+        for index in range(count):
+            try:
+                child = parent.get_child_at_index(index)
+                role = child.get_role_name() if child is not None else ""
+            except Exception:
+                continue
+            if role in OPTION_ROLES:
+                found.append((parent, index, child))
+            elif child is not None:
+                walk(child, depth + 1)
+
+    walk(root, 1)
+    return found
+
+
+def unique_options(options):
+    seen, unique = set(), []
+    for entry in options:
+        key = getattr(entry[2], "path", None) or id(entry[2])
+        if key not in seen:
+            seen.add(key)
+            unique.append(entry)
+    return unique
+
+
+def match_option(options, wanted):
+    def label(node):
+        try:
+            return node.get_name() or ""
+        except Exception:
+            return ""
+
+    exact = [entry for entry in options if label(entry[2]) == wanted]
+    if not exact:
+        folded = wanted.strip().casefold()
+        exact = [
+            entry
+            for entry in options
+            if label(entry[2]).strip().casefold() == folded
+        ]
+    if len(exact) > 1:
+        raise Failure(
+            "ambiguous_option",
+            "More than one option is named %r." % wanted,
+        )
+    return exact[0] if exact else None
+
+
+def step_choose(args, node, wanted):
+    if not wanted:
+        raise Failure("invalid_request", "choose requires option.")
+    window = find_window(args["window"])
+    options = unique_options(option_nodes(node))
+    found = match_option(options, wanted)
+    if found is None and not options:
+        # Some lists exist only while their popup is open.
+        popups_before = len(find_frame(window)[2])
+        perform_primary(node)
+        time.sleep(0.3)
+        options = option_nodes(node)
+        popups = find_frame(window)[2]
+        for popup, _box in popups:
+            options.extend(option_nodes(popup, MAX_OPTION_DEPTH + 2))
+        options = unique_options(options)
+        found = match_option(options, wanted)
+        if found is None and len(popups) > popups_before:
+            # Close only the list this step opened.
+            send_keys([X.keycode("Escape")])
+    if found is None:
+        names = []
+        for _parent, _index, option in options[:20]:
+            try:
+                names.append(option.get_name() or "")
+            except Exception:
+                continue
+        raise Failure(
+            "option_not_found",
+            "No option is named %r. Options: %s"
+            % (wanted, ", ".join(name for name in names if name)),
+        )
+    parent, index, option = found
+    try:
+        target = option.get_name() or ""
+    except Exception:
+        target = wanted
+
+    def chosen():
+        if (fresh(node).get_name() or "") == target:
+            return True
+        states = fresh(option).get_state_set()
+        return states.contains(S.SELECTED) or states.contains(S.CHECKED)
+
+    if wait_for(chosen, attempts=1):
+        return {"result": "unchanged"}
+    attempts = []
+    if parent is not node:
+        attempts.append(lambda: node.get_selection_iface().select_child(index))
+    attempts.append(lambda: perform_primary(option))
+    attempts.append(lambda: parent.get_selection_iface().select_child(index))
+    for attempt in attempts:
+        try:
+            attempt()
+        except Exception:
+            continue
+        if wait_for(chosen):
+            return {"result": "verified"}
+    raise Failure(
+        "postcondition_failed",
+        "The control does not show the requested option.",
+    )
+
+
+def step_toggle(args, node, states, want):
+    role = node.get_role_name()
+    if not is_checkable(role, states):
+        raise Failure(
+            "unsupported_operation",
+            "The element has no checked state.",
+        )
+    if is_checked(role, states) == want:
+        return {"result": "unchanged"}
+    if not want and role in RADIO_ROLES:
+        raise Failure(
+            "unsupported_operation",
+            "A radio button is cleared by choosing another option.",
+        )
+    if not perform_primary(node):
+        pointer_click(element_point(args, target_window(args)))
+    if wait_for(lambda: is_checked(role, fresh(node).get_state_set()) == want):
+        return {"result": "verified"}
+    raise Failure(
+        "postcondition_failed",
+        "The control's checked state did not change.",
+    )
+
+
+def op_step(args):
+    kind = args.get("do")
+    if kind == "press_key":
+        codes = parse_keys(args.get("keys") or "")
+        target_window(args)
+        send_keys(codes)
+        return {"result": "unverified"}
+    node, states = step_node(args)
+    if kind == "click":
+        return step_click(args, node)
+    if kind == "fill":
+        return step_fill(args, node, states, args.get("text") or "")
+    if kind == "choose":
+        return step_choose(args, node, args.get("option") or "")
+    if kind in ("check", "uncheck"):
+        return step_toggle(args, node, states, kind == "check")
+    raise Failure("invalid_request", "Unknown step: %s." % kind)
+
+
+def op_surfaces(args):
+    """How many menus and popups of the window's application are showing."""
+    window = find_window(args["xid"])
+    return {"count": len(find_frame(window)[2])}
+
+
 def op_idle_ms(args):
     return X.idle_ms()
 
@@ -1484,6 +1928,8 @@ HANDLERS = {
     "scroll": op_scroll,
     "sequence": op_sequence,
     "set_value": op_set_value,
+    "step": op_step,
+    "surfaces": op_surfaces,
     "tree": op_tree,
     "type": op_type,
     "window": op_window,

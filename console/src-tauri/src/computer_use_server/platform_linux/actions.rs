@@ -222,6 +222,35 @@ pub(crate) fn set_value(
     Ok((request("set_value", Value::Object(args))?, None))
 }
 
+/// Perform and verify one `run_steps` step against the batch's observation.
+///
+/// The platform process checks that the element is still the observed control
+/// and reports whether the step's effect was read back (`verified`), already
+/// in place (`unchanged`) or cannot be checked (`unverified`).
+pub(crate) fn run_step(
+    observation: &Observation,
+    step: &Map<String, Value>,
+) -> Result<Value, (&'static str, String)> {
+    let kind = step.get("do").and_then(Value::as_str).unwrap_or("");
+    let mut args = base_args(observation);
+    args.insert("do".to_string(), json!(kind));
+    if kind == "press_key" {
+        args.insert("keys".to_string(), step.get("key").cloned().unwrap_or_default());
+    } else {
+        let element_id = step
+            .get("element_id")
+            .and_then(Value::as_str)
+            .ok_or(("invalid_request", "element_id is required.".to_string()))?;
+        merge(&mut args, element_ref(observation, element_id)?);
+        for field in ["text", "option"] {
+            if let Some(value) = step.get(field) {
+                args.insert(field.to_string(), value.clone());
+            }
+        }
+    }
+    request("step", Value::Object(args))
+}
+
 /// Milliseconds since the last keyboard or pointer event on the X server.
 pub(crate) fn last_input_age_ms() -> Option<u32> {
     let reply = request("idle_ms", json!({})).ok()?;

@@ -23,7 +23,8 @@ Follow this loop for every task:
 1. Discover the canonical application and the correct window.
 2. Observe the window and identify the requested state from current evidence.
 3. Define the next expected visible or accessible state change.
-4. Choose one action channel and perform the smallest useful action.
+4. Choose one action channel and perform the smallest useful action, or one
+   batch of steps that are already clear from the current observation.
 5. Inspect the replacement observation before deciding the next action.
 6. Observe the final state and verify every requested outcome before reporting
    success.
@@ -79,6 +80,8 @@ Common markers:
 - `[disabled]`: do not act on this element.
 - `[offscreen]`: scroll it into view first.
 - `[selected]`: the application selected this exact element.
+- `[checked]` / `[unchecked]`: the current state of a check box, toggle, or
+  radio button.
 - `[settable]`: `set_value` is supported.
 - `[actions=...]`: invoke only an explicitly listed action.
 - `[resource-backed]`: the label represents an application-owned object, not
@@ -93,7 +96,9 @@ valid for that observation.
 Every successful desktop mutation invalidates its input observation. The
 response normally installs and returns a settled replacement observation.
 Inspect it before the next action and derive fresh element IDs from it.
-Post-action replacements do not attach images. On Windows,
+Post-action replacements do not attach images, except when the action brought
+forward another window of the same application: the response is then that
+window's observation with screenshots and `window_changed: true`. On Windows,
 `visual.related_surface_count` reports related menus, drop-downs, or dialogs
 seen during that lightweight refresh. Call `observe_window` before choosing a
 visual target or using coordinates.
@@ -200,6 +205,40 @@ include `ENTER`, `TAB`, `ESC`, `SPACE`, `BACKSPACE`, `DELETE`, `HOME`, `END`,
 `PAGEUP`, `PAGEDOWN`, and the arrow keys. `DELETE` removes forward and
 `BACKSPACE` removes backward.
 
+### Batch Steps
+
+When two or more next actions on elements of the current observation are
+already clear, send them in one `run_steps` call instead of one call per
+action. Each step is an object with `do` and the `element_id` of an element in
+the current observation:
+
+- `click`: click the element.
+- `fill` with `text`: replace the element's text; the runtime reads it back.
+- `choose` with `option`: pick the option with that visible label from a
+  drop-down or list; the runtime confirms the choice.
+- `check` or `uncheck`: set a check box or toggle; a control already in that
+  state is left alone.
+- `press_key` with `key`: send a shortcut to the window; it takes no
+  `element_id`.
+
+The runtime performs the steps in order and verifies each one it can. It stops
+at the first step that cannot be carried out or verified, when a new window,
+menu, or popup appears, and when the user takes over. `stopped` says where and
+why; `steps` reports each completed step as `verified`, `unchanged`, or
+`unverified` (clicks and keys cannot be checked). The response carries the
+observation of the window where the batch ended, with screenshots when a new
+window or popup appeared, so continue from it without observing again.
+
+A step can only reference an element of the current observation, never one
+that appears after an earlier step. When the user asked to confirm, save,
+apply, or close once the changes are made, end the batch with that step; it
+runs only if every earlier step succeeded.
+
+Use single actions instead to explore, when the next action depends on the
+result of an earlier one, for coordinate input, and for deleting, sending,
+purchasing, overwriting, discarding unsaved work, or changing permissions. If
+`run_steps` reports `unsupported_operation`, use single actions.
+
 ## macOS Conventions
 
 - Express Command as `WIN` and Option as `ALT`; for example,
@@ -210,13 +249,16 @@ include `ENTER`, `TAB`, `ESC`, `SPACE`, `BACKSPACE`, `DELETE`, `HOME`, `END`,
 ## Linux Conventions
 
 - Linux support covers X11 desktops. `WIN` is the Super key.
+- `run_steps` is available on Linux.
 - Control types are AT-SPI role names such as `push button`, `text`, or
   `table cell`.
 
 ## Recover From Changes
 
-When an action returns a window handoff, observe the returned window before
-continuing. Without a handoff, follow any `next_action` or inspect the
+When an action brings forward another window of the same application, its
+response already observes that window (`window_changed: true`); continue from
+it. When an action returns a window handoff with `requires_observe`, observe
+the returned window before continuing. Without a handoff, follow any `next_action` or inspect the
 replacement observation of the current target; menus, sheets, and dialogs may
 remain related or transient surfaces rather than new targets.
 

@@ -53,9 +53,25 @@ ComputerUseAction = Literal[
     "invoke",
     "begin_text_edit",
     "set_value",
+    "run_steps",
     "wait",
     "stop",
 ]
+_MAX_BATCH_STEPS = 10
+_MAX_BATCH_TEXT = 2000
+# What each batch step needs besides ``do``; nothing else is accepted.
+_BATCH_FIELDS = {
+    "click": ("element_id",),
+    "fill": ("element_id", "text"),
+    "choose": ("element_id", "option"),
+    "check": ("element_id",),
+    "uncheck": ("element_id",),
+    "press_key": ("key",),
+}
+# Each step waits for the window to settle and is then checked, so a batch
+# needs more time than one action; the helper bounds every step itself.
+_BATCH_STEP_DEADLINE_MS = 4000
+_BATCH_DEADLINE_MS = 60_000
 
 
 def _check_rate_limit(cost: int = 1) -> None:
@@ -122,6 +138,59 @@ def _sequence_steps(steps: Any) -> list[dict[str, str]]:
     return normalized
 
 
+def _batch_steps(steps: Any) -> list[dict[str, str]]:
+    """Validate a ``run_steps`` batch before it reaches the helper."""
+    if isinstance(steps, str):
+        try:
+            steps = json.loads(steps)
+        except json.JSONDecodeError as error:
+            raise ValueError("run_steps steps must be a JSON array.") from error
+    if not isinstance(steps, list) or not 1 <= len(steps) <= _MAX_BATCH_STEPS:
+        raise ValueError(
+            f"run_steps requires 1 to {_MAX_BATCH_STEPS} steps.",
+        )
+    normalized = []
+    text_length = 0
+    for index, step in enumerate(steps):
+        if not isinstance(step, Mapping):
+            raise ValueError(f"run_steps step {index} must be an object.")
+        step = dict(step)
+        # ``sequence`` names its steps with ``action``; accept that spelling
+        # rather than spend a round trip on it.
+        if "do" not in step and "action" in step:
+            step["do"] = step.pop("action")
+        kind = str(step.get("do") or "").strip().lower()
+        fields = _BATCH_FIELDS.get(kind)
+        if fields is None:
+            raise ValueError(
+                f"run_steps step {index} must use one of "
+                f"{', '.join(_BATCH_FIELDS)}.",
+            )
+        extra = sorted(set(step) - {"do", *fields})
+        if extra:
+            raise ValueError(
+                f"run_steps step {index} ({kind}) accepts only "
+                f"{', '.join(fields)}; remove {', '.join(extra)}.",
+            )
+        normalized_step = {"do": kind}
+        for field in fields:
+            value = step.get(field)
+            if not isinstance(value, str) or (
+                field != "text" and not value.strip()
+            ):
+                raise ValueError(
+                    f"run_steps step {index} ({kind}) requires {field}.",
+                )
+            normalized_step[field] = value if field == "text" else value.strip()
+        text_length += len(normalized_step.get("text", ""))
+        if text_length > _MAX_BATCH_TEXT:
+            raise ValueError(
+                f"run_steps text is limited to {_MAX_BATCH_TEXT} characters.",
+            )
+        normalized.append(normalized_step)
+    return normalized
+
+
 def _without_screenshot_urls(
     payload: Mapping[str, Any],
     *,
@@ -180,6 +249,9 @@ def _element_line(element: Mapping[str, Any]) -> str:
         parts.append("[offscreen]")
     if element.get("selected") is True:
         parts.append("[selected]")
+    checked = element.get("checked")
+    if isinstance(checked, bool):
+        parts.append("[checked]" if checked else "[unchecked]")
     if element.get("settable") is True:
         parts.append("[settable]")
     if element.get("resource_backed") is True:
@@ -337,6 +409,10 @@ async def computer_use(
     Inspect the replacement observation after an action changes selection,
     focus, menus, editors, dialogs, or windows. Confirm editable focus before
     typing, and observe again after committing an edit.
+    ``run_steps`` performs up to 10 ``steps`` on elements of the current
+    observation in order, each an object with ``do`` (``click``, ``fill``,
+    ``choose``, ``check``, ``uncheck`` or ``press_key``) plus ``element_id``,
+    and ``text`` for fill, ``option`` for choose or ``key`` for press_key.
     """
     # Each early return maps to one refusal reason the model must be able to
     # tell apart, so they are reported individually rather than merged.
@@ -386,18 +462,38 @@ async def computer_use(
             key=key,
             steps=steps,
         )
-        if method == "sequence":
+        deadline_ms = max(100, min(timeout_ms, 30_000))
+        if method in {"sequence", "run_steps"}:
             _check_rate_limit(len(params["steps"]))
         else:
             _check_rate_limit()
+        if method == "run_steps":
+            deadline_ms = min(
+                _BATCH_DEADLINE_MS,
+                max(
+                    deadline_ms,
+                    _BATCH_STEP_DEADLINE_MS * (len(params["steps"]) + 1),
+                ),
+            )
         result = await client.execute(
             method,
             params,
-            deadline_ms=max(100, min(timeout_ms, 30_000)),
+            deadline_ms=deadline_ms,
         )
-        failed = action == "sequence" and isinstance(
-            result.get("error"),
-            Mapping,
+        # A single action that brings forward another window of the same
+        # application returns that window's observation, screenshots included.
+        include_images = include_images or bool(result.get("screenshots"))
+        stopped = result.get("stopped")
+        failed = (
+            action == "sequence"
+            and isinstance(
+                result.get("error"),
+                Mapping,
+            )
+        ) or (
+            action == "run_steps"
+            and isinstance(stopped, Mapping)
+            and stopped.get("reason") == "step_failed"
         )
         payload = {"ok": not failed, "action": action, **result}
         return _response(
@@ -536,11 +632,15 @@ def _native_request(
         return action, {"key": key}, False
     if action == "sequence":
         return action, {"steps": _sequence_steps(values.get("steps"))}, False
+    if action == "run_steps":
+        # A batch that stops at a new window or popup returns its observation
+        # with screenshots, saving the separate observe call.
+        return action, {"steps": _batch_steps(values.get("steps"))}, True
     raise ValueError(
         "Unknown action. Valid actions: list_apps, list_windows, "
         "observe_window, launch_app, close_window, click, "
         "double_click, right_click, scroll, drag, type, press_key, invoke, "
-        "begin_text_edit, set_value, sequence, wait, stop.",
+        "begin_text_edit, set_value, sequence, run_steps, wait, stop.",
     )
 
 

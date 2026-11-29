@@ -14,9 +14,9 @@ mod window;
 
 pub(super) use actions::{
     click, desktop_locked, drag, input_sequence, invoke_element, last_input_age_ms, press_key,
-    scroll, set_value, type_text,
+    run_step, scroll, set_value, type_text,
 };
-pub(super) use observe::{observe_window, validate_observation};
+pub(super) use observe::{observe_window, related_surfaces, validate_observation};
 pub(super) use window::{
     active_window, close_window, is_forbidden, list_apps, list_windows, resolve_window,
 };

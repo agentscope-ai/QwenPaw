@@ -86,9 +86,9 @@ pub(super) const INPUT_GUARD_GRACE_MS: u32 = 750;
 // children are ready. Keep observations behind that short lag; Windows UIA
 // settles inside the existing input-grace window and should not pay it.
 #[cfg(target_os = "macos")]
-const ACTION_SETTLE_DELAY: Duration = Duration::from_millis(1_500);
+pub(super) const ACTION_SETTLE_DELAY: Duration = Duration::from_millis(1_500);
 #[cfg(not(target_os = "macos"))]
-const ACTION_SETTLE_DELAY: Duration = Duration::from_millis(INPUT_GUARD_GRACE_MS as u64);
+pub(super) const ACTION_SETTLE_DELAY: Duration = Duration::from_millis(INPUT_GUARD_GRACE_MS as u64);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 

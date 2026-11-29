@@ -56,6 +56,7 @@ _OBSERVED_METHODS = frozenset(
         "drag",
         "invoke_element",
         "press_key",
+        "run_steps",
         "scroll",
         "sequence",
         "set_value",

@@ -175,6 +175,14 @@ pub(crate) fn validate_observation(
     Ok(())
 }
 
+/// How many menus and popups the window's application is showing now.
+pub(crate) fn related_surfaces(window: &WindowInfo) -> Option<u64> {
+    request("surfaces", json!({"xid": window.hwnd}))
+        .ok()?
+        .get("count")?
+        .as_u64()
+}
+
 pub(super) fn bounds_of(value: Option<&Value>) -> Option<[i32; 4]> {
     let values = value?.as_array()?;
     if values.len() != 4 {

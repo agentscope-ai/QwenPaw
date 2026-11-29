@@ -206,6 +206,176 @@ def test_sequence_rejects_inputs_outside_its_contract(steps: Any) -> None:
         _native_request("sequence", steps=steps)
 
 
+def test_run_steps_maps_a_batch_on_observed_elements() -> None:
+    steps = [
+        {"do": "fill", "element_id": "atspi-3", "text": "5000"},
+        {"do": "choose", "element_id": "atspi-4", "option": " I-Beam "},
+        {"action": "check", "element_id": "atspi-5"},
+        {"do": "press_key", "key": "ENTER"},
+    ]
+
+    method, params, include_images = _native_request("run_steps", steps=steps)
+
+    assert method == "run_steps"
+    assert params == {
+        "steps": [
+            {"do": "fill", "element_id": "atspi-3", "text": "5000"},
+            {"do": "choose", "element_id": "atspi-4", "option": "I-Beam"},
+            {"do": "check", "element_id": "atspi-5"},
+            {"do": "press_key", "key": "ENTER"},
+        ],
+    }
+    # A batch that stops at a new window returns its screenshots.
+    assert include_images is True
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [],
+        "not-json",
+        [{"do": "type", "element_id": "a", "text": "x"}],
+        [{"do": "click"}],
+        [{"do": "click", "element_id": "a", "target": "OK"}],
+        [{"do": "fill", "element_id": "a"}],
+        [{"do": "choose", "element_id": "a", "option": " "}],
+        [{"do": "press_key", "key": "ENTER", "element_id": "a"}],
+        [{"do": "click", "element_id": "a"}] * 11,
+        [{"do": "fill", "element_id": "a", "text": "x" * 2001}],
+    ],
+)
+def test_run_steps_rejects_inputs_outside_its_contract(steps: Any) -> None:
+    with pytest.raises(ValueError):
+        _native_request("run_steps", steps=steps)
+
+
+def test_checked_state_is_rendered_only_when_reported() -> None:
+    base = {"id": "atspi-1", "role": "check box", "name": "Blink"}
+
+    assert _element_line({**base, "checked": True}).endswith("[checked]")
+    assert _element_line({**base, "checked": False}).endswith("[unchecked]")
+    assert "checked" not in _element_line(base)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_batch_step_is_an_error_with_its_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Enabled:
+        @staticmethod
+        def is_enabled() -> bool:
+            return True
+
+    deadlines: list[int] = []
+    charged: list[int] = []
+
+    class _StoppedClient:
+        @staticmethod
+        async def execute(
+            *_args: Any,
+            deadline_ms: int,
+            **_kwargs: Any,
+        ) -> dict[str, Any]:
+            deadlines.append(deadline_ms)
+            return {
+                "completed_steps": 1,
+                "steps": [{"index": 0, "do": "fill", "result": "verified"}],
+                "stopped": {
+                    "index": 1,
+                    "reason": "step_failed",
+                    "code": "postcondition_failed",
+                },
+                "accessibility": {"available": True, "elements": []},
+                "screenshots": [],
+            }
+
+    monkeypatch.setattr(
+        dispatch_module,
+        "_check_rate_limit",
+        lambda cost=1: charged.append(cost),
+    )
+    monkeypatch.setattr(
+        dispatch_module,
+        "get_computer_use_feature_state",
+        lambda: _Enabled(),
+    )
+    monkeypatch.setattr(
+        dispatch_module,
+        "get_computer_use_client",
+        lambda: _StoppedClient(),
+    )
+
+    response = await computer_use(
+        action="run_steps",
+        steps=[
+            {"do": "fill", "element_id": "atspi-1", "text": "A"},
+            {"do": "check", "element_id": "atspi-2"},
+        ],
+    )
+
+    assert response.state == ToolResultState.ERROR
+    assert '"ok":false' in response.content[-1].text
+    assert '"reason":"step_failed"' in response.content[-1].text
+    # Every step counts against the rate limit, and the batch gets time for
+    # each step to settle and be checked.
+    assert charged == [2]
+    assert deadlines == [12_000]
+
+
+@pytest.mark.asyncio
+async def test_a_window_handoff_attaches_its_screenshots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Enabled:
+        @staticmethod
+        def is_enabled() -> bool:
+            return True
+
+    class _HandoffClient:
+        @staticmethod
+        async def execute(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {
+                "dispatched": True,
+                "window_changed": True,
+                "screenshots": [
+                    {"id": "screenshot-9", "url": "data:image/jpeg;base64,AAAA"},
+                ],
+            }
+
+    monkeypatch.setattr(dispatch_module, "_check_rate_limit", lambda *_: None)
+    monkeypatch.setattr(
+        dispatch_module,
+        "get_computer_use_feature_state",
+        lambda: _Enabled(),
+    )
+    monkeypatch.setattr(
+        dispatch_module,
+        "get_computer_use_client",
+        lambda: _HandoffClient(),
+    )
+
+    response = await computer_use(action="click", element_id="atspi-9")
+
+    assert len(response.content) == 2
+    assert '"id":"screenshot-9"' in response.content[-1].text
+    assert "base64,AAAA" not in response.content[-1].text
+
+
+def test_partial_batch_result_advances_the_private_observation() -> None:
+    client = ComputerUseClient("session-1")
+    client._observation_id = "observation-1"
+
+    params = client._native_params("run_steps", {"steps": []})
+    result = client._accept_result(
+        "run_steps",
+        {"observation_id": "observation-2", "completed_steps": 1},
+    )
+
+    assert params["observation_id"] == "observation-1"
+    assert client._observation_id == "observation-2"
+    assert "observation_id" not in result
+
+
 def test_client_injects_its_private_observation() -> None:
     client = ComputerUseClient("session-1")
     client._observation_id = "observation-1"
