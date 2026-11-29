@@ -26,6 +26,7 @@ from qwenpaw.access.agent_repository import (
 )
 from qwenpaw.agents.tools import agent_management as tools
 from qwenpaw.app import agent_context, auth
+from qwenpaw.app.approvals.service import ApprovalService
 from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.chats.backfill import register_chat_metadata
 from qwenpaw.app.chats.manager import ChatManager
@@ -38,6 +39,8 @@ from qwenpaw.app.console_task_worker import (
 )
 from qwenpaw.app.routers import auth as auth_router
 from qwenpaw.app.routers import console
+from qwenpaw.app.routers import approval as approval_router
+from qwenpaw.app.routers import user_input as input_router
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.app.stream_access import StreamAccessMiddleware
 from qwenpaw.config import Config
@@ -47,6 +50,11 @@ from qwenpaw.identity.runtime import get_identity_runtime
 from qwenpaw.persistence import database
 from qwenpaw.persistence.console_tasks import ConsoleTaskRepository
 from qwenpaw.runtime.builder import AgentBuilder
+from qwenpaw.security.tool_guard.approval import ApprovalDecision
+from qwenpaw.security.tool_guard.models import ToolGuardResult
+from qwenpaw.user_input.schemas import UserInputQuestion
+from qwenpaw.user_input.service import UserInputService
+from qwenpaw.config.context import current_request_context
 
 
 @pytest.mark.asyncio
@@ -106,6 +114,14 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
     parents = {}
     target_waiting = asyncio.Event()
     resume_target = asyncio.Event()
+    approval_created = asyncio.Event()
+    approvals = ApprovalService()
+    awaiting_approval = []
+    monkeypatch.setattr(approval_router, "get_approval_service", lambda: approvals)
+    questions = UserInputService()
+    question_created = asyncio.Event()
+    awaiting_question = []
+    monkeypatch.setattr(input_router, "get_user_input_service", lambda: questions)
 
     async def stream(agent, payload):
         prompt = payload["content_parts"][0].text
@@ -132,6 +148,32 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
                 await resume_target.wait()
                 yield "data: confidential-after-removal\n\n"
                 return
+            if prompt == "[Agent source requesting] approval":
+                pending = await approvals.create_pending(
+                    session_id=payload["meta"]["session_id"],
+                    root_session_id=context["root_session_id"],
+                    owner_agent_id=context["root_agent_id"],
+                    user_id=payload["sender_id"], approval_user_id=payload["sender_id"],
+                    channel="console", agent_id=agent, tool_name="Bash",
+                    result=ToolGuardResult(tool_name="Bash", params={}, findings=[]),
+                    extra={"conversation_id": context["conversation_id"], "_spawn_subagent": True},
+                )
+                awaiting_approval.append(pending)
+                approval_created.set()
+                assert await approvals.wait_for_approval(pending.request_id, 10) == ApprovalDecision.APPROVED
+            if prompt == "[Agent source requesting] question":
+                token = current_request_context.set(context)
+                try:
+                    question = await questions.create_pending(
+                        session_id=payload["meta"]["session_id"], root_session_id=context["root_session_id"],
+                        user_id=payload["sender_id"], recipient_user_id=payload["sender_id"], channel="console",
+                        agent_id=agent, title="子任务确认", questions=[UserInputQuestion(id="q", question="继续吗？")],
+                    )
+                finally:
+                    current_request_context.reset(token)
+                awaiting_question.append(question)
+                question_created.set()
+                assert (await questions.wait_for_result(question.request_id, 10)).answers == {"q": "确认"}
             nested = await tools.submit_to_agent("third", "nested")
             assert nested.state == "error" and "再次" in nested.content[0].text
             target_calls.append(
@@ -152,6 +194,12 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
                 result = await tools.submit_to_agent(
                     "target", "review", session_id="same-handle"
                 )
+            elif prompt == "approval":
+                result = await tools.chat_with_agent("target", "approval", session_id="approval-handle")
+            elif prompt == "question":
+                result = await tools.chat_with_agent("target", "question", session_id="question-handle")
+            elif prompt == "question-background":
+                result = await tools.submit_to_agent("target", "question", session_id="question-background")
             else:
                 result = await tools.check_agent_task(prompt)
             answer = result.content[0].text
@@ -171,6 +219,8 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
     app.add_middleware(auth.AuthMiddleware)
     app.include_router(auth_router.router, prefix="/api")
     app.include_router(console.router, prefix="/api")
+    app.include_router(approval_router.router, prefix="/api")
+    app.include_router(input_router.router, prefix="/api")
     workspaces = {}
     for key in config.agents.profiles:
         folder = tmp_path / key
@@ -280,6 +330,62 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
                 == len({row[2] for row in target_calls})
                 == 2
             )
+            # 真实认证、委派、会话写入和审批 API 串联；执行仍由隔离桩代替。
+            approving_turn = asyncio.create_task(turn(client, tokens[0], "approval"))
+            approval_signal = asyncio.create_task(approval_created.wait())
+            try:
+                done, _ = await asyncio.wait({approval_signal, approving_turn}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+                assert approval_signal in done, (await approving_turn if approving_turn.done() else "审批未创建")
+                pending_approval = awaiting_approval[0]
+                parent = parents[str(members[0].id)]
+                assert pending_approval.root_conversation_id == parent.conversation_id
+                assert pending_approval.extra["conversation_id"] != parent.conversation_id
+                body = {"request_id": pending_approval.request_id,
+                        "session_id": parent.root_session_id, "conversation_id": parent.conversation_id}
+                for token, expected in ((tokens[1], 404), (tokens[0], 200)):
+                    decision = await client.post(
+                        "/api/approval/approve", json=body,
+                        headers={"Authorization": "Bearer " + token, "X-Agent-Id": "source"},
+                    )
+                    assert decision.status_code == expected, decision.text
+                assert "target-reply-" + str(members[0].id) in await asyncio.wait_for(approving_turn, 10)
+            finally:
+                approval_signal.cancel()
+                await asyncio.gather(approval_signal, return_exceptions=True)
+                if not approving_turn.done():
+                    approving_turn.cancel()
+                    await asyncio.gather(approving_turn, return_exceptions=True)
+            # 前台及持久后台工作进程的确认问题均返回原主对话。
+            for mode in ("question", "question-background"):
+                question_created.clear()
+                questioning = asyncio.create_task(turn(client, tokens[0], mode))
+                try:
+                    await asyncio.wait_for(question_created.wait(), 10)
+                    asked = awaiting_question[-1]
+                    assert asked.agent_id == "source"
+                    shown = await client.get(
+                        "/api/user-input/pending", params={"session_id": "shared-root-name"},
+                        headers={"Authorization": "Bearer " + tokens[0], "X-Agent-Id": "source"},
+                    )
+                    assert shown.status_code == 200 and shown.json()["request_id"] == asked.request_id
+                    for token, expected in ((tokens[1], 404), (tokens[0], 200)):
+                        answered = await client.post(
+                            f"/api/user-input/{asked.request_id}/answer", json={"answers": {"q": "确认"}},
+                            headers={"Authorization": "Bearer " + token, "X-Agent-Id": "source"},
+                        )
+                        assert answered.status_code == expected, answered.text
+                    reply = await asyncio.wait_for(questioning, 10)
+                    if mode == "question":
+                        assert "target-reply-" + str(members[0].id) in reply
+                    else:
+                        identifier = re.search(r"\[TASK_ID: (task-[0-9a-f]{12})\]", reply).group(1)
+                        async with asyncio.timeout(10):
+                            while "[STATUS: finished]" not in await turn(client, tokens[0], identifier):
+                                await asyncio.sleep(0.05)
+                finally:
+                    if not questioning.done():
+                        questioning.cancel()
+                        await asyncio.gather(questioning, return_exceptions=True)
             submitted = await turn(client, tokens[0], "background")
             task = re.search(r"\[TASK_ID: (task-[0-9a-f]{12})\]", submitted)
             assert task, submitted
@@ -300,12 +406,13 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
             await roles.revoke_member(
                 agent_key="target", user_id=members[0].id, actor=actor
             )
-            assert "HTTP 403" in await turn(client, tokens[0], task_id)
+            # 已完成结果保持用户历史读取权；撤销成员仍阻止新的目标执行。
+            assert "[STATUS: finished]" in await turn(client, tokens[0], task_id)
             assert "HTTP 403" in await turn(client, tokens[0], "foreground")
             assert "target-reply-" + str(members[1].id) in await turn(
                 client, tokens[1], "foreground"
             )
-            # 目标仍可访问时，来源成员被移出也不能读取该派发的后台结果。
+            # 来源成员被移出后，执行中的委派流必须停止；已完成结果仍属于用户。
             await roles.grant_member(
                 agent_key="target",
                 user_id=members[0].id,
@@ -356,7 +463,8 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
                     "X-Agent-Id": "target",
                 },
             )
-            assert direct.status_code == 403
+            assert direct.status_code == 200
+            assert direct.json()["status"] == "finished"
 
             # 源会话与续聊目标分别绑定实际发布记录，均不能通过委托进入草稿运行空间。
             await roles.grant_member(

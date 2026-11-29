@@ -47,8 +47,11 @@ function deriveToolStatus(
     return "error";
   }
   // Older batch dispatches recorded success even for numbered dispatch errors.
-  if (toolName === "spawn_subagent" && typeof resultData.output === "string"
-      && /^\[\d+\/\d+\] ERROR:/m.test(resultData.output)) {
+  if (
+    toolName === "spawn_subagent" &&
+    typeof resultData.output === "string" &&
+    /^\[\d+\/\d+\] ERROR:/m.test(resultData.output)
+  ) {
     return "error";
   }
 
@@ -85,7 +88,10 @@ function deriveToolStatus(
  *     status: "in_progress" | "completed" | "failed" | ...
  *   }
  */
-function parseV1Props(v1Props: Record<string, unknown>, responseStatus?: string): {
+function parseV1Props(
+  v1Props: Record<string, unknown>,
+  responseStatus?: string,
+): {
   content: ToolCallContent;
   isStreaming: boolean;
 } {
@@ -152,6 +158,13 @@ function parseV1Props(v1Props: Record<string, unknown>, responseStatus?: string)
     result: result ?? undefined,
     status,
   };
+  if (
+    resultData.artifact_reference_status === "ambiguous" ||
+    resultData.artifact_reference_status === "unavailable"
+  ) {
+    toolCallContent.artifactReferenceStatus =
+      resultData.artifact_reference_status;
+  }
 
   return {
     content: toolCallContent,

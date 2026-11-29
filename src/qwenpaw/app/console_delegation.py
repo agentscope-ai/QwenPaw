@@ -79,6 +79,23 @@ current_delegation: ContextVar[ConsoleDelegation | None] = ContextVar(
 )
 
 
+def trusted_root_conversation(
+    *, approval_user_id: str, owner_agent_id: str, agent_id: str, root_session_id: str,
+) -> str | None:
+    """交互归属只取已认证的进程内委派，不接受模型声明的根会话。"""
+    delegation = current_delegation.get()
+    if delegation is None:
+        return None
+    if (
+        str(delegation.user_id) != approval_user_id
+        or delegation.agent_id != owner_agent_id
+        or delegation.destination != agent_id
+        or (delegation.root_session_id or delegation.conversation_id) != root_session_id
+    ):
+        raise ValueError("approval_delegation_scope_mismatch")
+    return str(UUID(delegation.conversation_id))
+
+
 def bind_console_stream(request, workspace, chat, stream):
     authenticated = getattr(getattr(request, "state", None), "authenticated_session", None)
     if not isinstance(authenticated, AuthenticatedSession):

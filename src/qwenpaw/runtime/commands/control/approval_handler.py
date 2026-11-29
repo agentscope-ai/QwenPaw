@@ -67,6 +67,10 @@ class ApprovalCommandHandler(BaseControlCommandHandler):
         Returns:
             Response text (markdown formatted)
         """
+        from ....identity.runtime import is_multi_user_enabled
+
+        if is_multi_user_enabled():
+            return await self._handle_owned_console(context)
         action = context.args.get("action", "approve")
 
         if action == "approve":
@@ -79,6 +83,44 @@ class ApprovalCommandHandler(BaseControlCommandHandler):
             return await self._handle_cancel(context)
         else:
             return self._usage_hint()
+
+    async def _handle_owned_console(self, context: ControlContext) -> str:
+        """Console 命令复用审批 API，不能绕过用户、根会话及目标权限检查。"""
+        import httpx
+        from ....app.console_delegation import current_delegation
+
+        delegation = current_delegation.get()
+        if delegation is None or (
+            str(delegation.user_id) != context.user_id
+            or delegation.agent_id != context.agent_id
+            or delegation.root_session_id != context.session_id
+        ):
+            return "❌ 请在操作所属的主对话审批卡片中处理该请求。"
+        action = context.args.get("action", "approve")
+        if action not in {"approve", "deny", "cancel", "list"}:
+            return self._usage_hint()
+        pending_list = await get_approval_service().list_pending_for_user(
+            context.user_id,
+            root_session_id=None if action == "list" and context.args.get("all") else context.session_id,
+        )
+        owned = [p for p in pending_list if p.owner_agent_id == context.agent_id]
+        if action == "list":
+            return "\n".join(f"- `{p.tool_name}` 请求 ID: `{p.request_id}`" for p in owned) or "✅ 当前无待审批工具。"
+        identifier = context.args.get("request_id")
+        pending = next((p for p in owned if p.request_id == identifier), None) if identifier else next(iter(owned), None)
+        if pending is None:
+            return "❌ 当前主对话没有该待审批请求，可能已处理或超时。"
+        payload = {
+            "request_id": pending.request_id, "session_id": context.session_id,
+            "conversation_id": delegation.conversation_id,
+            "reason": context.args.get("reason"),
+            "scope": "similar" if context.args.get("pattern") else "exact",
+        }
+        try:
+            await delegation.call("POST", f"/api/approval/{'approve' if action == 'approve' else 'deny'}", payload=payload)
+        except (httpx.HTTPError, PermissionError):
+            return "❌ 审批未完成，请检查请求有效期以及来源、目标智能体权限。"
+        return "✅ **工具已批准**" if action == "approve" else "✅ **审批请求已拒绝或取消**"
 
     async def _handle_approve(self, context: ControlContext) -> str:
         """Approve a pending tool execution (supports cross-session)."""
@@ -364,7 +406,7 @@ class ApproveCommandHandler(BaseControlCommandHandler):
         context.args = new_args
 
         # Delegate to approval handler
-        return await self._approval_handler._handle_approve(context)
+        return await self._approval_handler.handle(context)
 
 
 class DenyCommandHandler(BaseControlCommandHandler):
@@ -407,4 +449,4 @@ class DenyCommandHandler(BaseControlCommandHandler):
         context.args = new_args
 
         # Delegate to approval handler
-        return await self._approval_handler._handle_deny(context)
+        return await self._approval_handler.handle(context)

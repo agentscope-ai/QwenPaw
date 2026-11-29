@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeSandboxArtifactLinks,
   sandboxArtifactName,
-  latestConversationArtifact,
+  uniqueConversationArtifact,
 } from "./sandboxArtifactLink";
 import type { AgentArtifact } from "../../api/modules/artifacts";
 
@@ -34,7 +34,7 @@ describe("sandbox artifact links", () => {
       ),
     ).toBeNull();
   });
-  it("selects only the latest active matching artifact within this conversation", () => {
+  it("resolves a filename only when its active version in this conversation is unique", () => {
     const artifact = (
       id: string,
       conversation_id: string,
@@ -55,13 +55,16 @@ describe("sandbox artifact links", () => {
       artifact("deleted", "chat-a", "2026-09-19", "deleted"),
     ];
     expect(
-      latestConversationArtifact(records, "report.pdf", "chat-a")?.id,
-    ).toBe("new");
-    expect(
-      latestConversationArtifact(records, "missing.pdf", "chat-a"),
+      uniqueConversationArtifact(records, "report.pdf", "chat-a"),
     ).toBeNull();
     expect(
-      latestConversationArtifact(records, "report.pdf", undefined),
+      uniqueConversationArtifact(records.slice(1), "report.pdf", "chat-a")?.id,
+    ).toBe("new");
+    expect(
+      uniqueConversationArtifact(records, "missing.pdf", "chat-a"),
+    ).toBeNull();
+    expect(
+      uniqueConversationArtifact(records, "report.pdf", undefined),
     ).toBeNull();
   });
 });

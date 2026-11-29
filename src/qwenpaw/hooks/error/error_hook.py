@@ -97,10 +97,19 @@ class CancelCleanupHook(LifecycleHook):
 
         try:
             from ...app.approvals import get_approval_service
+            from ...runtime_status.scope import execution_user_id
+            from ...user_input.service import get_user_input_service
 
+            root = ctx.root_session_id or ctx.session_id
+            owner = ctx.root_agent_id or ctx.agent_id
+            user = execution_user_id(getattr(ctx.request, "request_context", None))
+            branch = ctx.session_id if ctx.session_id != root else None
             svc = get_approval_service()
             await svc.cancel_all_pending_by_root_session(
-                ctx.root_session_id or ctx.session_id,
+                root, owner_agent_id=owner, approval_user_id=user, session_id=branch,
+            )
+            await get_user_input_service().cancel_all_pending_by_root_session(
+                root, agent_id=owner, user_id=user, session_id=branch,
             )
         except Exception:
             logger.debug(
@@ -112,7 +121,11 @@ class CancelCleanupHook(LifecycleHook):
             interrupt_fn = getattr(ctx.agent, "interrupt", None)
             if interrupt_fn is not None:
                 try:
-                    interrupt_fn()
+                    import inspect
+
+                    result = interrupt_fn()
+                    if inspect.isawaitable(result):
+                        await result
                 except Exception:
                     pass
 

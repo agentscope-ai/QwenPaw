@@ -80,6 +80,42 @@ it("does not resolve sandbox links from another conversation", async () => {
   expect(download).not.toHaveBeenCalled();
 });
 
+it("does not resolve an ambiguous historical reply to a later same-named version", async () => {
+  const name = "report.pdf";
+  const versions = [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+  ];
+  list.mockResolvedValue(
+    ["later-version"].map((id, index) => ({
+      id,
+      original_name: name,
+      conversation_id: "chat-a",
+      status: "active",
+      created_at: `2026-09-${17 + index}`,
+    })),
+  );
+  const markdown = normalizeSandboxArtifactLinks(
+    "[下载](#qwenpaw-artifact-download=report.pdf)",
+    versions.map((id) => ({
+      name,
+      url: `/api/console/artifacts/${id}/download`,
+    })),
+  );
+  const target = document.createElement("a");
+  target.setAttribute("href", markdown.slice(markdown.indexOf("(") + 1, -1));
+  handleArtifactDownloadLink(
+    { target, preventDefault: vi.fn(), stopPropagation: vi.fn() },
+    {
+      agentId: "default",
+      conversationId: "chat-a",
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(list).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
+});
+
 it("downloads a chat artifact link without navigating to an unauthenticated API page", async () => {
   let prevented = false;
   render(

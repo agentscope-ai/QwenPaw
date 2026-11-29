@@ -59,12 +59,22 @@ async def answer_user_input(
     body: UserInputAnswer = Body(...),
 ) -> UserInputRequest:
     """Resolve a pending structured user input request."""
-    workspace = await _get_workspace(request)
-    resolved = await get_user_input_service().answer_request(
+    service = get_user_input_service()
+    user_id = request_user_id(request)
+    access = await service.get_access(request_id, user_id=user_id)
+    if access is not None:
+        from ..interaction_access import require_interaction_write
+        from ..agent_context import get_agent_for_request
+
+        await require_interaction_write(request, access, resolve_workspace=get_agent_for_request)
+        agent_id = access.owner_agent_id
+    else:
+        agent_id = (await _get_workspace(request)).agent_id
+    resolved = await service.answer_request(
         request_id,
         body,
-        agent_id=workspace.agent_id,
-        user_id=request_user_id(request),
+        agent_id=agent_id,
+        user_id=user_id,
     )
     if resolved is None:
         raise HTTPException(

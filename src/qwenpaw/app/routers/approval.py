@@ -5,18 +5,15 @@ from __future__ import annotations
 
 import logging
 from typing import Optional
-from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from ...access.agent_repository import agent_database_id
 from ...access.dependencies import get_actor
 from ...identity.runtime import is_multi_user_enabled
 from ..approvals import get_approval_service
 from ..approvals.display import approval_display_fields
 from ..agent_context import get_agent_for_request
-from ..chats.access import ChatAccessDeniedError, require_conversation_access
 from ...security.tool_guard.approval import ApprovalDecision, ApprovalScope
 
 logger = logging.getLogger(__name__)
@@ -95,40 +92,27 @@ async def _require_approval_write(
     pending,
     requested_conversation_id: str | None,
 ) -> None:
-    """从服务端审批记录解析会话，多用户模式只允许会话所有者。"""
+    """主对话所有者可决定已委派子任务，同时重新检查两端的实时权限。"""
     if not is_multi_user_enabled():
         return
-    actor = get_actor(request)
-    if actor.user_id is None:
-        raise HTTPException(status_code=404, detail="Chat not found")
-    workspace = await get_agent_for_request(request)
-    bound_conversation_id = (getattr(pending, "extra", None) or {}).get(
-        "conversation_id",
+    from ..interaction_access import InteractionAccess, require_interaction_write
+
+    extra = getattr(pending, "extra", None) or {}
+    access = InteractionAccess(
+        user_id=str(getattr(pending, "approval_user_id", None) or pending.user_id),
+        owner_agent_id=getattr(pending, "owner_agent_id", ""),
+        agent_id=getattr(pending, "agent_id", ""),
+        session_id=getattr(pending, "session_id", pending.root_session_id),
+        root_session_id=pending.root_session_id,
+        conversation_id=str(extra.get("conversation_id") or "").strip(),
+        root_conversation_id=str(getattr(pending, "root_conversation_id", None) or "").strip(),
+        channel=pending.channel,
+        spawned=bool(extra.get("_spawn_subagent")),
     )
-    conversation_id = (
-        str(bound_conversation_id).strip() if bound_conversation_id else ""
+    await require_interaction_write(
+        request, access, requested_conversation_id,
+        resolve_workspace=get_agent_for_request,
     )
-    if not conversation_id:
-        conversation_id = await workspace.chat_manager.get_chat_id_by_session(
-            session_id=pending.root_session_id,
-            channel=pending.channel,
-            user_id=pending.user_id,
-        )
-    if not conversation_id or (
-        requested_conversation_id
-        and requested_conversation_id != conversation_id
-    ):
-        raise HTTPException(status_code=404, detail="Chat not found")
-    try:
-        await require_conversation_access(
-            repository=workspace.chat_manager.conversation_repository,
-            conversation_id=UUID(conversation_id),
-            user_id=actor.user_id,
-            expected_agent_id=agent_database_id(workspace.agent_id),
-            write=True,
-        )
-    except (ValueError, ChatAccessDeniedError) as exc:
-        raise HTTPException(status_code=404, detail="Chat not found") from exc
 
 
 @router.post(
@@ -199,6 +183,8 @@ async def post_approval_approve(
         ApprovalDecision.APPROVED,
         scope=scope,
     )
+    if resolved is None:
+        raise HTTPException(404, detail="审批已过期或已处理，请刷新后重试。")
 
     logger.info(
         "Approval approved: request_id=%s session=%s tool=%s",
@@ -272,6 +258,8 @@ async def post_approval_deny(
         body.request_id,
         ApprovalDecision.DENIED,
     )
+    if resolved is None:
+        raise HTTPException(404, detail="审批已过期或已处理，请刷新后重试。")
 
     logger.info(
         "Approval denied: request_id=%s session=%s tool=%s",

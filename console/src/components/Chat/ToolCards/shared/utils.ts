@@ -6,6 +6,7 @@
 import type { TFunction } from "i18next";
 import type { ToolCallContent } from "./types";
 import { chatApi } from "@/api/modules/chat";
+import { artifactDeliveryReference } from "../../../../features/files-workspace/artifactDelivery";
 
 // ---------------------------------------------------------------------------
 // URL helpers
@@ -248,7 +249,10 @@ function isPreviewablePath(path: string): boolean {
 
 /** Extract media info from tool params/result (unified for all tool names) */
 export function getMediaInfo(tc: ToolCallContent): MediaInfo | null {
+  if (tc.artifactReferenceStatus) return null;
   const paramPath = getFileOperationPath(tc);
+  const delivery = artifactDeliveryReference(tc.result);
+  if (delivery.status === "ambiguous") return null;
 
   // 1) Try to get a reliable URL from result content blocks
   const fromResult = extractUrlFromResultBlocks(tc.result);
@@ -262,26 +266,7 @@ export function getMediaInfo(tc: ToolCallContent): MediaInfo | null {
   const previewableParamPath = isPreviewablePath(paramPath) ? paramPath : "";
   // A delivered artifact has a stable, owner-scoped URL. Prefer that exact
   // link over a historical absolute server path in the accompanying DataBlock.
-  let deliveryUrl = "";
-  try {
-    const blocks =
-      typeof tc.result === "string" && !hasLargeInlineBase64(tc.result)
-        ? JSON.parse(tc.result)
-        : tc.result;
-    if (Array.isArray(blocks)) {
-      const links = new Set<string>();
-      for (const block of blocks) {
-        if (block?.type !== "text" || typeof block.text !== "string") continue;
-        for (const match of block.text.matchAll(
-          /(?:^|[\s(])(\/api\/console\/artifacts\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/download)(?=$|[\s)\]])/gi,
-        ))
-          links.add(match[1]);
-      }
-      if (links.size === 1) deliveryUrl = [...links][0];
-    }
-  } catch {
-    /* Older non-JSON tool results retain their existing preview. */
-  }
+  const deliveryUrl = delivery.status === "resolved" ? delivery.url : "";
   const rawUrl =
     deliveryUrl || fromResult?.url || previewableParamPath || textUrl || "";
   if (!rawUrl) return null;

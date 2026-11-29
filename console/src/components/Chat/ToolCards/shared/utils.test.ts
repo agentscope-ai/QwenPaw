@@ -139,6 +139,72 @@ describe("getMediaInfo", () => {
     expect(media).toEqual({ url, name, type: "file" });
   });
 
+  it("does not choose between conflicting registered media and delivery-text versions", () => {
+    const media = getMediaInfo(
+      baseToolCall({
+        status: "done",
+        result: JSON.stringify([
+          {
+            type: "data",
+            name: "report.pdf",
+            source: {
+              url: "/api/console/artifacts/11111111-1111-4111-8111-111111111111/download",
+            },
+          },
+          {
+            type: "text",
+            text: "Download link: /api/console/artifacts/22222222-2222-4222-8222-222222222222/download",
+          },
+        ]),
+      }),
+    );
+    expect(media).toBeNull();
+  });
+
+  it("does not fall back to an old file path when delivery text names multiple versions", () => {
+    const media = getMediaInfo(
+      baseToolCall({
+        status: "done",
+        result: JSON.stringify([
+          {
+            type: "data",
+            name: "report.pdf",
+            source: { url: "file:///old-machine/report.pdf" },
+          },
+          {
+            type: "text",
+            text: "Download link: /api/console/artifacts/11111111-1111-4111-8111-111111111111/download\nDownload link: /api/console/artifacts/22222222-2222-4222-8222-222222222222/download",
+          },
+        ]),
+      }),
+    );
+    expect(media).toBeNull();
+  });
+
+  it.each(["ambiguous", "unavailable"] as const)(
+    "honors projection status %s even with one visible delivery ID",
+    (artifactReferenceStatus) => {
+      const media = getMediaInfo(
+        baseToolCall({
+          status: "done",
+          artifactReferenceStatus,
+          result: JSON.stringify([
+            {
+              type: "data",
+              name: "report.pdf",
+              source: { url: "file:///C:/old-server/report.pdf" },
+            },
+            {
+              type: "text",
+              text: "Download link: /api/console/artifacts/11111111-1111-4111-8111-111111111111/download",
+            },
+          ]),
+        }),
+      );
+      expect(media).toBeNull();
+    },
+  );
+
   it("does not fall back to a relative param path (backend cannot preview it)", () => {
     const media = getMediaInfo(
       baseToolCall({ params: { file_path: "file1.txt" } }),

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..identity.runtime import is_multi_user_enabled
+from ..app.interaction_access import InteractionAccess, capture_interaction_access
 
 from .broadcast import broadcast_user_input_update
 from .schemas import (
@@ -35,6 +36,7 @@ class PendingUserInput:
     all_questions: list[UserInputQuestion]
     answers: dict[str, Any]
     question_index: int = 0
+    access: InteractionAccess | None = None
 
 
 class UserInputService:
@@ -89,9 +91,13 @@ class UserInputService:
             user_id = recipient_user_id
         request_id = str(uuid.uuid4())
         loop = asyncio.get_running_loop()
+        access = capture_interaction_access(
+            user_id=user_id, agent_id=agent_id, session_id=session_id,
+            root_session_id=root_session_id,
+        )
         request = UserInputRequest(
             request_id=request_id,
-            agent_id=agent_id,
+            agent_id=access.owner_agent_id if access else agent_id,
             session_id=session_id,
             root_session_id=root_session_id,
             user_id=user_id,
@@ -108,6 +114,7 @@ class UserInputService:
             future=loop.create_future(),
             all_questions=questions,
             answers={},
+            access=access,
         )
 
         async with self._lock:
@@ -125,6 +132,14 @@ class UserInputService:
         )
         self._broadcast("user_input_request", request)
         return request
+
+    async def get_access(self, request_id: str, *, user_id: str | None):
+        """仅向交互所属用户返回服务端授权快照。"""
+        async with self._lock:
+            pending = self._pending.get(request_id)
+            if pending is None or pending.request.user_id != user_id:
+                return None
+            return pending.access
 
     async def get_pending(
         self,
@@ -240,6 +255,7 @@ class UserInputService:
         *,
         agent_id: str | None = None,
         user_id: str | None = None,
+        session_id: str | None = None,
     ) -> int:
         """Cancel all pending requests for a root session."""
         cancelled = 0
@@ -248,6 +264,7 @@ class UserInputService:
                 (key, pending)
                 for key, pending in self._pending.items()
                 if pending.request.root_session_id == root_session_id
+                and (session_id is None or pending.request.session_id == session_id)
                 and (
                     not is_multi_user_enabled()
                     or (

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from ...constant import TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS
 from ...security.tool_guard.approval import ApprovalDecision, ApprovalScope
 from .models import ApprovalRequestSummary
+from ..console_delegation import trusted_root_conversation
 
 if TYPE_CHECKING:
     from ...security.tool_guard.models import ToolGuardResult
@@ -65,6 +66,8 @@ class PendingApproval:
     # Platform user who is allowed to view and decide this approval. Kept
     # separate from channel delivery identity for multi-user isolation.
     approval_user_id: str | None = None
+    # 仅从进程内 Console 委派关系绑定，不接受客户端 request_context。
+    root_conversation_id: str | None = None
 
 
 def _is_spawn_child_approval(pending: PendingApproval) -> bool:
@@ -184,6 +187,12 @@ class ApprovalService:
             created_at=time.time(),
             future=loop.create_future(),
             approval_user_id=approval_user_id or user_id,
+            root_conversation_id=trusted_root_conversation(
+                approval_user_id=approval_user_id or user_id,
+                owner_agent_id=owner_agent_id,
+                agent_id=agent_id,
+                root_session_id=root_session_id,
+            ),
             timeout_seconds=timeout_seconds,
             result_summary=format_findings_summary(result),
             findings_count=result.findings_count,
@@ -256,6 +265,12 @@ class ApprovalService:
             created_at=time.time(),
             future=loop.create_future(),
             approval_user_id=approval_user_id or user_id,
+            root_conversation_id=trusted_root_conversation(
+                approval_user_id=approval_user_id or user_id,
+                owner_agent_id=owner_agent_id,
+                agent_id=agent_id,
+                root_session_id=root_session_id,
+            ),
             timeout_seconds=timeout_seconds,
             result_summary=summary.result_summary,
             findings_count=summary.findings_count,
@@ -494,6 +509,9 @@ class ApprovalService:
         self,
         session_id: str,
         tool_call_id: str,
+        *,
+        owner_agent_id: str | None = None,
+        approval_user_id: str | None = None,
     ) -> int:
         """Cancel pending approvals whose stored tool_call id matches.
 
@@ -504,6 +522,10 @@ class ApprovalService:
 
         Returns the number of records cancelled.
         """
+        from ...identity.runtime import is_multi_user_enabled
+
+        if is_multi_user_enabled() and not (owner_agent_id and approval_user_id):
+            return 0
         now = time.time()
         cancelled = 0
         async with self._lock:
@@ -511,6 +533,8 @@ class ApprovalService:
                 k
                 for k, p in self._pending.items()
                 if p.session_id == session_id
+                and (owner_agent_id is None or p.owner_agent_id == owner_agent_id)
+                and (approval_user_id is None or (p.approval_user_id or p.user_id) == approval_user_id)
                 and p.status == "pending"
                 and isinstance(p.extra.get("tool_call"), dict)
                 and p.extra["tool_call"].get("id") == tool_call_id
@@ -535,6 +559,10 @@ class ApprovalService:
     async def cancel_all_pending_by_root_session(
         self,
         root_session_id: str,
+        *,
+        owner_agent_id: str | None = None,
+        approval_user_id: str | None = None,
+        session_id: str | None = None,
     ) -> int:
         """Cancel all pending approvals for root session and its children.
 
@@ -548,6 +576,10 @@ class ApprovalService:
         Returns:
             Number of approvals cancelled
         """
+        from ...identity.runtime import is_multi_user_enabled
+
+        if is_multi_user_enabled() and not (owner_agent_id and approval_user_id):
+            return 0
         now = time.time()
         cancelled = 0
         async with self._lock:
@@ -555,6 +587,9 @@ class ApprovalService:
                 k
                 for k, p in self._pending.items()
                 if p.root_session_id == root_session_id
+                and (owner_agent_id is None or p.owner_agent_id == owner_agent_id)
+                and (approval_user_id is None or (p.approval_user_id or p.user_id) == approval_user_id)
+                and (session_id is None or p.session_id == session_id)
                 and p.status == "pending"
             ]
             for k in to_cancel:

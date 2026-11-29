@@ -19,6 +19,7 @@ export interface ToolCallContent {
   params: Record<string, unknown>;
   inputProgress?: ToolInputProgress;
   result?: unknown;
+  artifactReferenceStatus?: "ambiguous" | "unavailable";
   status: ToolCallStatus;
 }
 

@@ -1358,10 +1358,22 @@ class AgentRunner(Runner):
             from ..approvals.service import get_approval_service
 
             approval_svc = get_approval_service()
+            from ...runtime_status.scope import execution_user_id
+            from ...user_input.service import get_user_input_service
+
             cancelled_count = (
                 await approval_svc.cancel_all_pending_by_root_session(
                     root_session_id,
+                    owner_agent_id=base_request_context.get("root_agent_id") or self.agent_id,
+                    approval_user_id=execution_user_id(base_request_context),
+                    session_id=session_id if session_id != root_session_id else None,
                 )
+            )
+            await get_user_input_service().cancel_all_pending_by_root_session(
+                root_session_id,
+                agent_id=base_request_context.get("root_agent_id") or self.agent_id,
+                user_id=execution_user_id(base_request_context),
+                session_id=session_id if session_id != root_session_id else None,
             )
             if cancelled_count > 0:
                 logger.info(

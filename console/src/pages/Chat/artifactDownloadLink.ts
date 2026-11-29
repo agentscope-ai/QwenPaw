@@ -2,7 +2,8 @@ import { message } from "antd";
 import { artifactsApi } from "../../api/modules/artifacts";
 import { artifactIdFromDownloadUrl } from "../../features/files-workspace/fileLocator";
 import {
-  latestConversationArtifact,
+  ambiguousArtifactName,
+  uniqueConversationArtifact,
   sandboxArtifactName,
 } from "./sandboxArtifactLink";
 
@@ -21,6 +22,12 @@ export function handleArtifactDownloadLink(
   if (!(event.target instanceof Element)) return false;
   const anchor = event.target.closest<HTMLAnchorElement>("a[href]");
   if (!anchor) return false;
+  if (ambiguousArtifactName(anchor.getAttribute("href") || "")) {
+    event.preventDefault();
+    event.stopPropagation();
+    message.error("当前回复的文件引用无法唯一恢复，请在产物面板确认对应文件");
+    return true;
+  }
   const sandboxName = sandboxArtifactName(anchor.getAttribute("href") || "");
   if (sandboxName) {
     event.preventDefault();
@@ -33,13 +40,13 @@ export function handleArtifactDownloadLink(
     void artifactsApi
       .list(context)
       .then(async (artifacts) => {
-        const artifact = latestConversationArtifact(
+        const artifact = uniqueConversationArtifact(
           artifacts,
           sandboxName,
           scope.conversationId,
         );
         if (!artifact) {
-          message.error("当前对话中未找到该文件，请在文件面板查看已生成的产物");
+          message.error("无法唯一确定该文件的版本，请在文件面板选择对应产物");
           return;
         }
         await artifactsApi.download(

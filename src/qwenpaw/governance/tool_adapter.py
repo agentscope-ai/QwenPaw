@@ -691,7 +691,10 @@ async def _ask_user_approval(
     svc = get_approval_service()
     tool_call_id = str(ctx.get("tool_call_id") or "")
     if session_id and tool_call_id:
-        await svc.cancel_stale_pending_for_tool_call(session_id, tool_call_id)
+        await svc.cancel_stale_pending_for_tool_call(
+            session_id, tool_call_id,
+            owner_agent_id=root_agent_id, approval_user_id=approval_user_id,
+        )
 
     pending = await svc.create_pending(
         session_id=session_id,

@@ -4395,6 +4395,8 @@
       "SENSITIVE_FILE_BLOCKED": "该文件被文件防护拦截（敏感文件保护）。",
       "OUTSIDE_WORKSPACE": "该文件位于工作区范围之外。请在 设置 → 安全 → 文件防护 中启用「允许控制台预览工作区外文件」。",
       "FORBIDDEN": "访问被拒绝：没有预览此文件的权限。",
+      "AMBIGUOUS_ARTIFACT": "文件引用对应多个产物版本，无法安全预览或下载。请在产物列表中选择对应文件。",
+      "ARTIFACT_UNAVAILABLE": "文件登记无法恢复，请从产物面板确认原件。",
       "NOT_FOUND": "文件未找到，可能已被移动或删除。如果使用了相对路径，请尝试使用绝对路径。",
       "LOAD_FAILED": "加载文件预览失败。",
       "LOAD_FAILED_DETAIL": "加载文件预览失败：{{detail}}"
