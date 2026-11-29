@@ -1817,6 +1817,13 @@
       "update": "Update plugin",
       "versionCheckUnavailable": "Plugin version check is unavailable. MCP can continue running.",
       "frontendRefreshFailed": "The plugin was updated, but its interface could not refresh. Reload the page."
+    },
+    "qichacha": {
+      "name": "Qichacha · Enterprise data",
+      "description": "Connect one remote MCP endpoint with OAuth. Available tools and data depend on your Qichacha account permissions.",
+      "add": "Add and configure OAuth",
+      "manage": "Manage existing connection",
+      "authorizationHint": "Authorize using the system browser below. No API Key is required. After authorization, review available tools and access permissions on the connection card."
     }
   },
   "heartbeat": {
@@ -4575,7 +4582,9 @@
       "emptyInput": "Enter text or add an attachment.",
       "unavailable": "Cannot steer this run: {{reason}}",
       "failed": "Correction was not applied",
-      "reason": { "cancelled": "Task stopped" },
+      "reason": {
+        "cancelled": "Task stopped"
+      },
       "user": "User correction",
       "submitting": "Submitting",
       "accepted": "Received, waiting for next step",
