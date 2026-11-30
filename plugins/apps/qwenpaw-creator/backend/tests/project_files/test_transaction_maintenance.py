@@ -118,7 +118,10 @@ def test_transactions_without_a_terminal_state_are_kept(tmp_path):
         )
     ]
     settled = _transaction(
-        project_root, "settled", "RUNTIME_FINALIZED", age_days=1
+        project_root,
+        "settled",
+        "RUNTIME_FINALIZED",
+        age_days=1,
     )
 
     assert collect_project_transactions(project_root, retention=0)[0] == 1
@@ -127,7 +130,8 @@ def test_transactions_without_a_terminal_state_are_kept(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "policy", ["default", "project", "install", "no-baseline"]
+    "policy",
+    ["default", "project", "install", "no-baseline"],
 )
 def test_reclaim_of_pre_baseline_history(tmp_path, monkeypatch, policy):
     project_root = (
@@ -143,7 +147,7 @@ def test_reclaim_of_pre_baseline_history(tmp_path, monkeypatch, policy):
 
     reclaimed = policy in {"default", "no-baseline"}
     assert collect_project_transactions(project_root, retention=1)[0] == int(
-        reclaimed
+        reclaimed,
     )
     assert oldest.exists() is not reclaimed
     assert recent.is_dir() and unsettled.is_dir()
@@ -151,7 +155,8 @@ def test_reclaim_of_pre_baseline_history(tmp_path, monkeypatch, policy):
 
 @pytest.mark.parametrize("retention", [1, 50])
 def test_transaction_index_is_invalidated_only_after_a_deletion(
-    tmp_path, retention
+    tmp_path,
+    retention,
 ):
     project_root = _managed(tmp_path)
     root = project_root / "runtime" / "transactions"
@@ -164,7 +169,8 @@ def test_transaction_index_is_invalidated_only_after_a_deletion(
     )
 
     removed, removed_bytes = collect_project_transactions(
-        project_root, retention=retention
+        project_root,
+        retention=retention,
     )
     assert removed == int(retention == 1)
     index = root / INDEX_FILE_NAME
@@ -189,7 +195,9 @@ def test_switch_off_keeps_every_directory(tmp_path, monkeypatch):
     assert collect_project_transactions(project_root, retention=0) == (0, 0)
     assert directory.is_dir()
     assert not request_project_sweep(
-        project_root, directory_count=9, threshold=2
+        project_root,
+        directory_count=9,
+        threshold=2,
     )
     assert directory.is_dir()
 
@@ -204,7 +212,7 @@ def _services(root, *projects, broken=()):
         projects=SimpleNamespace(
             discover_project_ids=lambda: projects,
             project_root=project_root,
-        )
+        ),
     )
 
 
@@ -400,18 +408,26 @@ def test_an_expired_pass_deletes_nothing(tmp_path):
 
 @pytest.mark.parametrize("confirmation", ["project", "on-demand"])
 def test_automatic_reclaim_cap_requires_confirmation(
-    tmp_path, monkeypatch, confirmation
+    tmp_path,
+    monkeypatch,
+    confirmation,
 ):
     monkeypatch.setenv("CREATOR_STORAGE_AUTO_RECLAIM_MAX_BYTES", "1000")
     project_root = _managed(tmp_path)
     newest = _transaction(project_root, "new", "ABORTED", age_days=-4)
     oldest = _transaction(
-        project_root, "old", "ABORTED", age_days=-5, body_bytes=4096
+        project_root,
+        "old",
+        "ABORTED",
+        age_days=-5,
+        body_bytes=4096,
     )
     report = {}
 
     assert collect_project_transactions(
-        project_root, retention=1, report=report
+        project_root,
+        retention=1,
+        report=report,
     ) == (0, 0)
     assert report["skipped_bytes"] >= 4096
     assert collect_project_transactions(project_root, retention=1) == (0, 0)
@@ -532,11 +548,15 @@ def test_an_unsettled_reservation_keeps_its_transaction(
 
 
 def test_gc_reclaims_through_an_atomic_rename_not_a_partial_rmtree(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     project_root = _managed(tmp_path)
     doomed = _transaction(
-        project_root, "doomed", "RUNTIME_FINALIZED", age_days=2
+        project_root,
+        "doomed",
+        "RUNTIME_FINALIZED",
+        age_days=2,
     )
     keep = _transaction(project_root, "keep", "RUNTIME_FINALIZED", age_days=3)
     for directory in (doomed, keep):
@@ -578,7 +598,8 @@ def test_gc_reclaims_through_an_atomic_rename_not_a_partial_rmtree(
 
 
 def test_a_partially_deleted_tombstone_is_reclaimed_by_the_next_sweep(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     project_root = _managed(tmp_path)
     doomed = _transaction(

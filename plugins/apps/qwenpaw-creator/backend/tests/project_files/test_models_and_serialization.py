@@ -160,16 +160,16 @@ def _variant_project() -> Project:
         },
         order=["char:hero"],
     )
-    project.timelines.items["timeline:main"].elements_by_id["element:hero"] = (
-        TimelineElement(
-            element_id="element:hero",
-            span=TimelineSpan(start_tick=0, duration_tick=1_000),
-            location=ElementLocation(),
-            creation=R2VCreation(
-                character_refs=["char:hero"],
-                visual_variant_refs={"char:hero": "variant:fallen"},
-            ),
-        )
+    project.timelines.items["timeline:main"].elements_by_id[
+        "element:hero"
+    ] = TimelineElement(
+        element_id="element:hero",
+        span=TimelineSpan(start_tick=0, duration_tick=1_000),
+        location=ElementLocation(),
+        creation=R2VCreation(
+            character_refs=["char:hero"],
+            visual_variant_refs={"char:hero": "variant:fallen"},
+        ),
     )
     return Project.model_validate(project.model_dump(mode="json"))
 

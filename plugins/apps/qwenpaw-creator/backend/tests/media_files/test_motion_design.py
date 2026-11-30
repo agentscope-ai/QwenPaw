@@ -1024,7 +1024,8 @@ class TestCaptionStyleDerivation:
 
     @pytest.mark.parametrize("pack", [None, "variety_pop"])
     def test_unstamped_document_uses_the_current_pack_or_historical_fade(
-        self, pack
+        self,
+        pack,
     ):
         document = self._legacy_document()
         assert document.entrance == "pop"
@@ -1243,7 +1244,10 @@ class TestCaptionBackgroundOpacity:
         ],
     )
     def test_override_changes_only_a_plate_drawn_by_the_pack(
-        self, pack, alpha, plate
+        self,
+        pack,
+        alpha,
+        plate,
     ):
         html = render_caption_template(
             "底板不透明度",
@@ -1276,7 +1280,8 @@ class TestCaptionBackgroundOpacity:
 
     @pytest.mark.parametrize("opacity", [None, 0.25])
     def test_only_an_explicit_plate_pick_changes_the_stamp_and_staleness(
-        self, opacity
+        self,
+        opacity,
     ):
         def project(alpha):
             style = (
@@ -1286,7 +1291,8 @@ class TestCaptionBackgroundOpacity:
             )
             return SimpleNamespace(
                 settings=ProjectSettings(
-                    subtitle_template="warm_note", subtitle_style=style
+                    subtitle_template="warm_note",
+                    subtitle_style=style,
                 ),
             )
 
@@ -1300,7 +1306,8 @@ class TestCaptionBackgroundOpacity:
             animation=None,
         )
         stamp = caption_style_state(
-            "warm_note", {"color": "#FFE066", "background_opacity": opacity}
+            "warm_note",
+            {"color": "#FFE066", "background_opacity": opacity},
         )
         expected = "warm_note|#ffe066|1|1"
         assert stamp == (expected if opacity is None else expected + "|0.25")
@@ -1320,10 +1327,14 @@ class TestCaptionBackgroundOpacity:
         ],
     )
     def test_only_packs_with_plates_guide_the_agent_on_figures(
-        self, pack, opacity, fragment
+        self,
+        pack,
+        opacity,
+        fragment,
     ):
         line = subtitle_style_override_line(
-            {"background_opacity": opacity}, pack
+            {"background_opacity": opacity},
+            pack,
         )
         if fragment:
             assert fragment in line

@@ -263,10 +263,14 @@ def test_failed_receipt_reaches_agent_and_cannot_be_narrated_as_submitted(
 
 @pytest.mark.parametrize("cancel_first", [False, True])
 def test_required_approval_and_repeated_tool_only_one_real_admission(
-    tmp_path, monkeypatch, cancel_first
+    tmp_path,
+    monkeypatch,
+    cancel_first,
 ):
     _assert_approval_and_idempotent_admission(
-        tmp_path, monkeypatch, cancel_first
+        tmp_path,
+        monkeypatch,
+        cancel_first,
     )
 
 
@@ -972,7 +976,9 @@ def test_saved_prompt_authorization_rebinding(
             turns += 1
             if turns == 1:
                 return _request_execution(
-                    "saved-prompt", targetRefs=[target], kinds=[kind]
+                    "saved-prompt",
+                    targetRefs=[target],
+                    kinds=[kind],
                 )
             return AgentModelTurn(content="Complete.")
 

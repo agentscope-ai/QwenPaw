@@ -184,9 +184,8 @@ def _expected_reference_roles(
         rows = preview_r2v_reference_order(project, element_id)["references"]
         entity_roles = _bound_entity_roles(creation)
         plan = creation["generation_plan"]
-        if (
-            plan["method"] != "video_extend"
-            and not creation.get("video_reference_version_ids")
+        if plan["method"] != "video_extend" and not creation.get(
+            "video_reference_version_ids",
         ):
             _, live_element = find_timeline_element(project, element_id)
             slots = tuple(
@@ -212,7 +211,8 @@ def _expected_reference_roles(
                             continue
                         seen.add(version_id)
                         if (
-                            project_ref_media_kind(project, version_id) == "video"
+                            project_ref_media_kind(project, version_id)
+                            == "video"
                         ):
                             continue
                     roles.append(entity_roles.get(owner))
@@ -482,10 +482,7 @@ def check_changed_r2v_prompt_contracts(
                             code="STORYBOARD_PANEL_COUNT_MISSING",
                             pointer=storyboard_pointer,
                             element_id=str(element_id),
-                            message=(
-                                "分镜图未明确写清关键帧数量或网格排布，"
-                                "或数量说明互相矛盾。"
-                            ),
+                            message=("分镜图未明确写清关键帧数量或网格排布，" "或数量说明互相矛盾。"),
                             suggestion=(
                                 "写明实际画布比例、关键帧数量、几列几行和阅读顺序；"
                                 "数量由动作推进与衔接需要决定，不必等于视频镜头数。"
@@ -551,11 +548,9 @@ def check_changed_r2v_prompt_contracts(
                         )
                     )
                 elif generation_plan.get(
-                    "method"
+                    "method",
                 ) == "video_extend" and canonical_marker_indices(video_prompt):
-                    reference_violation = (
-                        "视频延长只接收所选前段视频，不能在正文引用图片。"
-                    )
+                    reference_violation = "视频延长只接收所选前段视频，不能在正文引用图片。"
                 if reference_violation:
                     findings.append(
                         _finding(

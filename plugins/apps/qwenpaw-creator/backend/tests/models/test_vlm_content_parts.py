@@ -674,7 +674,8 @@ def test_oversized_non_image_media_still_refused_with_guidance(
 
 
 def test_chat_completion_preserves_mixed_content_parts_in_request(
-    monkeypatch, patch_attributes
+    monkeypatch,
+    patch_attributes,
 ):
     captured: dict[str, object] = {}
     stages: list[str] = []
@@ -712,7 +713,7 @@ def test_chat_completion_preserves_mixed_content_parts_in_request(
                             {"type": "text", "text": "也看到了完整视频"},
                         ],
                     },
-                }
+                },
             ],
         },
         stages=stages,

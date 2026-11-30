@@ -511,7 +511,8 @@ def hold_sync_blocker(
             if "reference_order_generation" not in previous:
                 reference_order_generation = None
             reviewed_pointers = (
-                *previous.get("reviewed_pointers", ()), *reviewed_pointers,
+                *previous.get("reviewed_pointers", ()),
+                *reviewed_pointers,
             )
         payload = {
             "token": f"sync-blocker-{token}",
@@ -535,7 +536,8 @@ def clear_sync_blocker(reports_root: Path, *, pointer_group: str) -> None:
             path.unlink(missing_ok=True)
     except OSError:
         logger.exception(
-            "failed to release sync-review blocker %s", pointer_group,
+            "failed to release sync-review blocker %s",
+            pointer_group,
         )
 
 
@@ -557,7 +559,8 @@ def settle_reference_order_recheck(
             path.unlink()
         else:
             write_json(
-                path, {**fence, "reference_order_generation": generation},
+                path,
+                {**fence, "reference_order_generation": generation},
             )
 
 

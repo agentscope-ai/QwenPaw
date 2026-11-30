@@ -157,7 +157,11 @@ export function authorizationParameterSummary(
   const positiveDuration = (value: unknown): value is number =>
     typeof value === "number" && Number.isFinite(value) && value > 0;
   const extending = parameters.mode === "video_extend";
-  if (extending && positiveDuration(duration) && positiveDuration(timelineDuration)) {
+  if (
+    extending &&
+    positiveDuration(duration) &&
+    positiveDuration(timelineDuration)
+  ) {
     parts.push(
       i18n.t("executionAuth.extensionDuration", {
         duration,

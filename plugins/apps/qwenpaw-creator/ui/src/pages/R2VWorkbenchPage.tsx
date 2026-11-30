@@ -1802,18 +1802,21 @@ export function WorkbenchSurface({
                 artifact.file_id
               ]?.media_type.startsWith("image/"),
           ));
-      return [{
-        index: item.imageIndex ?? item.index,
-        referenceId: item.versionId,
-        name: item.name,
-        kind: item.kind === "continuity" ? "artifact" as const : item.kind,
-        missing: item.kind === "continuity" ? item.available === false : !available,
-        thumbUrl: !available
-          ? null
-          : source
-          ? getAssetVersionMediaUrl(item.versionId)
-          : getArtifactVersionMediaUrl(item.versionId),
-      }];
+      return [
+        {
+          index: item.imageIndex ?? item.index,
+          referenceId: item.versionId,
+          name: item.name,
+          kind: item.kind === "continuity" ? ("artifact" as const) : item.kind,
+          missing:
+            item.kind === "continuity" ? item.available === false : !available,
+          thumbUrl: !available
+            ? null
+            : source
+            ? getAssetVersionMediaUrl(item.versionId)
+            : getArtifactVersionMediaUrl(item.versionId),
+        },
+      ];
     });
   };
   const sbTokens = tokensForOrder(storyboardReferenceOrder);

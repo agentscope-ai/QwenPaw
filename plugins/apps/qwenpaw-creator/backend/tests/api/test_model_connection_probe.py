@@ -420,7 +420,9 @@ def _connection_test_replying(
 ):
     async def fake_send(*_args):
         return httpx.Response(
-            200, text=text, headers={"content-type": content_type}
+            200,
+            text=text,
+            headers={"content-type": content_type},
         )
 
     monkeypatch.setattr(model_routes, "load_model_config", _ProbeConfig)
@@ -449,7 +451,12 @@ def _connection_test_replying(
     ids=["completion", "model-list"],
 )
 def test_only_a_capability_probe_verifies_the_model(
-    monkeypatch, type_, base_url, model, protocol, verified
+    monkeypatch,
+    type_,
+    base_url,
+    model,
+    protocol,
+    verified,
 ):
     result = _connection_test_replying(
         _request(
@@ -485,11 +492,18 @@ def test_only_a_capability_probe_verifies_the_model(
     ids=["voice-list", "synthesis", "missing-audio"],
 )
 def test_tts_probe_verdict_depends_on_the_reply(
-    monkeypatch, model, protocol, reply, verified
+    monkeypatch,
+    model,
+    protocol,
+    reply,
+    verified,
 ):
     result = _connection_test_replying(
         _request(
-            type="tts", model_name=model, protocol=protocol, provider=None
+            type="tts",
+            model_name=model,
+            protocol=protocol,
+            provider=None,
         ),
         monkeypatch,
         json.dumps({"output": reply}),
@@ -1226,7 +1240,10 @@ def test_openai_image_probe_still_uses_model_retrieve() -> None:
     ids=["openai-compatible", "keyless-zen"],
 )
 def test_openai_style_llm_probe_posts_chat_with_optional_auth(
-    base, model, protocol, api_key
+    base,
+    model,
+    protocol,
+    api_key,
 ):
     url, headers, payload = _probe_payload(
         _request(
@@ -1272,7 +1289,10 @@ def test_openai_style_llm_probe_posts_chat_with_optional_auth(
     ids=["anthropic", "anthropic-keyless", "minimax"],
 )
 def test_anthropic_style_llm_probe_uses_messages_without_an_output_cap(
-    base, model, protocol, api_key
+    base,
+    model,
+    protocol,
+    api_key,
 ):
     url, headers, payload = _probe_payload(
         _request(
@@ -1292,7 +1312,7 @@ def test_anthropic_style_llm_probe_uses_messages_without_an_output_cap(
     assert payload["model"] == model
     assert "max_tokens" not in payload
     assert payload["messages"] == [
-        {"role": "user", "content": "Reply with pong only."}
+        {"role": "user", "content": "Reply with pong only."},
     ]
 
 
@@ -1316,7 +1336,7 @@ def test_gemini_llm_probe_uses_generate_content_with_optional_query_key(
     assert url == base + suffix + (f"?key={api_key}" if api_key else "")
     assert "Authorization" not in headers
     assert payload["contents"] == [
-        {"parts": [{"text": "Reply with pong only."}]}
+        {"parts": [{"text": "Reply with pong only."}]},
     ]
     assert "maxOutputTokens" not in payload.get("generationConfig", {})
 
@@ -1380,7 +1400,10 @@ def _fun_task(status, **fields):
         pytest.param(_fun_task("HELD"), False, None, id="unknown-state"),
         pytest.param(_fun_task("SUCCEEDED"), False, None, id="no-subtask-yet"),
         pytest.param(
-            {"task_status": "PENDING"}, None, "task_id", id="no-task-id"
+            {"task_status": "PENDING"},
+            None,
+            "task_id",
+            id="no-task-id",
         ),
         pytest.param("InternalError", None, "output", id="invalid-output"),
         pytest.param(_fun_task("FAILED"), None, "FAILED", id="failed"),
@@ -1456,7 +1479,9 @@ def test_fun_asr_verdict_requires_a_transcript_or_confirmed_silence(
     error,
 ):
     result = _connection_test_replying(
-        _request(), monkeypatch, json.dumps({"output": output})
+        _request(),
+        monkeypatch,
+        json.dumps({"output": output}),
     )
     assert uploaded_samples
     assert result.ok is (error is None)
@@ -1605,7 +1630,8 @@ _ASR_SUBMIT_REPLY = {
 
 
 def _capture_dispatch(
-    monkeypatch, reply: dict | None = None
+    monkeypatch,
+    reply: dict | None = None,
 ) -> list[httpx.Request]:
     """Capture real HTTPX requests without opening network connections."""
     sent: list[httpx.Request] = []

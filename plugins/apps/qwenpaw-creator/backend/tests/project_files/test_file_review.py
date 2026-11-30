@@ -165,10 +165,7 @@ def test_rejection_feedback_is_durable_and_idempotent(tmp_path) -> None:
     assert resolved.status is ReviewStatus.PENDING
     assert journal.state is ReviewDecisionJournalState.FINALIZED
     assert journal.rejection_feedback is not None
-    assert (
-        journal.rejection_feedback.feedback_note
-        == "人物状态不对；保持身份一致后重做"
-    )
+    assert journal.rejection_feedback.feedback_note == "人物状态不对；保持身份一致后重做"
     assert "/name" in journal.runtime_feedback_message
     assert [target.json_pointers for target in journal.rejection_targets] == [
         ["/name"],

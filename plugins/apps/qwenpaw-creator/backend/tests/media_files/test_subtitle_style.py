@@ -400,7 +400,8 @@ def test_delete_refuses_builtin_and_missing(subtitle_client) -> None:
 
 def test_update_refuses_unknown_id(subtitle_client) -> None:
     response = subtitle_client.put(
-        "/subtitle-packs/custom/user:nope", json=BUNDLE
+        "/subtitle-packs/custom/user:nope",
+        json=BUNDLE,
     )
     assert response.status_code == 404
 
@@ -441,7 +442,8 @@ def test_the_face_pick_survives_save_list_and_reapply(subtitle_client) -> None:
 
 def test_update_replaces_or_clears_the_face(subtitle_client) -> None:
     created = subtitle_client.post(
-        "/subtitle-packs/custom", json=FONT_BUNDLE
+        "/subtitle-packs/custom",
+        json=FONT_BUNDLE,
     ).json()
     updated = subtitle_client.put(
         f"/subtitle-packs/custom/{created['styleId']}",
@@ -458,7 +460,8 @@ def test_update_replaces_or_clears_the_face(subtitle_client) -> None:
 
 
 def test_legacy_files_without_a_face_still_load(
-    subtitle_client, tmp_path
+    subtitle_client,
+    tmp_path,
 ) -> None:
     directory = tmp_path / "user-subtitle-styles"
     directory.mkdir()

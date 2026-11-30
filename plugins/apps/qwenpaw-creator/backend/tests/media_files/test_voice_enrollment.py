@@ -196,7 +196,7 @@ def test_design_enrollment_persists_voice_and_recovers_audition(
                 target_ref="asset:hero",
                 arguments={"voicePrompt": prompt},
                 idempotency_key="voice-key-1",
-            )
+            ),
         )
 
     calls = {"design": 0, "synthesize": 0}
@@ -420,7 +420,8 @@ def test_a_created_voice_keeps_its_own_identity(tts_defaults) -> None:
 
 
 def test_model_without_system_voices_keeps_an_empty_voice(
-    monkeypatch, tts_defaults
+    monkeypatch,
+    tts_defaults,
 ) -> None:
     monkeypatch.setenv("TTS_MODEL_NAME", "cosyvoice-v3.5-plus")
     monkeypatch.setenv("TTS_VOICE", "")
@@ -573,7 +574,8 @@ def _bind(
         assert request.method == "POST"
         captured["body"] = json.loads(request.content)
         return httpx.Response(
-            200, json={"output": {"task_id": "task-voice-1"}}
+            200,
+            json={"output": {"task_id": "task-voice-1"}},
         )
 
     transport = httpx.MockTransport(reply)
@@ -610,7 +612,9 @@ def _bind(
     ],
 )
 def test_reference_voice_support_matches_the_provider_contract(
-    model, backend, expected
+    model,
+    backend,
+    expected,
 ):
     args = (backend,) if backend else ()
     assert video_reference_voice_support(model, *args) == expected

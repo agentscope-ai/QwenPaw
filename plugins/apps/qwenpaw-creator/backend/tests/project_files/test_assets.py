@@ -1325,12 +1325,12 @@ def test_force_delete_marks_final_video_and_element_outputs_stale(
     )
     project.assets.artifact_slots_by_id[final_slot.slot_id] = final_slot
     project.assets.artifact_slots_by_id[element_slot.slot_id] = element_slot
-    project.assets.artifact_versions_by_id[final_version.version_id] = (
-        final_version
-    )
-    project.assets.artifact_versions_by_id[element_version.version_id] = (
-        element_version
-    )
+    project.assets.artifact_versions_by_id[
+        final_version.version_id
+    ] = final_version
+    project.assets.artifact_versions_by_id[
+        element_version.version_id
+    ] = element_version
 
     base = _publish_project(store, base, project)
 
@@ -1375,12 +1375,12 @@ def test_force_delete_marks_final_video_and_element_outputs_stale(
         stale=False,
         created_at=NOW,
     )
-    after.assets.artifact_slots_by_id[storyboard_slot.slot_id] = (
-        storyboard_slot
-    )
-    after.assets.artifact_versions_by_id[storyboard_version.version_id] = (
-        storyboard_version
-    )
+    after.assets.artifact_slots_by_id[
+        storyboard_slot.slot_id
+    ] = storyboard_slot
+    after.assets.artifact_versions_by_id[
+        storyboard_version.version_id
+    ] = storyboard_version
     # Re-publish so the store accepts the addition, then force-delete
     # another version to confirm staleness is still applied.
     base2 = _publish_project(store, snapshot, after)

@@ -559,7 +559,9 @@ def requested_work_node(snapshot: Any, node: WorkNode) -> RequestedWorkNode:
                         mode="video_extend",
                         extensionElementId=element.element_id,
                         extensionMaterialVersionId=_extension_material_version(
-                            project, timeline, element
+                            project,
+                            timeline,
+                            element,
                         ),
                     )
                 break

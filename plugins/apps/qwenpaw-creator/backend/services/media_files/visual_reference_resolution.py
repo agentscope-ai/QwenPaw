@@ -389,12 +389,12 @@ def preview_r2v_reference_order(
             else None
         )
         available = bool(
-            version_id and project_ref_media_kind(project, version_id) == "video"
+            version_id
+            and project_ref_media_kind(project, version_id) == "video",
         )
         predecessor_label = (
-            (predecessor.label if predecessor else "")
-            or plan.predecessor_element_id
-        )
+            predecessor.label if predecessor else ""
+        ) or plan.predecessor_element_id
         reference_label = "前段视频" if extending else "前段末帧"
         references.append(
             {
@@ -405,14 +405,15 @@ def preview_r2v_reference_order(
                 "kind": "continuity",
                 "available": available,
                 "name": f"{predecessor_label} · {reference_label}",
-            }
+            },
         )
         if extending:
             from models.config import get_video_backend, get_video_model_name
             from models.video_capabilities import supports_video_continuation
 
             supports_plan = supports_video_continuation(
-                get_video_model_name(), get_video_backend()
+                get_video_model_name(),
+                get_video_backend(),
             )
     if (
         stage == "video"

@@ -158,7 +158,7 @@ class TestAutoSnapshotTimelines:
         snapshot["timeline_id"] = sid
         snapshot["description"] = "自动快照：修改前的时间轴副本"
         snapshot["elements_by_id"] = {
-            snapped_element: _element(snapped_element)
+            snapped_element: _element(snapped_element),
         }
         snapshot["order"] = [snapped_element]
         base["timelines"]["items"][sid] = snapshot

@@ -758,7 +758,12 @@ function videoCanReuseLlmKey(protocol: string): boolean {
 
 function connectionInputs(config: ModelConfigData, type: ModelType): string {
   const item = config[type] as ModelConfigItem;
-  const itemInputs = [item.protocol, item.base_url, item.model_name, item.api_key];
+  const itemInputs = [
+    item.protocol,
+    item.base_url,
+    item.model_name,
+    item.api_key,
+  ];
 
   switch (type) {
     case "vlm":
@@ -1467,7 +1472,13 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         setTested((prev) => {
           const result = { ...prev, [type]: false };
           if (type === "llm") {
-            for (const section of ["image", "video", "tts", "asr", "s2v"] as const) {
+            for (const section of [
+              "image",
+              "video",
+              "tts",
+              "asr",
+              "s2v",
+            ] as const) {
               if (config[section].reuse_llm_key) result[section] = false;
             }
             if (config.embedding.reuse_vlm_key) result.embedding = false;
@@ -1876,7 +1887,8 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           voice: type === "tts" ? config.tts.voice : undefined,
           require_api_key: !isFree,
         });
-        if (inputs !== connectionInputs(latestConfig.current, type)) return false;
+        if (inputs !== connectionInputs(latestConfig.current, type))
+          return false;
         if (data.ok) {
           if (data.capability_verified === false) {
             // The backend only managed a free read-only call for this

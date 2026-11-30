@@ -89,7 +89,10 @@ def test_summary_splits_review_prompt_sync_and_other() -> None:
     ids=["review-over-sync", "sync-over-script"],
 )
 def test_summary_counts_overlapping_gates_once(
-    item, winner, excluded, completed
+    item,
+    winner,
+    excluded,
+    completed,
 ):
     items = [item]
     if completed:

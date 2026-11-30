@@ -461,7 +461,10 @@ def test_run_forwards_the_subprocess_contract(
     ],
 )
 def test_slots_respect_the_memory_limit_and_usage(
-    monkeypatch, limit_mb, used_mb, slots
+    monkeypatch,
+    limit_mb,
+    used_mb,
+    slots,
 ):
     monkeypatch.delenv(media_gate.ENV_SLOTS, raising=False)
     monkeypatch.setattr(media_gate, "container_memory_mb", lambda: limit_mb)
@@ -503,7 +506,11 @@ def test_cgroup_used_mb_excludes_page_cache(tmp_path, monkeypatch) -> None:
     [("250000 100000", None, 2), (None, "400000", 4)],
 )
 def test_cpu_budget_reads_cgroup_quota(
-    tmp_path, monkeypatch, v2, quota, expected
+    tmp_path,
+    monkeypatch,
+    v2,
+    quota,
+    expected,
 ):
     for key, value in (
         ("_CGROUP_V2_CPU_MAX", v2),

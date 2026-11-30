@@ -419,7 +419,9 @@ def _probe_video_end_offset(source: Path, ffprobe_path: str) -> float:
             # Matroska and fragmented media can omit the stream duration.
             # Use the final presentation timestamp, independent of decode order.
             packets = probe(
-                "-show_packets", "-show_entries", "packet=pts,duration",
+                "-show_packets",
+                "-show_entries",
+                "packet=pts,duration",
             )
             last = max(
                 (packet for packet in packets["packets"] if "pts" in packet),
@@ -438,7 +440,11 @@ def _probe_video_end_offset(source: Path, ffprobe_path: str) -> float:
             raise ValueError("the video stream has no positive end offset")
         return offset_us / 1_000_000
     except (
-        RuntimeError, ValueError, KeyError, IndexError, ZeroDivisionError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        IndexError,
+        ZeroDivisionError,
     ) as error:
         raise ValidationError(
             "无法读取延长素材的视频轨结束时间；请检查前段视频",

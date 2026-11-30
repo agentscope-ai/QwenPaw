@@ -345,7 +345,8 @@ def test_mixed_strategy_and_shots_commit_still_runs_script_check(
         fake_script_check,
     )
     project = _project_with_element(
-        {"narrative": "猫看向窗外"}, project=PROJECT_JSON
+        {"narrative": "猫看向窗外"},
+        project=PROJECT_JSON,
     )
     result = maybe_sync_review(
         project_id="project-run-review",
@@ -383,7 +384,8 @@ def test_mixed_pointer_groups_review_concurrently(
 
     monkeypatch.setattr(text_model, "chat_completion", fake_chat_completion)
     project = _project_with_element(
-        {"video_prompt": "纸船穿过晨光倒影"}, project=PROJECT_JSON
+        {"video_prompt": "纸船穿过晨光倒影"},
+        project=PROJECT_JSON,
     )
     result = maybe_sync_review(
         project_id="project-run-review",
@@ -498,9 +500,7 @@ def test_empty_r2v_prompt_is_reported_without_calling_review_model(
         {
             "type": "r2v",
             "narrative": "我们出发。",
-            "storyboard_prompt": (
-                "16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"
-            ),
+            "storyboard_prompt": ("16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"),
             "video_prompt": "",
         },
         enabled=True,
@@ -548,12 +548,8 @@ def test_clean_r2v_prompt_repair_releases_contract_blocker(
         {
             "type": "r2v",
             "narrative": "我们出发。",
-            "storyboard_prompt": (
-                "16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"
-            ),
-            "video_prompt": (
-                "[Image 1] 仅提供分镜动作顺序。" "角色坚定地说：‘我们出发。’"
-            ),
+            "storyboard_prompt": ("16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"),
+            "video_prompt": ("[Image 1] 仅提供分镜动作顺序。" "角色坚定地说：‘我们出发。’"),
         },
         enabled=True,
         timeline_id="timeline:main",
@@ -606,8 +602,7 @@ def test_happyhorse_explicit_reference_roles_follow_runtime_order(
                                 "prop_refs": ["prop:lamp"],
                                 "narrative": "",
                                 "storyboard_prompt": (
-                                    "16:9 故事板，1 个分镜格；"
-                                    "每一个分镜格内部均为 16:9。"
+                                    "16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"
                                 ),
                                 "video_prompt": (
                                     "[Image 1] is the storyboard. "
@@ -845,10 +840,14 @@ def test_explicit_reference_order_still_catches_a_real_swap(
 
 @pytest.mark.parametrize("swap_roles", [False, True])
 def test_pending_implicit_scene_keeps_its_reference_position(
-    tmp_path, monkeypatch, swap_roles,
+    tmp_path,
+    monkeypatch,
+    swap_roles,
 ):
     monkeypatch.setattr(
-        model_config, "get_video_model_name", lambda: "wan3.0-video-prime",
+        model_config,
+        "get_video_model_name",
+        lambda: "wan3.0-video-prime",
     )
     monkeypatch.setattr(model_config, "get_video_backend", lambda: "wan")
     first, second = ("prop", "scene") if swap_roles else ("scene", "prop")
@@ -866,9 +865,13 @@ def test_pending_implicit_scene_keeps_its_reference_position(
     ]["default"]
     scene["selected_artifact_version_id"] = None
     pointer = "/timelines/items/t/elements_by_id/e/creation/video_prompt"
-    assert check_changed_r2v_prompt_contracts(
-        project, [pointer],
-    )["passed"] is not swap_roles
+    assert (
+        check_changed_r2v_prompt_contracts(
+            project,
+            [pointer],
+        )["passed"]
+        is not swap_roles
+    )
 
     # Model a role-only advisory written before the selection was available.
     reports_root = tmp_path / "run-review"
@@ -881,13 +884,15 @@ def test_pending_implicit_scene_keeps_its_reference_position(
         reference_order_generation=project["generation"],
     )
     assert text_review.active_sync_review_gates(
-        reports_root, Project.model_validate(project),
+        reports_root,
+        Project.model_validate(project),
     )
 
     scene["selected_artifact_version_id"] = "artifact-version-scene"
     project["generation"] += 1
     gates = text_review.active_sync_review_gates(
-        reports_root, Project.model_validate(project),
+        reports_root,
+        Project.model_validate(project),
     )
     assert bool(gates) is swap_roles
 
@@ -1211,9 +1216,7 @@ def test_panel_count_requires_an_explicit_panel_noun(monkeypatch) -> None:
     )
     monkeypatch.setattr(model_config, "get_video_backend", lambda: "wan")
     project = _r2v_contract_project(
-        storyboard_prompt=(
-            "16:9 故事板，3 格角色造型研究；" "每一个分镜格内部均为 16:9。"
-        ),
+        storyboard_prompt=("16:9 故事板，3 格角色造型研究；" "每一个分镜格内部均为 16:9。"),
         video_prompt="[Image 1] 仅提供分镜动作顺序。",
         dialogues=("", "", ""),
     )
@@ -1294,16 +1297,12 @@ def test_keyframe_count_is_independent_of_shots(monkeypatch) -> None:
     monkeypatch.setattr(model_config, "get_video_backend", lambda: "wan")
     dialogues = ("",)  # one continuous shot can have many reference frames
     declared = _r2v_contract_project(
-        storyboard_prompt=(
-            "16:9 故事板，九宫格布局；" "每一个分镜格内部均为 16:9。"
-        ),
+        storyboard_prompt=("16:9 故事板，九宫格布局；" "每一个分镜格内部均为 16:9。"),
         video_prompt="[Image 1] 仅提供分镜动作顺序。",
         dialogues=dialogues,
     )
     more_keyframes = _r2v_contract_project(
-        storyboard_prompt=(
-            "16:9 故事板，十六宫格布局；" "每一个分镜格内部均为 16:9。"
-        ),
+        storyboard_prompt=("16:9 故事板，十六宫格布局；" "每一个分镜格内部均为 16:9。"),
         video_prompt="[Image 1] 仅提供分镜动作顺序。",
         dialogues=dialogues,
     )
@@ -1331,13 +1330,9 @@ def test_happyhorse_role_scan_uses_the_full_reference_segment(
     )
     monkeypatch.setattr(model_config, "get_video_backend", lambda: "wan")
     project = _r2v_contract_project(
-        storyboard_prompt=(
-            "16:9 故事板，1 个分镜格；每一个分镜格内部均为 16:9。"
-        ),
+        storyboard_prompt=("16:9 故事板，1 个分镜格；每一个分镜格内部均为 16:9。"),
         video_prompt=(
-            "[Image 1] "
-            + ("中性视觉说明。" * 100)
-            + "This is the scene environment."
+            "[Image 1] " + ("中性视觉说明。" * 100) + "This is the scene environment."
         ),
     )
 
@@ -1389,8 +1384,7 @@ def test_happyhorse_role_scan_uses_the_full_reference_segment(
             "kling/kling-v3-omni-video-generation",
             "kling",
             "zh-CN",
-            "<<<image_1>>> 为分镜。<<<image_2>>> 为场景环境。"
-            + "<<<image_3>>> 为角色人物。",
+            "<<<image_1>>> 为分镜。<<<image_2>>> 为场景环境。" + "<<<image_3>>> 为角色人物。",
         ),
         (
             "vidu/viduq3-mix_reference2video",
@@ -1410,9 +1404,7 @@ def test_positional_provider_reference_roles_follow_runtime_order(
     monkeypatch.setattr(model_config, "get_video_model_name", lambda: model)
     monkeypatch.setattr(model_config, "get_video_backend", lambda: backend)
     project = _r2v_contract_project(
-        storyboard_prompt=(
-            "16:9 故事板，1 个分镜格；每一个分镜格内部均为 16:9。"
-        ),
+        storyboard_prompt=("16:9 故事板，1 个分镜格；每一个分镜格内部均为 16:9。"),
         video_prompt=prompt,
         character_refs=("char:hero",),
         scene_ref="scene:room",
@@ -1450,5 +1442,5 @@ def test_extension_prompt_contract_checks_only_media_that_the_plan_sends():
         "findings"
     ]
     assert [item["code"] for item in findings] == [
-        "VIDEO_REFERENCE_SYNTAX_INVALID"
+        "VIDEO_REFERENCE_SYNTAX_INVALID",
     ]

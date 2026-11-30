@@ -358,7 +358,8 @@ def test_official_caption_never_silently_falls_back(
             error="capture rejected",
         ),
         composite_motion_layers=lambda **kw: SimpleNamespace(
-            success=False, error="composite rejected"
+            success=False,
+            error="composite rejected",
         ),
     )
 
@@ -736,7 +737,7 @@ async def test_pending_caption_design_preserves_newer_edits(
     patch_attributes(
         motion_design,
         materialize_keyframe=lambda *_args, **_kwargs: SimpleNamespace(
-            path=tmp_path / "frame.jpg"
+            path=tmp_path / "frame.jpg",
         ),
         verified_indexed_path=lambda *_: tmp_path / "video.mp4",
     )

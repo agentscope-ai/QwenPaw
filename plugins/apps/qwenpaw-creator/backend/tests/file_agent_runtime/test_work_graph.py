@@ -78,9 +78,9 @@ def _historical_video_project() -> Project:
     old.stale = True
     old.stale_reason = "Element 生成输入已修改，需要重新生成"
     for version_id in ("clip-old", "clip-new"):
-        project.assets.files_by_id[f"file-{version_id}"].media_type = (
-            "video/mp4"
-        )
+        project.assets.files_by_id[
+            f"file-{version_id}"
+        ].media_type = "video/mp4"
     return project
 
 
@@ -105,7 +105,10 @@ def _adopt_historical_video(project: Project):
 
 @pytest.mark.parametrize("schema_version", [9, 10, 11])
 @pytest.mark.parametrize("creation_type", ["r2v", "i2v"])
-def test_legacy_video_acceptance_survives_the_upgrade(creation_type, schema_version):
+def test_legacy_video_acceptance_survives_the_upgrade(
+    creation_type,
+    schema_version,
+):
     from services.project_files.migrations import migrate_project_document
     from services.project_files.models import I2VCreation
     from services.project_files.prompt_sync import digest
@@ -116,15 +119,18 @@ def test_legacy_video_acceptance_survives_the_upgrade(creation_type, schema_vers
     ]
     if creation_type == "i2v":
         element.creation = I2VCreation(
-            video_prompt="动作", first_frame_version_id="board-new",
+            video_prompt="动作",
+            first_frame_version_id="board-new",
         )
     legacy = project.model_dump(mode="json")
     legacy["schema_version"] = schema_version
-    creation = legacy["timelines"]["items"]["timeline:main"][
-        "elements_by_id"
-    ]["clip-history"]["creation"]
+    creation = legacy["timelines"]["items"]["timeline:main"]["elements_by_id"][
+        "clip-history"
+    ]["creation"]
     creation.pop(
-        "generation_plan" if creation_type == "r2v" else "predecessor_element_id"
+        "generation_plan"
+        if creation_type == "r2v"
+        else "predecessor_element_id",
     )
     if schema_version <= 10:
         for field in (
@@ -135,8 +141,12 @@ def test_legacy_video_acceptance_survives_the_upgrade(creation_type, schema_vers
             del creation[field]
     if schema_version == 9:
         del creation["generate_audio"]
-    slot = legacy["assets"]["artifact_slots_by_id"]["element:clip-history:main"]
-    slot["metadata"]["selectionAcceptance"]["inputFingerprint"] = "sha256:" + digest(
+    slot = legacy["assets"]["artifact_slots_by_id"][
+        "element:clip-history:main"
+    ]
+    slot["metadata"]["selectionAcceptance"][
+        "inputFingerprint"
+    ] = "sha256:" + digest(
         {
             "creation": creation,
             "duration_tick": element.span.duration_tick,
@@ -148,9 +158,11 @@ def test_legacy_video_acceptance_survives_the_upgrade(creation_type, schema_vers
     graph = derive_work_graph(upgraded)
     assert graph.by_id["video:clip-history"].status is WorkNodeStatus.DONE
     assert graph.by_id["compose:timeline:main"].status is WorkNodeStatus.READY
-    creation = upgraded.timelines.items["timeline:main"].elements_by_id[
-        "clip-history"
-    ].creation
+    creation = (
+        upgraded.timelines.items["timeline:main"]
+        .elements_by_id["clip-history"]
+        .creation
+    )
     if schema_version == 9:
         creation.generate_audio = False
     else:
@@ -584,9 +596,9 @@ def test_missing_visual_prompt_is_a_model_required_gap(base_state) -> None:
     entity = _entity("char:hero", variants)
     entity.variants.items["var:default"].prompt = ""
     if base_state != "none":
-        entity.variants.items["var:default"].derived_from_variant_id = (
-            "var:base"
-        )
+        entity.variants.items[
+            "var:default"
+        ].derived_from_variant_id = "var:base"
     project.visual.entities.items[entity.entity_id] = entity
     project.visual.entities.order.append(entity.entity_id)
 
@@ -700,9 +712,9 @@ def test_stale_manual_storyboard_is_visible_but_not_dispatched() -> None:
         owner_ref="element:elem:one",
         version_id="art:manual-storyboard",
     )
-    project.assets.artifact_versions_by_id["art:manual-storyboard"].stale = (
-        True
-    )
+    project.assets.artifact_versions_by_id[
+        "art:manual-storyboard"
+    ].stale = True
 
     graph = derive_work_graph(project)
     node = graph.by_id["storyboard:elem:one"]
@@ -1118,12 +1130,12 @@ def test_episode_compilation_reuses_artifacts_with_original_audio(
             owner_ref=f"timeline:timeline:ep{episode}",
             version_id=version_id,
         )
-        project.assets.files_by_id[f"file-{version_id}"].media_type = (
-            "video/mp4"
-        )
-        project.assets.artifact_versions_by_id[version_id].duration_seconds = (
-            10.0
-        )
+        project.assets.files_by_id[
+            f"file-{version_id}"
+        ].media_type = "video/mp4"
+        project.assets.artifact_versions_by_id[
+            version_id
+        ].duration_seconds = 10.0
         _add_element(
             project,
             TimelineElement(
@@ -1315,7 +1327,8 @@ def test_stale_script_version_marks_script_node_stale() -> None:
 
 
 @pytest.mark.parametrize(
-    "body", ["已发布正文：孙老四端茶，说完台词。", "", "  \n"]
+    "body",
+    ["已发布正文：孙老四端茶，说完台词。", "", "  \n"],
 )
 def test_authored_episode_body_satisfies_script_dependency(body: str) -> None:
     project = _project()
@@ -1779,7 +1792,10 @@ def test_anchored_video_can_publish_without_storyboard(legacy):
 
 def test_video_without_storyboard_gets_stale_when_its_visual_reference_changes():
     project = _project()
-    scene = _entity("scene:station", {"var:night": "asset-old", "var:dawn": None})
+    scene = _entity(
+        "scene:station",
+        {"var:night": "asset-old", "var:dawn": None},
+    )
     project.visual.entities.items[scene.entity_id] = scene
     project.visual.entities.order.append(scene.entity_id)
     shot = _element(
@@ -1806,22 +1822,36 @@ def test_video_without_storyboard_gets_stale_when_its_visual_reference_changes()
             owner_ref="asset:scene:station",
             version_id=version_id,
         )
-        scene.variants.items["var:night"].generated_artifact_version_ids = [version_id]
-        scene.variants.items["var:night"].selected_artifact_version_id = version_id
+        scene.variants.items["var:night"].generated_artifact_version_ids = [
+            version_id,
+        ]
+        scene.variants.items[
+            "var:night"
+        ].selected_artifact_version_id = version_id
 
     select_scene_version("asset-old")
-    assert derive_work_graph(project).by_id["video:shot"].status is WorkNodeStatus.DONE
+    assert (
+        derive_work_graph(project).by_id["video:shot"].status
+        is WorkNodeStatus.DONE
+    )
     select_scene_version("asset-new")
-    assert derive_work_graph(project).by_id["video:shot"].status is WorkNodeStatus.STALE
+    assert (
+        derive_work_graph(project).by_id["video:shot"].status
+        is WorkNodeStatus.STALE
+    )
 
     slot = project.assets.artifact_slots_by_id["element:shot:main"]
     slot.selected_version_id = None
     select_scene_version("asset-old")
     models = ("", "wan3.0-video-prime")
-    initial = derive_work_graph(project, media_models=models).by_id["video:shot"]
+    initial = derive_work_graph(project, media_models=models).by_id[
+        "video:shot"
+    ]
     ledger = dispatch_ledger_fingerprint(initial.dispatch_fingerprint, models)
     failure = _task(
-        "r2v_generation", "element:shot", TaskStatus.FAILED,
+        "r2v_generation",
+        "element:shot",
+        TaskStatus.FAILED,
         idempotency_key=f"dag-video:shot-{dispatch_slot(ledger)}",
     )
 
@@ -1847,9 +1877,13 @@ def test_video_without_storyboard_gets_stale_when_its_visual_reference_changes()
 def test_work_graph_checks_video_extension_capability(monkeypatch, can_extend):
     monkeypatch.setattr("models.config.get_video_backend", lambda: "wan")
     model = "wan3.0-video-prime" if can_extend else "wan2.7-r2v"
-    project = _pair_project(generation_plan=R2VGenerationPlan(
-        method="video_extend", use_storyboard=False, predecessor_element_id="g1",
-    ))
+    project = _pair_project(
+        generation_plan=R2VGenerationPlan(
+            method="video_extend",
+            use_storyboard=False,
+            predecessor_element_id="g1",
+        ),
+    )
     _select_slot(
         project,
         slot_id="element:g1:main",
@@ -1857,9 +1891,15 @@ def test_work_graph_checks_video_extension_capability(monkeypatch, can_extend):
         owner_ref="element:g1",
         version_id="prev",
     )
-    graph = derive_work_graph(project, media_models=("", model), ffmpeg_ready=True)
+    graph = derive_work_graph(
+        project,
+        media_models=("", model),
+        ffmpeg_ready=True,
+    )
     node = graph.by_id["video:g2"]
-    assert node.status is (WorkNodeStatus.READY if can_extend else WorkNodeStatus.GATED)
+    assert node.status is (
+        WorkNodeStatus.READY if can_extend else WorkNodeStatus.GATED
+    )
     if not can_extend:
         assert "不支持视频延长" in node.missing[0]
 
@@ -1870,7 +1910,7 @@ def test_invalid_declared_predecessor_is_reported_without_using_closest_shot():
             method="video_extend",
             use_storyboard=False,
             predecessor_element_id="missing",
-        )
+        ),
     )
     node = derive_work_graph(project, ffmpeg_ready=True).by_id["video:g2"]
     assert node.status is WorkNodeStatus.GATED

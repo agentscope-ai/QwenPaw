@@ -1315,7 +1315,9 @@ def test_search_visual_refs_by_image_presigns_local_media_when_oss_ready(
 
 
 @pytest.mark.parametrize(
-    "lens_ready", [True, False], ids=["lens", "text-fallback"]
+    "lens_ready",
+    [True, False],
+    ids=["lens", "text-fallback"],
 )
 def test_reference_image_grounding_prefers_lens_with_text_fallback(
     patch_attributes,
@@ -1331,7 +1333,7 @@ def test_reference_image_grounding_prefers_lens_with_text_fallback(
             "url": "https://img.test/lens-match.jpg",
             "title": "Lens match",
             "provider": "serper_lens",
-        }
+        },
     ]
     issues = (
         []
@@ -1383,8 +1385,8 @@ def test_reference_image_grounding_prefers_lens_with_text_fallback(
                         "text": "Erling Haaland",
                         "type": "person",
                         "reference_image": image_ref,
-                    }
-                ]
+                    },
+                ],
             },
             force=True,
             include_visuals=True,

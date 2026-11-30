@@ -987,7 +987,8 @@ class ProjectRuntimeSessionStore:
         project_id, session_id = self._safe_session_ids(project_id, session_id)
         with self._project_lock(project_id):
             session = self._read_session_snapshot_unlocked(
-                project_id, session_id,
+                project_id,
+                session_id,
             )
             if (
                 session.status is not CreatorSessionStatus.IDLE
