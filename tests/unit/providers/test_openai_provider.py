@@ -239,10 +239,19 @@ async def test_openai_provider_fetch_models_honors_max_input_tokens(
     models = await provider.fetch_models(timeout=3)
     by_id = {m.id: m for m in models}
 
-    assert by_id["qwen3.8-flash-next-iq3_s"].max_input_length_auto_detected == 262_144
-    assert by_id["glm-codingplan-glm-5.4"].max_input_length_auto_detected == 1_000_000
+    assert (
+        by_id["qwen3.8-flash-next-iq3_s"].max_input_length_auto_detected
+        == 262_144
+    )
+    assert (
+        by_id["glm-codingplan-glm-5.4"].max_input_length_auto_detected
+        == 1_000_000
+    )
     assert by_id["glm-codingplan-glm-5.4"].max_output_length == 131_072
-    assert by_id["explicit-context-precedence"].max_input_length_auto_detected == 65_536
+    assert (
+        by_id["explicit-context-precedence"].max_input_length_auto_detected
+        == 65_536
+    )
     close.assert_awaited_once()
 
 
