@@ -119,11 +119,11 @@
 }
 
 .selectedCard {
-  box-shadow: 0 0 0 1px rgba(255, 127, 22, 0.2) !important;
+  box-shadow: 0 0 0 1px rgba(36, 95, 229, 0.2) !important;
 }
 
 .selectedListItem {
-  background: rgba(255, 127, 22, 0.02);
+  background: rgba(36, 95, 229, 0.02);
 }
 
 /* ─── Batch Mode Header ──────────────────────────────────────────────────── */
@@ -362,7 +362,7 @@
 
 .descriptionText {
   border-radius: 4px;
-  background: rgba(43, 18, 0, 0.02);
+  background: rgba(36, 95, 229, 0.02);
   box-sizing: border-box;
   border: 1px solid #f3f1f0;
   padding: 2px 4px;
@@ -471,7 +471,7 @@
   padding: 1px 8px;
   border-radius: 4px;
   font-weight: 500;
-  background-color: rgba(255, 247, 230, 0.9);
+  background-color: var(--app-primary-soft);
   color: #d48806;
   flex-shrink: 0;
   white-space: nowrap;
@@ -833,7 +833,7 @@
   min-width: 0;
 
   &:hover {
-    border-color: #ff7f16;
+    border-color: var(--app-primary);
   }
 
   &.pickerAllCard {
@@ -854,7 +854,7 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #ff7f16;
+  background: var(--app-primary-solid);
   color: #fff;
   display: flex;
   align-items: center;
@@ -944,7 +944,7 @@
   }
 
   &:focus {
-    border-color: #ff7f16;
+    border-color: var(--app-primary);
   }
 }
 
@@ -1301,10 +1301,10 @@
   gap: 10px;
   margin: 0 20px 14px;
   padding: 11px 13px;
-  border: 1px solid #f0dfd2;
+  border: 1px solid var(--app-border);
   border-radius: 12px;
-  color: #d45f00;
-  background: #fffaf5;
+  color: var(--app-primary);
+  background: var(--app-surface-muted);
 
   > div {
     display: grid;
@@ -1312,12 +1312,12 @@
   }
 
   strong {
-    color: #2d231d;
+    color: var(--app-text);
     font-size: 13px;
   }
 
   span {
-    color: #7b716a;
+    color: var(--app-text-secondary);
     font-size: 11px;
   }
 }
@@ -1325,7 +1325,7 @@
 .providerSkillsSection {
   margin: 12px 20px 28px;
   padding-top: 20px;
-  border-top: 1px solid #e9ded5;
+  border-top: 1px solid var(--app-border);
 }
 
 .providerSkillsHeading {
@@ -1337,7 +1337,7 @@
 
   p {
     margin: 5px 0 0;
-    color: #7b716a;
+    color: var(--app-text-secondary);
     font-size: 12px;
   }
 }
@@ -1346,7 +1346,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  color: #2d231d;
+  color: var(--app-text);
   font-size: 14px;
   font-weight: 650;
 }
@@ -1355,8 +1355,8 @@
   min-width: 28px;
   padding: 3px 8px;
   border-radius: 999px;
-  color: #b54e00;
-  background: #fff0e3;
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
   font-size: 12px;
   text-align: center;
 }
@@ -1373,9 +1373,9 @@
   min-width: 0;
   min-height: 164px;
   padding: 15px;
-  border: 1px solid #eadfd6;
+  border: 1px solid var(--app-border);
   border-radius: 12px;
-  background: #fffdfa;
+  background: var(--app-surface);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -1386,13 +1386,13 @@
     transform 0.18s ease;
 
   &:hover {
-    border-color: #e7b58f;
-    box-shadow: 0 8px 22px rgba(104, 65, 35, 0.08);
+    border-color: var(--app-primary-border);
+    box-shadow: 0 8px 22px rgba(36, 75, 121, 0.08);
     transform: translateY(-1px);
   }
 
   &:focus-visible {
-    outline: 2px solid rgba(255, 127, 22, 0.42);
+    outline: 2px solid rgba(36, 95, 229, 0.42);
     outline-offset: 2px;
   }
 
@@ -1400,7 +1400,7 @@
     display: block;
     margin: 11px 0 5px;
     overflow: hidden;
-    color: #2d231d;
+    color: var(--app-text);
     font-size: 13px;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1411,7 +1411,7 @@
     min-height: 38px;
     margin: 0;
     overflow: hidden;
-    color: #756a62;
+    color: var(--app-text-secondary);
     font-size: 12px;
     line-height: 1.55;
     -webkit-box-orient: vertical;
@@ -1432,8 +1432,8 @@
   align-items: center;
   justify-content: center;
   border-radius: 9px;
-  color: #d45f00;
-  background: #fff0e3;
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
 }
 
 .providerSkillEnabled,
@@ -1447,7 +1447,7 @@
 }
 
 .providerSkillDisabled {
-  color: #8b8179;
+  color: var(--app-text-tertiary);
 }
 
 .providerSkillMeta {
@@ -1458,10 +1458,10 @@
 
   span {
     padding: 2px 7px;
-    border: 1px solid #eadfd6;
+    border: 1px solid var(--app-border);
     border-radius: 999px;
-    color: #766a61;
-    background: #faf6f2;
+    color: var(--app-text-secondary);
+    background: var(--app-surface-muted);
     font-size: 10px;
   }
 }
@@ -1496,58 +1496,58 @@
 /* ─── Dark mode ─────────────────────────────────────────────────────────────── */
 :global(.dark-mode) {
   .managementBanner {
-    border-color: #42372f;
-    color: #ff9a47;
-    background: rgba(255, 127, 22, 0.07);
+    border-color: var(--app-border);
+    color: var(--app-primary);
+    background: rgba(36, 95, 229, 0.07);
 
     strong {
-      color: #f5eee8;
+      color: var(--app-text);
     }
 
     span {
-      color: #a99d94;
+      color: var(--app-text-tertiary);
     }
   }
 
   .providerSkillsSection {
-    border-color: #423a34;
+    border-color: var(--app-border);
   }
 
   .providerSkillsHeading p {
-    color: #a99d94;
+    color: var(--app-text-tertiary);
   }
 
   .providerSkillsTitle {
-    color: #f5eee8;
+    color: var(--app-text);
   }
 
   .providerSkillsCount,
   .providerSkillIcon {
-    color: #ff9a47;
-    background: rgba(255, 127, 22, 0.13);
+    color: var(--app-primary);
+    background: rgba(36, 95, 229, 0.13);
   }
 
   .providerSkillCard {
-    border-color: #423a34;
-    background: #211e1b;
+    border-color: var(--app-border);
+    background: var(--app-surface);
 
     &:hover {
-      border-color: #6a4b35;
+      border-color: var(--app-primary-border);
       box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
     }
 
     > strong {
-      color: #f5eee8;
+      color: var(--app-text);
     }
 
     > p {
-      color: #b5aaa2;
+      color: var(--app-text-secondary);
     }
   }
 
   .providerSkillMeta span {
-    border-color: #4b4038;
-    color: #b9ada4;
+    border-color: var(--app-border);
+    color: var(--app-text-secondary);
     background: rgba(255, 255, 255, 0.035);
   }
 
@@ -1724,7 +1724,7 @@
   }
 
   .customTag {
-    background-color: rgba(255, 247, 230, 0.2);
+    background-color: var(--app-primary-soft);
     color: #ffcc66;
   }
 
@@ -1745,7 +1745,7 @@
     }
 
     &:focus {
-      border-color: #ff7f16;
+      border-color: var(--app-primary);
     }
   }
 
@@ -1817,8 +1817,8 @@
   }
 
   .selectedCard {
-    border-color: #ff7f16 !important;
-    box-shadow: 0 0 0 1px rgba(255, 127, 22, 0.3) !important;
+    border-color: var(--app-primary) !important;
+    box-shadow: 0 0 0 1px rgba(36, 95, 229, 0.3) !important;
   }
 
   .batchCount {

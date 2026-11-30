@@ -147,7 +147,8 @@ async def test_owned_legacy_chat_reuses_explicit_conversation_id(
     )
 
     class Repository:
-        def with_user(self, _user_id):
+        def with_user(self, user_id):
+            assert user_id == owner_id
             return self
 
         async def get_conversation_for_user(self, **_kwargs):
@@ -155,6 +156,15 @@ async def test_owned_legacy_chat_reuses_explicit_conversation_id(
                 conversation=conversation,
                 access_role="owner",
             )
+
+        async def knowledge_dependencies_are_authorized(self, chat_id, *, check_audience):
+            assert chat_id == conversation_id
+            assert check_audience is True
+            return True
+
+        async def conversation_knowledge_scope(self, chat_id):
+            assert chat_id == conversation_id
+            return "private"
 
     class Channel:
         def resolve_session_id(self, *, channel_meta, **_kwargs):
@@ -214,7 +224,11 @@ async def test_owned_legacy_chat_reuses_explicit_conversation_id(
     )
     monkeypatch.setattr(
         "qwenpaw.app.routers.console._resolve_personal_library_references",
-        lambda _request, _workspace, _payload: _async_value(None),
+        lambda _request, _workspace, _payload, **_kwargs: _async_value(None),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.routers.console._console_library_tools",
+        lambda _workspace: _async_value(set()),
     )
     monkeypatch.setattr(
         "qwenpaw.models.runtime.prepare_console_model",

@@ -21,6 +21,8 @@ from ...loop.compiler import compile_loop_mode
 from ...utils.logging import sanitize_log_value
 from ..agent_context import get_agent_for_request, scoped_session_id
 from ..utils import schedule_agent_reload
+from ..session_resources import require_owned_session_resource
+from ...identity.runtime import is_multi_user_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +105,12 @@ async def get_loop_status(
     workspace = await get_agent_for_request(request)
     session_state: dict[str, Any] | None = None
     execution_phase: Literal["running", "awaiting_user"] = "awaiting_user"
+    if is_multi_user_enabled() and (chat_id or session_id):
+        chat = await require_owned_session_resource(
+            request, workspace, chat_id=chat_id, session_id=session_id,
+        )
+        chat_id = str(chat.id)
+        session_id = chat.session_id
     if chat_id:
         chat = await workspace.chat_manager.get_chat(chat_id)
         if chat is None and not session_id:
@@ -117,6 +125,8 @@ async def get_loop_status(
                 chat.user_id,
                 chat.channel,
             )
+            if is_multi_user_enabled():
+                await require_owned_session_resource(request, workspace, chat_id=str(chat.id))
     if not session_id:
         return LoopModeStatus(state="idle")
 

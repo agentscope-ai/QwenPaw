@@ -6,10 +6,11 @@ import type { AgentSummary } from "@/api/types/agents";
 import { renderWithProviders } from "@/test/common_setup";
 import { AgentModal, toAgentActiveModel } from "./AgentModal";
 
-vi.mock("react-i18next", () => {
+vi.mock("react-i18next", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-i18next")>();
   const t = (key: string, options?: Record<string, string>) =>
     options?.model ? `${key}:${options.model}` : key;
-  return { useTranslation: () => ({ t }) };
+  return { ...actual, useTranslation: () => ({ t }) };
 });
 
 vi.mock("@/api/modules/provider", () => ({

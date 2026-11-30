@@ -9,8 +9,14 @@ import {
   App as AntdApp,
   ConfigProvider as AntdConfigProvider,
 } from "antd";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import { useEffect, useState } from "react";
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  useLocation,
+} from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
@@ -27,6 +33,7 @@ import "dayjs/locale/ru";
 import "dayjs/locale/id";
 dayjs.extend(relativeTime);
 import { ThemeProvider, useTheme } from "./contexts/ThemeContext";
+import { workspaceTheme } from "./config/workspaceTheme";
 import { PluginProvider, usePlugins } from "./plugins/PluginContext";
 import { ApprovalProvider } from "./contexts/ApprovalContext";
 import { DesktopUpdateProvider } from "./contexts/DesktopUpdateContext";
@@ -40,7 +47,9 @@ import {
   getLoginHref,
   getLoginPath,
   getRouterBasename,
+  isLoginPath,
   isOsPath,
+  type LocationLike,
 } from "./utils/navigationMode";
 
 const LoginPage = lazyImportWithRetry("./pages/Login/index");
@@ -67,6 +76,7 @@ import CloseWindowPrompt from "./tauri/CloseWindowPrompt";
 import { isTauri } from "@tauri-apps/api/core";
 import { isDesktopTauriRuntime } from "./utils/openExternalLink";
 import { interceptBlankLinkClicks } from "./utils/interceptBlankLinkClicks";
+import "./styles/workspace-theme.css";
 import "./styles/layout.css";
 import "./styles/form-override.css";
 
@@ -95,10 +105,10 @@ const GlobalStyle = createGlobalStyle`
 
 function AuthGuard({
   children,
-  useHardRedirect = false,
+  location,
 }: {
   children: React.ReactNode;
-  useHardRedirect?: boolean;
+  location?: LocationLike;
 }) {
   const phase = useAuthStore((state) => state.phase);
   const bootstrap = useAuthStore((state) => state.bootstrap);
@@ -107,17 +117,28 @@ function AuthGuard({
     if (phase === "loading") void bootstrap();
   }, [bootstrap, phase]);
 
+  useEffect(() => {
+    if (
+      phase === "anonymous" &&
+      !location &&
+      !isLoginPath(window.location.pathname)
+    ) {
+      // The OS shell renders outside a Router.
+      window.location.replace(getLoginHref(window.location));
+    }
+  }, [location, phase]);
+
   if (phase === "loading") return <AuthBootstrapStatus />;
   if (phase === "anonymous") {
-    const loginTo = getLoginPath(window.location);
-    if (useHardRedirect) {
-      // The OS shell renders outside a Router, so <Navigate> is unavailable.
-      window.location.replace(getLoginHref(window.location));
-      return null;
-    }
-    return <Navigate to={loginTo} replace />;
+    return location ? <Navigate to={getLoginPath(location)} replace /> : null;
   }
   return <>{children}</>;
+}
+
+function ConsoleAuthGuard({ children }: { children: React.ReactNode }) {
+  // A concurrent 401 handler may already have changed the browser URL.
+  const location = useLocation();
+  return <AuthGuard location={location}>{children}</AuthGuard>;
 }
 
 function AppInner() {
@@ -131,6 +152,18 @@ function AppInner() {
     (state) => state.preferences?.language,
   );
   const selectedTheme = isDark ? bailianDarkTheme : bailianTheme;
+  const appTheme = useMemo(() => {
+    const appearance = workspaceTheme(isDark);
+    return {
+      ...selectedTheme.theme,
+      algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+      token: { ...selectedTheme.theme?.token, ...appearance.token },
+      components: {
+        ...selectedTheme.theme?.components,
+        ...appearance.components,
+      },
+    };
+  }, [isDark, selectedTheme]);
   const lang = i18n.resolvedLanguage || i18n.language || "zh";
   const [antdLocale, setAntdLocale] = useState<Locale>(
     antdLocaleMap[lang.split("-")[0]] ?? zhCN,
@@ -183,18 +216,22 @@ function AppInner() {
   }, [i18n]);
 
   // Static Modal/message calls mount outside App's tree. Supply the same
-  // locale and prefix so their buttons do not silently fall back to English.
+  // locale, prefix and theme so confirmation dialogs match the workspace.
   useEffect(() => {
     AntdConfigProvider.config({
       prefixCls: "qwenpaw",
       holderRender: (children) => (
-        <AntdConfigProvider locale={antdLocale} prefixCls="qwenpaw">
+        <AntdConfigProvider
+          locale={antdLocale}
+          prefixCls="qwenpaw"
+          theme={appTheme}
+        >
           {children}
         </AntdConfigProvider>
       ),
     });
     return () => AntdConfigProvider.config({ holderRender: undefined });
-  }, [antdLocale]);
+  }, [antdLocale, appTheme]);
 
   // Disable the default browser context menu in the Tauri desktop build so
   // users cannot open DevTools via right-click. DevTools is still available
@@ -226,7 +263,7 @@ function AppInner() {
   // own MemoryRouter (WindowRouter.tsx) and React Router forbids nesting a
   // <Router> inside another. The classic browser layout keeps its BrowserRouter.
   const routedContent = osActive ? (
-    <AuthGuard useHardRedirect>
+    <AuthGuard>
       <ChunkErrorBoundary resetKey="desktop-shell">
         <Suspense fallback={<LoadingStatus />}>
           <DesktopOSPage />
@@ -247,13 +284,13 @@ function AppInner() {
         <Route
           path="/*"
           element={
-            <AuthGuard>
+            <ConsoleAuthGuard>
               <ChunkErrorBoundary resetKey="main-shell">
                 <Suspense fallback={<LoadingStatus />}>
                   <MainLayout />
                 </Suspense>
               </ChunkErrorBoundary>
-            </AuthGuard>
+            </ConsoleAuthGuard>
           }
         />
       </Routes>
@@ -268,15 +305,7 @@ function AppInner() {
         prefix="qwenpaw"
         prefixCls="qwenpaw"
         locale={antdLocale}
-        theme={{
-          ...(selectedTheme as any)?.theme,
-          algorithm: isDark
-            ? antdTheme.darkAlgorithm
-            : antdTheme.defaultAlgorithm,
-          token: {
-            colorPrimary: "#FF7F16",
-          },
-        }}
+        theme={appTheme}
       >
         <AntdApp>
           {pluginError &&

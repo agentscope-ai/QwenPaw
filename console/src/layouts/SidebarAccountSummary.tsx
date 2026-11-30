@@ -2,6 +2,7 @@ import { Button, Popover, Tag } from "antd";
 import { LogoutOutlined, UserOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import styles from "./index.module.less";
+import { userDisplayName } from "../utils/userDisplay";
 
 interface SidebarAccountSummaryProps {
   username: string;
@@ -27,7 +28,7 @@ export default function SidebarAccountSummary({
       : t("account.roleMember", "普通用户");
   const logoutLabel = t("login.logout", "退出登录");
   const profileLabel = t("account.information", "用户信息");
-  const accountName = displayName?.trim() || username;
+  const accountName = userDisplayName({ display_name: displayName, username });
   const accountButton = (
     <Button
       type="text"
@@ -41,7 +42,7 @@ export default function SidebarAccountSummary({
       {!collapsed && (
         <span>
           <span>{accountName}</span>
-          <Tag color={role === "admin" ? "orange" : "blue"}>{roleLabel}</Tag>
+          <Tag color={role === "admin" ? "geekblue" : "blue"}>{roleLabel}</Tag>
         </span>
       )}
     </Button>

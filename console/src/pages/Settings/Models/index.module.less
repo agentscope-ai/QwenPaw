@@ -349,9 +349,9 @@
   border-radius: 4px;
   font-size: 11px;
   font-weight: 500;
-  background-color: rgba(255, 247, 230, 0.8);
-  color: #ff7f16;
-  border: 1px solid rgba(255, 127, 22, 0.2);
+  background-color: var(--app-primary-soft);
+  color: var(--app-primary);
+  border: 1px solid rgba(36, 95, 229, 0.2);
 }
 
 .freeTag {
@@ -763,7 +763,7 @@
     box-shadow 0.2s ease;
 
   &:focus-within {
-    border-color: #ff7f16;
+    border-color: var(--app-primary);
     box-shadow: 0 0 0 2px rgba(97, 92, 237, 0.12);
   }
 }
@@ -1553,8 +1553,12 @@
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
-  background: linear-gradient(180deg, #fffaf3 0%, #fffdf8 100%);
-  border-left: 3px solid rgba(255, 127, 22, 0.35);
+  background: linear-gradient(
+    180deg,
+    var(--app-primary-soft) 0%,
+    var(--app-surface) 100%
+  );
+  border-left: 3px solid rgba(36, 95, 229, 0.35);
 }
 
 .customModelHeader {
@@ -1726,7 +1730,7 @@
   }
 
   :global(.ant-progress-inner) {
-    background: rgba(255, 127, 22, 0.14);
+    background: rgba(36, 95, 229, 0.14);
     border-radius: 999px;
   }
 
@@ -1896,7 +1900,7 @@
 
   .localRuntimeProgress {
     :global(.ant-progress-inner) {
-      background: rgba(255, 127, 22, 0.18);
+      background: rgba(36, 95, 229, 0.18);
     }
   }
 
@@ -1931,9 +1935,9 @@
   }
 
   .customTag {
-    background-color: rgba(255, 127, 22, 0.15);
-    color: #ff9d4d;
-    border-color: rgba(255, 127, 22, 0.25);
+    background-color: rgba(36, 95, 229, 0.15);
+    color: var(--app-primary-hover);
+    border-color: rgba(36, 95, 229, 0.25);
   }
 
   .freeTag {
@@ -2088,7 +2092,7 @@
     color: rgba(255, 255, 255, 0.65) !important;
 
     &:hover {
-      color: #ff7f16 !important;
+      color: var(--app-primary) !important;
     }
   }
 
@@ -2228,7 +2232,7 @@
     background: #1a1a1a;
 
     &:focus-within {
-      border-color: #ff7f16;
+      border-color: var(--app-primary);
     }
   }
 
@@ -2268,16 +2272,16 @@
   .customModelListItem {
     background: linear-gradient(
       180deg,
-      rgba(255, 127, 22, 0.1) 0%,
-      rgba(255, 127, 22, 0.04) 100%
+      rgba(36, 95, 229, 0.1) 0%,
+      rgba(36, 95, 229, 0.04) 100%
     );
-    border-left-color: rgba(255, 127, 22, 0.55);
+    border-left-color: rgba(36, 95, 229, 0.55);
 
     &:hover {
       background: linear-gradient(
         180deg,
-        rgba(255, 127, 22, 0.14) 0%,
-        rgba(255, 127, 22, 0.06) 100%
+        rgba(36, 95, 229, 0.14) 0%,
+        rgba(36, 95, 229, 0.06) 100%
       );
     }
   }

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from uuid import UUID, uuid4
 
+import pytest
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -42,12 +44,15 @@ class FakeGovernance:
     async def list_users(self):
         return list(self.users.values())
 
-    async def create_user(self, username, password, platform_role):
+    async def create_user(
+        self, username, password, platform_role, *, display_name=None
+    ):
         user = UserRecord(
             id=uuid4(),
             username=username,
             platform_role=platform_role,
             status="active",
+            display_name=display_name,
         )
         self.users[user.id] = user
         return user
@@ -69,14 +74,24 @@ class FakeGovernance:
         if user_id not in self.users:
             raise UserNotFoundError()
         return 2
+
     async def update_profile(self, user_id: UUID, profile: UserProfileUpdate):
-        updated = replace(self.users[user_id], **{
-            field: getattr(profile, field)
-            for field in (
-                "username", "display_name", "email", "phone", "department",
-                "job_title", "remark",
-            )
-        })
+        updated = replace(
+            self.users[user_id],
+            **{
+                field: getattr(profile, field)
+                for field in (
+                    "username",
+                    "display_name",
+                    "email",
+                    "phone",
+                    "department",
+                    "job_title",
+                    "remark",
+                )
+                if field != "display_name" or profile.display_name is not None
+            },
+        )
         self.users[user_id] = updated
         return updated
 
@@ -129,6 +144,7 @@ def test_admin_lists_and_creates_users_without_exposing_password_data() -> None:
             "username": "second-admin",
             "password": "admin-password",
             "platform_role": "admin",
+            "display_name": "第二位管理员",
         },
     )
 
@@ -136,6 +152,7 @@ def test_admin_lists_and_creates_users_without_exposing_password_data() -> None:
     assert {row["username"] for row in listed.json()} == {"admin", "member"}
     assert created.status_code == 201
     assert created.json()["platform_role"] == "admin"
+    assert created.json()["display_name"] == "第二位管理员"
     assert "password" not in created.text.lower()
 
 
@@ -217,11 +234,77 @@ def test_member_cannot_edit_profile_or_reset_password() -> None:
     client, service = _client(MEMBER)
     member_id = service.member.id
 
-    assert client.patch(
-        f"/api/admin/users/{member_id}/profile",
-        json={"username": "alice"},
-    ).status_code == 403
-    assert client.post(
-        f"/api/admin/users/{member_id}/reset-password",
-        json={"new_password": "NewPass!2026"},
-    ).status_code == 403
+    assert (
+        client.patch(
+            f"/api/admin/users/{member_id}/profile",
+            json={"username": "alice"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/admin/users/{member_id}/reset-password",
+            json={"new_password": "NewPass!2026"},
+        ).status_code
+        == 403
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"display_name": None},
+        {"display_name": ""},
+        {"display_name": " \t\n"},
+        {"display_name": "长" * 129},
+    ],
+)
+def test_admin_create_requires_valid_nickname_before_creating_user(fields) -> None:
+    client, service = _client(ADMIN)
+    response = client.post(
+        "/api/admin/users",
+        json={"username": "new-user", "password": "test-password", **fields},
+    )
+    assert response.status_code == 422
+    assert len(service.users) == 2
+
+
+def test_nickname_length_applies_after_trimming() -> None:
+    client, _service = _client(ADMIN)
+    response = client.post(
+        "/api/admin/users",
+        json={
+            "username": "new-user",
+            "password": "test-password",
+            "display_name": "  " + "名" * 128 + "  ",
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["display_name"] == "名" * 128
+
+
+@pytest.mark.parametrize("nickname", [None, "", " \t\n", "长" * 129])
+def test_admin_profile_rejects_explicit_invalid_nickname(nickname) -> None:
+    client, service = _client(ADMIN)
+    original = service.member
+    response = client.patch(
+        f"/api/admin/users/{original.id}/profile",
+        json={"username": "member", "display_name": nickname},
+    )
+    assert response.status_code == 422
+    assert service.users[original.id] == original
+
+
+@pytest.mark.parametrize("nickname", [None, "已有昵称"])
+def test_admin_profile_omission_preserves_existing_nickname(nickname) -> None:
+    client, service = _client(ADMIN)
+    user = replace(service.member, display_name=nickname)
+    service.users[user.id] = user
+    response = client.patch(
+        f"/api/admin/users/{user.id}/profile",
+        json={"username": "member", "department": "研发部"},
+    )
+    assert response.status_code == 200
+    assert response.json()["display_name"] == nickname
+    assert response.json()["department"] == "研发部"

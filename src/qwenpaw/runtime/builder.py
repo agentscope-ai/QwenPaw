@@ -362,37 +362,77 @@ class AgentBuilder:
             request_context,
         )
         extra_tools.extend(driver_tools)
-        # 个人资料库是按当前用户与当前 Agent 隔离的只读能力。它不参与既有记忆工具
-        # 的装配，失败时仅降级为不注册，绝不阻断对话。
+        from ..app.console_delegation import (
+            bound_personal_library_delegation,
+            personal_library_parent_scope,
+        )
+        from ..identity.runtime import get_identity_runtime, get_identity_schema, is_multi_user_enabled
+
+        # The trusted binding is established by the authenticated Console stream.
+        private_conversation = request_context.get("private_library_conversation_id")
+        context_user_id = request_context.get("user_id")
+        binding = bound_personal_library_delegation(
+            channel=channel_name,
+            owner=str(context_user_id),
+            agent_id=agent_id,
+            conversation_id=request_context.get("conversation_id"),
+        )
+        multi_user = is_multi_user_enabled()
         personal_library_enabled = False
         try:
             from uuid import UUID
 
-            from ..identity.runtime import get_identity_schema
             from ..personal_library.repository import PostgresPersonalLibraryRepository
             from ..personal_library.service import PersonalLibraryService
-            from ..agents.tools.personal_library import build_personal_library_tools
+            from ..agents.tools.personal_library import (
+                build_personal_library_tools,
+                enabled_personal_library_tools,
+            )
 
-            context_user_id = (request_context or {}).get("user_id")
-            configured_tools = getattr(
-                getattr(agent_config, "tools", None),
-                "builtin_tools",
-                {},
-            ) or {}
-            enabled_library_tools = {
-                name
-                for name in ("personal_library_search", "personal_library_read")
-                if getattr(configured_tools.get(name), "enabled", True)
-            }
-            if context_user_id and agent_id and enabled_library_tools:
+            enabled_library_tools = enabled_personal_library_tools(agent_config)
+            has_bound_conversation = binding is not None and (
+                binding.execution_conversation_id == private_conversation
+            )
+            if (
+                context_user_id and agent_id and enabled_library_tools
+                and (has_bound_conversation or not multi_user)
+            ):
                 owner_user_id = UUID(str(context_user_id))
+                schema = get_identity_schema()
+                claim_access = None
+                if multi_user:
+                    from ..access.agent_repository import agent_database_id
+                    from ..app.chats.repo.postgres_repo import PostgresConversationRepository
+
+                    conversation_id = UUID(str(private_conversation))
+                    parent_scope = personal_library_parent_scope(
+                        binding, conversation_id=str(conversation_id), agent_id=agent_id,
+                    )
+
+                    async def claim_access(knowledge_dependencies=(), keep_private=True):
+                        if await get_identity_runtime().sessions.active_parent_session(
+                            binding.session_id, owner_user_id,
+                        ) is None:
+                            return False
+                        repository = PostgresConversationRepository(schema=schema).with_user(owner_user_id)
+                        return await repository.claim_personal_library_access(
+                            conversation_id=conversation_id,
+                            owner_user_id=owner_user_id,
+                            expected_agent_id=agent_database_id(agent_id),
+                            knowledge_dependencies=knowledge_dependencies,
+                            keep_private=keep_private,
+                            **parent_scope,
+                        )
+
                 library_service = PersonalLibraryService(
-                    repository=PostgresPersonalLibraryRepository(schema=get_identity_schema()),
+                    repository=PostgresPersonalLibraryRepository(schema=schema),
+                    enterprise_only=bool(multi_user and request_context.get("enterprise_knowledge_only")),
                 )
                 bound_tools = build_personal_library_tools(
                         service=library_service,
                         owner_user_id=owner_user_id,
                         agent_key=agent_id,
+                        claim_access=claim_access,
                     )
                 bound_tools = [
                     tool for tool in bound_tools if tool.__name__ in enabled_library_tools
@@ -410,10 +450,9 @@ class AgentBuilder:
             ctx.extras = {}
         ctx.extras["driver_prompt_hints"] = driver_prompt_hints
         ctx.extras["personal_library_enabled"] = personal_library_enabled
-        self._inject_selected_personal_library_documents(
-            ctx,
-            request_context,
-        )
+        ctx.extras["enterprise_knowledge_only"] = bool(multi_user and request_context.get("enterprise_knowledge_only"))
+        if not multi_user or binding is not None:
+            self._inject_selected_personal_library_documents(ctx, request_context)
 
         # Model + formatter (built before the toolkit so the scroll context
         # strategy, which needs the model for token counting, can wire in).
@@ -750,6 +789,13 @@ class AgentBuilder:
         )
         if isinstance(_payload_ctx, dict):
             rc.update(_payload_ctx)
+        # 请求元数据可以携带运行选项，不能改写已认证的执行用户。
+        # Console 已在入口清理身份；定时任务和其他渠道也需保留同一边界。
+        from ..identity.runtime import is_multi_user_enabled
+
+        if is_multi_user_enabled():
+            rc["user_id"] = str(getattr(request, "user_id", None) or "")
+            rc["approval_user_id"] = rc["user_id"]
         # Agent routing and installation paths belong to the server runtime.
         rc["agent_id"] = getattr(ctx, "agent_id", "") or ""
         if _ws is not None:

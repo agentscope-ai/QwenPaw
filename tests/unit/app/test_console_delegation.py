@@ -7,8 +7,33 @@ import pytest
 from fastapi import FastAPI, Request
 
 from qwenpaw.app import auth
-from qwenpaw.app.console_delegation import ConsoleDelegation
+from qwenpaw.app.console_delegation import (
+    ConsoleDelegation,
+    bound_personal_library_delegation,
+    current_delegation,
+)
 from qwenpaw.identity.models import PlatformRole, UserRecord
+
+
+def test_personal_knowledge_runtime_requires_the_actual_console_binding():
+    owner = uuid4()
+    parent, child = str(uuid4()), str(uuid4())
+    scope = {"owner": str(owner), "conversation_id": child, "agent_id": "child", "channel": "console"}
+    assert bound_personal_library_delegation(**scope) is None
+    execution = ConsoleDelegation(
+        FastAPI(), uuid4(), owner, "parent", parent,
+        target_agent_id="child", execution_conversation_id=child,
+    )
+    token = current_delegation.set(execution)
+    try:
+        assert bound_personal_library_delegation(**scope) is execution
+        for change in (
+            {"owner": str(uuid4())}, {"conversation_id": parent},
+            {"agent_id": "parent"}, {"channel": "webhook"},
+        ):
+            assert bound_personal_library_delegation(**(scope | change)) is None
+    finally:
+        current_delegation.reset(token)
 
 
 @pytest.mark.asyncio

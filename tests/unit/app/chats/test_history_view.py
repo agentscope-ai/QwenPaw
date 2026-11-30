@@ -219,6 +219,9 @@ async def test_tool_output_rejects_record_from_other_conversation(monkeypatch):
         def with_user(self, _):
             return self
 
+        async def knowledge_dependencies_are_authorized(self, *_ids, **_options):
+            return True
+
         async def get_message(self, conversation_id, message_id):
             assert conversation_id != stored.conversation_id
             return None
@@ -267,6 +270,9 @@ async def test_summary_does_not_read_or_project_message_payloads(monkeypatch):
         def with_user(self, _):
             return self
 
+        async def knowledge_dependencies_are_authorized(self, *_ids, **_options):
+            return True
+
         async def has_messages(self, _):
             return True
 
@@ -293,6 +299,9 @@ async def test_bounded_chat_only_projects_selected_page_and_preserves_viewer(
     class Repository:
         def with_user(self, _):
             return self
+
+        async def knowledge_dependencies_are_authorized(self, *_ids, **_options):
+            return True
 
         async def list_history_page(self, conversation_id, **kwargs):
             assert kwargs == {"page_size": 5, "before_sequence": 80}
@@ -329,6 +338,9 @@ async def test_full_output_only_accepts_tool_records_and_does_not_truncate(
     class Repository:
         def with_user(self, _):
             return self
+
+        async def knowledge_dependencies_are_authorized(self, *_ids, **_options):
+            return True
 
         async def get_message(self, *_):
             return stored

@@ -47,6 +47,8 @@ class UserCreationService(Protocol):
         username: str,
         password: str,
         platform_role: PlatformRole,
+        *,
+        display_name: str | None = None,
     ) -> UserRecord: ...
 
     async def update_profile(
@@ -87,8 +89,15 @@ class UserGovernanceService:
         username: str,
         password: str,
         platform_role: PlatformRole,
+        *,
+        display_name: str | None = None,
     ) -> UserRecord:
-        return await self._users.create_user(username, password, platform_role)
+        return await self._users.create_user(
+            username,
+            password,
+            platform_role,
+            **({"display_name": display_name} if display_name is not None else {}),
+        )
 
     async def set_status(
         self,

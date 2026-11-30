@@ -44,7 +44,13 @@ import {
   SparkVoiceChat01Line,
   SparkWifiLine,
 } from "@agentscope-ai/icons";
-import { Database, Files, GitBranch, ScanSearch } from "lucide-react";
+import {
+  Building2,
+  Database,
+  GitBranch,
+  LibraryBig,
+  ScanSearch,
+} from "lucide-react";
 import i18next from "i18next";
 import { menuRegistry } from "../../plugins/registry/store";
 import type { MenuItem } from "../../plugins/registry/types";
@@ -72,6 +78,14 @@ export const BUILTIN_MENU: MenuItem[] = [
     icon: SparkMyApplicationLine,
     route: "core.app-center",
     order: 15,
+  },
+  {
+    id: "core.knowledge-base",
+    location: "primary.agentScoped",
+    label: navLabel("nav.knowledgeBase", "Knowledge base"),
+    icon: LibraryBig,
+    route: "core.knowledge-base",
+    order: 18,
   },
 
   // control-group
@@ -126,15 +140,6 @@ export const BUILTIN_MENU: MenuItem[] = [
     label: navLabel("nav.agent"),
     isGroup: true,
     order: 30,
-  },
-  {
-    id: "core.files",
-    location: "primary.agentScoped",
-    parentId: "core.workspace-group",
-    label: navLabel("nav.files"),
-    icon: Files,
-    route: "core.files",
-    order: 5,
   },
   {
     id: "core.skills",
@@ -227,6 +232,15 @@ export const BUILTIN_MENU: MenuItem[] = [
     route: "core.admin-users",
     capability: Capability.UsersManage,
     order: 120,
+  },
+  {
+    id: "core.enterprise-management",
+    location: "primary.settings",
+    parentId: "core.settings-group",
+    label: navLabel("nav.enterpriseManagement", "企业管理"),
+    icon: Building2,
+    route: "core.enterprise-management",
+    order: 121,
   },
   {
     id: "core.admin-publications",

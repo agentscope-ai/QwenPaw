@@ -40,12 +40,14 @@ export interface AgentSummary {
 export interface AgentMember {
   user_id: string;
   username: string;
+  display_name?: string | null;
   role: "collaborator" | "user";
 }
 
 export interface ShareableUser {
   id: string;
   username: string;
+  display_name?: string | null;
   platform_role: "admin" | "member";
 }
 

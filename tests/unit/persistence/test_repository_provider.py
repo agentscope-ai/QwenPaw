@@ -24,7 +24,9 @@ def _settings(storage_mode: str):
 
 def _policy(*, validated=(), frozen=(), writes=(), reversed_domains=()):
     module = _module()
-    convert = lambda values: frozenset(module.CutoverDomain(value) for value in values)
+    convert = lambda values: frozenset(
+        module.CutoverDomain(value) for value in values
+    )
     return module.CutoverPolicy(
         validated_domains=convert(validated),
         legacy_writes_frozen_domains=convert(frozen),
@@ -44,7 +46,10 @@ async def _ready():
 
 
 def test_expected_revision_tracks_current_alembic_head() -> None:
-    assert _module().EXPECTED_SCHEMA_REVISION == "0024_owner_history_durability"
+    assert (
+        _module().EXPECTED_SCHEMA_REVISION
+        == "0035_enterprise_group_membership"
+    )
 
 
 @pytest.mark.asyncio
@@ -96,7 +101,9 @@ async def test_incomplete_domain_gate_blocks_postgres(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("access", ["read", "write"])
-async def test_complete_domain_gate_returns_exact_postgres_repository(access) -> None:
+async def test_complete_domain_gate_returns_exact_postgres_repository(
+    access,
+) -> None:
     module = _module()
     postgres = object()
     provider = module.RepositoryProvider(
@@ -141,7 +148,9 @@ async def test_rollback_after_postgres_write_requires_reverse_migration() -> Non
     assert await allowed.get_repository() is legacy
 
 
-def test_policy_loader_rejects_unknown_and_out_of_order_domains(monkeypatch) -> None:
+def test_policy_loader_rejects_unknown_and_out_of_order_domains(
+    monkeypatch,
+) -> None:
     module = _module()
     monkeypatch.setenv(module.CUTOVER_VALIDATED_ENV, "agents")
     monkeypatch.setenv(module.CUTOVER_LEGACY_FROZEN_ENV, "agents,unknown")
@@ -191,7 +200,9 @@ async def test_multi_user_startup_requires_every_domain(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_multi_user_startup_accepts_complete_cutover(monkeypatch) -> None:
+async def test_multi_user_startup_accepts_complete_cutover(
+    monkeypatch,
+) -> None:
     module = _module()
     all_domains = tuple(domain.value for domain in module.ALL_CUTOVER_DOMAINS)
     monkeypatch.setattr(
@@ -213,8 +224,22 @@ async def test_multi_user_startup_accepts_complete_cutover(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("revision", "ready"),
+    [
+        ("0035_enterprise_group_membership", True),
+        ("0034_enterprise_member_deletion", True),
+        ("0033_knowledge_groups_crud", True),
+        ("0032_knowledge_chat_inspection", True),
+        ("0031_personal_knowledge_folders", False),
+        ("unknown_revision", False),
+        (None, False),
+    ],
+)
 async def test_migration_state_reader_is_read_only_and_schema_scoped(
     monkeypatch,
+    revision,
+    ready,
 ) -> None:
     module = _module()
     statements = []
@@ -230,9 +255,7 @@ async def test_migration_state_reader_is_read_only_and_schema_scoped(
         async def execute(self, statement, parameters=None):
             statements.append((str(statement), parameters))
             return Result(
-                "alembic_version"
-                if len(statements) == 1
-                else module.EXPECTED_SCHEMA_REVISION
+                "alembic_version" if len(statements) == 1 else revision
             )
 
     @asynccontextmanager
@@ -243,7 +266,14 @@ async def test_migration_state_reader_is_read_only_and_schema_scoped(
     monkeypatch.setenv("QWENPAW_DATABASE_SCHEMA", "qwenpaw")
     state = await module.read_migration_state()
 
-    assert state.ready is True
+    assert state.ready is ready
+    assert state.current_revision == revision
+    assert state.expected_revision == "0035_enterprise_group_membership"
+    assert state.error_code == (
+        None if ready else "schema_revision_incomplete"
+    )
     assert len(statements) == 2
     assert statements[0][1] == {"qualified_table": "qwenpaw.alembic_version"}
-    assert all("INSERT" not in sql and "UPDATE" not in sql for sql, _ in statements)
+    assert all(
+        "INSERT" not in sql and "UPDATE" not in sql for sql, _ in statements
+    )

@@ -119,8 +119,10 @@ def test_personal_library_prompt_requires_current_users_library_tools(tmp_path):
 
     assert fragment is not None
     assert "personal_library_search" in fragment
-    assert "当前登录用户" in fragment
-    assert "不要使用工作区文件搜索来替代" in fragment
-    assert "优先于 `web_search`" in fragment
-    assert "不限定资料主题" in fragment
+    assert "当前用户的个人知识" in fragment
+    assert "有权访问的企业知识" in fragment
+    assert "同事共享的资料" in fragment
+    assert "由索引相关性判断" in fragment
+    assert "用户明确要求互联网最新信息" in fragment
+    assert "个人资料只能在私有会话" in fragment
     assert "企业名称、品牌、产品型号" not in fragment

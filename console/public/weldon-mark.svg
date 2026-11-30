@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="weldon-blue" x1="8" y1="2" x2="54" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5999FF"/>
+      <stop offset=".72" stop-color="#245FE5"/>
+      <stop offset="1" stop-color="#174FCF"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="19" fill="url(#weldon-blue)"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="18.5" stroke="white" stroke-opacity=".25"/>
+  <path d="M14 19H21L20 38L30 19H36L35 38L45 19H53L36 46H28L29 29L20 46H13L14 19Z" fill="white"/>
+</svg>

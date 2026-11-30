@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
-from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import UploadFile
@@ -24,6 +24,7 @@ from qwenpaw.app.chats.repo import AttachmentRecord
 
 
 USER_ID = UUID("33333333-3333-4333-8333-333333333333")
+KNOWLEDGE_ID = UUID("44444444-4444-4444-8444-444444444444")
 
 
 def _request() -> Request:
@@ -57,6 +58,32 @@ def _install_private_workspace_repository(monkeypatch) -> None:
     monkeypatch.setattr(module, "AgentUserWorkspaceRepository", Repository)
 
 
+def _install_knowledge_capture(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    capture = AsyncMock(return_value=SimpleNamespace(id=KNOWLEDGE_ID))
+    monkeypatch.setattr(
+        console_router,
+        "_personal_library_service",
+        lambda: SimpleNamespace(capture_delivery=capture),
+    )
+    return capture
+
+
+def _assert_knowledge_capture(
+    capture: AsyncMock, record: AttachmentRecord, result: dict,
+) -> None:
+    capture.assert_awaited_once_with(
+        owner_user_id=USER_ID,
+        source_id=record.id,
+        source=Path(record.storage_key),
+        filename=record.original_name,
+        media_type=record.media_type,
+        source_kind="uploaded",
+        agent_key="shared-agent",
+        conversation_id=record.conversation_id,
+    )
+    assert result["knowledge_document_id"] == str(KNOWLEDGE_ID)
+
+
 @pytest.mark.asyncio
 async def test_use_only_chat_runs_in_current_users_personal_workspace(
     tmp_path: Path,
@@ -71,6 +98,12 @@ async def test_use_only_chat_runs_in_current_users_personal_workspace(
     shared_project = shared / "project"
     shared_project.mkdir(parents=True)
     captured: dict = {}
+    chat_id = UUID("22222222-2222-4222-8222-222222222222")
+    scoped_repository = SimpleNamespace(
+        knowledge_dependencies_are_authorized=AsyncMock(return_value=True),
+        conversation_knowledge_scope=AsyncMock(return_value="private"),
+    )
+    repository = SimpleNamespace(with_user=Mock(return_value=scoped_repository))
 
     class Channel:
         def resolve_session_id(self, **_kwargs) -> str:
@@ -85,9 +118,11 @@ async def test_use_only_chat_runs_in_current_users_personal_workspace(
             return Channel()
 
     class ChatManager:
+        conversation_repository = repository
+
         async def get_or_create_chat(self, *_args, **_kwargs):
             return ChatSpec(
-                id="22222222-2222-4222-8222-222222222222",
+                id=str(chat_id),
                 session_id="console:user",
                 user_id=str(USER_ID),
                 created_at=datetime.now(UTC),
@@ -125,6 +160,9 @@ async def test_use_only_chat_runs_in_current_users_personal_workspace(
         lambda _agent_id: SimpleNamespace(project_dir=str(shared_project)),
     )
     _install_private_workspace_repository(monkeypatch)
+    monkeypatch.setattr(
+        console_router, "_console_library_tools", AsyncMock(return_value=set()),
+    )
 
     response = await console_router.post_console_chat(
         {
@@ -137,12 +175,17 @@ async def test_use_only_chat_runs_in_current_users_personal_workspace(
     )
 
     expected = tmp_path / "user_workspaces" / str(USER_ID) / "shared-agent"
-    expected = expected / "artifacts" / "22222222-2222-4222-8222-222222222222"
+    expected = expected / "artifacts" / str(chat_id)
     assert response.media_type == "text/event-stream"
     assert Path(captured["project_dir"]) == expected
     assert captured["project_dir_source"] == "user_task"
     assert Path(captured["task_output_dir"]) == expected
     assert expected.is_dir()
+    repository.with_user.assert_called_with(USER_ID)
+    scoped_repository.knowledge_dependencies_are_authorized.assert_awaited_once_with(
+        chat_id, check_audience=True,
+    )
+    scoped_repository.conversation_knowledge_scope.assert_awaited_once_with(chat_id)
 
 
 @pytest.mark.asyncio
@@ -190,6 +233,7 @@ async def test_use_only_chat_upload_is_saved_in_personal_workspace(
     _install_private_workspace_repository(monkeypatch)
 
     request = _request()
+    capture = _install_knowledge_capture(monkeypatch)
     request.state.agent_access.role = role
     result = await console_router.post_console_upload(
         request=request,
@@ -212,6 +256,7 @@ async def test_use_only_chat_upload_is_saved_in_personal_workspace(
     assert uploaded.read_bytes() == b"private-reference"
     assert not shared_media.exists()
     assert result["url"].startswith("/api/console/attachments/")
+    _assert_knowledge_capture(capture, captured[0], result)
 
 
 @pytest.mark.asyncio
@@ -254,6 +299,7 @@ async def test_multi_user_upload_registers_scoped_metadata_without_leaking_path(
     monkeypatch.setattr(console_router, "is_multi_user_enabled", lambda: True)
     monkeypatch.setattr(workspace_files, "WORKING_DIR", tmp_path)
     _install_private_workspace_repository(monkeypatch)
+    capture = _install_knowledge_capture(monkeypatch)
 
     result = await console_router.post_console_upload(
         request=_request(),
@@ -273,6 +319,7 @@ async def test_multi_user_upload_registers_scoped_metadata_without_leaking_path(
     assert captured[0].message_id is None
     assert captured[0].original_name == "reference.txt"
     assert Path(captured[0].storage_key).read_bytes() == b"private-reference"
+    _assert_knowledge_capture(capture, captured[0], result)
 
 
 @pytest.mark.asyncio

@@ -41,6 +41,13 @@ class DuplicateUsernameError(RuntimeError):
         super().__init__("username_already_exists")
 
 
+class InitialRegistrationClosedError(RuntimeError):
+    """首位管理员已创建，禁止再次通过初始化入口注册。"""
+
+    def __init__(self) -> None:
+        super().__init__("initial_registration_closed")
+
+
 class UserRepository(Protocol):
     """用户服务所需的最小持久化接口。"""
 
@@ -52,6 +59,8 @@ class UserRepository(Protocol):
         username: str,
         password_hash: str,
         platform_role: PlatformRole,
+        display_name: str | None = None,
+        require_empty: bool = False,
     ) -> CredentialRecord: ...
 
     async def get_credential_by_username(
@@ -135,15 +144,18 @@ class PostgresUserRepository:
         username: str,
         password_hash: str,
         platform_role: PlatformRole,
+        display_name: str | None = None,
+        require_empty: bool = False,
     ) -> CredentialRecord:
         credential = await self._create_locked(
             username=username,
             password_hash=password_hash,
             platform_role=platform_role,
-            only_if_empty=False,
+            only_if_empty=require_empty,
+            display_name=display_name,
         )
-        if credential is None:  # pragma: no cover - guarded by flag
-            raise RuntimeError("credential_creation_skipped")
+        if credential is None:
+            raise InitialRegistrationClosedError()
         return credential
 
     async def create_legacy_admin_if_empty(
@@ -167,6 +179,7 @@ class PostgresUserRepository:
         password_hash: str,
         platform_role: PlatformRole,
         only_if_empty: bool,
+        display_name: str | None = None,
     ) -> CredentialRecord | None:
         user_id = uuid4()
         try:
@@ -185,9 +198,10 @@ class PostgresUserRepository:
                 result = await session.execute(
                     text(
                         f"INSERT INTO {self._users_table} "
-                        "(id, username, password_hash, status, platform_role) "
+                        "(id, username, password_hash, status, platform_role, "
+                        "display_name) "
                         "VALUES (:id, :username, :password_hash, "
-                        "'active', :platform_role) "
+                        "'active', :platform_role, :display_name) "
                         f"RETURNING password_hash, {_PUBLIC_USER_COLUMNS}"
                     ),
                     {
@@ -195,6 +209,7 @@ class PostgresUserRepository:
                         "username": username,
                         "password_hash": password_hash,
                         "platform_role": effective_role.value,
+                        "display_name": display_name,
                     },
                 )
                 return _credential_from_row(result.mappings().one())
@@ -284,7 +299,8 @@ class PostgresUserRepository:
                 result = await session.execute(
                     text(
                         f"UPDATE {self._users_table} SET "
-                        "username = :username, display_name = :display_name, "
+                        "username = :username, "
+                        "display_name = COALESCE(:display_name, display_name), "
                         "email = :email, phone = :phone, department = :department, "
                         "job_title = :job_title, remark = :remark, updated_at = now() "
                         "WHERE id = :user_id "

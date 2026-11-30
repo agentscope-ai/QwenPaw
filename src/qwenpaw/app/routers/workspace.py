@@ -762,6 +762,10 @@ async def download_workspace_file(
     except (FileNotFoundError, OSError) as exc:
         raise HTTPException(status_code=404, detail="File not found") from exc
 
+    from ..owned_content import require_runtime_file_export
+
+    await require_runtime_file_export(request, target)
+
     def _stream_file(chunk_size: int = 256 * 1024):
         with target.open("rb") as handle:
             while chunk := handle.read(chunk_size):
@@ -1186,6 +1190,10 @@ async def read_binary_file(
                 f" > {_BINARY_FILE_MAX_BYTES // 1024 // 1024} MB limit)"
             ),
         )
+
+    from ..owned_content import require_runtime_file_export
+
+    await require_runtime_file_export(request, target)
 
     def _iter_chunks(chunk_size: int = 64 * 1024):
         with open(target, "rb") as fh:
@@ -2365,6 +2373,10 @@ async def download_workspace(request: Request):
             status_code=404,
             detail=f"Workspace does not exist: {workspace_dir}",
         )
+
+    from ..owned_content import require_runtime_archive_export
+
+    await require_runtime_archive_export(request, workspace_dir, agent.agent_id)
 
     buf = await asyncio.to_thread(_zip_directory, workspace_dir,
                                   exclude_private_state=_is_agent_config_root(agent, workspace_dir))

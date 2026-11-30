@@ -6,7 +6,13 @@ import {
 } from "./modules/agentRequestContext";
 
 const FILE_API =
-  /^\/api\/(?:agents\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\/)?(?:files\/preview\/|console\/(?:artifacts\/[^/]+\/download|attachments\/[^/]+(?:\/download)?|personal-library\/documents\/[^/]+\/download)(?:$|\?)|workspace\/file-download(?:$|\?))/;
+  /^\/api\/(?:agents\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\/)?(?:files\/preview\/|console\/(?:artifacts\/[^/]+\/download|attachments\/[^/]+(?:\/download)?|personal-library\/documents\/[^/]+\/download)(?:$|\?)|(?:enterprise-knowledge\/documents|knowledge-sharing\/versions)\/[^/]+\/download(?:$|\?)|workspace\/file-download(?:$|\?))/;
+
+export function isGlobalKnowledgeFilePath(path: string): boolean {
+  return path.startsWith("/console/personal-library/documents/") ||
+    path.startsWith("/enterprise-knowledge/documents/") ||
+    path.startsWith("/knowledge-sharing/versions/");
+}
 
 /** Only trusted file API origins receive the current account's credentials. */
 export function protectedFileApiPath(rawUrl: string): string | null {
@@ -43,6 +49,9 @@ export async function readFileResponse<T>(
       : context;
     return request<T>(path, {
       ...withAgentRequestContext(options, fileContext),
+      ...(isGlobalKnowledgeFilePath(path)
+        ? { includeAgentContext: false }
+        : {}),
       readResponse,
     });
   }

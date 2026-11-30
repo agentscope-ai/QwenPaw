@@ -13,6 +13,7 @@ import { request } from "@/api/request";
 import { adminUsersApi, type AdminUser } from "@/api/modules/adminUsers";
 import { useAuthStore } from "@/stores/authStore";
 import type { CatalogModel } from "@/api/modules/modelCatalog";
+import { userDisplayName } from "@/utils/userDisplay";
 
 interface RegisteredModel {
   id: string;
@@ -79,8 +80,11 @@ export default function GovernancePanel() {
       }),
     );
   return (
-    <Card title="模型授权治理" style={{ marginBottom: 20 }}>
+    <Card title="用户可用模型" style={{ marginBottom: 20 }}>
       <Space direction="vertical" style={{ width: "100%" }}>
+        <Typography.Paragraph type="secondary">
+          控制用户能够调用哪些模型。服务商连接和密钥仍在模型配置中维护；这里的授权设置不会自动改变现有运行模式。
+        </Typography.Paragraph>
         <Alert
           type={status.enforced ? "success" : "warning"}
           showIcon
@@ -193,7 +197,10 @@ export default function GovernancePanel() {
                         (u) =>
                           u.status === "active" && u.platform_role === "member",
                       )
-                      .map((u) => ({ value: u.id, label: u.username }))}
+                      .map((u) => ({
+                        value: u.id,
+                        label: `${userDisplayName(u)} (${u.username})`,
+                      }))}
                     onChange={(id) =>
                       setSelectedUsers({ ...selectedUsers, [row.id]: id })
                     }

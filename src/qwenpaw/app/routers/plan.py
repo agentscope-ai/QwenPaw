@@ -9,7 +9,7 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from starlette.responses import StreamingResponse
 
 from ...config.config import PlanConfig, save_agent_config
@@ -28,6 +28,7 @@ from ..agent_context import (
     get_running_config_workspace,
     require_running_config_editor,
 )
+from ..session_resources import require_owned_session_resource
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,11 @@ async def get_current_plan(
     agent_id = workspace.agent_id
 
     user_id = request_user_id(request)
+    if user_id:
+        # 无会话参数时不能从用户缓存中随意取一个来源不明的计划。
+        if not session_id:
+            return None
+        await require_owned_session_resource(request, workspace, session_id=session_id)
     found, live = get_live_plan(agent_id, session_id=session_id, user_id=user_id)
     logger.debug(
         "get_current_plan: agent=%s session_id=%r found=%s has_plan=%s",
@@ -120,7 +126,10 @@ async def get_current_plan(
     if not session_id:
         return None
 
-    return await _plan_from_session_state(workspace, session_id, user_id)
+    saved = await _plan_from_session_state(workspace, session_id, user_id)
+    if user_id:
+        await require_owned_session_resource(request, workspace, session_id=session_id)
+    return saved
 
 
 @router.get(
@@ -189,6 +198,19 @@ async def plan_stream(request: Request) -> StreamingResponse:
 
     user_id = request_user_id(request)
 
+    active_session = {"id": None}
+
+    async def recheck():
+        if not user_id or not active_session["id"]:
+            return True
+        try:
+            await require_owned_session_resource(request, workspace, session_id=active_session["id"])
+            return True
+        except HTTPException:
+            return False
+
+    request.state.knowledge_access_recheck = recheck
+
     async def event_generator():
         q = register_sse_client(agent_id, user_id=user_id)
         try:
@@ -198,6 +220,18 @@ async def plan_stream(request: Request) -> StreamingResponse:
                     break
                 try:
                     payload = await asyncio.wait_for(q.get(), timeout=30.0)
+                    if user_id:
+                        source_session = payload.get("session_id") if isinstance(payload, dict) else None
+                        if not source_session:
+                            continue
+                        try:
+                            await require_owned_session_resource(
+                                request, workspace, session_id=source_session,
+                            )
+                        except HTTPException:
+                            # 缓存与队列可能早于撤权，不能把旧派生内容继续发送。
+                            continue
+                        active_session["id"] = source_session
                     yield (
                         f"data: "
                         f"{json.dumps(payload, ensure_ascii=False)}\n\n"

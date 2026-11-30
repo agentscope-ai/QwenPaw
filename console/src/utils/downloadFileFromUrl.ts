@@ -10,7 +10,7 @@ import {
   resolveExternalUrl,
 } from "./openExternalLink";
 import { getPyWebViewApi, type PyWebViewSaveFile } from "./pywebview";
-import { protectedFileApiPath, readFileResponse } from "../api/fileAccess";
+import { isGlobalKnowledgeFilePath, protectedFileApiPath, readFileResponse } from "../api/fileAccess";
 import {
   ensureAccessSessionFresh,
   getAccessSessionGeneration,
@@ -210,7 +210,8 @@ export async function downloadFileFromUrl(
   const safeFilename = sanitizeSaveFilename(filename);
   const generation = getAccessSessionGeneration();
   const prepareOptions = async () => {
-    if (!protectedFileApiPath(requestUrl)) return options;
+    const apiPath = protectedFileApiPath(requestUrl);
+    if (!apiPath) return options;
     const assertCurrent = () => {
       if (generation !== getAccessSessionGeneration())
         throw new DOMException("Authentication context changed", "AbortError");
@@ -219,16 +220,18 @@ export async function downloadFileFromUrl(
     if (!(await ensureAccessSessionFresh()))
       throw new Error("登录已失效，请重新登录");
     assertCurrent();
-    return {
-      ...options,
-      headers: {
-        ...options.headers,
-        ...buildAuthHeaders(),
-        ...(options.headers?.["X-Agent-Id"]
-          ? { "X-Agent-Id": options.headers["X-Agent-Id"] }
-          : {}),
-      },
+    const headers: Record<string, string> = {
+      ...options.headers,
+      ...buildAuthHeaders(),
+      ...(options.headers?.["X-Agent-Id"]
+        ? { "X-Agent-Id": options.headers["X-Agent-Id"] }
+        : {}),
     };
+    if (isGlobalKnowledgeFilePath(apiPath)) {
+      delete headers["X-Agent-Id"];
+      delete headers["X-Agent-Governance"];
+    }
+    return { ...options, headers };
   };
   const pywebviewSaveFile = getPyWebViewApi()?.save_file;
   if (pywebviewSaveFile) {

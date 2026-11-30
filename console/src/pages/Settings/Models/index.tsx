@@ -29,6 +29,9 @@ import {
 import { ProviderIcon } from "./components/ProviderIconComponent";
 import styles from "./index.module.less";
 import GovernancePanel from "./GovernancePanel";
+import { Drawer } from "antd";
+import { SafetyCertificateOutlined } from "@ant-design/icons";
+import { useAuthStore } from "@/stores/authStore";
 
 /* ------------------------------------------------------------------ */
 /* Main Page                                                           */
@@ -36,6 +39,8 @@ import GovernancePanel from "./GovernancePanel";
 
 function ModelsPage() {
   const { t } = useTranslation();
+  const { mode, user } = useAuthStore();
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const { providers, activeModels, loading, error, fetchAll } = useProviders();
   const [addProviderOpen, setAddProviderOpen] = useState(false);
@@ -286,7 +291,15 @@ function ModelsPage() {
 
   return (
     <div className={styles.settingsPage}>
-      <GovernancePanel />
+      <Drawer
+        title="模型使用权限"
+        open={permissionsOpen}
+        width={920}
+        onClose={() => setPermissionsOpen(false)}
+        destroyOnClose
+      >
+        {permissionsOpen && <GovernancePanel />}
+      </Drawer>
       {loading ? (
         <LoadingState message={t("models.loading")} />
       ) : error ? (
@@ -308,6 +321,14 @@ function ModelsPage() {
                   className={styles.providersPageHeader}
                 />
                 <div className={styles.headerRight}>
+                  {mode === "multi_user" && user?.platform_role === "admin" && (
+                    <Button
+                      icon={<SafetyCertificateOutlined />}
+                      onClick={() => setPermissionsOpen(true)}
+                    >
+                      模型使用权限
+                    </Button>
+                  )}
                   <div
                     className={[
                       styles.llmPill,

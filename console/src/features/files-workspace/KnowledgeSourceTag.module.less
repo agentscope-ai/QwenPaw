@@ -1,0 +1,27 @@
+:global(.dark-mode) .sourceTag {
+  --knowledge-source-text: #adc1dc;
+  --knowledge-source-bg: #263b55;
+  --knowledge-source-border: #456080;
+
+  color: var(--knowledge-source-text);
+  background: var(--knowledge-source-bg);
+  border-color: var(--knowledge-source-border);
+
+  &[data-source="uploaded"] {
+    --knowledge-source-text: #adcaff;
+    --knowledge-source-bg: #19365a;
+    --knowledge-source-border: #3b6190;
+  }
+
+  &[data-source="generated"] {
+    --knowledge-source-text: #d8b8ff;
+    --knowledge-source-bg: #352348;
+    --knowledge-source-border: #695081;
+  }
+
+  &[data-source="chat_upload"] {
+    --knowledge-source-text: #9de5e7;
+    --knowledge-source-bg: #173b46;
+    --knowledge-source-border: #396b75;
+  }
+}

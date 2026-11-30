@@ -92,10 +92,11 @@ class FakeCreationService:
     def __init__(self, users: FakeUsers) -> None:
         self.users = users
 
-    async def create_user(self, username, password, platform_role):
+    async def create_user(self, username, password, platform_role, *, display_name):
         user = UserRecord(
             id=uuid4(),
             username=username,
+            display_name=display_name,
             platform_role=platform_role,
             status="active",
         )
@@ -141,9 +142,7 @@ async def test_create_and_list_users_preserve_requested_role() -> None:
     service, _users, _sessions = _service()
 
     created = await service.create_user(
-        "second-admin",
-        "safe-password",
-        PlatformRole.ADMIN,
+        "second-admin", "safe-password", PlatformRole.ADMIN, display_name="second-admin"
     )
     listed = await service.list_users()
 

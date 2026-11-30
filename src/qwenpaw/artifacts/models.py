@@ -23,3 +23,4 @@ class AgentArtifact:
     status: ArtifactStatus
     created_at: datetime
     deleted_at: datetime | None
+    knowledge_source_conversation_id: UUID | None = None

@@ -50,6 +50,7 @@ function buildHeaders(
   method?: string,
   extra?: HeadersInit,
   body?: BodyInit | null,
+  includeAgentContext = true,
 ): Headers {
   // Normalize extra to a Headers instance for consistent handling
   const headers = new Headers(extra);
@@ -74,11 +75,17 @@ function buildHeaders(
       headers.set(key, value);
     }
   }
+  if (!includeAgentContext) {
+    headers.delete("X-Agent-Id");
+    headers.delete("X-Agent-Governance");
+  }
 
   return headers;
 }
 
 export interface RequestOptions extends RequestInit {
+  /** User-owned resources can opt out of workspace scope. */
+  includeAgentContext?: boolean;
   /** Decode an authenticated response inside the same cancellation scope. */
   readResponse?: (response: Response) => Promise<unknown>;
   /** Request timeout in milliseconds. Defaults to 30000 (30 seconds). */
@@ -118,6 +125,7 @@ export async function request<T = unknown>(
     retryDelay = DEFAULT_RETRY_DELAY_MS,
     signal: callerSignal,
     readResponse,
+    includeAgentContext,
     ...fetchOptions
   } = options;
 
@@ -174,6 +182,7 @@ export async function request<T = unknown>(
           method,
           options.headers,
           fetchOptions.body,
+          includeAgentContext,
         );
         const attemptedToken =
           headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";

@@ -1317,6 +1317,7 @@ export default function ChatPage() {
     (state) =>
       state.mode !== "multi_user" || state.user?.platform_role === "admin",
   );
+  const savesUploadsToLibrary = useAuthStore((state) => state.mode === "multi_user");
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -3943,15 +3944,15 @@ export default function ChatPage() {
           );
           throw error;
         }
+        const errorBody =
+          !response.ok && (editAttempt || response.status === 403 || response.status === 409)
+            ? await response.clone().json().catch(() => null)
+            : null;
         if (editAttempt) {
           if (response.ok) editAttempt.accepted();
           else {
             if (backendChatId)
               sessionApi.discardLastUserMessage(backendChatId, clientMessageId);
-            const errorBody = await response
-              .clone()
-              .json()
-              .catch(() => null);
             editAttempt.rejected(
               new Error(t(editFailureKey(response.status, errorBody?.detail))),
             );
@@ -3974,6 +3975,26 @@ export default function ChatPage() {
 
         if (!response.ok && backendChatId) {
           sessionApi.discardLastUserMessage(backendChatId, clientMessageId);
+        }
+        if (
+          response.status === 403 &&
+          (errorBody?.detail === "private_library_requires_private_chat" ||
+            errorBody?.detail === "personal_library_tools_disabled")
+        ) {
+          const detail =
+            errorBody.detail === "personal_library_tools_disabled"
+              ? t("chat.personalLibraryToolsDisabled")
+              : t("chat.privateLibraryRequiresPrivateChat");
+          return Response.json(
+            { detail },
+            { status: response.status },
+          );
+        }
+        if (response.status === 409 && errorBody?.detail === "knowledge_access_revoked") {
+          return Response.json(
+            { detail: t("chat.knowledgeAccessRevoked") },
+            { status: response.status },
+          );
         }
 
         const localIdToResolve = sentLocalId;
@@ -4406,7 +4427,7 @@ export default function ChatPage() {
       welcome: {
         ...i18nConfig.welcome,
         nick: resolveAssistantDisplayName(extNick),
-        avatar: extAvatar ?? "/qwenpaw.png",
+        avatar: extAvatar ?? "/weldon-mark.svg",
         ...(extGreeting !== undefined ? { greeting: extGreeting } : {}),
         ...(extDescription !== undefined
           ? { description: extDescription }
@@ -4537,18 +4558,13 @@ export default function ChatPage() {
                 trigger: function (props: any) {
                   const uploadLimit =
                     useUploadLimitStore.getState().uploadMaxSizeMb;
-                  const tooltipKey = "chat.attachments.tooltip";
-                  const tooltipTitle =
-                    uploadLimit !== null
-                      ? `${t(tooltipKey)}, ${t(
-                          "chat.attachments.fileSizeLimit",
-                          {
-                            limit: uploadLimit,
-                          },
-                        )}`
-                      : t(tooltipKey);
+                  const tooltipParts = [t("chat.attachments.tooltip")];
+                  if (savesUploadsToLibrary) tooltipParts.push(t("chat.attachments.savedToLibrary"));
+                  if (uploadLimit !== null) {
+                    tooltipParts.push(t("chat.attachments.fileSizeLimit", { limit: uploadLimit }));
+                  }
                   return (
-                    <Tooltip title={tooltipTitle}>
+                    <Tooltip title={tooltipParts.join(" · ")}>
                       <IconButton
                         aria-label={t("chat.attachments.upload")}
                         disabled={props?.disabled}
@@ -4815,6 +4831,7 @@ export default function ChatPage() {
     approvalPresets,
     usesQwenPawBackend,
     supportsAttachments,
+    savesUploadsToLibrary,
     runningConfigApprovalLevel,
     queueSessionId,
     onFileCardClick,
@@ -4966,11 +4983,11 @@ export default function ChatPage() {
             onMouseDown={(event) => event.preventDefault()}
           >
             <div className={styles.suggestionDescription}>
-              临时文件 · 个人资料库 · Agent资料 · 产物（可读取的文本文件）
+              知识库 · 临时文件 · Agent资料 · 产物（可读取的文本文件）
             </div>
             {filteredPersonalLibraryDocuments.length === 0 && (
               <div className={styles.suggestionDescription}>
-                未找到可引用文件，请检查文件名、资料库授权和当前会话。
+                未找到可引用文件，请检查文件名、知识库内容和当前会话。
               </div>
             )}
             {filteredPersonalLibraryDocuments.map((document, index) => (

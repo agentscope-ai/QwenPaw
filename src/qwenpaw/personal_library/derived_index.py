@@ -18,6 +18,8 @@ from .search_index import PersonalLibrarySearchIndex
 
 # 固定数量的锁避免用户/智能体数量增长导致常驻锁表无限增长。
 _LOCKS = tuple(threading.RLock() for _ in range(64))
+_MAX_DOCUMENT_POSTINGS = 65_536
+_FULL_SCAN_TOKEN = "\x00full-body"
 
 
 def search_grams(text: str) -> set[str]:
@@ -26,6 +28,24 @@ def search_grams(text: str) -> set[str]:
     return {char for char in text if not char.isspace()} | {
         text[i : i + 2] for i in range(len(text) - 1) if not text[i : i + 2].isspace()
     }
+
+
+def _document_postings(text: str) -> set[str]:
+    """限制倒排大小，超限文件由正文验证，避免漏掉未入倒排的词。"""
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    tokens: set[str] = set()
+    previous = ""
+    for char in normalized:
+        if not char.isspace():
+            tokens.add(char)
+        if previous:
+            pair = previous + char
+            if not pair.isspace():
+                tokens.add(pair)
+        if len(tokens) > _MAX_DOCUMENT_POSTINGS:
+            return {_FULL_SCAN_TOKEN}
+        previous = char
+    return tokens
 
 
 class LibraryIndexStore:
@@ -89,7 +109,7 @@ class LibraryIndexStore:
         payload = (
             json.dumps(index.to_json_dict(), ensure_ascii=False) if index else None
         )
-        tokens = search_grams(index.content) if index else set()
+        tokens = _document_postings(index.content) if index else set()
         with self.connection() as conn:
             conn.execute(
                 "DELETE FROM postings WHERE document_id = ?", (str(document.id),)
@@ -135,6 +155,7 @@ class LibraryIndexStore:
             tokens.update(token for token in grams if len(token) == 2 or len(term) == 1)
         if not tokens:
             return set()
+        tokens.add(_FULL_SCAN_TOKEN)
         with self.connection() as conn:
             placeholders = ",".join("?" for _ in tokens)
             return {

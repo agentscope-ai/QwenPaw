@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from ...access.actor import ActorContext
 from ...access.dependencies import (
@@ -24,6 +24,7 @@ from ...identity.models import PlatformRole, UserProfileUpdate, UserRecord
 from ...identity.audit import UserAuditRepository
 from ...identity.repository import DuplicateUsernameError
 from ...identity.runtime import get_identity_schema, get_user_governance_service
+from ...identity.validation import normalize_display_name
 from ..rate_limiter import rate_limiter
 
 router = APIRouter(
@@ -65,6 +66,7 @@ class CreateUserRequest(BaseModel):
     username: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=1)
     platform_role: PlatformRole = PlatformRole.MEMBER
+    display_name: Annotated[str, BeforeValidator(normalize_display_name)]
 
 
 class UpdateStatusRequest(BaseModel):
@@ -79,7 +81,7 @@ class ProfileUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     username: str = Field(min_length=1, max_length=128)
-    display_name: str | None = Field(default=None, max_length=128)
+    display_name: Annotated[str | None, BeforeValidator(normalize_display_name)] = None
     email: str | None = Field(default=None, max_length=254)
     phone: str | None = Field(default=None, max_length=32)
     department: str | None = Field(default=None, max_length=128)
@@ -156,6 +158,7 @@ async def create_user(
             body.username,
             body.password,
             body.platform_role,
+            display_name=body.display_name,
         )
     except (DuplicateUsernameError, ValueError) as exc:
         raise _map_governance_error(exc) from exc

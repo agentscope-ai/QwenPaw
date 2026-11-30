@@ -1,0 +1,39 @@
+.page {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-bg, #f4f8fd);
+}
+
+.tabs {
+  flex: 1;
+  min-height: 0;
+  > :global(.ant-tabs-nav),
+  > :global(.qwenpaw-tabs-nav) {
+    padding: 4px 24px 0;
+    margin: 0;
+    background: var(--app-surface, #fff);
+  }
+  > :global(.ant-tabs-content-holder),
+  > :global(.qwenpaw-tabs-content-holder) {
+    overflow: auto;
+    min-height: 0;
+  }
+}
+
+.tabLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .tabs {
+    > :global(.ant-tabs-nav),
+    > :global(.qwenpaw-tabs-nav) {
+      padding-inline: 12px;
+    }
+  }
+}

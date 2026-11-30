@@ -142,6 +142,19 @@ async def send_file_to_user(
             _, archived_path = await service.download_path(
                 owner_user_id=UUID(str(user_id)), agent_key=agent_id, artifact_id=artifact.id,
             )
+            from ...personal_library.repository import PostgresPersonalLibraryRepository
+            from ...personal_library.service import PersonalLibraryService
+
+            await PersonalLibraryService(
+                repository=PostgresPersonalLibraryRepository(schema=get_identity_schema()),
+            ).capture_delivery(
+                owner_user_id=UUID(str(user_id)), source_id=artifact.id,
+                source=archived_path, filename=source.name,
+                media_type=mime_type, source_kind="generated",
+                agent_key=agent_id, conversation_id=conversation_id,
+                expected_sha256=getattr(artifact, "sha256", None),
+                expected_size=getattr(artifact, "size", None),
+            )
             file_path = str(archived_path)
             download_url = f"/api/console/artifacts/{artifact.id}/download"
             # URLSource requires an absolute URL. The console converts this
@@ -177,6 +190,14 @@ async def send_file_to_user(
         )
 
     except Exception as e:
+        from ...artifacts.service import KNOWLEDGE_EXPORT_DENIED_MESSAGE, ArtifactExportDenied
+
+        if isinstance(e, ArtifactExportDenied) or str(e) == "knowledge_source_export_denied":
+            return ToolChunk(
+                is_last=True,
+                state=ToolResultState.ERROR,
+                content=[TextBlock(text=f"文件未发送。{KNOWLEDGE_EXPORT_DENIED_MESSAGE}")],
+            )
         return ToolChunk(
             is_last=True,
             state=ToolResultState.ERROR,

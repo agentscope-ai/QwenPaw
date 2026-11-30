@@ -58,7 +58,7 @@ async def test_failed_extraction_is_visible_and_not_retried_until_rebuild(
     owner = uuid4()
     calls = []
 
-    def parser(path):
+    def parser(path, **_kwargs):
         calls.append(path)
         raise ValueError("private server path must not appear in status")
 
@@ -84,7 +84,7 @@ async def test_failed_extraction_is_visible_and_not_retried_until_rebuild(
     assert "private server" not in str(status)
     monkeypatch.setattr(
         "qwenpaw.personal_library.service.extract_searchable_text",
-        lambda _: "repair keyword",
+        lambda *_args, **_kwargs: "repair keyword",
     )
     status = await service.rebuild_index(owner_user_id=owner, agent_key="default")
     assert status[0]["status"] == "ready"
@@ -125,9 +125,9 @@ async def test_empty_unsupported_and_oversized_files_remain_available(
     )
     await service.save_upload(
         owner_user_id=owner,
-        filename="image.png",
-        content=b"png",
-        media_type="image/png",
+        filename="archive.zip",
+        content=b"zip",
+        media_type="application/zip",
     )
     monkeypatch.setattr("qwenpaw.personal_library.service.MAX_INDEX_FILE_BYTES", 4)
     await service.create_text(
@@ -185,6 +185,7 @@ async def test_corrupt_derived_database_can_be_rebuilt_without_touching_original
     )
     store = LibraryIndexStore(tmp_path, owner, agent_database_id("default"))
     store.path.write_bytes(b"broken sqlite")
+    assert (await service.read_owned_text(owner_user_id=owner, document_id=doc.id)).content == "故障恢复资料"
     assert (await service.index_status(owner_user_id=owner, agent_key="default"))[0][
         "status"
     ] == "unavailable"
@@ -299,3 +300,66 @@ async def test_partial_index_and_user_filename_cannot_overwrite_index(
     assert (await service.resolve_download(owner_user_id=owner, document_id=doc.id))[
         1
     ] != store.path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("padding_mib", [32, 100])
+async def test_large_word_indexes_text_after_both_previous_limits(tmp_path, padding_mib):
+    import zipfile
+
+    owner, stranger = uuid4(), uuid4()
+    service = PersonalLibraryService(
+        repository=InMemoryRepository(), working_dir=tmp_path,
+    )
+    source = tmp_path / "large.docx"
+    with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_STORED) as archive:
+        with archive.open("word/document.xml", "w") as xml:
+            xml.write(b'<w:document xmlns:w="urn:word"><w:body>')
+            paragraph = b"<w:p><w:r><w:t>" + b"a" * 32_768 + b"</w:t></w:r></w:p>"
+            for _ in range(65):
+                xml.write(paragraph)
+            # 真实输入和展开 XML 均超过 32 MiB。跳过无索引价值的 XML 注释。
+            for _ in range(padding_mib):
+                xml.write(b"<!--" + b" " * 1_048_576 + b"-->")
+            xml.write("<w:p><w:r><w:t>末尾归档标记</w:t></w:r></w:p>".encode())
+            xml.write(b"</w:body></w:document>")
+    assert source.stat().st_size > 32 * 1024 * 1024
+
+    with source.open("rb") as stream:
+        document = await service.save_upload(
+            owner_user_id=owner,
+            filename=source.name,
+            content=stream,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+    row, = await service.index_status(owner_user_id=owner, agent_key="default")
+    assert row["status"] == "ready"
+    assert row["indexed_characters"] > 2_000_000
+    hits = await service.search_text(
+        owner_user_id=owner, agent_key="default", query="末尾归档标记",
+    )
+    assert [hit.document.id for hit in hits] == [document.id]
+    assert "末尾归档标记" in hits[0].excerpt
+    assert not await service.search_text(
+        owner_user_id=stranger, agent_key="default", query="末尾归档标记",
+    )
+
+
+@pytest.mark.asyncio
+async def test_posting_limit_can_still_match_document_tail(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "qwenpaw.personal_library.derived_index._MAX_DOCUMENT_POSTINGS", 10,
+    )
+    owner = uuid4()
+    service = PersonalLibraryService(
+        repository=InMemoryRepository(), working_dir=tmp_path,
+    )
+    doc = await service.create_text(
+        owner_user_id=owner,
+        relative_path="data.md",
+        content="abcdefghijklmnopqrst。最后核对编号 token19231",
+    )
+    hits = await service.search_text(
+        owner_user_id=owner, agent_key="default", query="token19231",
+    )
+    assert [hit.document.id for hit in hits] == [doc.id]

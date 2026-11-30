@@ -125,7 +125,11 @@ async def test_redelivery_does_not_claim_success_for_corrupt_registered_snapshot
     source.write_bytes(b"%PDF-original")
     first = await service.publish(owner_user_id=USER_A, agent_key="agent-a", source=source)
     _, archive = await service.download_path(owner_user_id=USER_A, agent_key="agent-a", artifact_id=first.id)
-    archive.write_bytes(b"corrupt")
+    archive.write_bytes(b"X" * len(b"%PDF-original"))
+    with pytest.raises(ArtifactNotFound, match="artifact_archive_content_conflict"):
+        await service.download_path(owner_user_id=USER_A, agent_key="agent-a", artifact_id=first.id)
+    with pytest.raises(ArtifactNotFound, match="artifact_archive_content_conflict"):
+        await service.download_owned_path(owner_user_id=USER_A, artifact_id=first.id)
     with pytest.raises(ArtifactSourceDenied, match="archive_content_conflict"):
         await service.publish(owner_user_id=USER_A, agent_key="agent-a", source=source)
     assert source.read_bytes() == b"%PDF-original"

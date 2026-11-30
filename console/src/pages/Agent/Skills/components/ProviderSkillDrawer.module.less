@@ -29,17 +29,17 @@
   align-items: center;
   justify-content: center;
   border-radius: 12px;
-  color: #d45f00;
-  background: #fff0e3;
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
 }
 
 .readOnlyBadge {
   display: inline-flex;
   padding: 3px 8px;
-  border: 1px solid #eadfd6;
+  border: 1px solid var(--app-border);
   border-radius: 999px;
-  color: #8a5a38;
-  background: #fffaf5;
+  color: var(--app-text-secondary);
+  background: var(--app-surface-muted);
   font-size: 11px;
   font-weight: 600;
 }
@@ -47,10 +47,10 @@
 .notice {
   margin: 20px 0;
   padding: 12px 14px;
-  border: 1px solid #f0dfd2;
+  border: 1px solid var(--app-border);
   border-radius: 10px;
-  color: #766a61;
-  background: #fffaf5;
+  color: var(--app-text-secondary);
+  background: var(--app-surface-muted);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -60,16 +60,16 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin: 0;
   overflow: hidden;
-  border: 1px solid #eadfd6;
+  border: 1px solid var(--app-border);
   border-radius: 12px;
 
   > div {
     min-width: 0;
     padding: 13px 14px;
-    border-bottom: 1px solid #eee5de;
+    border-bottom: 1px solid var(--app-border);
 
     &:nth-child(odd) {
-      border-right: 1px solid #eee5de;
+      border-right: 1px solid var(--app-border);
     }
 
     &:nth-last-child(-n + 2) {
@@ -79,14 +79,14 @@
 
   dt {
     margin-bottom: 5px;
-    color: #8b8179;
+    color: var(--app-text-tertiary);
     font-size: 11px;
   }
 
   dd {
     margin: 0;
     overflow-wrap: anywhere;
-    color: #342a24;
+    color: var(--app-text);
     font-size: 13px;
     font-weight: 600;
   }
@@ -97,7 +97,7 @@
 }
 
 .disabled {
-  color: #8b8179 !important;
+  color: var(--app-text-tertiary) !important;
 }
 
 .description {
@@ -105,13 +105,13 @@
 
   h3 {
     margin: 0 0 8px;
-    color: #342a24;
+    color: var(--app-text);
     font-size: 13px;
   }
 
   p {
     margin: 0;
-    color: #625850;
+    color: var(--app-text-secondary);
     font-size: 13px;
     line-height: 1.75;
     white-space: pre-wrap;
@@ -126,7 +126,7 @@
       border-right: 0 !important;
 
       &:nth-last-child(2) {
-        border-bottom: 1px solid #eee5de;
+        border-bottom: 1px solid var(--app-border);
       }
     }
   }
@@ -134,44 +134,44 @@
 
 :global(.dark-mode) {
   .content {
-    color: #f5eee8;
+    color: var(--app-text);
   }
 
   .icon {
-    color: #ff9a47;
-    background: rgba(255, 127, 22, 0.13);
+    color: var(--app-primary);
+    background: rgba(36, 95, 229, 0.13);
   }
 
   .readOnlyBadge,
   .notice {
-    border-color: #4b4038;
-    color: #b9ada4;
-    background: rgba(255, 127, 22, 0.06);
+    border-color: var(--app-border);
+    color: var(--app-text-secondary);
+    background: rgba(36, 95, 229, 0.06);
   }
 
   .details {
-    border-color: #4b4038;
+    border-color: var(--app-border);
 
     > div {
-      border-color: #4b4038;
+      border-color: var(--app-border);
     }
 
     dt {
-      color: #a99d94;
+      color: var(--app-text-tertiary);
     }
 
     dd {
-      color: #f5eee8;
+      color: var(--app-text);
     }
   }
 
   .description {
     h3 {
-      color: #f5eee8;
+      color: var(--app-text);
     }
 
     p {
-      color: #b9ada4;
+      color: var(--app-text-secondary);
     }
   }
 }

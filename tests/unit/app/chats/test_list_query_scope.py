@@ -13,6 +13,8 @@ from qwenpaw.app.chats.repo.postgres_repo import PostgresConversationRepository
 async def test_list_filters_agent_and_does_not_expand_owner_rows_per_viewer():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
+    # 此单测只执行 JOIN/范围查询；知识源授权由真实 PostgreSQL 用例验证。
+    db.create_function("knowledge_can_read_conversation_sources", 1, lambda _: True)
     db.executescript(
         """
         CREATE TABLE conversations (id TEXT, agent_id TEXT, owner_user_id TEXT,
@@ -57,8 +59,12 @@ async def test_list_filters_agent_and_does_not_expand_owner_rows_per_viewer():
             return False
 
         async def execute(self, statement, params):
+            sql = str(statement).replace(
+                '"main"."knowledge_can_read_conversation_sources"(',
+                "knowledge_can_read_conversation_sources(",
+            )
             rows = db.execute(
-                str(statement), {key: str(value) for key, value in params.items()}
+                sql, {key: str(value) for key, value in params.items()}
             ).fetchall()
             raw_counts.append(len(rows))
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))

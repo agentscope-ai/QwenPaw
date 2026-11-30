@@ -88,16 +88,19 @@ async def test_same_public_agent_keeps_each_users_channel_binding_private(
             "channel-owner",
             "password",
             PlatformRole.MEMBER,
+            display_name="channel-owner",
         )
         first_user = await users.create_user(
             "channel-user-a",
             "password",
             PlatformRole.MEMBER,
+            display_name="channel-user-a",
         )
         second_user = await users.create_user(
             "channel-user-b",
             "password",
             PlatformRole.MEMBER,
+            display_name="channel-user-b",
         )
         await agents.register_owner(agent=agent, owner_user_id=owner.id)
 
@@ -205,6 +208,7 @@ async def test_channel_secret_is_encrypted_and_never_returned_by_list(
             "channel-secret-owner",
             "password",
             PlatformRole.MEMBER,
+            display_name="channel-secret-owner",
         )
         await agents.register_owner(agent=agent, owner_user_id=owner.id)
         saved = await bindings.upsert(

@@ -7,11 +7,11 @@
 
   :global {
     .qwenpaw-slider-track {
-      background-color: #ff7f16;
+      background-color: var(--app-primary-solid);
     }
 
     .qwenpaw-slider .qwenpaw-slider-handle::after {
-      box-shadow: 0 0 0 2px #ff7f16;
+      box-shadow: 0 0 0 2px var(--app-primary);
     }
 
     .qwenpaw-tabs-nav {
@@ -31,10 +31,9 @@
   max-width: 980px;
   margin: 32px auto;
   padding: 28px;
-  border: 1px solid rgba(255, 127, 22, 0.18);
+  border: 1px solid rgba(36, 95, 229, 0.18);
   border-radius: 16px;
-  background:
-    linear-gradient(135deg, rgba(255, 127, 22, 0.08), transparent 48%),
+  background: linear-gradient(135deg, rgba(36, 95, 229, 0.08), transparent 48%),
     var(--ant-color-bg-container, #fff);
   box-shadow: 0 14px 40px rgba(72, 48, 28, 0.07);
 }
@@ -73,9 +72,9 @@
 .readOnlyBadge {
   flex: none;
   padding: 5px 11px;
-  border: 1px solid rgba(255, 127, 22, 0.28);
+  border: 1px solid rgba(36, 95, 229, 0.28);
   border-radius: 999px;
-  background: rgba(255, 127, 22, 0.1);
+  background: rgba(36, 95, 229, 0.1);
   color: #bd5706;
   font-size: 12px;
   font-weight: 650;
@@ -92,7 +91,8 @@
     min-width: 0;
     min-height: 94px;
     padding: 18px;
-    border-right: 1px solid var(--ant-color-border-secondary, rgba(20, 20, 19, 0.08));
+    border-right: 1px solid
+      var(--ant-color-border-secondary, rgba(20, 20, 19, 0.08));
     background: var(--ant-color-fill-quaternary, rgba(20, 20, 19, 0.018));
 
     &:last-child {
@@ -162,17 +162,17 @@
     color: #666 !important;
 
     &:hover {
-      color: #ff7f16 !important;
+      color: var(--app-primary) !important;
     }
   }
 
   :global(.qwenpaw-tabs-tab-active .qwenpaw-tabs-tab-btn) {
-    color: #ff7f16 !important;
+    color: var(--app-primary) !important;
     font-weight: 600;
   }
 
   :global(.qwenpaw-tabs-ink-bar) {
-    background: #ff7f16 !important;
+    background: var(--app-primary-solid) !important;
     height: 3px;
     border-radius: 2px 2px 0 0;
   }
@@ -261,11 +261,11 @@
 .memoryOverview {
   margin-bottom: 18px;
   padding: 20px;
-  border: 1px solid rgba(255, 127, 22, 0.16);
+  border: 1px solid rgba(36, 95, 229, 0.16);
   border-radius: 14px;
   background: linear-gradient(
     135deg,
-    rgba(255, 127, 22, 0.075),
+    rgba(36, 95, 229, 0.075),
     rgba(255, 255, 255, 0) 58%
   );
 }
@@ -364,7 +364,7 @@
 
 .memoryStatusButton {
   height: 30px;
-  border-color: rgba(255, 127, 22, 0.25) !important;
+  border-color: rgba(36, 95, 229, 0.25) !important;
   border-radius: 9px !important;
   background: rgba(255, 255, 255, 0.58) !important;
   color: #c85e08 !important;
@@ -372,8 +372,8 @@
   font-weight: 600;
 
   &:hover {
-    border-color: rgba(255, 127, 22, 0.5) !important;
-    background: rgba(255, 127, 22, 0.08) !important;
+    border-color: rgba(36, 95, 229, 0.5) !important;
+    background: rgba(36, 95, 229, 0.08) !important;
   }
 }
 
@@ -709,7 +709,7 @@
 
   &:focus-visible {
     border-radius: 8px;
-    outline: 2px solid rgba(255, 127, 22, 0.45);
+    outline: 2px solid rgba(36, 95, 229, 0.45);
     outline-offset: 4px;
   }
 }
@@ -750,7 +750,7 @@
     text-decoration: none;
 
     &:hover {
-      color: #ff7f16;
+      color: var(--app-primary);
     }
   }
 
@@ -920,7 +920,7 @@
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: rgba(255, 127, 22, 0.11);
+  background: rgba(36, 95, 229, 0.11);
   color: #d96b11;
   font-size: 12px;
   font-weight: 750;
@@ -950,11 +950,11 @@
 .memoryRuntimeSection {
   margin-bottom: 22px;
   padding: 16px;
-  border: 1px solid rgba(255, 127, 22, 0.16);
+  border: 1px solid rgba(36, 95, 229, 0.16);
   border-radius: 13px;
   background: linear-gradient(
     135deg,
-    rgba(255, 127, 22, 0.065),
+    rgba(36, 95, 229, 0.065),
     rgba(255, 255, 255, 0.12) 70%
   );
 
@@ -1093,11 +1093,11 @@
 
   > div {
     padding: 16px;
-    border: 1px solid rgba(255, 127, 22, 0.16);
+    border: 1px solid rgba(36, 95, 229, 0.16);
     border-radius: 12px;
     background: linear-gradient(
       135deg,
-      rgba(255, 127, 22, 0.075),
+      rgba(36, 95, 229, 0.075),
       rgba(255, 255, 255, 0.2)
     );
   }
@@ -1400,7 +1400,7 @@
     border-color: rgba(255, 157, 76, 0.2);
     background: linear-gradient(
       145deg,
-      rgba(255, 127, 22, 0.2),
+      rgba(36, 95, 229, 0.2),
       rgba(255, 183, 36, 0.08)
     );
     color: #ff9d4c;
@@ -1422,10 +1422,10 @@
   }
 
   .memoryOverview {
-    border-color: rgba(255, 127, 22, 0.2);
+    border-color: rgba(36, 95, 229, 0.2);
     background: linear-gradient(
       135deg,
-      rgba(255, 127, 22, 0.1),
+      rgba(36, 95, 229, 0.1),
       rgba(255, 255, 255, 0) 58%
     );
   }
@@ -1569,7 +1569,7 @@
   }
 
   .memoryStatusButton {
-    border-color: rgba(255, 127, 22, 0.3) !important;
+    border-color: rgba(36, 95, 229, 0.3) !important;
     background: rgba(255, 255, 255, 0.045) !important;
     color: #ff9d4c !important;
   }
@@ -1586,8 +1586,8 @@
 
   .memoryStatusMetrics {
     > div {
-      border-color: rgba(255, 127, 22, 0.2);
-      background: rgba(255, 127, 22, 0.07);
+      border-color: rgba(36, 95, 229, 0.2);
+      background: rgba(36, 95, 229, 0.07);
     }
 
     span,
@@ -1601,8 +1601,8 @@
   }
 
   .memoryRuntimeSection {
-    border-color: rgba(255, 127, 22, 0.2);
-    background: rgba(255, 127, 22, 0.06);
+    border-color: rgba(36, 95, 229, 0.2);
+    background: rgba(36, 95, 229, 0.06);
   }
 
   .memoryRuntimeSectionHeader h4,
@@ -1941,7 +1941,7 @@
   }
 
   .sliderValue {
-    color: #ff7f16;
+    color: var(--app-primary);
   }
 
   .mainTabs {
@@ -1950,12 +1950,12 @@
     }
 
     :global(.qwenpaw-tabs-tab-active .qwenpaw-tabs-tab-btn) {
-      color: #ff7f16 !important;
+      color: var(--app-primary) !important;
       font-weight: 600;
     }
 
     :global(.qwenpaw-tabs-ink-bar) {
-      background: #ff7f16 !important;
+      background: var(--app-primary-solid) !important;
     }
   }
 }
@@ -1976,7 +1976,8 @@
 
     > div {
       border-right: 0;
-      border-bottom: 1px solid var(--ant-color-border-secondary, rgba(20, 20, 19, 0.08));
+      border-bottom: 1px solid
+        var(--ant-color-border-secondary, rgba(20, 20, 19, 0.08));
 
       &:last-child {
         border-bottom: 0;

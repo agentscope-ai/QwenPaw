@@ -8,16 +8,16 @@
   cursor: pointer;
   font-size: 14px;
   font-weight: 500;
-  color: #333;
+  color: var(--app-text);
   transition: all 0.15s ease;
   user-select: none;
   max-width: 260px;
 
   &:hover,
   &.triggerActive {
-    border-color: #ff7f16;
-    color: #ff7f16;
-    box-shadow: 0 2px 8px rgba(97, 92, 237, 0.12);
+    border-color: var(--app-primary);
+    color: var(--app-primary);
+    box-shadow: 0 2px 8px rgba(36, 95, 229, 0.12);
   }
 
   @media (max-width: 768px) {
@@ -37,7 +37,7 @@
   opacity: 0.72;
 
   &:hover {
-    color: #333;
+    color: var(--app-text);
     box-shadow: none;
   }
 }
@@ -92,9 +92,9 @@
   width: 360px;
   max-height: 480px;
   border-radius: 8px;
-  background: #fff;
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+  background: var(--app-surface-raised);
+  border: 1px solid var(--app-border);
+  box-shadow: var(--app-shadow-md);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -112,13 +112,13 @@
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  border-bottom: 1px solid var(--app-border);
   flex-shrink: 0;
 }
 
 .searchIcon {
   font-size: 14px;
-  color: #999;
+  color: var(--app-text-tertiary);
   flex-shrink: 0;
 }
 
@@ -128,24 +128,24 @@
   outline: none;
   background: transparent;
   font-size: 14px;
-  color: #333;
+  color: var(--app-text);
   padding: 0;
   min-width: 0;
 
   &::placeholder {
-    color: #bbb;
+    color: var(--app-text-tertiary);
   }
 }
 
 .searchClear {
   font-size: 14px;
-  color: #bbb;
+  color: var(--app-text-tertiary);
   cursor: pointer;
   flex-shrink: 0;
   transition: color 0.15s;
 
   &:hover {
-    color: #999;
+    color: var(--app-text-tertiary);
   }
 }
 
@@ -154,7 +154,7 @@
   display: flex;
   gap: 0;
   padding: 0 12px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  border-bottom: 1px solid var(--app-border);
   flex-shrink: 0;
 }
 
@@ -166,17 +166,17 @@
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.5px;
-  color: #999;
+  color: var(--app-text-tertiary);
   cursor: pointer;
   position: relative;
   transition: color 0.15s;
 
   &:hover {
-    color: #666;
+    color: var(--app-text-secondary);
   }
 
   &.tabButtonActive {
-    color: #ff7f16;
+    color: var(--app-primary);
 
     &::after {
       content: "";
@@ -185,7 +185,7 @@
       left: 20%;
       right: 20%;
       height: 2px;
-      background: #ff7f16;
+      background: var(--app-primary);
       border-radius: 1px;
     }
   }
@@ -214,13 +214,13 @@
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 500;
-  color: #999;
+  color: var(--app-text-tertiary);
   letter-spacing: 0.5px;
   cursor: pointer;
   user-select: none;
 
   &:hover {
-    color: #666;
+    color: var(--app-text-secondary);
   }
 }
 
@@ -235,11 +235,11 @@
 .collapseIcon {
   margin-left: auto;
   font-size: 10px;
-  color: #bbb;
+  color: var(--app-text-tertiary);
   transition: color 0.2s;
 
   .providerHeader:hover & {
-    color: #666;
+    color: var(--app-text-secondary);
   }
 }
 
@@ -252,23 +252,23 @@
   margin: 0 4px;
   cursor: pointer;
   font-size: 14px;
-  color: #333;
+  color: var(--app-text);
   transition: background 0.12s;
   gap: 8px;
   border-radius: 6px;
 
   &:hover {
-    background: rgba(97, 92, 237, 0.06);
-    color: #333;
+    background: var(--app-surface-muted);
+    color: var(--app-text);
   }
 
   &.modelItemActive {
-    background: rgba(255, 127, 22, 0.08);
-    color: #ff7f16;
+    background: var(--app-primary-soft);
+    color: var(--app-primary);
     font-weight: 500;
 
     .modelName {
-      color: #ff7f16;
+      color: var(--app-primary);
     }
   }
 }
@@ -317,14 +317,14 @@
 .checkIcon {
   flex-shrink: 0;
   font-size: 14px;
-  color: #ff7f16;
+  color: var(--app-primary);
 }
 
 .emptyTip {
   padding: 20px 16px;
   text-align: center;
   font-size: 14px;
-  color: #bbb;
+  color: var(--app-text-tertiary);
 }
 
 .spinWrapper {
@@ -380,13 +380,13 @@
   padding: 8px 16px;
   margin: 4px 4px 0;
   font-size: 12px;
-  color: #999;
+  color: var(--app-text-tertiary);
   cursor: pointer;
   user-select: none;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  border-top: 1px solid var(--app-border);
 
   &:hover {
-    color: #666;
+    color: var(--app-text-secondary);
   }
 
   :global(.anticon) {
@@ -422,7 +422,7 @@
   transition: color 0.2s;
 
   &:hover {
-    color: var(--primary-color, #6366f1);
+    color: var(--app-primary);
   }
 }
 
@@ -435,7 +435,7 @@
   margin: 0 4px;
   cursor: pointer;
   font-size: 13px;
-  color: #6366f1;
+  color: var(--app-primary);
   border-radius: 6px;
   transition: background 0.12s;
 
@@ -446,13 +446,13 @@
 
 .connectIcon {
   flex-shrink: 0;
-  color: #6366f1;
+  color: var(--app-primary);
 }
 
 .connectHint {
   padding: 6px 20px;
   font-size: 12px;
-  color: #bbb;
+  color: var(--app-text-tertiary);
 }
 
 /* ─── Dark mode overrides ─────────────────────────────────────────────────── */
@@ -462,13 +462,13 @@
 
     &:hover,
     &.triggerActive {
-      color: #ff7f16;
-      box-shadow: 0 2px 8px rgba(97, 92, 237, 0.2);
+      color: var(--app-primary);
+      box-shadow: 0 2px 8px rgba(36, 95, 229, 0.2);
     }
   }
 
   .panel {
-    background: #1f1f1f;
+    background: var(--app-surface-raised);
     border-color: rgba(255, 255, 255, 0.08);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   }
@@ -509,7 +509,7 @@
     }
 
     &.tabButtonActive {
-      color: #ff7f16;
+      color: var(--app-primary);
     }
   }
 
@@ -533,16 +533,16 @@
     color: rgba(255, 255, 255, 0.85);
 
     &:hover {
-      background: rgba(97, 92, 237, 0.15);
+      background: var(--app-surface-muted);
       color: rgba(255, 255, 255, 0.85);
     }
 
     &.modelItemActive {
-      background: rgba(255, 127, 22, 0.12);
-      color: #ff7f16;
+      background: var(--app-primary-soft);
+      color: var(--app-primary);
 
       .modelName {
-        color: #ff7f16;
+        color: var(--app-primary);
       }
     }
   }
@@ -564,7 +564,7 @@
   }
 
   .checkIcon {
-    color: #ff7f16;
+    color: var(--app-primary);
   }
 
   .proBanner {

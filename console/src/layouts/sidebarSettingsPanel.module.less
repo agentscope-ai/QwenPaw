@@ -21,7 +21,7 @@
   font-weight: 600;
   letter-spacing: 0.4px;
   text-transform: uppercase;
-  color: var(--colorTextQuaternary, rgba(0, 0, 0, 0.25));
+  color: var(--app-text-tertiary);
   user-select: none;
 }
 
@@ -30,7 +30,7 @@
 .options {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
 }
 
 /* ── Individual option button ───────────────────────────────────────────── */
@@ -39,29 +39,33 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 8px;
-  border: 1px solid var(--colorBorderSecondary, rgba(0, 0, 0, 0.06));
-  border-radius: 6px;
+  padding: 8px 10px;
+  min-height: 40px;
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
   background: transparent;
-  color: var(--colorTextSecondary, rgba(0, 0, 0, 0.65));
+  color: var(--app-text-secondary);
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.15s;
+  transition:
+    background 180ms ease,
+    color 180ms ease,
+    border-color 180ms ease;
   white-space: nowrap;
 
   &:hover {
-    background: var(--color-fill-tertiary, rgba(0, 0, 0, 0.04));
-    border-color: var(--colorBorder, rgba(0, 0, 0, 0.15));
-    color: var(--colorText, rgba(0, 0, 0, 0.88));
+    background: var(--app-surface-muted);
+    border-color: var(--app-border);
+    color: var(--app-text);
   }
 
   &Active {
-    background: var(--colorPrimaryBg, #fff7e6);
-    border-color: var(--colorPrimary, #ff9d4d);
-    color: var(--colorPrimary, #ff9d4d);
+    background: var(--app-primary-soft);
+    border-color: var(--app-primary);
+    color: var(--app-primary);
 
     &:hover {
-      background: var(--colorPrimaryBg, #fff7e6);
+      background: var(--app-primary-soft);
     }
   }
 
@@ -80,7 +84,7 @@
 .modeActions {
   display: flex;
   flex-direction: row;
-  gap: 4px;
+  gap: 6px;
 
   .optBtnBlock {
     flex: 1;
@@ -90,14 +94,14 @@
 }
 
 .desktopModeBtn {
-  border-color: rgba(255, 127, 22, 0.36);
-  color: #d95f00;
-  background: rgba(255, 127, 22, 0.06);
+  border-color: var(--app-primary-border);
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
 
   &:hover {
-    border-color: #ff7f16;
-    color: #d95f00;
-    background: rgba(255, 127, 22, 0.12);
+    border-color: var(--app-primary);
+    color: var(--app-primary);
+    background: var(--app-primary-soft);
   }
 }
 
@@ -105,39 +109,49 @@
 
 :global(.dark-mode) {
   .label {
-    color: rgba(255, 255, 255, 0.2);
+    color: var(--app-text-tertiary);
   }
 
   .optBtn {
-    border-color: rgba(255, 255, 255, 0.1);
-    color: rgba(255, 255, 255, 0.55);
+    border-color: var(--app-border);
+    color: var(--app-text-secondary);
 
     &:hover {
-      background: rgba(255, 255, 255, 0.06);
-      border-color: rgba(255, 255, 255, 0.2);
-      color: rgba(255, 255, 255, 0.88);
+      background: var(--app-surface-muted);
+      border-color: var(--app-border);
+      color: var(--app-text);
     }
 
     &Active {
-      background: rgba(255, 127, 22, 0.12);
-      border-color: #ff7f16;
-      color: #ff7f16;
+      background: var(--app-primary-soft);
+      border-color: var(--app-primary);
+      color: var(--app-primary);
 
       &:hover {
-        background: rgba(255, 127, 22, 0.18);
+        background: var(--app-primary-soft);
       }
     }
   }
 
   .desktopModeBtn {
-    border-color: rgba(255, 127, 22, 0.38);
-    color: #ff9a47;
-    background: rgba(255, 127, 22, 0.08);
+    border-color: var(--app-primary-border);
+    color: var(--app-primary);
+    background: var(--app-primary-soft);
 
     &:hover {
-      border-color: #ff7f16;
-      color: #ffad6b;
-      background: rgba(255, 127, 22, 0.15);
+      border-color: var(--app-primary);
+      color: var(--app-primary);
+      background: var(--app-primary-soft);
     }
+  }
+}
+
+.optBtn:focus-visible {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .optBtn {
+    transition: none;
   }
 }

@@ -47,6 +47,10 @@ from .harnesses import router as harnesses_router
 from .checkpoints import router as checkpoints_router
 from .attachments import router as attachments_router
 from .personal_library import router as personal_library_router
+from .personal_knowledge_folders import router as personal_knowledge_folders_router
+from .enterprise_knowledge import router as enterprise_knowledge_router
+from .knowledge_sharing import router as knowledge_sharing_router
+from .knowledge_spaces import router as knowledge_spaces_router
 from .artifacts import router as artifacts_router
 from .shared_apps import router as shared_apps_router
 from .agent_portability import router as agent_portability_router
@@ -98,6 +102,10 @@ router.include_router(harnesses_router)
 router.include_router(checkpoints_router)
 router.include_router(attachments_router)
 router.include_router(personal_library_router)
+router.include_router(personal_knowledge_folders_router)
+router.include_router(enterprise_knowledge_router)
+router.include_router(knowledge_sharing_router)
+router.include_router(knowledge_spaces_router)
 router.include_router(artifacts_router)
 router.include_router(shared_apps_router)
 router.include_router(agent_portability_router)

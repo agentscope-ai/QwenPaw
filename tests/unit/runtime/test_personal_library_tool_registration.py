@@ -11,6 +11,24 @@ from qwenpaw.governance.tool_registry import (
 from qwenpaw.runtime.builder import AgentBuilder
 
 
+@pytest.mark.parametrize("multi_user", [True, False])
+def test_runtime_metadata_cannot_replace_authenticated_memory_user(monkeypatch, multi_user):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: multi_user)
+    context = SimpleNamespace(
+        agent_id="server-agent", session_id="server-session", root_session_id="root",
+        request=SimpleNamespace(
+            user_id="authenticated-user", channel="console",
+            request_context={"user_id": "other-user", "approval_user_id": "other-user", "agent_id": "other-agent"},
+        ),
+    )
+    actual = AgentBuilder._build_request_context(context)
+    assert actual["user_id"] == ("authenticated-user" if multi_user else "other-user")
+    assert actual["approval_user_id"] == ("authenticated-user" if multi_user else "other-user")
+    assert actual["agent_id"] == "server-agent"
+
+
 def test_personal_library_tools_are_wrapped_before_toolkit_registration(monkeypatch):
     async def search(query: str):
         return query

@@ -35,6 +35,7 @@ export interface CreateAdminUserRequest {
   username: string;
   password: string;
   platform_role: "admin" | "member";
+  display_name: string;
 }
 
 const userPath = (userId: string) =>

@@ -11,7 +11,9 @@ from pydantic import BaseModel
 from ...constant import EnvVarLoader
 from ...access.legacy_agent_registration import initialize_admin_agents
 from ...identity.models import PlatformRole, UserRecord
+from ...identity.repository import InitialRegistrationClosedError
 from ...identity.runtime import get_identity_runtime, is_multi_user_enabled
+from ...identity.validation import normalize_display_name
 from ...identity.sessions import (
     AuthenticatedSession,
     IssuedSession,
@@ -66,6 +68,7 @@ class LoginResponse(BaseModel):
 class RegisterRequest(BaseModel):
     username: str
     password: str
+    display_name: str | None = None
     expires_in: int | None = (
         None  # Token expiry in seconds, -1/0 for permanent
     )
@@ -279,11 +282,21 @@ async def register(req: RegisterRequest, request: Request, response: Response):
                 status_code=400,
                 detail="Username and password are required",
             )
-        user = await runtime.users.create_user(
-            req.username,
-            req.password,
-            PlatformRole.ADMIN,
-        )
+        try:
+            # The repository checks again under the same creation transaction lock.
+            user = await runtime.users.create_user(
+                req.username,
+                req.password,
+                PlatformRole.ADMIN,
+                require_empty=True,
+                display_name=normalize_display_name(req.display_name),
+            )
+        except InitialRegistrationClosedError:
+            raise HTTPException(
+                status_code=403, detail="User already registered"
+            ) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         await _finish_admin_initialization(user)
         issued = await runtime.sessions.issue(user, _client_info(request))
         _set_refresh_cookie(response, issued)

@@ -1,6 +1,7 @@
 // ─── MainLayout ───────────────────────────────────────────────────────────────
 .mainLayout {
   height: 100vh;
+  background: var(--app-bg);
 }
 
 // ─── Header ───────────────────────────────────────────────────────────────────
@@ -10,7 +11,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #f9f8f4;
+  background: var(--app-surface);
+  border-bottom: 1px solid var(--app-border);
 
   :global {
     .qwenpaw-space-item {
@@ -54,10 +56,11 @@
 
 // ─── Sidebar ─────────────────────────────────────────────────────────────────
 .sider {
-  background: #f9f8f4 !important;
+  background: var(--app-bg) !important;
   overflow: hidden;
   height: calc(100vh - 64px) !important;
   padding: 0 16px;
+  border-right: 1px solid var(--app-border);
 
   // Hide scrollbar in browser
   &::-webkit-scrollbar {
@@ -92,10 +95,11 @@
   // Agent-scoped section: selector + Chat + Control + Workspace
   .agentScopedSection {
     flex-shrink: 0;
-    background: rgba(43, 18, 0, 0.02);
+    background: var(--app-surface);
     border-radius: 12px;
-    border: 1px solid rgba(0, 0, 0, 0.06);
+    border: 1px solid var(--app-border);
     padding: 4px;
+    box-shadow: var(--app-shadow-sm);
 
     :global {
       .qwenpaw-menu {
@@ -106,8 +110,8 @@
   // Agent selector remains outside the shared menu scroll area.
   .agentSelectorContainer {
     flex-shrink: 0;
-    margin-bottom: 4px;
-    background: #f9f7f3;
+    margin-bottom: 8px;
+    background: var(--app-surface);
     border-radius: 12px;
   }
 
@@ -129,24 +133,26 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    height: 40px;
+    height: 44px;
     padding: 0 8px;
     border: none;
     border-radius: 8px;
     background: transparent;
-    color: rgba(0, 0, 0, 0.88);
+    color: var(--app-text);
     font-size: 14px;
     cursor: pointer;
     transition: background 0.2s;
     padding-left: 12px;
 
     &:hover {
-      background: rgba(0, 0, 0, 0.06);
+      background: var(--app-surface-muted);
     }
   }
 
   .stickyChatButtonActive {
-    background: rgba(43, 18, 0, 0.08);
+    background: var(--app-primary-soft);
+    color: var(--app-primary);
+    font-weight: 600;
   }
 
   // Menu takes remaining space
@@ -237,13 +243,13 @@
       font-weight: 500 !important;
       line-height: 32px !important;
       letter-spacing: normal !important;
-      color: rgba(26, 23, 22, 0.25) !important;
+      color: var(--app-text-tertiary) !important;
       padding-left: 8px !important;
 
       /* No hover effect for group titles */
       &:hover {
         background: transparent !important;
-        color: rgba(26, 23, 22, 0.25) !important;
+        color: var(--app-text-tertiary) !important;
       }
     }
 
@@ -262,6 +268,15 @@
     /* Menu item padding - align all items */
     .qwenpaw-menu-item {
       padding-left: 8px !important;
+      color: var(--app-text-secondary);
+      border-radius: 9px;
+      transition:
+        background 180ms ease,
+        color 180ms ease;
+      &:hover {
+        color: var(--app-primary);
+        background: var(--app-surface-muted);
+      }
     }
 
     /* Remove submenu indent - align with parent */
@@ -271,8 +286,9 @@
 
     /* Selected item */
     .qwenpaw-menu-item-selected {
-      background: rgba(43, 18, 0, 0.08) !important;
-      color: inherit !important;
+      background: var(--app-primary-soft) !important;
+      color: var(--app-primary) !important;
+      font-weight: 600;
       display: flex !important;
       align-items: center !important;
       justify-content: center !important;
@@ -283,80 +299,80 @@
       }
     }
 
-    /* Selected submenu item - keep text color unchanged */
+    /* Preserve the selected accent within nested groups. */
     .qwenpaw-menu-submenu .qwenpaw-menu-item-selected {
-      color: inherit !important;
+      color: var(--app-primary) !important;
     }
   }
 }
 
 .siderDark {
-  background: #1a1a1a !important;
-  border-right-color: rgba(255, 255, 255, 0.08) !important;
+  background: var(--app-bg) !important;
+  border-right-color: var(--app-border) !important;
 
   // Agent-scoped section (dark mode)
   .agentScopedSection {
-    background: rgba(255, 255, 255, 0.04);
-    border-color: rgba(255, 255, 255, 0.08);
+    background: var(--app-surface-muted);
+    border-color: var(--app-border);
   }
 
   // Sticky container background (dark mode)
   .agentSelectorContainer {
-    background: #1e1e1e;
+    background: var(--app-surface);
   }
 
   // Sticky bottom bar background (dark mode)
   .collapseToggleContainer {
-    background: #1a1a1a;
+    background: var(--app-bg);
   }
 
   // Chat button (dark mode)
   .stickyChatButton {
-    color: rgba(255, 255, 255, 0.75);
+    color: var(--app-text-secondary);
 
     &:hover {
-      background: rgba(255, 255, 255, 0.1);
-      color: rgba(255, 255, 255, 0.95);
+      background: var(--app-surface-muted);
+      color: var(--app-text);
     }
   }
 
   .stickyChatButtonActive {
-    background: rgba(255, 127, 22, 0.5);
-    color: #ff7f16;
+    background: var(--app-primary-soft);
+    color: var(--app-primary);
   }
 
   :global {
     .qwenpaw-menu {
-      background: #1a1a1a !important;
+      background: var(--app-bg) !important;
       border-inline-end: 0 !important;
     }
 
     /* Group title (sub-menu label) */
     .qwenpaw-menu-submenu-title {
-      color: rgba(255, 255, 255, 0.45) !important;
+      color: var(--app-text-secondary) !important;
 
       /* No hover effect for group titles in dark mode */
       &:hover {
         background: transparent !important;
-        color: rgba(255, 255, 255, 0.45) !important;
+        color: var(--app-text-secondary) !important;
       }
     }
 
     /* Regular menu item */
     .qwenpaw-menu-item {
-      color: rgba(255, 255, 255, 0.75) !important;
+      color: var(--app-text-secondary) !important;
     }
 
     /* Hover state - only for menu items, not group titles */
     .qwenpaw-menu-item:hover {
-      background: rgba(255, 255, 255, 0.1) !important;
-      color: rgba(255, 255, 255, 0.95) !important;
+      background: var(--app-surface-muted) !important;
+      color: var(--app-text) !important;
     }
 
     /* Selected item */
     .qwenpaw-menu-item-selected {
-      background: rgba(255, 127, 22, 0.5) !important;
-      color: #ff7f16 !important;
+      background: var(--app-primary-soft) !important;
+      color: var(--app-primary) !important;
     }
   }
 }
@@ -367,23 +383,30 @@
   gap: 0;
 }
 
+.brandLockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .logoImg {
   height: 16px;
   width: auto;
 }
 
 .brandName {
-  font-size: 16px;
-  font-weight: 700;
+  font-size: 19px;
+  font-weight: 650;
   line-height: 1;
-  color: rgba(18, 18, 18, 1);
+  color: var(--app-text);
+  letter-spacing: -0.035em;
 }
 
 .logoDivider {
   width: 16px;
   height: 0px;
   transform: rotate(90deg);
-  border-top: 1px solid rgba(234, 232, 231, 1);
+  border-top: 1px solid var(--app-border);
   margin: 0 8px;
 }
 
@@ -392,12 +415,12 @@
   height: 0px;
   transform: rotate(90deg);
   z-index: 4;
-  border-top: 1px solid rgba(234, 232, 231, 1);
+  border-top: 1px solid var(--app-border);
 }
 
 .versionBadge {
   font-size: 12px;
-  color: #1a171673;
+  color: var(--app-text-tertiary);
   font-weight: 600;
   line-height: 1;
   position: relative;
@@ -414,7 +437,7 @@
 
 .collapseBtn {
   margin: auto;
-  color: #ff7f16;
+  color: var(--app-primary);
 }
 
 // ─── Auth actions (account + logout) ──────────────────────────────────────────
@@ -425,8 +448,8 @@
   bottom: 48px;
   z-index: 11;
   padding: 12px 16px;
-  border-top: 1px solid #f0f0f0;
-  background: #f9f8f4;
+  border-top: 1px solid var(--app-border);
+  background: var(--app-bg);
 }
 
 .accountPopoverActions {
@@ -443,10 +466,10 @@
   gap: 2px;
   padding: 4px 12px 10px;
   margin-bottom: 4px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+  border-bottom: 1px solid var(--app-border);
 
   span {
-    color: rgba(0, 0, 0, 0.45);
+    color: var(--app-text-secondary);
     font-size: 12px;
   }
 }
@@ -460,11 +483,20 @@
   align-items: center;
   gap: 8px;
   justify-content: flex-start;
-  color: rgba(0, 0, 0, 0.65);
+  color: var(--app-text-secondary);
+  border-radius: 10px;
+
+  > span:not(:global(.anticon)) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
 
   &:hover {
-    color: rgba(0, 0, 0, 0.88) !important;
-    background: rgba(0, 0, 0, 0.04) !important;
+    color: var(--app-text) !important;
+    background: var(--app-surface-muted) !important;
   }
 }
 
@@ -521,7 +553,7 @@
   transform-origin: center center;
   // Show a persistent hover-like background so the "rectangle" rotates
   // together with the content.
-  background-color: rgba(0, 0, 0, 0.06) !important;
+  background-color: var(--app-surface-muted) !important;
 
   // Pause immediately on hover as a visual safety net (JS handler
   // will permanently remove the class on the next React render).
@@ -531,7 +563,7 @@
 }
 
 :global(.dark-mode) .inboxShake {
-  background-color: rgba(255, 255, 255, 0.08) !important;
+  background-color: var(--app-surface-muted) !important;
 }
 
 /* Collapse Toggle Button */
@@ -547,23 +579,28 @@
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
-  background: #f9f8f4; // match sider background so scrolled content is hidden
+  background: var(
+    --app-bg
+  ); // match sider background so scrolled content is hidden
 }
 
 .collapseToggle {
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--app-text-secondary);
   border-radius: 8px;
-  transition: all 0.2s;
+  transition:
+    background 180ms ease,
+    color 180ms ease,
+    border-color 180ms ease;
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06) !important;
-    color: #ff7f16 !important;
+    background: var(--app-surface-muted) !important;
+    color: var(--app-primary) !important;
   }
 }
 
 .modeToggleActive {
-  color: #ff7f16 !important;
-  background: rgba(255, 127, 22, 0.08);
+  color: var(--app-primary) !important;
+  background: var(--app-primary-soft);
 }
 
 // ─── Simple mode: flat nav + session list ─────────────────────────────────────
@@ -578,15 +615,15 @@
   margin: 4px 0;
   border: none;
   border-radius: 8px;
-  background: rgba(255, 127, 22, 0.08);
-  color: #ff7f16;
+  background: var(--app-primary-soft);
+  color: var(--app-primary);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.2s;
 
   &:hover {
-    background: rgba(255, 127, 22, 0.14);
+    background: var(--app-primary-soft);
   }
 }
 
@@ -607,7 +644,7 @@
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: rgba(0, 0, 0, 0.75);
+  color: var(--app-text-secondary);
   font-size: 14px;
   cursor: pointer;
   transition:
@@ -616,14 +653,15 @@
   text-align: left;
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06);
-    color: rgba(0, 0, 0, 0.88);
+    background: var(--app-surface-muted);
+    color: var(--app-text);
   }
 }
 
 .simpleNavItemActive {
-  background: rgba(43, 18, 0, 0.08);
-  color: rgba(0, 0, 0, 0.88);
+  background: var(--app-primary-soft);
+  color: var(--app-primary);
+  font-weight: 600;
 }
 
 // Session list container
@@ -638,7 +676,7 @@
 .simpleSessionHeader {
   font-size: 12px;
   font-weight: 500;
-  color: rgba(26, 23, 22, 0.35);
+  color: var(--app-text-tertiary);
   padding: 4px 12px 6px;
   flex-shrink: 0;
 }
@@ -653,7 +691,7 @@
   }
 
   &::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.12);
+    background: var(--app-surface-muted);
     border-radius: 2px;
   }
 }
@@ -670,7 +708,7 @@
   position: relative;
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06);
+    background: var(--app-surface-muted);
 
     .simpleSessionActions {
       opacity: 1;
@@ -680,7 +718,10 @@
 }
 
 .simpleSessionItemActive {
-  background: rgba(43, 18, 0, 0.08);
+  background: var(--app-primary-soft);
+  .simpleSessionName {
+    color: var(--app-primary);
+  }
 }
 
 .simpleSessionItemDisabled {
@@ -693,7 +734,7 @@
   min-width: 0;
   font-size: 13px;
   line-height: 20px;
-  color: rgba(0, 0, 0, 0.75);
+  color: var(--app-text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
@@ -702,7 +743,7 @@
 .simpleSessionTime {
   flex-shrink: 0;
   font-size: 11px;
-  color: rgba(26, 23, 22, 0.35);
+  color: var(--app-text-tertiary);
 }
 
 .simpleSessionActions {
@@ -720,16 +761,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--app-text-secondary);
 
   &:hover {
-    color: rgba(0, 0, 0, 0.88);
-    background: rgba(0, 0, 0, 0.06);
+    color: var(--app-text);
+    background: var(--app-surface-muted);
   }
 }
 
 .simpleSessionActionBtnActive {
-  color: #ff7f16 !important;
+  color: var(--app-primary) !important;
 }
 
 .simpleSessionLoading {
@@ -757,8 +798,8 @@
 }
 
 .collapsedNavItem {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -766,12 +807,15 @@
   border: none;
   background: transparent;
   cursor: pointer;
-  color: rgba(0, 0, 0, 0.55);
-  transition: all 0.15s;
+  color: var(--app-text-secondary);
+  transition:
+    background 180ms ease,
+    color 180ms ease,
+    border-color 180ms ease;
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06);
-    color: rgba(0, 0, 0, 0.88);
+    background: var(--app-surface-muted);
+    color: var(--app-text);
   }
 
   &.inboxShake {
@@ -780,8 +824,8 @@
 }
 
 .collapsedNavItemActive {
-  background: rgba(43, 18, 0, 0.08) !important;
-  color: rgba(0, 0, 0, 0.88) !important;
+  background: var(--app-primary-soft) !important;
+  color: var(--app-primary) !important;
 }
 
 @media (max-width: 768px) {
@@ -807,8 +851,8 @@
   }
 
   .collapsedNavItem {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
     border-radius: 8px;
   }
 
@@ -871,12 +915,12 @@
   align-items: center;
   gap: 6px;
   background: #fff;
-  border: 1px solid rgba(43, 18, 0, 0.12);
+  border: 1px solid var(--app-border);
   border-radius: 20px;
   padding: 3px 12px;
   font-size: 12px;
   font-weight: 500;
-  color: rgba(26, 23, 22, 0.65);
+  color: var(--app-text-secondary);
   width: fit-content;
 }
 
@@ -885,11 +929,11 @@
   font-weight: 500;
   line-height: 64.78px;
   letter-spacing: normal;
-  color: #ff7f16;
+  color: var(--app-primary);
 }
 
 .updateModalTitle {
-  color: #ff7f16;
+  color: var(--app-primary);
 }
 
 .updateModalBody {
@@ -908,26 +952,26 @@
 }
 
 .updateViewReleasesBtn {
-  background: #ff7f16 !important;
-  border-color: #ff7f16 !important;
+  background: var(--app-primary-solid) !important;
+  border-color: var(--app-primary-solid) !important;
   color: #fff !important;
 
   &:hover {
-    background: #d45b0a !important;
-    border-color: #d45b0a !important;
+    background: var(--app-primary-solid-hover) !important;
+    border-color: var(--app-primary-solid-hover) !important;
   }
 }
 
 .updateModalPrimaryBtn {
-  background: #ff7f16;
-  border-color: #ff7f16;
+  background: var(--app-primary-solid);
+  border-color: var(--app-primary-solid);
 }
 
 // ─── Code block inside update modal ──────────────────────────────────────────
 .codeBlock {
   position: relative;
-  background: #f5f5f5;
-  border: 1px solid #e8e8e8;
+  background: var(--app-surface-muted);
+  border: 1px solid var(--app-border);
   border-radius: 6px;
   padding: 12px 40px 12px 16px;
   overflow-x: auto;
@@ -940,7 +984,7 @@
 }
 
 .codeInline {
-  background: #f5f5f5;
+  background: var(--app-surface-muted);
   border-radius: 3px;
   padding: 1px 5px;
   font-family: monospace;
@@ -961,7 +1005,7 @@
   border-radius: 4px;
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06);
+    background: var(--app-surface-muted);
   }
 }
 
@@ -976,18 +1020,18 @@
 /* ─── Dark mode overrides ─────────────────────────────────────────────────── */
 :global(.dark-mode) {
   .header {
-    background: #1a1a1a !important;
-    border-bottom-color: rgba(255, 255, 255, 0.08) !important;
-    color: rgba(255, 255, 255, 0.85);
+    background: var(--app-surface) !important;
+    border-bottom-color: var(--app-border) !important;
+    color: var(--app-text);
 
     /* Text buttons (Docs / FAQ / GitHub / Changelog) */
     :global(.qwenpaw-btn-text),
     :global(.ant-btn-text) {
-      color: rgba(255, 255, 255, 0.75) !important;
+      color: var(--app-text-secondary) !important;
 
       &:hover {
         color: #fff !important;
-        background: rgba(255, 255, 255, 0.08) !important;
+        background: var(--app-surface-muted) !important;
       }
 
       .anticon,
@@ -998,88 +1042,88 @@
 
     /* Fallback: any icon or text directly inside header */
     :global(.anticon) {
-      color: rgba(255, 255, 255, 0.75);
+      color: var(--app-text-secondary);
     }
   }
 
   .headerTitle {
-    color: rgba(255, 255, 255, 0.85);
+    color: var(--app-text);
   }
 
   .brandName {
-    color: rgba(255, 255, 255, 0.92);
+    color: var(--app-text);
   }
 
   .sider {
-    background: #1a1a1a !important;
-    border-right-color: rgba(255, 255, 255, 0.08) !important;
+    background: var(--app-bg) !important;
+    border-right-color: var(--app-border) !important;
   }
 
   .siderTop {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    border-bottom: 1px solid var(--app-border);
   }
 
   .versionBadge {
-    color: #ff7f16;
+    color: var(--app-primary);
   }
 
   .collapseBtn {
-    color: #ff7f16;
+    color: var(--app-primary);
   }
 
   .authActions {
-    border-top-color: rgba(255, 255, 255, 0.08);
+    border-top-color: var(--app-border);
   }
 
   .authBtn {
-    color: rgba(255, 255, 255, 0.75);
+    color: var(--app-text-secondary);
 
     &:hover {
-      color: rgba(255, 255, 255, 0.9) !important;
-      background: rgba(255, 255, 255, 0.06) !important;
+      color: var(--app-text) !important;
+      background: var(--app-surface-muted) !important;
     }
   }
 
   .collapseToggle {
-    color: rgba(255, 255, 255, 0.45);
+    color: var(--app-text-secondary);
 
     &:hover {
-      background: rgba(255, 255, 255, 0.08);
-      color: #ff7f16;
+      background: var(--app-surface-muted);
+      color: var(--app-primary);
     }
   }
 
   .modeToggleActive {
-    color: #ff7f16 !important;
-    background: rgba(255, 127, 22, 0.12);
+    color: var(--app-primary) !important;
+    background: var(--app-primary-soft);
   }
 
   .collapsedNavItem {
-    color: rgba(255, 255, 255, 0.5);
+    color: var(--app-text-secondary);
 
     &:hover {
-      background: rgba(255, 255, 255, 0.08);
-      color: rgba(255, 255, 255, 0.88);
+      background: var(--app-surface-muted);
+      color: var(--app-text);
     }
   }
 
   .collapsedNavItemActive {
-    background: rgba(255, 127, 22, 0.5) !important;
-    color: rgba(255, 255, 255, 0.88) !important;
+    background: var(--app-primary-soft) !important;
+    color: var(--app-primary) !important;
   }
 
   .codeBlock {
-    background: #2a2a2a;
-    border-color: rgba(255, 255, 255, 0.1);
+    background: var(--app-surface-raised);
+    border-color: var(--app-border);
   }
 
   .codeInline {
-    background: #2a2a2a;
-    color: rgba(255, 255, 255, 0.85);
+    background: var(--app-surface-raised);
+    color: var(--app-text);
   }
 
   .copyBtnDefault {
-    color: rgba(255, 255, 255, 0.3);
+    color: var(--app-text-tertiary);
   }
 }
 
@@ -1095,15 +1139,15 @@
   margin: 4px 0;
   border: none;
   border-radius: 8px;
-  background: rgba(255, 127, 22, 0.08);
-  color: #ff7f16;
+  background: var(--app-primary-soft);
+  color: var(--app-primary);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.2s;
 
   &:hover {
-    background: rgba(255, 127, 22, 0.14);
+    background: var(--app-primary-soft);
   }
 }
 
@@ -1124,7 +1168,7 @@
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: rgba(0, 0, 0, 0.75);
+  color: var(--app-text-secondary);
   font-size: 14px;
   cursor: pointer;
   transition:
@@ -1133,14 +1177,15 @@
   text-align: left;
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06);
-    color: rgba(0, 0, 0, 0.88);
+    background: var(--app-surface-muted);
+    color: var(--app-text);
   }
 }
 
 .simpleNavItemActive {
-  background: rgba(43, 18, 0, 0.08);
-  color: rgba(0, 0, 0, 0.88);
+  background: var(--app-primary-soft);
+  color: var(--app-primary);
+  font-weight: 600;
 }
 
 // Session list container
@@ -1155,7 +1200,7 @@
 .simpleSessionHeader {
   font-size: 12px;
   font-weight: 500;
-  color: rgba(26, 23, 22, 0.35);
+  color: var(--app-text-tertiary);
   padding: 4px 12px 6px;
   flex-shrink: 0;
 }
@@ -1170,7 +1215,7 @@
   }
 
   &::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.12);
+    background: var(--app-surface-muted);
     border-radius: 2px;
   }
 }
@@ -1187,7 +1232,7 @@
   position: relative;
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06);
+    background: var(--app-surface-muted);
 
     .simpleSessionActions {
       opacity: 1;
@@ -1197,7 +1242,10 @@
 }
 
 .simpleSessionItemActive {
-  background: rgba(43, 18, 0, 0.08);
+  background: var(--app-primary-soft);
+  .simpleSessionName {
+    color: var(--app-primary);
+  }
 }
 
 .simpleSessionItemDisabled {
@@ -1210,7 +1258,7 @@
   min-width: 0;
   font-size: 13px;
   line-height: 20px;
-  color: rgba(0, 0, 0, 0.75);
+  color: var(--app-text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
@@ -1219,7 +1267,7 @@
 .simpleSessionTime {
   flex-shrink: 0;
   font-size: 11px;
-  color: rgba(26, 23, 22, 0.35);
+  color: var(--app-text-tertiary);
 }
 
 .simpleSessionActions {
@@ -1237,16 +1285,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--app-text-secondary);
 
   &:hover {
-    color: rgba(0, 0, 0, 0.88);
-    background: rgba(0, 0, 0, 0.06);
+    color: var(--app-text);
+    background: var(--app-surface-muted);
   }
 }
 
 .simpleSessionActionBtnActive {
-  color: #ff7f16 !important;
+  color: var(--app-primary) !important;
 }
 
 .simpleSessionLoading {
@@ -1261,57 +1309,78 @@
 .siderSimple {
   :global(.dark-mode) & {
     .simpleNewChat {
-      background: rgba(255, 127, 22, 0.12);
-      color: #ff7f16;
+      background: var(--app-primary-soft);
+      color: var(--app-primary);
 
       &:hover {
-        background: rgba(255, 127, 22, 0.2);
+        background: var(--app-primary-soft);
       }
     }
 
     .simpleNavItem {
-      color: rgba(255, 255, 255, 0.75);
+      color: var(--app-text-secondary);
 
       &:hover {
-        background: rgba(255, 255, 255, 0.08);
-        color: rgba(255, 255, 255, 0.95);
+        background: var(--app-surface-muted);
+        color: var(--app-text);
       }
     }
 
     .simpleNavItemActive {
-      background: rgba(255, 127, 22, 0.5);
-      color: #ff7f16;
+      background: var(--app-primary-soft);
+      color: var(--app-primary);
     }
 
     .simpleSessionHeader {
-      color: rgba(255, 255, 255, 0.35);
+      color: var(--app-text-tertiary);
     }
 
     .simpleSessionItem {
       &:hover {
-        background: rgba(255, 255, 255, 0.08);
+        background: var(--app-surface-muted);
       }
     }
 
     .simpleSessionItemActive {
-      background: rgba(255, 255, 255, 0.08);
+      background: var(--app-primary-soft);
     }
 
     .simpleSessionName {
-      color: rgba(255, 255, 255, 0.75);
+      color: var(--app-text-secondary);
     }
 
     .simpleSessionTime {
-      color: rgba(255, 255, 255, 0.35);
+      color: var(--app-text-tertiary);
     }
 
     .simpleSessionActionBtn {
-      color: rgba(255, 255, 255, 0.45);
+      color: var(--app-text-secondary);
 
       &:hover {
-        color: rgba(255, 255, 255, 0.88);
-        background: rgba(255, 255, 255, 0.08);
+        color: var(--app-text);
+        background: var(--app-surface-muted);
       }
     }
+  }
+}
+
+// Keyboard feedback uses the same accent as pointer interaction.
+.sider button:focus-visible {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 2px;
+}
+.simpleSessionItem:focus-within .simpleSessionActions {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .inboxShake {
+    animation: none;
+  }
+  .sider button,
+  .header button,
+  .simpleSessionItem,
+  .simpleSessionActions {
+    transition: none;
   }
 }

@@ -19,10 +19,11 @@ def client(monkeypatch, tmp_path):
     service = PersonalLibraryService(repository=InMemoryRepository(), working_dir=tmp_path)
     monkeypatch.setattr(router, "_get_service", lambda: service)
 
-    async def workspace(request):
-        return SimpleNamespace(agent_id=request.headers.get("X-Agent-Id", "a"))
+    async def workspace(_request):
+        pytest.fail("owner operations must not need an Agent runtime")
 
     monkeypatch.setattr(router, "get_agent_for_request", workspace)
+
     class AllowMembership:
         async def require_role(self, **kwargs):
             return SimpleNamespace(historical_read_only=False)
@@ -76,20 +77,43 @@ def test_page_search_and_mutations_preserve_stable_id(client):
     assert client.get(BASE + "/" + first["id"] + "/text").status_code == 404
 
 
-@pytest.mark.parametrize("foreign", ["user", "agent", "admin"])
+@pytest.mark.parametrize("foreign", ["user", "admin"])
 def test_foreign_scope_cannot_list_move_delete_or_download(client, foreign):
     document = create(client, "secret.md")
-    if foreign == "agent":
-        client.headers["X-Agent-Id"] = "b"
-    else:
-        client.headers["X-Test-Actor"] = str(uuid4())
-        if foreign == "admin":
-            client.headers["X-Test-Admin"] = "yes"
+    client.headers["X-Test-Actor"] = str(uuid4())
+    if foreign == "admin":
+        client.headers["X-Test-Admin"] = "yes"
     assert client.get(BASE + "/page").json() == {"items": [], "total": 0}
     path = BASE + "/" + document["id"]
     assert client.patch(path, json={"destination_path": "stolen.md", "expected_updated_at": document["updated_at"]}).status_code == 404
     assert client.delete(path, params={"expected_updated_at": document["updated_at"]}).status_code == 404
     assert client.get(path + "/download").status_code == 404
+
+
+def test_owner_routes_work_with_no_active_agent_runtime(client):
+    document = create(client, "mine.md")
+    path = BASE + "/" + document["id"]
+    client.headers["X-Agent-Id"] = "retired-agent"
+    assert client.get(BASE + "/page").json()["items"][0]["id"] == document["id"]
+    assert client.get(path + "/text").json()["content"] == "private content"
+    assert client.get(path + "/download").headers["cache-control"] == "private, no-store"
+    index_url = BASE.removesuffix("/documents") + "/index"
+    statuses = client.get(index_url).json()
+    assert [item["document_id"] for item in statuses] == [document["id"]]
+    rebuilt = client.post(index_url + "/rebuild", json={"document_ids": [document["id"]]})
+    assert rebuilt.status_code == 200
+    moved = client.patch(path, json={
+        "destination_path": "moved.md", "expected_updated_at": document["updated_at"],
+    })
+    assert moved.status_code == 200
+    assert client.delete(path, params={"expected_updated_at": moved.json()["updated_at"]}).status_code == 204
+
+
+@pytest.mark.parametrize("method, path", [("GET", "/page"), ("POST", "/text")])
+def test_owner_routes_reject_agent_governance(client, method, path):
+    client.headers["X-Agent-Governance"] = "runtime-config"
+    options = {"json": {"path": "blocked.md", "content": "private"}} if method == "POST" else {}
+    assert client.request(method, BASE + path, **options).status_code == 403
 
 
 @pytest.mark.parametrize("destination", ["../escape.md", "/escape.md", "C:/escape.md", "notes\\a.md", ".qwenpaw-index/forged.json"])
@@ -110,10 +134,18 @@ def test_page_limits_and_empty_page(client):
     assert client.get(BASE + "/page", params={"offset": -1}).status_code == 422
 
 
-def test_agent_path_routes_share_the_same_private_objects_and_reject_header_mismatch(client):
-    document = create(client, "same.md")
+def test_legacy_agent_routes_preserve_scope_and_stable_owner_links(client):
+    global_document = create(client, "global.md")
     scoped = "/api/agents/a/console/personal-library/documents"
-    assert client.get(scoped + "/page").json()["items"][0]["id"] == document["id"]
+    created = client.post(scoped + "/text", json={"path": "same.md", "content": "legacy content"})
+    assert created.status_code == 201
+    document = created.json()
+    assert {item["id"] for item in client.get(BASE + "/page").json()["items"]} == {
+        document["id"], global_document["id"],
+    }
+    assert [item["id"] for item in client.get(scoped + "/page").json()["items"]] == [document["id"]]
+    assert client.get(scoped + "/" + global_document["id"] + "/text").status_code == 404
+    assert client.get(scoped.replace("/agents/a/", "/agents/b/") + "/" + document["id"] + "/download").status_code == 404
     moved = client.patch(scoped + "/" + document["id"], json={
         "destination_path": "renamed.md", "expected_updated_at": document["updated_at"],
     })

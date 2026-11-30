@@ -328,6 +328,17 @@ class ADBPGMemoryManager(BaseMemoryManager):
             return
 
         identity = self._identity_from_kwargs(kwargs)
+        source = str(kwargs.get("_source_conversation_id") or "")
+        if source:
+            from ...app.chats.access import allows_conversation_memory_capture
+
+            if not await allows_conversation_memory_capture(
+                conversation_id=source, actor_user_id=identity["actor_user_id"],
+                agent_key=self.agent_id,
+            ):
+                if kwargs.get("_manual_memory"):
+                    raise MemoryScopeDenied("此会话含有个人知识，无法将其提炼为跨会话记忆。")
+                return
 
         all_messages = self._messages_without_auto_memory_search(all_messages)
 

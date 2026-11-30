@@ -3,6 +3,8 @@ import { parseErrorDetail } from "../../../utils/error";
 import { interactionErrorText } from "../../../utils/interactionText";
 
 const GOVERNANCE_ERRORS = {
+  display_name_required: "account.nicknameRequired",
+  display_name_too_long: "account.nicknameTooLong",
   last_active_admin: "adminUsers.errors.lastActiveAdmin",
   username_already_exists: "adminUsers.errors.usernameExists",
   user_not_found: "adminUsers.errors.userNotFound",

@@ -15,7 +15,7 @@
       .qwenpaw-table-thead
       > tr
       > th {
-      background: #f9f8f4 !important;
+      background: var(--app-surface-muted) !important;
     }
 
     .qwenpaw-table-cell {
@@ -308,19 +308,19 @@
   }
 
   .sortableRowDragging {
-    background: rgba(255, 127, 22, 0.12);
+    background: rgba(36, 95, 229, 0.12);
   }
 
   .backendTag {
-    border-color: #48413c;
-    color: #c6bbb2;
-    background: #282522;
+    border-color: var(--app-border);
+    color: var(--app-text-secondary);
+    background: var(--app-surface-muted);
   }
 
   .backendTagThirdParty {
-    border-color: rgba(255, 127, 22, 0.52);
-    color: #ff9a47;
-    background: rgba(255, 127, 22, 0.12);
+    border-color: rgba(36, 95, 229, 0.52);
+    color: var(--app-primary);
+    background: rgba(36, 95, 229, 0.12);
   }
 
   .pickerCard {
@@ -356,7 +356,7 @@
 
   &:hover {
     background: rgba(255, 255, 255, 0.08) !important;
-    color: #ff7f16 !important;
+    color: var(--app-primary) !important;
   }
 
   .anticon,

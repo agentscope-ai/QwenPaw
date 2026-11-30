@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { useAuthStore } from "../stores/authStore";
 import AccountProfileModal from "./AccountProfileModal";
+import { App } from "antd";
 
 describe("AccountProfileModal", () => {
   beforeEach(async () => {
@@ -37,7 +38,7 @@ describe("AccountProfileModal", () => {
 
     for (const label of [
       "用户名",
-      "显示名",
+      "昵称",
       "邮箱",
       "手机号",
       "部门",
@@ -73,5 +74,31 @@ describe("AccountProfileModal", () => {
     );
     expect(useAuthStore.getState().changePassword).not.toHaveBeenCalled();
     expect(onPasswordChanged).not.toHaveBeenCalled();
+  });
+
+  it("rejects blank nicknames and trims a valid profile nickname", async () => {
+    render(
+      <App>
+        <AccountProfileModal
+          open
+          onClose={vi.fn()}
+          onPasswordChanged={vi.fn()}
+        />
+      </App>,
+    );
+    const nickname = screen.getByLabelText("昵称");
+    fireEvent.change(nickname, { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "保存资料" }));
+    expect(
+      await screen.findByText("请输入昵称，不能只包含空格"),
+    ).toBeInTheDocument();
+    expect(useAuthStore.getState().updateProfile).not.toHaveBeenCalled();
+    fireEvent.change(nickname, { target: { value: " 张三 " } });
+    fireEvent.click(screen.getByRole("button", { name: "保存资料" }));
+    await waitFor(() =>
+      expect(useAuthStore.getState().updateProfile).toHaveBeenCalledWith(
+        expect.objectContaining({ display_name: "张三" }),
+      ),
+    );
   });
 });

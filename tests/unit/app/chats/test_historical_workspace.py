@@ -266,6 +266,48 @@ def _access(user_id, agent_id):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("authorized", [True, False])
+async def test_owned_history_keeps_current_knowledge_checks(authorized):
+    user, agent = uuid4(), uuid4()
+    access = _access(user, agent)
+    bound = SimpleNamespace(
+        get_conversation_for_user=AsyncMock(return_value=access),
+        knowledge_dependencies_are_authorized=AsyncMock(return_value=authorized),
+        list_messages=AsyncMock(return_value=["private history"]),
+    )
+    repository = OwnerHistoryRepository(
+        SimpleNamespace(with_user=lambda _: bound), user_id=user, agent_id=agent,
+    )
+    if authorized:
+        assert await repository.list_messages(access.conversation.id) == ["private history"]
+        bound.knowledge_dependencies_are_authorized.assert_awaited_with(
+            access.conversation.id, check_audience=False, action="reference",
+        )
+    else:
+        assert not await repository.knowledge_dependencies_are_authorized(access.conversation.id)
+        with pytest.raises(RuntimeError, match="source_knowledge_access_revoked"):
+            await repository.list_messages(access.conversation.id)
+        bound.list_messages.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_historical_source_revoked_while_loading_is_not_returned():
+    user, agent = uuid4(), uuid4()
+    access = _access(user, agent)
+    bound = SimpleNamespace(
+        get_conversation_for_user=AsyncMock(return_value=access),
+        knowledge_dependencies_are_authorized=AsyncMock(side_effect=[True, False]),
+        get_message=AsyncMock(return_value="large restricted tool output"),
+    )
+    repository = OwnerHistoryRepository(
+        SimpleNamespace(with_user=lambda _: bound), user_id=user, agent_id=agent,
+    )
+    with pytest.raises(RuntimeError, match="source_knowledge_access_revoked"):
+        await repository.get_message(access.conversation.id, uuid4())
+    bound.get_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_owner_history_repository_rejects_viewers_cross_agent_and_writes():
     user, agent = uuid4(), uuid4()
     bound = SimpleNamespace(

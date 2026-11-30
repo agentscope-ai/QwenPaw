@@ -12,7 +12,7 @@ interface AccountProfileModalProps {
 
 interface ProfileFormValues {
   username: string;
-  display_name?: string;
+  display_name: string;
   email?: string;
   phone?: string;
   department?: string;
@@ -43,7 +43,10 @@ export default function AccountProfileModal({
   const saveProfile = async (values: ProfileFormValues) => {
     setLoading(true);
     try {
-      await updateProfile(values);
+      await updateProfile({
+        ...values,
+        display_name: values.display_name.trim(),
+      });
       message.success(t("account.profileSaved", "账户资料已保存"));
     } catch (error) {
       message.error(
@@ -88,11 +91,34 @@ export default function AccountProfileModal({
         name="username"
         label={t("account.username", "用户名")}
         rules={[{ required: true }]}
+        extra={t("account.usernameHelp", "用于登录，不会随着昵称修改而改变。")}
       >
         <Input />
       </Form.Item>
-      <Form.Item name="display_name" label={t("account.displayName", "显示名")}>
-        <Input />
+      <Form.Item
+        name="display_name"
+        label={t("account.nickname", "昵称")}
+        extra={t(
+          "account.nicknameHelp",
+          "用于平台内展示，登录时仍使用用户名。",
+        )}
+        rules={[
+          {
+            required: true,
+            whitespace: true,
+            message: t(
+              "account.nicknameRequired",
+              "请输入昵称，不能只包含空格",
+            ),
+          },
+          { max: 128 },
+        ]}
+      >
+        <Input
+          maxLength={128}
+          placeholder={t("account.nicknamePlaceholder", "例如：张三")}
+          autoComplete="nickname"
+        />
       </Form.Item>
       <Form.Item
         name="email"

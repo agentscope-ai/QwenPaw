@@ -1,5 +1,5 @@
-import { Tabs } from "antd";
-import { Brain, Clock3, LibraryBig, Settings2, Sparkles } from "lucide-react";
+import { Button, Tabs } from "antd";
+import { ArrowLeft, Brain, Clock3, LibraryBig, Settings2 } from "lucide-react";
 import {
   useEffect,
   useRef,
@@ -13,15 +13,13 @@ import {
   subscribeAccessSessionGeneration,
 } from "../../api/authSession";
 import type { AgentRequestContext } from "../../api/modules/agentRequestContext";
-import type { PersonalLibraryDocument } from "../../api/modules/personalLibrary";
+import type {
+  PersonalLibraryDocument,
+  PersonalLibraryFolderScope,
+} from "../../api/modules/personalLibrary";
 import AgentConfigPanel from "./AgentConfigPanel";
-import ArtifactPanel from "./ArtifactPanel";
 import FilePreviewPane from "./FilePreviewPane";
-import {
-  buildFileCenterPath,
-  type FileCategory,
-  type FileLocator,
-} from "./fileLocator";
+import { type FileCategory, type FileLocator } from "./fileLocator";
 import MemoryPanel from "./MemoryPanel";
 import PersonalLibraryPanel from "./PersonalLibraryPanel";
 import TemporaryAttachmentsPanel from "./TemporaryAttachmentsPanel";
@@ -31,8 +29,16 @@ export interface UnifiedFileCenterProps {
   agentId: string;
   requestContext: AgentRequestContext;
   initialLocator?: FileLocator | null;
+  initialCategory?: FileCategory;
   onOpen?: (locator: FileLocator) => void;
-  syncLocation?: boolean;
+  onClear?: () => void;
+  onShareDocument?: (document: PersonalLibraryDocument) => void;
+  standaloneCategory?: "library" | "memory";
+  personalDirectory?: {
+    filter?: PersonalLibraryFolderScope;
+    revision: number;
+    onMove: (document: PersonalLibraryDocument) => void;
+  };
 }
 
 export default function UnifiedFileCenter(props: UnifiedFileCenterProps) {
@@ -75,35 +81,45 @@ function IdentityFileCenter({
   agentId,
   requestContext,
   initialLocator,
+  initialCategory = "attachment",
   onOpen,
-  syncLocation = false,
+  onClear,
+  onShareDocument,
+  standaloneCategory,
+  personalDirectory,
 }: UnifiedFileCenterProps) {
   const { t } = useTranslation();
+  const defaultCategory = standaloneCategory ?? initialCategory;
   const [activeCategory, setActiveCategory] = useState<FileCategory>(
-    initialLocator?.category ?? "attachment",
+    initialLocator?.category ?? defaultCategory,
   );
   const [selectedLocator, setSelectedLocator] = useState<FileLocator | null>(
     initialLocator ?? null,
   );
   const [libraryRevision, setLibraryRevision] = useState(0);
-  const [artifactRevision, setArtifactRevision] = useState(0);
 
   useEffect(() => {
-    if (initialLocator?.agentId === agentId) {
+    if (
+      initialLocator &&
+      (initialLocator.category === "library" ||
+        initialLocator.agentId === agentId)
+    ) {
       setActiveCategory(initialLocator.category);
       setSelectedLocator(initialLocator);
     } else {
-      setActiveCategory("attachment");
+      setActiveCategory(defaultCategory);
       setSelectedLocator(null);
     }
-  }, [agentId, initialLocator]);
+  }, [agentId, defaultCategory, initialLocator]);
 
   const open = (locator: FileLocator) => {
     setSelectedLocator(locator);
     setActiveCategory(locator.category);
-    if (syncLocation)
-      window.history.replaceState(null, "", buildFileCenterPath(locator));
     onOpen?.(locator);
+  };
+  const closePreview = () => {
+    setSelectedLocator(null);
+    onClear?.();
   };
   const label = (icon: ReactNode, text: string) => (
     <span className={styles.tabLabel}>
@@ -123,13 +139,7 @@ function IdentityFileCenter({
     if (document) {
       open({ ...selectedLocator, relativePath: document.relative_path });
     } else {
-      setSelectedLocator(null);
-      if (syncLocation) {
-        const url = new URL(window.location.href);
-        url.searchParams.delete("stableId");
-        url.searchParams.delete("item");
-        window.history.replaceState(null, "", url.pathname + url.search);
-      }
+      closePreview();
     }
   };
   const categoryPanel = (category: FileCategory, content: ReactNode) => (
@@ -143,6 +153,17 @@ function IdentityFileCenter({
       <div className={styles.categoryList}>{content}</div>
       {selectedLocator?.category === category ? (
         <div className={styles.categoryPreview}>
+          {standaloneCategory === "library" && (
+            <div className={styles.previewToolbar}>
+              <Button
+                type="text"
+                icon={<ArrowLeft size={16} />}
+                onClick={closePreview}
+              >
+                {t("knowledge.backToList")}
+              </Button>
+            </div>
+          )}
           <FilePreviewPane
             locator={selectedLocator}
             requestContext={requestContext}
@@ -151,116 +172,119 @@ function IdentityFileCenter({
       ) : null}
     </div>
   );
+  const libraryPanel = categoryPanel(
+    "library",
+    <PersonalLibraryPanel
+      locatorAgentId={agentId}
+      refreshToken={libraryRevision + (personalDirectory?.revision ?? 0)}
+      onOpen={open}
+      onDocumentChanged={libraryDocumentChanged}
+      onShare={onShareDocument}
+      folderScope={personalDirectory?.filter}
+      onMoveToFolder={personalDirectory?.onMove}
+    />,
+  );
+  const memoryPanel = (
+    <div className={styles.workspacePanel}>
+      <MemoryPanel
+        key={agentId}
+        agentId={agentId}
+        requestContext={requestContext}
+        initialLocator={
+          selectedLocator?.category === "memory" ? selectedLocator : null
+        }
+        onOpen={open}
+      />
+    </div>
+  );
+
+  const categoryTabs = (
+    <Tabs
+      className={styles.tabs}
+      activeKey={activeCategory}
+      onChange={(key) => {
+        const category = key as FileCategory;
+        setActiveCategory(category);
+      }}
+      items={[
+        {
+          key: "attachment",
+          label: label(<Clock3 size={15} />, t("files.fileCenter.attachments")),
+          children: categoryPanel(
+            "attachment",
+            <TemporaryAttachmentsPanel
+              key={agentId}
+              requestContext={requestContext}
+              onLibraryChanged={() => setLibraryRevision((value) => value + 1)}
+              onOpen={open}
+            />,
+          ),
+        },
+        {
+          key: "library",
+          label: label(<LibraryBig size={15} />, t("files.fileCenter.library")),
+          children: libraryPanel,
+        },
+        {
+          key: "agent_config",
+          label: label(
+            <Settings2 size={15} />,
+            t("files.fileCenter.agentConfig"),
+          ),
+          children: (
+            <div className={styles.workspacePanel}>
+              <AgentConfigPanel
+                agentId={agentId}
+                requestContext={requestContext}
+              />
+            </div>
+          ),
+        },
+        {
+          key: "memory",
+          label: label(<Brain size={15} />, t("files.fileCenter.memory")),
+          children: memoryPanel,
+        },
+      ]}
+    />
+  );
 
   return (
     <div
-      className={styles.surface}
+      className={`${styles.surface} ${
+        standaloneCategory === "library" ? styles.librarySurface : ""
+      }`}
       style={{ flex: "1 1 auto", width: "100%", minWidth: 0 }}
       data-testid="unified-file-center"
       data-selected-item={
         selectedLocator?.stableId ?? selectedLocator?.relativePath ?? ""
       }
     >
-      <Tabs
-        className={styles.tabs}
-        activeKey={activeCategory}
-        onChange={(key) => {
-          const category = key as FileCategory;
-          setActiveCategory(category);
-          if (category === "artifact")
-            setArtifactRevision((value) => value + 1);
-        }}
-        items={[
-          {
-            key: "attachment",
-            label: label(
-              <Clock3 size={15} />,
-              t("files.fileCenter.attachments"),
-            ),
-            children: categoryPanel(
-              "attachment",
-              <TemporaryAttachmentsPanel
-                key={agentId}
-                requestContext={requestContext}
-                onLibraryChanged={() =>
-                  setLibraryRevision((value) => value + 1)
-                }
-                onOpen={open}
-              />,
-            ),
-          },
-          {
-            key: "library",
-            label: label(
-              <LibraryBig size={15} />,
-              t("files.fileCenter.library"),
-            ),
-            children: categoryPanel(
-              "library",
-              <PersonalLibraryPanel
-                key={agentId}
-                requestContext={requestContext}
-                refreshToken={libraryRevision}
-                onOpen={open}
-                onDocumentChanged={libraryDocumentChanged}
-              />,
-            ),
-          },
-          {
-            key: "artifact",
-            label: label(
-              <Sparkles size={15} />,
-              t("files.fileCenter.artifacts"),
-            ),
-            children: categoryPanel(
-              "artifact",
-              <ArtifactPanel
-                key={agentId}
-                requestContext={requestContext}
-                refreshToken={artifactRevision}
-                onLibraryChanged={() =>
-                  setLibraryRevision((value) => value + 1)
-                }
-                onOpen={open}
-              />,
-            ),
-          },
-          {
-            key: "agent_config",
-            label: label(
-              <Settings2 size={15} />,
-              t("files.fileCenter.agentConfig"),
-            ),
-            children: (
-              <div className={styles.workspacePanel}>
-                <AgentConfigPanel
-                  agentId={agentId}
-                  requestContext={requestContext}
-                />
-              </div>
-            ),
-          },
-          {
-            key: "memory",
-            label: label(<Brain size={15} />, t("files.fileCenter.memory")),
-            children: (
-              <div className={styles.workspacePanel}>
-                <MemoryPanel
-                  key={agentId}
-                  agentId={agentId}
-                  requestContext={requestContext}
-                  initialLocator={
-                    selectedLocator?.category === "memory"
-                      ? selectedLocator
-                      : null
-                  }
-                  onOpen={open}
-                />
-              </div>
-            ),
-          },
-        ]}
-      />
+      {activeCategory === "artifact" &&
+      selectedLocator?.category === "artifact" ? (
+        <div className={styles.workspacePanel}>
+          <Button
+            type="text"
+            icon={<ArrowLeft size={16} />}
+            onClick={() => {
+              closePreview();
+              setActiveCategory(standaloneCategory ?? "library");
+            }}
+          >
+            {t("knowledge.backToList")}
+          </Button>
+          <FilePreviewPane
+            locator={selectedLocator}
+            requestContext={requestContext}
+          />
+        </div>
+      ) : standaloneCategory === "library" ? (
+        libraryPanel
+      ) : standaloneCategory === "memory" ? (
+        memoryPanel
+      ) : (
+        categoryTabs
+      )}
     </div>
   );
 }

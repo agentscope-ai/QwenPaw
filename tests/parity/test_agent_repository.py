@@ -301,14 +301,10 @@ async def test_postgres_repository_keeps_preview_read_only_and_filters_members(
 
     try:
         admin = await users.create_user(
-            "admin",
-            "admin-password",
-            PlatformRole.ADMIN,
+            "admin", "admin-password", PlatformRole.ADMIN, display_name="admin"
         )
         member = await users.create_user(
-            "member",
-            "member-password",
-            PlatformRole.MEMBER,
+            "member", "member-password", PlatformRole.MEMBER, display_name="member"
         )
 
         preview = await service.list_accessible(
@@ -409,17 +405,17 @@ async def test_postgres_repository_public_share_transfer_and_audit_are_atomic(
     agent = _legacy_agents()[1]
 
     try:
-        admin = await users.create_user("admin", "password", PlatformRole.ADMIN)
-        owner = await users.create_user("owner", "password", PlatformRole.MEMBER)
+        admin = await users.create_user(
+            "admin", "password", PlatformRole.ADMIN, display_name="admin"
+        )
+        owner = await users.create_user(
+            "owner", "password", PlatformRole.MEMBER, display_name="owner"
+        )
         collaborator = await users.create_user(
-            "collaborator",
-            "password",
-            PlatformRole.MEMBER,
+            "collaborator", "password", PlatformRole.MEMBER, display_name="collaborator"
         )
         public_user = await users.create_user(
-            "public-user",
-            "password",
-            PlatformRole.MEMBER,
+            "public-user", "password", PlatformRole.MEMBER, display_name="public-user"
         )
         await repository.register_owner(agent=agent, owner_user_id=owner.id)
 

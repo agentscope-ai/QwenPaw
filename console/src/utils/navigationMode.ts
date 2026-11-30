@@ -1,4 +1,4 @@
-interface LocationLike {
+export interface LocationLike {
   pathname: string;
   search?: string;
   hash?: string;
@@ -6,6 +6,7 @@ interface LocationLike {
 
 const CONSOLE_BASENAME = "/console";
 const OS_PAW_APP_STATE_KEY = "osPawAppId";
+const LOGIN_REDIRECT_ORIGIN = "https://app.invalid";
 
 function historyStateRecord(state: unknown): Record<string, unknown> {
   if (!state || typeof state !== "object" || Array.isArray(state)) return {};
@@ -33,7 +34,11 @@ export function isOsPath(path: string): boolean {
 }
 
 export function isLoginPath(pathname: string): boolean {
-  return stripRouterBasename(pathname) === "/login";
+  return (
+    stripRouterBasename(pathnameOnly(pathname))
+      .replace(/\/+$/, "")
+      .toLowerCase() === "/login"
+  );
 }
 
 export function getAppRelativeLocation(location: LocationLike): string {
@@ -41,9 +46,45 @@ export function getAppRelativeLocation(location: LocationLike): string {
   return `${pathname}${location.search ?? ""}${location.hash ?? ""}`;
 }
 
+export function resolveLoginRedirect(redirect: string | null): string | null {
+  let candidate = redirect;
+  // Earlier redirects could wrap an existing login URL. Only unwrap local URLs.
+  for (let depth = 0; candidate && depth < 3; depth += 1) {
+    if (
+      !candidate.startsWith("/") ||
+      candidate.startsWith("//") ||
+      candidate.includes("\\")
+    )
+      return null;
+    try {
+      const target = new URL(candidate, LOGIN_REDIRECT_ORIGIN);
+      const pathname = decodeURIComponent(target.pathname);
+      if (
+        target.origin !== LOGIN_REDIRECT_ORIGIN ||
+        stripRouterBasename(pathname).startsWith("//") ||
+        pathname.includes("\\")
+      )
+        return null;
+      if (!isLoginPath(pathname)) {
+        return `${stripRouterBasename(target.pathname)}${target.search}${
+          target.hash
+        }`;
+      }
+      candidate = target.searchParams.get("redirect");
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function getLoginPath(location: LocationLike): string {
-  const redirect = encodeURIComponent(getAppRelativeLocation(location));
-  return `/login?redirect=${redirect}`;
+  const redirect = isLoginPath(location.pathname)
+    ? resolveLoginRedirect(new URLSearchParams(location.search).get("redirect"))
+    : getAppRelativeLocation(location);
+  return redirect
+    ? `/login?redirect=${encodeURIComponent(redirect)}`
+    : "/login";
 }
 
 export function getLoginHref(location: LocationLike): string {

@@ -13,16 +13,23 @@ from uuid import UUID, uuid4
 
 from ..access.agent_repository import agent_database_id
 from ..constant import WORKING_DIR
+from ..knowledge_base.legacy_storage import verify_bytes
 from ..services.workspace_files import resolve_workspace_path
-from ..workspaces.layout import ensure_artifacts_directory
+from ..workspaces.layout import ARTIFACTS_DIRECTORY, LEGACY_ARTIFACTS_DIRECTORY, ensure_artifacts_directory
 from ..workspaces.resolver import WorkspaceKind, WorkspaceResolver
 from ..utils.io_utils import run_sync_io
 from ..utils.path_safety import is_link_or_junction
 from .models import AgentArtifact
 
+KNOWLEDGE_EXPORT_DENIED_MESSAGE = "来源资料不允许导出，当前内容仍可按权限预览或引用。"
+
 
 class ArtifactNotFound(FileNotFoundError):
     """产物不存在，或不属于当前用户。"""
+
+
+class ArtifactExportDenied(ArtifactNotFound):
+    """可引用的来源仍可能禁止导出生成物。"""
 
 
 class ArtifactSourceDenied(ValueError):
@@ -101,6 +108,17 @@ class ArtifactService:
         allowed_roots = (root, *trusted_roots)
         if not source.is_file() or not any(source.is_relative_to(item) for item in allowed_roots):
             raise ArtifactSourceDenied("artifact_source_denied")
+        if source_tool == "send_file_to_user":
+            origins = (conversation_id,) if conversation_id else ()
+            if source.is_relative_to(root):
+                runtime_origins = await self.runtime_source_origins(owner_user_id, agent_key, root, source)
+                if not runtime_origins:
+                    runtime_origins = await self.require_workspace_export(owner_user_id, agent_key)
+                origins = (*origins, *runtime_origins)
+            await self.require_origin_access(owner_user_id, origins, action="export")
+            inherit = getattr(self._repository, "inherit_delivery_origins", None)
+            if inherit is not None and not await inherit(owner_user_id, agent_id, conversation_id, origins):
+                raise ArtifactExportDenied("artifact_source_export_denied")
         artifacts = ensure_artifacts_directory(root).resolve()
         payload, digest = await run_sync_io(self._read_content, source)
         existing = await self._repository.find_active_by_content(
@@ -249,10 +267,12 @@ class ArtifactService:
             result.append(artifact)
         return result
 
-    async def download_path(self, *, owner_user_id: UUID, agent_key: str, artifact_id: UUID) -> tuple[AgentArtifact, Path]:
+    async def download_path(self, *, owner_user_id: UUID, agent_key: str, artifact_id: UUID,
+                            action: str = "export", _verify_integrity: bool = True) -> tuple[AgentArtifact, Path]:
         artifact = await self._repository.get(owner_user_id=owner_user_id, artifact_id=artifact_id)
         if artifact is None or artifact.owner_user_id != owner_user_id or artifact.agent_id != agent_database_id(agent_key) or artifact.status != "active":
             raise ArtifactNotFound("artifact_not_found")
+        await self._require_knowledge_access(artifact, action=action)
         root = self._runtime_root(owner_user_id, agent_key)
         try:
             reject_symlink_path(root / artifact.relative_path)
@@ -261,10 +281,12 @@ class ArtifactService:
             raise ArtifactNotFound("artifact_not_found") from exc
         if not path.is_file() or path.is_symlink():
             raise ArtifactNotFound("artifact_not_found")
+        if _verify_integrity:
+            await self._require_registered_bytes(artifact, path)
         return artifact, path
 
     async def download_owned_path(
-        self, *, owner_user_id: UUID, artifact_id: UUID,
+        self, *, owner_user_id: UUID, artifact_id: UUID, action: str = "export", _verify_integrity: bool = True,
     ) -> tuple[AgentArtifact, Path]:
         """本人历史产物按持久归属读取，不依赖原 Agent 仍可运行。"""
         artifact = await self._repository.get(
@@ -273,6 +295,7 @@ class ArtifactService:
         if (artifact is None or artifact.owner_user_id != owner_user_id
                 or artifact.status != "active"):
             raise ArtifactNotFound("artifact_not_found")
+        await self._require_knowledge_access(artifact, action=action)
         # agent_id 是不可逆的登记 UUID，目录名称必须再次与该 UUID 对应。
         # 只查看本人的直接子目录，既不依赖 Agent 配置/成员授权，也不搜索
         # 其他用户或任意文件路径；旧 Agent 停用/移除后仍使用已存的私有目录。
@@ -299,16 +322,85 @@ class ArtifactService:
                 raise ArtifactNotFound("artifact_not_found")
         except (OSError, ValueError) as exc:
             raise ArtifactNotFound("artifact_not_found") from exc
+        if _verify_integrity:
+            await self._require_registered_bytes(artifact, path)
         return artifact, path
 
+    @staticmethod
+    async def _require_registered_bytes(artifact: AgentArtifact, path: Path) -> None:
+        try:
+            await run_sync_io(verify_bytes, path, sha256=artifact.sha256, size=artifact.size)
+        except (OSError, ValueError) as exc:
+            raise ArtifactNotFound("artifact_archive_content_conflict") from exc
+
+    async def _require_knowledge_access(self, artifact: AgentArtifact, *, action: str = "reference") -> None:
+        checker = getattr(self._repository, "knowledge_authorized", None)
+        if checker is not None and not await checker(artifact, action=action):
+            if action == "export":
+                raise ArtifactExportDenied("artifact_source_export_denied")
+            raise ArtifactNotFound("artifact_source_knowledge_revoked")
+
+    async def require_origin_access(self, owner_user_id, origins, *, action="export") -> None:
+        checker = getattr(self._repository, "knowledge_origins_authorized", None)
+        if checker is not None and origins and not await checker(owner_user_id, origins, action=action):
+            if action == "export":
+                raise ArtifactExportDenied("artifact_source_export_denied")
+            raise ArtifactNotFound("artifact_source_knowledge_revoked")
+
+    async def require_workspace_export(self, owner_user_id, agent_key):
+        lookup = getattr(self._repository, "runtime_scope_knowledge_origins", None)
+        if lookup is None:
+            return ()
+        origins = await lookup(
+            owner_user_id=owner_user_id, agent_id=agent_database_id(agent_key),
+        )
+        await self.require_origin_access(owner_user_id, origins)
+        return origins
+
+    async def runtime_source_origins(self, owner_user_id, agent_key, root, source):
+        """识别会话路径、产物登记以及登记文件的旧内容别名。"""
+        relative = source.relative_to(root)
+        parts = relative.parts
+        is_artifact = len(parts) >= 3 and parts[0] in {ARTIFACTS_DIRECTORY, LEGACY_ARTIFACTS_DIRECTORY}
+        registered = is_artifact and parts[1] == ".registered"
+        lookup = getattr(self._repository, "runtime_provenance_candidates", None)
+        if lookup is None:
+            return ()
+        info = await run_sync_io(source.stat)
+        records = await lookup(owner_user_id=owner_user_id, agent_id=agent_database_id(agent_key),
+                               relative_path=relative.as_posix(), size=info.st_size)
+        candidates = [record for record in records if record.size == info.st_size]
+        matched = []
+        if candidates:
+            digest = await run_sync_io(self._fingerprint, source)
+            matched = [record for record in candidates if record.sha256 == digest]
+        if registered and not any(record.status == "active" and record.relative_path == relative.as_posix() for record in matched):
+            raise ArtifactNotFound("artifact_archive_content_conflict")
+        if not matched:
+            # 路径中的会话 ID 只是名称，不能证明文件出自该会话。
+            # 由调用方回查整个私有工作区，避免未登记文件绕开导出策略。
+            return ()
+        origins = {record.knowledge_source_conversation_id or record.conversation_id for record in matched}
+        if is_artifact and not registered:
+            try:
+                origins.add(UUID(parts[1]))
+            except ValueError:
+                pass
+        return tuple(sorted(origin for origin in origins if origin is not None))
+
+    @staticmethod
+    def _fingerprint(path: Path) -> str:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
     async def delete(self, *, owner_user_id: UUID, agent_key: str, artifact_id: UUID) -> AgentArtifact:
-        artifact, path = await self.download_path(owner_user_id=owner_user_id, agent_key=agent_key, artifact_id=artifact_id)
+        artifact, path = await self.download_path(owner_user_id=owner_user_id, agent_key=agent_key, artifact_id=artifact_id, action="reference", _verify_integrity=False)
         return await self._delete_registered(artifact, path)
 
     async def delete_owned(self, *, owner_user_id: UUID, artifact_id: UUID) -> AgentArtifact:
         """用户可管理自己历史产物，即使原 Agent 已不可继续使用。"""
         artifact, path = await self.download_owned_path(
-            owner_user_id=owner_user_id, artifact_id=artifact_id,
+            owner_user_id=owner_user_id, artifact_id=artifact_id, action="reference", _verify_integrity=False,
         )
         return await self._delete_registered(artifact, path)
 

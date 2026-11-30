@@ -1,0 +1,66 @@
+.page {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-bg, #f4f8fd);
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 28px 8px;
+  background: var(--app-surface, #fff);
+  h2 {
+    margin: 0;
+    font-size: 22px;
+    color: var(--app-text, #172b4d);
+  }
+}
+
+.icon {
+  display: inline-flex;
+  padding: 10px;
+  border-radius: 12px;
+  color: var(--app-primary, #2563eb);
+  background: var(--app-primary-soft, #edf4ff);
+}
+
+.tabs {
+  flex: 1;
+  min-height: 0;
+  > :global(.ant-tabs-nav),
+  > :global(.qwenpaw-tabs-nav) {
+    margin: 0;
+    padding: 0 28px;
+    background: var(--app-surface, #fff);
+  }
+  > :global(.ant-tabs-content-holder),
+  > :global(.qwenpaw-tabs-content-holder) {
+    min-height: 0;
+    overflow: auto;
+    padding: 24px;
+  }
+}
+
+.tabLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .heading {
+    padding: 16px 12px 4px;
+  }
+  .tabs {
+    > :global(.ant-tabs-nav),
+    > :global(.qwenpaw-tabs-nav),
+    > :global(.ant-tabs-content-holder),
+    > :global(.qwenpaw-tabs-content-holder) {
+      padding-inline: 12px;
+    }
+  }
+}

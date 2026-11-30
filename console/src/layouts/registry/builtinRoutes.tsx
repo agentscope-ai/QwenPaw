@@ -33,7 +33,12 @@ const ToolsPage = lazyImportWithRetry("../../pages/Agent/Tools");
 const CheckpointsPage = lazyImportWithRetry("../../pages/Agent/Checkpoints");
 const MCPPage = lazyImportWithRetry("../../pages/Agent/MCP");
 const ModelsPage = lazyImportWithRetry("../../pages/Settings/Models");
-const AdminUsersPage = lazyImportWithRetry("../../pages/Admin/Users");
+const AdminUsersPage = lazyImportWithRetry(
+  "../../pages/Admin/Users/UserManagementPage.tsx",
+);
+const EnterpriseManagementPage = lazyImportWithRetry(
+  "../../pages/Admin/Enterprise",
+);
 const AdminPublicationsPage = lazyImportWithRetry(
   "../../pages/Admin/Publications",
 );
@@ -61,6 +66,7 @@ const PluginManagerPage = lazyImportWithRetry(
 );
 const AppCenterPage = lazyImportWithRetry("../../pages/AppCenter");
 const FilesPage = lazyImportWithRetry("../../pages/Files");
+const KnowledgeBasePage = lazyImportWithRetry("../../pages/KnowledgeBase");
 
 /**
  * "/" always lands on the canonical Chat workspace.
@@ -73,6 +79,11 @@ export const BUILTIN_ROUTES: Route[] = [
   { id: "core.root", path: "/", component: DefaultRedirect },
   { id: "core.chat", path: "/chat/*", component: Chat },
   { id: "core.files", path: "/files", component: FilesPage },
+  {
+    id: "core.knowledge-base",
+    path: "/knowledge-base",
+    component: KnowledgeBasePage,
+  },
   { id: "core.channels", path: "/channels", component: ChannelsPage },
   { id: "core.sessions", path: "/sessions", component: SessionsPage },
   { id: "core.inbox", path: "/inbox", component: InboxPage },
@@ -100,6 +111,12 @@ export const BUILTIN_ROUTES: Route[] = [
     path: "/admin/users",
     component: AdminUsersPage,
     capability: Capability.UsersManage,
+  },
+  { id: "core.user-groups", path: "/user-groups", component: AdminUsersPage },
+  {
+    id: "core.enterprise-management",
+    path: "/enterprise-management",
+    component: EnterpriseManagementPage,
   },
   {
     id: "core.admin-publications",

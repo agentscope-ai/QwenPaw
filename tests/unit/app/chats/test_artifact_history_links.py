@@ -504,7 +504,10 @@ async def test_history_endpoint_only_uses_current_conversation_owners_artifact_r
         read_only=access_kind != "owner", access_role="viewer" if access_kind == "viewer" else "owner",
         shared_by_username=None)
     chat = ChatSpec(id=str(conversation), session_id=str(conversation), user_id=str(owner), channel="console", name="history")
-    conversation_repo = SimpleNamespace(list_attachments=AsyncMock(return_value=[]))
+    conversation_repo = SimpleNamespace(
+        list_attachments=AsyncMock(return_value=[]),
+        knowledge_dependencies_are_authorized=AsyncMock(return_value=True),
+    )
     conversation_repo.with_user = lambda user_id: conversation_repo
     artifact_repo = SimpleNamespace(list_active=AsyncMock(return_value=[registered]))
     constructor = lambda **kwargs: artifact_repo

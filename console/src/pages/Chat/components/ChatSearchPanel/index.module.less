@@ -5,7 +5,7 @@
       flex-direction: column;
       height: 100%;
       overflow: hidden;
-      background-color: var(--colorBgBase, #fff);
+      background-color: var(--app-surface);
     }
   }
 }
@@ -29,7 +29,7 @@
   align-items: center;
   padding: 16px 16px 16px 20px;
   gap: 8px;
-  background-color: var(--colorBgBase, #fff);
+  background-color: var(--app-surface);
   flex-shrink: 0;
 }
 
@@ -108,7 +108,7 @@
   height: 28px;
   background: linear-gradient(
     180deg,
-    var(--colorBgBase, #fff) 0%,
+    var(--app-surface) 0%,
     rgba(255, 255, 255, 0) 100%
   );
   z-index: 1;
@@ -124,7 +124,7 @@
   height: 28px;
   background: linear-gradient(
     0deg,
-    var(--colorBgBase, #fff) 0%,
+    var(--app-surface) 0%,
     rgba(255, 255, 255, 0) 100%
   );
   z-index: 1;
@@ -136,7 +136,7 @@
   padding: 12px;
   border-radius: 8px;
   margin-bottom: 8px;
-  background: var(--colorBgContainer, #fff);
+  background: var(--app-surface);
   cursor: pointer;
   transition: background-color 0.2s;
 
@@ -190,13 +190,13 @@
   .drawer {
     :global {
       .qwenpaw-drawer-body {
-        background-color: #141414;
+        background-color: var(--app-surface);
       }
     }
   }
 
   .header {
-    background-color: #141414;
+    background-color: var(--app-surface);
   }
 
   .headerTitle {
@@ -219,11 +219,19 @@
   }
 
   .topGradient {
-    background: linear-gradient(180deg, #141414 0%, rgba(31, 31, 31, 0) 100%);
+    background: linear-gradient(
+      180deg,
+      var(--app-surface) 0%,
+      rgba(31, 31, 31, 0) 100%
+    );
   }
 
   .bottomGradient {
-    background: linear-gradient(0deg, #141414 0%, rgba(31, 31, 31, 0) 100%);
+    background: linear-gradient(
+      0deg,
+      var(--app-surface) 0%,
+      rgba(31, 31, 31, 0) 100%
+    );
   }
 
   .searchResultItem {

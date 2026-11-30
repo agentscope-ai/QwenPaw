@@ -1,0 +1,116 @@
+.description {
+  color: var(--files-muted);
+  line-height: 1.7;
+}
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 168px;
+  padding: 24px 20px;
+  border: 1px dashed var(--files-line);
+  border-radius: 14px;
+  background: var(--files-panel);
+  color: var(--files-ink);
+  cursor: pointer;
+  transition:
+    border-color 180ms ease,
+    background 180ms ease;
+  svg {
+    color: var(--files-accent);
+  }
+  strong {
+    font-size: 15px;
+  }
+  span {
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--files-muted);
+  }
+  &:hover,
+  &.dragging {
+    border-color: var(--files-accent);
+    background: var(--app-primary-soft, #edf4ff);
+    box-shadow: inset 0 0 0 1px var(--app-primary-border, #bfd3fb);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--files-accent);
+    outline-offset: 3px;
+  }
+  &:disabled {
+    cursor: wait;
+    opacity: 0.65;
+  }
+}
+.summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+  font-size: 13px;
+}
+.queue {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 16px;
+  max-height: 320px;
+  overflow: auto;
+  li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--files-line);
+  }
+  li > svg {
+    flex-shrink: 0;
+    color: var(--files-muted);
+  }
+  :global(.ant-btn),
+  :global(.qwenpaw-btn) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+.file {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  strong {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    font-size: 13px;
+  }
+  :global(.ant-typography),
+  :global(.qwenpaw-typography) {
+    font-size: 12px;
+    line-height: 1.5;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dropzone {
+    transition: none;
+  }
+}
+.batchModal {
+  --files-panel: var(--app-surface-muted, #f7faff);
+  --files-line: var(--app-border, #e0e9f5);
+  --files-muted: var(--app-text-secondary, #5d7190);
+  --files-ink: var(--app-text, #172c4c);
+  --files-accent: var(--app-primary, #245fe5);
+}
+:global(.dark-mode) .batchModal {
+  --files-panel: var(--app-surface-muted, #172c46);
+  --files-line: var(--app-border, #2b4260);
+  --files-muted: var(--app-text-secondary, #adc1dc);
+  --files-ink: var(--app-text, #e6efff);
+  --files-accent: var(--app-primary, #8bb6ff);
+}

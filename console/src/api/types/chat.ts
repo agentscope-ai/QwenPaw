@@ -77,6 +77,7 @@ export interface ConversationMember {
   conversation_id: string;
   user_id: string;
   username: string;
+  display_name?: string | null;
   role: "viewer";
   granted_by: string;
   created_at: string;
@@ -85,6 +86,7 @@ export interface ConversationMember {
 export interface ConversationShareCandidate {
   user_id: string;
   username: string;
+  display_name?: string | null;
   platform_role: "admin" | "member";
 }
 

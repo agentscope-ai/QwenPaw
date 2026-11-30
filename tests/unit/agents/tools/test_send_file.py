@@ -184,6 +184,11 @@ async def test_private_file_returns_portable_authenticated_artifact_url(
     async def download(*args, **kwargs):
         return SimpleNamespace(id=artifact_id), source
 
+    from unittest.mock import AsyncMock
+    from qwenpaw.personal_library.service import PersonalLibraryService
+
+    capture = AsyncMock()
+    monkeypatch.setattr(PersonalLibraryService, "capture_delivery", capture)
     monkeypatch.setattr(ArtifactService, "publish", publish)
     monkeypatch.setattr(ArtifactService, "download_path", download)
     monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
@@ -200,3 +205,5 @@ async def test_private_file_returns_portable_authenticated_artifact_url(
     assert str(result.content[0].source.url).startswith("file:")
     assert expected in result.content[1].text
     assert "sandbox:" not in result.content[1].text
+    assert capture.await_args.kwargs["source_kind"] == "generated"
+    assert capture.await_args.kwargs["source_id"] == artifact_id

@@ -9,9 +9,10 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 
 
-INDEX_VERSION = 2
-MAX_INDEXED_CHARACTERS = 2_000_000
+INDEX_VERSION = 3
+MAX_INDEXED_CHARACTERS = 8_000_000
 MAX_KEYWORDS = 512
+_KEYWORD_SAMPLE_CHARACTERS = 256_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,8 +48,10 @@ def build_search_index(
 ) -> PersonalLibrarySearchIndex:
     """构建无需外部服务、可按资料文件独立更新的关键词索引。"""
     indexed_content = content[:MAX_INDEXED_CHARACTERS]
+    # 限制词频表内存。完整索引正文仍可召回样本以外的关键词。
+    keyword_sample = indexed_content[:_KEYWORD_SAMPLE_CHARACTERS]
     searchable = unicodedata.normalize(
-        "NFKC", f"{filename}\n{indexed_content}"
+        "NFKC", f"{filename}\n{keyword_sample}"
     ).casefold()
     weights: Counter[str] = Counter()
     weights.update(re.findall(r"[a-z0-9][a-z0-9_-]{1,63}", searchable))

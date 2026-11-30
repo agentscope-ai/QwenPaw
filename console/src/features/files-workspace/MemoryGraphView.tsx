@@ -309,27 +309,27 @@ function graphPalette(element: HTMLElement): GraphPalette {
   const computed = window.getComputedStyle(element);
   const value = (name: string, fallback: string) =>
     computed.getPropertyValue(name).trim() || fallback;
-  const surface = value("--graph-3d-surface", "#fffdfb");
+  const surface = value("--graph-3d-surface", "#ffffff");
   const opaqueValue = (name: string, fallback: string) =>
     opaqueThemeColor(value(name, fallback), surface);
   return {
-    active: opaqueValue("--graph-3d-active", "#d9650b"),
-    ambientLight: opaqueValue("--graph-3d-ambient-light", "#eee7e1"),
+    active: opaqueValue("--graph-3d-active", "#174fcf"),
+    ambientLight: opaqueValue("--graph-3d-ambient-light", "#e0e9f5"),
     direct: opaqueValue("--graph-3d-direct", "#389e5c"),
-    edge: opaqueValue("--graph-3d-edge", "#d8cec6"),
-    edgeActive: opaqueValue("--graph-3d-edge-active", "#d9650b"),
-    edgeMuted: opaqueValue("--graph-3d-edge-muted", "#eee7e1"),
-    fillLight: opaqueValue("--graph-3d-fill-light", "#fff2e8"),
-    hover: opaqueValue("--graph-3d-hover", "#ff9a45"),
+    edge: opaqueValue("--graph-3d-edge", "#bfd3e9"),
+    edgeActive: opaqueValue("--graph-3d-edge-active", "#174fcf"),
+    edgeMuted: opaqueValue("--graph-3d-edge-muted", "#e0e9f5"),
+    fillLight: opaqueValue("--graph-3d-fill-light", "#edf4ff"),
+    hover: opaqueValue("--graph-3d-hover", "#4783f3"),
     isDark: isDarkSurface(surface),
-    keyLight: opaqueValue("--graph-3d-key-light", "#fffdfb"),
-    label: opaqueValue("--graph-3d-label", "#292522"),
-    labelBackground: value("--graph-3d-label-background", "#fffdfb"),
-    labelBorder: opaqueValue("--graph-3d-label-border", "#ffc58f"),
-    muted: opaqueValue("--graph-3d-muted", "#c7bfb8"),
-    root: opaqueValue("--graph-3d-root", "#ff7f16"),
+    keyLight: opaqueValue("--graph-3d-key-light", "#ffffff"),
+    label: opaqueValue("--graph-3d-label", "#172c4c"),
+    labelBackground: value("--graph-3d-label-background", "#ffffff"),
+    labelBorder: opaqueValue("--graph-3d-label-border", "#bfd3fb"),
+    muted: opaqueValue("--graph-3d-muted", "#90a7c4"),
+    root: opaqueValue("--graph-3d-root", "#245fe5"),
     surface,
-    file: opaqueValue("--graph-3d-file", "#71665e"),
+    file: opaqueValue("--graph-3d-file", "#5d7190"),
   };
 }
 
@@ -749,14 +749,10 @@ export default function MemoryGraphView({
       setSelectedId("");
       try {
         const next = requestContext
-          ? await agentsApi.getMemoryGraph(
-              agentId,
-              memoryScope,
-              requestContext,
-            )
+          ? await agentsApi.getMemoryGraph(agentId, memoryScope, requestContext)
           : memoryScope === "public" || memoryScope === undefined
-            ? await agentsApi.getMemoryGraph(agentId)
-            : await agentsApi.getMemoryGraph(agentId, memoryScope);
+          ? await agentsApi.getMemoryGraph(agentId)
+          : await agentsApi.getMemoryGraph(agentId, memoryScope);
         if (sequence !== requestSequence.current) return;
         setSnapshot(next);
         setSnapshotAgentId(agentId);

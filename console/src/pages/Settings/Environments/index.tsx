@@ -7,6 +7,7 @@ import { useEnvVars } from "./useEnvVars";
 import { buildEnvOperations } from "./envOperations";
 import { EmptyState, AddButton, Toolbar, EnvRow, type Row } from "./components";
 import { PageHeader } from "@/components/PageHeader";
+import { Alert } from "antd";
 import { useAppMessage } from "../../../hooks/useAppMessage";
 import styles from "./index.module.less";
 
@@ -278,9 +279,13 @@ function EnvironmentsPage() {
         className={styles.pageHeader}
       />
 
-      <div className={styles.scopeNotice}>
-        {t("environments.deploymentScopeNotice")}
-      </div>
+      <Alert
+        className={styles.scopeNotice}
+        type="info"
+        showIcon
+        message={t("environments.scopeTitle", "平台部署环境变量")}
+        description={t("environments.deploymentScopeNotice")}
+      />
 
       {/* ---- Content ---- */}
       {loading ? (

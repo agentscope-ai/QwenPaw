@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -113,6 +113,33 @@ async def test_private_runtime_rechecks_access_before_reme_write() -> None:
         )
 
     runtime._scope_access_checker.assert_awaited_once_with(USER_ID)
+    runtime._reme.run_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+async def test_private_knowledge_conversation_cannot_be_summarized_by_reme(monkeypatch, manual):
+    runtime = ReMeLightMemoryManager.__new__(ReMeLightMemoryManager)
+    runtime.agent_id = "agent-a"
+    runtime._reme = SimpleNamespace(is_started=True, run_job=AsyncMock())
+    runtime._scope_actor_user_id = USER_ID
+    runtime._scope_access_checker = AsyncMock()
+    conversation = str(uuid4())
+    allow = AsyncMock(return_value=False)
+    monkeypatch.setattr("qwenpaw.app.chats.access.allows_conversation_memory_capture", allow)
+
+    async def capture():
+        return await runtime._run_reme_job_unlocked(
+            "auto_memory", raise_on_error=manual, _manual_memory=manual,
+            _source_conversation_id=conversation, messages=[], session_id="session-a",
+        )
+
+    if manual:
+        with pytest.raises(MemoryScopeDenied, match="会话含有个人知识"):
+            await capture()
+    else:
+        assert await capture() is None
+    allow.assert_awaited_once_with(conversation_id=conversation, actor_user_id=USER_ID, agent_key="agent-a")
     runtime._reme.run_job.assert_not_awaited()
 
 

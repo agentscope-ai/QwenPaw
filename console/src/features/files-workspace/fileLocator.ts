@@ -22,6 +22,10 @@ const FILE_CATEGORIES = new Set<FileCategory>([
   "agent_config",
   "memory",
 ]);
+
+export function parseFileCategory(value: string | null): FileCategory | undefined {
+  return FILE_CATEGORIES.has(value as FileCategory) ? (value as FileCategory) : undefined;
+}
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ARTIFACT_DOWNLOAD_PATTERN =
@@ -45,7 +49,11 @@ function isSafeRelativePath(value: string): boolean {
 
 function isValidLocator(locator: FileLocator): boolean {
   if (!FILE_CATEGORIES.has(locator.category)) return false;
-  if (!locator.agentId.trim() || !isSafeRelativePath(locator.relativePath)) {
+  const ownerLibrary = locator.category === "library" && !locator.agentId && locator.stableId;
+  if ((!ownerLibrary || locator.relativePath) && !isSafeRelativePath(locator.relativePath)) return false;
+  if (!locator.agentId.trim() && (
+    locator.category !== "library" || locator.agentId || !locator.stableId
+  )) {
     return false;
   }
   if (locator.category === "artifact") {
@@ -71,11 +79,11 @@ export function buildFileCenterPath(locator: FileLocator): string {
   if (!isValidLocator(locator)) {
     throw new Error("invalid_file_locator");
   }
-  const params = new URLSearchParams({
-    agentId: locator.agentId,
-    category: locator.category,
-    item: locator.relativePath,
-  });
+  const params = new URLSearchParams();
+  const ownerLibrary = locator.category === "library" && !locator.agentId;
+  if (locator.agentId) params.set("agentId", locator.agentId);
+  params.set("category", locator.category);
+  if (!ownerLibrary) params.set("item", locator.relativePath);
   if (locator.stableId) params.set("stableId", locator.stableId);
   if (locator.conversationId) {
     params.set("conversationId", locator.conversationId);
@@ -84,7 +92,8 @@ export function buildFileCenterPath(locator: FileLocator): string {
   if (locator.memorySection) {
     params.set("memorySection", locator.memorySection);
   }
-  return `/files?${params.toString()}`;
+  const path = ownerLibrary ? "/knowledge-base" : "/files";
+  return `${path}?${params.toString()}`;
 }
 
 export function parseFileCenterLocation(rawLocation: string): FileLocator | null {
@@ -94,10 +103,10 @@ export function parseFileCenterLocation(rawLocation: string): FileLocator | null
   } catch {
     return null;
   }
-  const category = url.searchParams.get("category") as FileCategory | null;
+  const category = parseFileCategory(url.searchParams.get("category"));
   const agentId = url.searchParams.get("agentId") ?? "";
   const relativePath = url.searchParams.get("item") ?? "";
-  if (!category || !FILE_CATEGORIES.has(category)) return null;
+  if (!category) return null;
 
   const locator: FileLocator = {
     category,

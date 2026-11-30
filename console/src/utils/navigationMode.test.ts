@@ -11,6 +11,7 @@ import {
   getRouterBasename,
   isLoginPath,
   isOsPath,
+  resolveLoginRedirect,
   stripRouterBasename,
   withOsPawAppHistoryState,
 } from "./navigationMode";
@@ -49,6 +50,47 @@ describe("navigationMode", () => {
     );
     expect(isLoginPath("/console/login")).toBe(true);
   });
+
+  it("keeps an in-progress sign-in on its original protected deep link", () => {
+    const original = "/knowledge-base?tab=enterprise#search";
+    const search = `?redirect=${encodeURIComponent(original)}`;
+    const login = { pathname: "/console/login", search };
+    expect(getLoginHref(login)).toBe(`/console/login${search}`);
+    expect(getLoginPath(login)).toBe(`/login${search}`);
+    expect(getLoginPath({ pathname: "/login" })).toBe("/login");
+  });
+
+  it("recovers a previously wrapped local path without redirecting through login again", () => {
+    const target = "/console/knowledge-base?tab=enterprise#search";
+    const wrapped = `/console/login/?redirect=${encodeURIComponent(target)}`;
+    expect(resolveLoginRedirect(wrapped)).toBe(
+      "/knowledge-base?tab=enterprise#search",
+    );
+    expect(
+      getLoginHref({
+        pathname: "/console/login",
+        search: `?redirect=${encodeURIComponent(wrapped)}`,
+      }),
+    ).toBe(
+      `/console/login?redirect=${encodeURIComponent(
+        "/knowledge-base?tab=enterprise#search",
+      )}`,
+    );
+  });
+
+  it.each([
+    "//example.com",
+    "/console//example.com",
+    "/%2Fexample.com",
+    "/%5Cexample.com",
+  ])(
+    "rejects an off-site destination even in an earlier wrapped sign-in URL (%s)",
+    (target) => {
+      expect(
+        resolveLoginRedirect(`/login?redirect=${encodeURIComponent(target)}`),
+      ).toBeNull();
+    },
+  );
 
   it("canonicalizes OS destinations after login", () => {
     expect(getPostLoginHref("/console/login", "/os/apps/office")).toBe(

@@ -50,6 +50,7 @@ async def test_deferred_tool_output_keeps_the_same_owned_attachment_link_rules(m
     message = Message(type="plugin_call_output", content=[DataContent(data={"output": [{"source": {"url": old}}]})])
     repo = SimpleNamespace(get_message=AsyncMock(return_value=SimpleNamespace(conversation_id=conversation_id)), list_attachments=AsyncMock(return_value=[attachment]))
     repo.with_user = lambda _: repo
+    repo.knowledge_dependencies_are_authorized = AsyncMock(return_value=True)
     monkeypatch.setattr(api, "is_multi_user_enabled", lambda: True)
     monkeypatch.setattr(api, "load_cutover_policy", lambda: SimpleNamespace(read_uses_postgres=lambda _: True))
     monkeypatch.setattr(api, "get_actor", lambda _: SimpleNamespace(user_id=user_id))

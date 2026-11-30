@@ -185,6 +185,11 @@ async def test_two_members_keep_live_subscriptions_isolated(
     chats, tools, model_inputs, directories = {}, {}, {}, {}
     tracker = TaskTracker()
 
+    async def owned_chat_id(session_id, channel, *, user_id):
+        return next((chat.id for chat in chats.values() if
+                     chat.session_id == session_id and chat.channel == channel
+                     and chat.user_id == user_id), None)
+
     async def local_model(payload):
         yield 'data: {"type":"connected"}\n\n'
         queue = model_inputs[payload["sender_id"]]
@@ -204,7 +209,8 @@ async def test_two_members_keep_live_subscriptions_isolated(
         task_tracker=tracker,
         channel_manager=SimpleNamespace(get_channel=AsyncMock(return_value=model_channel)),
         chat_manager=SimpleNamespace(
-            conversation_repository=chat_repo, get_chat=AsyncMock(side_effect=chats.get)
+            conversation_repository=chat_repo, get_chat=AsyncMock(side_effect=chats.get),
+            get_chat_id_by_session=owned_chat_id,
         ),
     )
     app.state.multi_agent_manager = SimpleNamespace(
@@ -213,7 +219,9 @@ async def test_two_members_keep_live_subscriptions_isolated(
     app.state.app_services = SimpleNamespace(tool_coordinator=tools)
     channels = ("runtime-status", "plan", "user-input")
     try:
-        owner = await runtime.users.create_user("owner", "owner-password", PlatformRole.ADMIN)
+        owner = await runtime.users.create_user(
+            "owner", "owner-password", PlatformRole.ADMIN, display_name="owner"
+        )
         admin = ActorContext(owner.id, ActorType.USER, PlatformRole.ADMIN, True, "seed")
         await agents.register_owner(
             agent=LegacyAgentRecord("office", "Office", "", str(tmp_path), "active"),
@@ -221,14 +229,16 @@ async def test_two_members_keep_live_subscriptions_isolated(
         )
         members = []
         for name in ("alpha", "bravo"):
-            member = await runtime.users.create_user(name, f"{name}-password", PlatformRole.MEMBER)
+            member = await runtime.users.create_user(
+                name, f"{name}-password", PlatformRole.MEMBER, display_name=name
+            )
             assert member.platform_role is PlatformRole.MEMBER
             await agents.grant_member(
                 agent_key="office", user_id=member.id, role=AgentResourceRole.USER, actor=admin
             )
             members.append(member)
             uid = str(member.id)
-            chat = ChatSpec(session_id=name, user_id=uid, channel="console")
+            chat = ChatSpec(session_id="same", user_id=uid, channel="console")
             chats[chat.id] = chat
             now = datetime.now(UTC)
             await chat_repo.with_user(member.id).create_conversation(
@@ -359,8 +369,17 @@ async def test_two_members_keep_live_subscriptions_isolated(
                 (directories[uid] / (marker + ".txt")).write_text(marker, encoding="utf-8")
 
             async def expect(streams, marker):
+                async def named_event(name, lines):
+                    try:
+                        return await next_event(lines)
+                    except AssertionError as exc:
+                        raise AssertionError(f"{marker}: {name}: {exc}") from exc
+
                 status, update, prompt, chat, reconnect, tool, files = await asyncio.gather(
-                    *(next_event(lines) for lines in streams)
+                    *(named_event(name, lines) for name, lines in zip(
+                        ("status", "plan", "prompt", "chat", "reconnect", "tool", "files"),
+                        streams,
+                    ))
                 )
                 assert (status["message"], update["plan"]["id"], prompt["message"]) == (marker,) * 3
                 assert chat["message"] == reconnect["message"] == tool["data"] == marker

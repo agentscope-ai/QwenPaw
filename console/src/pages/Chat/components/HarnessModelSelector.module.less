@@ -6,9 +6,9 @@
   gap: 7px;
   padding: 0 11px;
   overflow: hidden;
-  color: var(--text-primary, #201b17);
-  background: rgba(255, 125, 18, 0.08);
-  border: 1px solid rgba(255, 125, 18, 0.3);
+  color: var(--app-text);
+  background: var(--app-primary-soft);
+  border: 1px solid var(--app-primary-border);
   border-radius: 10px;
   cursor: pointer;
 
@@ -25,7 +25,7 @@
 
   svg:first-child {
     flex: 0 0 auto;
-    color: #f26b0a;
+    color: var(--app-primary);
   }
 }
 
@@ -43,7 +43,7 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      color: var(--text-secondary, #72675e);
+      color: var(--app-text-secondary);
       font-size: 12px;
       font-weight: 600;
     }
@@ -58,7 +58,7 @@
   display: grid;
   gap: 3px;
   padding-bottom: 10px;
-  border-bottom: 1px solid rgba(120, 99, 83, 0.14);
+  border-bottom: 1px solid var(--app-border);
 
   span {
     text-transform: capitalize;
@@ -66,7 +66,7 @@
   }
 
   small {
-    color: var(--text-secondary, #80746a);
+    color: var(--app-text-secondary);
   }
 }
 
@@ -74,15 +74,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #8b786a;
+  color: var(--app-text-tertiary);
   font-size: 11px;
 }
 
 :global(.dark-mode) {
   .trigger {
-    color: #f5eee8;
-    background: rgba(255, 132, 31, 0.12);
-    border-color: rgba(255, 144, 54, 0.35);
+    color: var(--app-text);
+    background: var(--app-primary-soft);
+    border-color: var(--app-primary-border);
   }
 
   .heading {

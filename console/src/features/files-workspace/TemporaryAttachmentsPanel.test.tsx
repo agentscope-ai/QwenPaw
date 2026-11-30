@@ -48,7 +48,7 @@ describe("TemporaryAttachmentsPanel", () => {
 
     expect(await screen.findByText("report.pdf")).toBeVisible();
     expect(screen.getByRole("region", { name: "临时附件" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "保存到个人资料库" }));
+    await user.click(screen.getByRole("button", { name: "保存到个人知识库" }));
     const destination = screen.getByLabelText("保存路径");
     await user.clear(destination);
     await user.type(destination, "references/invoice.pdf");

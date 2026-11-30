@@ -30,7 +30,7 @@ export const LANGUAGE_LIST: LanguageConfig[] = [
 const KNOWN_LANG_KEYS = new Set(LANGUAGE_LIST.map((lang) => lang.key));
 
 export default function LanguageSwitcher() {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const currentLanguage = i18n.resolvedLanguage || i18n.language;
   const currentLangKey = KNOWN_LANG_KEYS.has(currentLanguage)
@@ -63,7 +63,12 @@ export default function LanguageSwitcher() {
       placement="bottomRight"
       overlayClassName={styles.languageDropdown}
     >
-      <Button icon={iconMap[currentLangKey]} type="text" />
+      <Button
+        icon={iconMap[currentLangKey]}
+        type="text"
+        className={styles.languageTrigger}
+        aria-label={t("sidebar.settings.language")}
+      />
     </Dropdown>
   );
 }

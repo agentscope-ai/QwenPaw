@@ -28,7 +28,7 @@ describe("PersonalWorkspaceNavigator", () => {
     await i18n.changeLanguage("zh");
   });
 
-  it("switches between the five unified file categories", async () => {
+  it("switches between the supported categories without an artifact tab", async () => {
     const user = userEvent.setup();
     render(
       <PersonalWorkspaceNavigator
@@ -38,9 +38,9 @@ describe("PersonalWorkspaceNavigator", () => {
     );
 
     expect(screen.getByRole("tab", { name: "临时附件" })).toBeVisible();
-    expect(screen.getByRole("tab", { name: "个人资料库" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "个人知识库" })).toBeVisible();
     expect(screen.getByRole("tab", { name: "Agent 配置" })).toBeVisible();
-    expect(screen.getByRole("tab", { name: "产物" })).toBeVisible();
+    expect(screen.queryByRole("tab", { name: "产物" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "记忆" })).toBeVisible();
     expect(screen.getByText("temporary-panel")).toBeVisible();
 
@@ -51,9 +51,9 @@ describe("PersonalWorkspaceNavigator", () => {
       getComputedStyle(agentProfileWorkspace.parentElement as Element).display,
     ).toBe("flex");
 
-    await user.click(screen.getByRole("tab", { name: "产物" }));
+    await user.click(screen.getByRole("tab", { name: "记忆" }));
 
-    expect(screen.getByText("artifact-panel")).toBeVisible();
+    expect(screen.getByText("memory-panel")).toBeVisible();
   });
 
   it("fills the available Files page width instead of shrinking to tab content", () => {

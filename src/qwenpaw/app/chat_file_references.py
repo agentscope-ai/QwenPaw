@@ -5,6 +5,8 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from ..access.agent_repository import agent_database_id
+from ..knowledge_base.dependencies import knowledge_dependency
+from ..knowledge_base.file_policy import is_image_document
 from ..personal_library.content_extractor import SEARCHABLE_EXTENSIONS, extract_searchable_text
 from ..utils.io_utils import run_sync_io
 
@@ -49,27 +51,23 @@ class ChatFileReferences:
             records = await self.attachments.list_owned_attachments(owner_user_id=self.owner,
                 agent_id=agent_database_id(self.agent_key), lifecycle="temporary")
             for record in records:
-                if self._temporary_allowed(record) and Path(record.original_name).suffix.lower() in REFERENCE_SUFFIXES:
+                if (self._temporary_allowed(record)
+                        and Path(record.original_name).suffix.lower() in TEXT_SUFFIXES
+                        and not is_image_document(record.original_name, getattr(record, "media_type", None))):
                     path = Path(record.storage_key)
                     if path.is_file() and not path.is_symlink():
                         items.append(self._entry("temporary", record.id, record.original_name, record.original_name))
         if self.library is not None:
             for doc in await self.library.reference_documents(owner_user_id=self.owner, agent_key=self.agent_key):
-                items.append(self._entry("personal_library", doc.id, doc.name, doc.relative_path))
+                if not is_image_document(doc.name, getattr(doc, "media_type", None)):
+                    items.append(self._entry("personal_library", doc.id, doc.name, doc.name))
         for name in sorted(PROFILE_FILES):
             try:
                 self._profile_path(name)
                 items.append(self._entry("agent_profile", name, name, name))
             except (ValueError, OSError):
                 continue
-        if self.artifacts is not None:
-            for artifact in await self.artifacts.list_active(owner_user_id=self.owner, agent_key=self.agent_key):
-                if Path(artifact.original_name).suffix.lower() in REFERENCE_SUFFIXES:
-                    try:
-                        await self.artifacts.download_path(owner_user_id=self.owner, agent_key=self.agent_key, artifact_id=artifact.id)
-                        items.append(self._entry("artifact", artifact.id, artifact.original_name, artifact.relative_path))
-                    except (ValueError, OSError):
-                        continue
+        # 历史 artifact 引用仍由 resolve 鉴权读取，新候选统一来自知识库。
         return items
 
     async def resolve(self, refs):
@@ -84,12 +82,18 @@ class ChatFileReferences:
             if (source, identifier) in seen:
                 continue
             seen.add((source, identifier))
+            dependency = None
             try:
                 if source == "personal_library":
+                    if self.library is None:
+                        raise FileNotFoundError(identifier)
                     doc = await self.library.read_text_for_agent(owner_user_id=self.owner,
                         agent_key=self.agent_key, document_id=UUID(identifier), limit=65_536)
-                    result.append({**self._entry(source, identifier, doc.document.name, doc.document.relative_path),
-                        "content": doc.content, "truncated": doc.truncated})
+                    reference = {**self._entry(source, identifier, doc.document.name, doc.document.relative_path),
+                        "content": doc.content, "truncated": doc.truncated}
+                    if dependency := knowledge_dependency(doc):
+                        reference["knowledge_dependency"] = dependency
+                    result.append(reference)
                     continue
                 if source == "agent_profile":
                     path = self._profile_path(identifier)
@@ -101,16 +105,20 @@ class ChatFileReferences:
                     path, name = Path(record.storage_key), record.original_name
                 else:
                     record, path = await self.artifacts.download_path(owner_user_id=self.owner,
-                        agent_key=self.agent_key, artifact_id=UUID(identifier))
+                        agent_key=self.agent_key, artifact_id=UUID(identifier), action="reference")
                     name = record.original_name
+                    dependency = knowledge_dependency(record)
                 if Path(name).suffix.lower() not in REFERENCE_SUFFIXES or path.is_symlink():
                     raise ValueError("unsupported_reference")
                 if Path(name).suffix.lower() in IMAGE_SUFFIXES:
                     content = f"Image file: {name}\nUse view_image to inspect the authorized local file: {path}"
                 else:
                     content = await run_sync_io(extract_searchable_text, path)
-                result.append({**self._entry(source, identifier, name, name),
-                    "content": content[:65_536], "truncated": len(content) > 65_536})
+                reference = {**self._entry(source, identifier, name, name),
+                    "content": content[:65_536], "truncated": len(content) > 65_536}
+                if dependency:
+                    reference["knowledge_dependency"] = dependency
+                result.append(reference)
             except (ValueError, OSError, PermissionError) as exc:
                 raise HTTPException(404, "file_reference_unavailable") from exc
         return result

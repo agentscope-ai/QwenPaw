@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any, AsyncGenerator
 
 import pytest
+from starlette.requests import Request
 
 from qwenpaw.agents import fork_project
 from qwenpaw.agents.fork_project import (
@@ -178,6 +179,7 @@ async def _submit_forked_task(
         return _Workspace(Path(worktree))
 
     monkeypatch.setattr(console, "get_agent_for_request", _get_workspace)
+    monkeypatch.setattr(console, "is_multi_user_enabled", lambda: False)
 
     async def _no_op(*_args, **_kwargs):
         return None
@@ -210,7 +212,8 @@ async def _submit_forked_task(
     if timeout is not None:
         payload["timeout"] = timeout
 
-    submitted = await console.post_console_chat_task(payload, None)
+    request = Request({"type": "http", "headers": []})
+    submitted = await console.post_console_chat_task(payload, request)
     task_id = submitted["task_id"]
     background_task = console._bg_tasks[task_id].asyncio_task
     assert background_task is not None

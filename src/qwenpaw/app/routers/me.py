@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from ...identity.models import UserProfileUpdate, UserRecord
 from ...identity.audit import UserAuditRepository
@@ -13,6 +15,7 @@ from ...identity.repository import DuplicateUsernameError
 from ...identity.runtime import get_identity_runtime
 from ...identity.service import CurrentPasswordIncorrectError
 from ...identity.sessions import AuthenticatedSession
+from ...identity.validation import normalize_display_name
 
 router = APIRouter(prefix="/me", tags=["me"])
 
@@ -36,7 +39,7 @@ class ProfileUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     username: str = Field(min_length=1, max_length=128)
-    display_name: str | None = Field(default=None, max_length=128)
+    display_name: Annotated[str | None, BeforeValidator(normalize_display_name)] = None
     email: str | None = Field(default=None, max_length=254)
     phone: str | None = Field(default=None, max_length=32)
     department: str | None = Field(default=None, max_length=128)

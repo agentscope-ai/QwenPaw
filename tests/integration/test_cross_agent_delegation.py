@@ -107,7 +107,7 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
         console,
         "_personal_library_service",
         lambda: SimpleNamespace(
-            match_prompt_documents=AsyncMock(return_value=[]),
+            match_prompt_references=AsyncMock(return_value=[]),
         ),
     )
     target_calls = []
@@ -279,14 +279,14 @@ async def test_two_members_delegate_and_poll_only_owned_root_and_live_target(
 
     try:
         admin = await runtime.users.create_user(
-            "owner", "owner-password", PlatformRole.ADMIN
+            "owner", "owner-password", PlatformRole.ADMIN, display_name="owner"
         )
         actor = ActorContext(
             admin.id, ActorType.USER, PlatformRole.ADMIN, True, "test"
         )
         members = [
             await runtime.users.create_user(
-                name, "member-password", PlatformRole.MEMBER
+                name, "member-password", PlatformRole.MEMBER, display_name=name
             )
             for name in ("first", "second")
         ]

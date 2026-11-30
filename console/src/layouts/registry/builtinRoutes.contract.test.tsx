@@ -17,7 +17,13 @@ type BaselineManifest = {
 };
 
 const RETIRED_PRODUCT_ENTRY_IDS = new Set(["core.acp", "core.acp-alias"]);
-const POST_BASELINE_ENTRY_IDS = new Set(["core.migration-preview"]);
+const POST_BASELINE_ENTRY_IDS = new Set([
+  "core.migration-preview",
+  "core.knowledge-base",
+  "core.user-groups",
+  "core.enterprise-management",
+]);
+const REPLACED_MENU_IDS = new Set(["core.files"]);
 
 const manifestPath = path.resolve(
   process.cwd(),
@@ -108,15 +114,36 @@ describe("built-in navigation baseline", () => {
       menuContracts().filter((item) => !POST_BASELINE_ENTRY_IDS.has(item.id)),
     ).toEqual(
       loadManifest().frontend.menu.filter(
-        (item) => !RETIRED_PRODUCT_ENTRY_IDS.has(item.id),
+        (item) =>
+          !RETIRED_PRODUCT_ENTRY_IDS.has(item.id) &&
+          !REPLACED_MENU_IDS.has(item.id),
       ),
     );
   });
 
-  it("does not publish the retired ACP product entry", () => {
-    expect(routeContracts().some((route) => route.id.startsWith("core.acp"))).toBe(
+  it("exposes the owner knowledge base while keeping the old file route", () => {
+    expect(routeContracts()).toContainEqual({
+      id: "core.files",
+      path: "/files",
+    });
+    expect(routeContracts()).toContainEqual({
+      id: "core.knowledge-base",
+      path: "/knowledge-base",
+    });
+    expect(menuContracts()).toContainEqual({
+      id: "core.knowledge-base",
+      location: "primary.agentScoped",
+      route: "core.knowledge-base",
+    });
+    expect(menuContracts().some((item) => item.id === "core.files")).toBe(
       false,
     );
+  });
+
+  it("does not publish the retired ACP product entry", () => {
+    expect(
+      routeContracts().some((route) => route.id.startsWith("core.acp")),
+    ).toBe(false);
     expect(menuContracts().some((item) => item.id === "core.acp")).toBe(false);
   });
 });

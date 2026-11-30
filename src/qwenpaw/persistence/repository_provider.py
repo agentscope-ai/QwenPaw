@@ -16,7 +16,17 @@ from .database import database_session
 from .mode import StorageMode
 from .settings import DatabaseSettings, load_database_settings
 
-EXPECTED_SCHEMA_REVISION = "0024_owner_history_durability"
+EXPECTED_SCHEMA_REVISION = "0035_enterprise_group_membership"
+# 删除和持续组成员资格分别探测能力，0032—0034 的既有路径仍兼容。
+# 后续增加必需结构的迁移时应移除此例外，不能按版本范围接受未知迁移。
+COMPATIBLE_SCHEMA_REVISIONS = frozenset(
+    {
+        "0032_knowledge_chat_inspection",
+        "0033_knowledge_groups_crud",
+        "0034_enterprise_member_deletion",
+        EXPECTED_SCHEMA_REVISION,
+    }
+)
 CUTOVER_VALIDATED_ENV = "QWENPAW_CUTOVER_VALIDATED_DOMAINS"
 CUTOVER_LEGACY_FROZEN_ENV = "QWENPAW_CUTOVER_LEGACY_FROZEN_DOMAINS"
 CUTOVER_POSTGRES_WRITES_ENV = "QWENPAW_CUTOVER_POSTGRES_WRITES_DOMAINS"
@@ -78,10 +88,20 @@ class CutoverPolicy:
     def assert_valid(self) -> None:
         if not self.legacy_writes_frozen_domains <= self.validated_domains:
             raise RepositorySelectionError("legacy_freeze_without_validation")
-        if not self.postgres_writes_open_domains <= self.legacy_writes_frozen_domains:
-            raise RepositorySelectionError("postgres_write_before_legacy_freeze")
-        if not self.reverse_migrated_domains <= self.postgres_writes_open_domains:
-            raise RepositorySelectionError("reverse_migration_without_postgres_write")
+        if (
+            not self.postgres_writes_open_domains
+            <= self.legacy_writes_frozen_domains
+        ):
+            raise RepositorySelectionError(
+                "postgres_write_before_legacy_freeze"
+            )
+        if (
+            not self.reverse_migrated_domains
+            <= self.postgres_writes_open_domains
+        ):
+            raise RepositorySelectionError(
+                "reverse_migration_without_postgres_write"
+            )
 
 
 class RepositorySelectionError(RuntimeError):
@@ -117,7 +137,11 @@ def assert_legacy_write_allowed(
 
 
 def _database_schema() -> str:
-    schema = EnvVarLoader.get_str("QWENPAW_DATABASE_SCHEMA", "qwenpaw").strip().lower()
+    schema = (
+        EnvVarLoader.get_str("QWENPAW_DATABASE_SCHEMA", "qwenpaw")
+        .strip()
+        .lower()
+    )
     if not _SAFE_SCHEMA.fullmatch(schema):
         raise RepositorySelectionError("invalid_database_schema")
     return schema
@@ -142,9 +166,15 @@ def load_cutover_policy() -> CutoverPolicy:
     """读取并校验领域切换声明；空声明不会自动切换任何领域。"""
     policy = CutoverPolicy(
         validated_domains=_load_domain_set(CUTOVER_VALIDATED_ENV),
-        legacy_writes_frozen_domains=_load_domain_set(CUTOVER_LEGACY_FROZEN_ENV),
-        postgres_writes_open_domains=_load_domain_set(CUTOVER_POSTGRES_WRITES_ENV),
-        reverse_migrated_domains=_load_domain_set(CUTOVER_REVERSE_MIGRATED_ENV),
+        legacy_writes_frozen_domains=_load_domain_set(
+            CUTOVER_LEGACY_FROZEN_ENV
+        ),
+        postgres_writes_open_domains=_load_domain_set(
+            CUTOVER_POSTGRES_WRITES_ENV
+        ),
+        reverse_migrated_domains=_load_domain_set(
+            CUTOVER_REVERSE_MIGRATED_ENV
+        ),
     )
     policy.assert_valid()
     return policy
@@ -158,7 +188,9 @@ async def validate_runtime_cutover() -> None:
         return
     migration = await read_migration_state()
     if not migration.ready:
-        raise RepositorySelectionError(migration.error_code or "schema_not_ready")
+        raise RepositorySelectionError(
+            migration.error_code or "schema_not_ready"
+        )
     if not ALL_CUTOVER_DOMAINS <= policy.validated_domains:
         raise RepositorySelectionError("domain_migration_not_validated")
     if not ALL_CUTOVER_DOMAINS <= policy.legacy_writes_frozen_domains:
@@ -187,7 +219,7 @@ async def read_migration_state() -> MigrationState:
             text(f'SELECT version_num FROM "{schema}".alembic_version')
         )
         revision = revision_result.scalar_one_or_none()
-    ready = revision == EXPECTED_SCHEMA_REVISION
+    ready = revision in COMPATIBLE_SCHEMA_REVISIONS
     return MigrationState(
         current_revision=revision,
         expected_revision=EXPECTED_SCHEMA_REVISION,
@@ -206,7 +238,9 @@ class RepositoryProvider(Generic[RepositoryT]):
         access: RepositoryAccess,
         legacy_repository: RepositoryT,
         postgres_repository: RepositoryT | None = None,
-        settings_loader: Callable[[], DatabaseSettings] = load_database_settings,
+        settings_loader: Callable[
+            [], DatabaseSettings
+        ] = load_database_settings,
         migration_state_reader: Callable[
             [], Awaitable[MigrationState]
         ] = read_migration_state,
@@ -237,7 +271,9 @@ class RepositoryProvider(Generic[RepositoryT]):
                 self._domain in policy.postgres_writes_open_domains
                 and self._domain not in policy.reverse_migrated_domains
             ):
-                raise RepositorySelectionError("rollback_requires_reverse_migration")
+                raise RepositorySelectionError(
+                    "rollback_requires_reverse_migration"
+                )
             return self._legacy_repository
 
         migration_state = await self._migration_state_reader()

@@ -24,6 +24,7 @@ from qwenpaw.app.chats.api import (
 from qwenpaw.app.chats.models import ChatSpec, ChatUpdate
 from qwenpaw.app.chats.repo import (
     ConversationAccessRecord,
+    ConversationPrivateLibraryError,
     ConversationRecord,
     ShareCandidate,
 )
@@ -49,6 +50,9 @@ class _Repository:
 
     def with_user(self, _user_id: UUID):
         return self
+
+    async def knowledge_dependencies_are_authorized(self, *_ids, **_options):
+        return True
 
     async def get_conversation(self, _conversation_id: UUID):
         return self.conversation
@@ -89,6 +93,8 @@ class _Repository:
         user_id: UUID,
         granted_by: UUID,
     ):
+        if self.conversation.private_library_used:
+            raise ConversationPrivateLibraryError("conversation_contains_private_knowledge")
         self.added.append((conversation_id, user_id, granted_by))
         return SimpleNamespace(
             conversation_id=conversation_id,
@@ -166,6 +172,47 @@ async def test_owner_can_list_candidates_and_add_viewer() -> None:
 
     assert member.user_id == target_id
     assert repository.added == [(conversation.id, target_id, owner_id)]
+
+
+@pytest.mark.asyncio
+async def test_share_api_reports_why_a_private_knowledge_chat_cannot_be_shared() -> None:
+    owner = uuid4()
+    conversation = _conversation(owner_user_id=owner, agent_key="agent-a").model_copy(
+        update={"private_library_used": True},
+    )
+    repository = _Repository(conversation)
+    kwargs = {"mgr": _Manager(repository), "workspace": SimpleNamespace(agent_id="agent-a")}
+    with pytest.raises(HTTPException) as candidates:
+        await list_conversation_share_candidates(str(conversation.id), _request(owner), **kwargs)
+    with pytest.raises(HTTPException) as adding:
+        await add_conversation_member(
+            str(conversation.id), AddConversationMemberRequest(user_id=uuid4()),
+            _request(owner), **kwargs,
+        )
+    for error in (candidates.value, adding.value):
+        assert error.status_code == 409
+        assert error.detail == "conversation_contains_private_knowledge"
+    assert repository.added == []
+
+
+@pytest.mark.asyncio
+async def test_revoked_knowledge_hides_history_before_loading_cached_content(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    owner = uuid4()
+    conversation = _conversation(owner_user_id=owner, agent_key="agent-a")
+    repository = _Repository(conversation)
+    repository.knowledge_dependencies_are_authorized = AsyncMock(return_value=False)
+    session = SimpleNamespace(get_session_state_dict=AsyncMock())
+    monkeypatch.setattr("qwenpaw.app.chats.api.is_multi_user_enabled", lambda: True)
+    with pytest.raises(HTTPException) as error:
+        await get_chat(
+            str(conversation.id), _request(owner), mgr=_Manager(repository), session=session,
+            workspace=SimpleNamespace(agent_id="agent-a"),
+        )
+    assert error.value.status_code == 409
+    assert error.value.detail == "knowledge_access_revoked"
+    session.get_session_state_dict.assert_not_awaited()
 
 
 @pytest.mark.asyncio

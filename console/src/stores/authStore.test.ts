@@ -199,6 +199,30 @@ describe("authStore multi-user lifecycle", () => {
     expect(useAuthStore.getState().preferences?.timezone).toBe("UTC");
   });
 
+  it("passes the nickname during registration without replacing the username or user ID", async () => {
+    const nicknameUser = { ...user, display_name: "平台管理员" };
+    vi.mocked(authApi.register).mockResolvedValue({
+      ...loginResponse,
+      user: nicknameUser,
+    });
+    vi.mocked(authApi.getMe).mockResolvedValue({
+      user: nicknameUser,
+      preferences: { language: "zh", timezone: "Asia/Shanghai" },
+    });
+    useAuthStore.setState({ mode: "multi_user", authEnabled: true });
+
+    await useAuthStore.getState().register("admin", "correct", "平台管理员");
+
+    expect(authApi.register).toHaveBeenCalledWith(
+      "admin",
+      "correct",
+      "平台管理员",
+    );
+    expect(useAuthStore.getState().user).toEqual(nicknameUser);
+    expect(useAuthStore.getState().user?.id).toBe(user.id);
+    expect(useAuthStore.getState().user?.username).toBe("admin");
+  });
+
   it("clears identity-scoped caches when a different user logs in", async () => {
     localStorage.setItem("qwenpaw_authenticated_user_id", "user-0");
     localStorage.setItem("qwenpaw-agent-storage", "old-agent");

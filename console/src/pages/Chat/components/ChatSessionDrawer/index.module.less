@@ -5,7 +5,7 @@
       flex-direction: column;
       height: 100%;
       overflow: hidden;
-      background-color: var(--colorBgBase, #fff);
+      background-color: var(--app-surface);
     }
   }
 }
@@ -29,7 +29,7 @@
   align-items: center;
   padding: 16px 16px 16px 20px;
   gap: 8px;
-  background-color: var(--colorBgBase, #fff);
+  background-color: var(--app-surface);
   flex-shrink: 0;
 }
 
@@ -59,7 +59,7 @@
 }
 
 .pinActive {
-  color: var(--color-primary, #ff9d4d);
+  color: var(--app-primary);
 }
 
 /* Create new chat button area */
@@ -92,7 +92,7 @@
   width: 100%;
   height: 36px;
   border-radius: 6px;
-  background: var(--colorPrimary, #ff9d4d);
+  background: var(--app-primary-solid);
   border: none;
   color: #fff;
   font-size: 14px;
@@ -128,9 +128,9 @@
 }
 
 .scopeActive {
-  border-color: var(--colorPrimary, #ff9d4d);
-  background: rgba(255, 157, 77, 0.12);
-  color: var(--colorPrimary, #ff9d4d);
+  border-color: var(--app-primary);
+  background: var(--app-primary-soft);
+  color: var(--app-primary);
 }
 
 .createButtonDisabled {
@@ -203,7 +203,7 @@
   height: 28px;
   background: linear-gradient(
     180deg,
-    var(--colorBgBase, #fff) 0%,
+    var(--app-surface) 0%,
     rgba(255, 255, 255, 0) 100%
   );
   z-index: 1;
@@ -219,7 +219,7 @@
   height: 28px;
   background: linear-gradient(
     0deg,
-    var(--colorBgBase, #fff) 0%,
+    var(--app-surface) 0%,
     rgba(255, 255, 255, 0) 100%
   );
   z-index: 1;
@@ -230,7 +230,7 @@
 .footer {
   flex-shrink: 0;
   padding: 20px 16px;
-  background-color: var(--colorBgBase, #fff);
+  background-color: var(--app-surface);
 }
 
 .footerText {
@@ -250,7 +250,7 @@
   right: 0;
   bottom: 0;
   overflow: hidden;
-  background-color: var(--colorBgBase, #fff);
+  background-color: var(--app-surface);
   border-left: 1px solid var(--colorBorderSecondary, rgba(0, 0, 0, 0.06));
 
   .createSection {
@@ -269,20 +269,20 @@
 /* Dark mode */
 :global(.dark-mode) {
   .embeddedPanel {
-    background-color: #141414;
+    background-color: var(--app-surface);
     border-left-color: rgba(255, 255, 255, 0.08);
   }
 
   .drawer {
     :global {
       .qwenpaw-drawer-body {
-        background-color: #141414;
+        background-color: var(--app-surface);
       }
     }
   }
 
   .header {
-    background-color: #141414;
+    background-color: var(--app-surface);
   }
 
   .headerTitle {
@@ -294,15 +294,23 @@
   }
 
   .topGradient {
-    background: linear-gradient(180deg, #141414 0%, rgba(31, 31, 31, 0) 100%);
+    background: linear-gradient(
+      180deg,
+      var(--app-surface) 0%,
+      rgba(31, 31, 31, 0) 100%
+    );
   }
 
   .bottomGradient {
-    background: linear-gradient(0deg, #141414 0%, rgba(31, 31, 31, 0) 100%);
+    background: linear-gradient(
+      0deg,
+      var(--app-surface) 0%,
+      rgba(31, 31, 31, 0) 100%
+    );
   }
 
   .footer {
-    background-color: #141414;
+    background-color: var(--app-surface);
   }
 
   .footerText {
@@ -322,6 +330,6 @@
   }
 
   .createButton {
-    background: #c75c00;
+    background: var(--app-primary-solid);
   }
 }

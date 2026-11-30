@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from qwenpaw.app.chats.access import require_chat_access
+from qwenpaw.app.chats.access import conversation_knowledge_is_available
 from qwenpaw.app.chats.repo.conversation import (
     ConversationAccessRecord,
     ConversationRecord,
@@ -18,6 +19,34 @@ from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.chats.run_persistence import PostgresChatRunPersistence
+
+
+@pytest.mark.asyncio
+async def test_missing_knowledge_checker_cannot_authorize_history():
+    repository = SimpleNamespace()
+    repository.with_user = lambda _: repository
+    assert not await conversation_knowledge_is_available(
+        repository=repository, user_id=uuid4(), conversation_ids=(str(uuid4()),),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("multi_user", [True, False])
+async def test_new_chat_cannot_reuse_an_existing_session_alias(monkeypatch, multi_user):
+    from qwenpaw.app.chats import api
+
+    user_id = uuid4()
+    monkeypatch.setattr(api, "is_multi_user_enabled", lambda: multi_user)
+    monkeypatch.setattr(api, "get_actor", lambda _: SimpleNamespace(user_id=user_id))
+    manager = SimpleNamespace(create_chat=AsyncMock())
+    payload = ChatSpec(session_id="old-protected-session", user_id="untrusted-user", name="New")
+    await api.create_chat(payload, SimpleNamespace(), mgr=manager)
+    created = manager.create_chat.await_args.args[0]
+    if multi_user:
+        assert created.session_id == created.id != payload.session_id
+        assert created.user_id == str(user_id)
+    else:
+        assert created.session_id == payload.session_id
 
 
 def _conversation(owner_user_id):

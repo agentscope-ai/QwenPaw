@@ -27,3 +27,28 @@ it("honours an explicitly selected English interface", async () => {
     "Not authenticated",
   );
 });
+
+it("explains nickname validation errors in the selected language", async () => {
+  await i18n.changeLanguage("zh");
+  expect(interactionErrorText("display_name_required", 400)).toBe(
+    "请输入昵称，不能只包含空格",
+  );
+  expect(interactionErrorText("display_name_too_long", 400)).toBe(
+    "昵称不能超过 128 个字符",
+  );
+  await i18n.changeLanguage("en");
+  expect(interactionErrorText("display_name_required", 400)).toContain(
+    "Enter a nickname",
+  );
+});
+
+it("explains that a revoked knowledge reference prevents loading the existing conversation", async () => {
+  await i18n.changeLanguage("zh");
+  expect(interactionErrorText("knowledge_access_revoked", 409)).toBe(
+    "此会话引用的知识访问权限已收回，可以新建会话继续。",
+  );
+  await i18n.changeLanguage("en");
+  expect(interactionErrorText("knowledge_access_revoked", 409)).toContain(
+    "Start a new conversation",
+  );
+});

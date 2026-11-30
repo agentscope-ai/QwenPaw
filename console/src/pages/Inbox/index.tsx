@@ -333,7 +333,7 @@ export default function InboxPage() {
           <Bell size={16} />
           {t("inbox.tabPushMessages")}
           {summary.pushMessages.unread > 0 && (
-            <Badge count={summary.pushMessages.unread} color="#ff7f16" />
+            <Badge count={summary.pushMessages.unread} color="var(--app-primary-solid)" />
           )}
         </span>
       ),

@@ -1,9 +1,11 @@
 import { renderWithProviders } from "@/test/common_setup";
 import { act, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import FilePreviewPane, { fileLocatorDownloadUrl } from "./FilePreviewPane";
 import { personalLibraryApi } from "../../api/modules/personalLibrary";
 import { clearAccessSession } from "../../api/authSession";
+import i18n from "../../i18n";
 
 afterEach(() => vi.unstubAllGlobals());
 afterEach(() => vi.restoreAllMocks());
@@ -52,6 +54,7 @@ it("uses the scoped personal-library download endpoint for PDF preview", () => {
 });
 
 it("discards already rendered private content when the account changes", async () => {
+  vi.spyOn(personalLibraryApi, "metadata").mockResolvedValue({ relative_path: "合同.md" } as never);
   vi.spyOn(personalLibraryApi, "readText")
     .mockResolvedValueOnce({ content: "# 私有合同内容" } as never)
     .mockImplementationOnce(() => new Promise(() => {}));
@@ -59,4 +62,21 @@ it("discards already rendered private content when the account changes", async (
   expect(await screen.findByRole("heading", { name: "私有合同内容" })).toBeVisible();
   act(() => clearAccessSession(false));
   expect(screen.queryByRole("heading", { name: "私有合同内容" })).not.toBeInTheDocument();
+});
+
+it("opens later preview text by UTF-8 offset and returns to the first segment", async () => {
+  await i18n.changeLanguage("zh");
+  vi.spyOn(personalLibraryApi, "metadata").mockResolvedValue({ relative_path: "报告.md" } as never);
+  const readText = vi.spyOn(personalLibraryApi, "readText").mockImplementation(async (_id, offset) => ({
+    content: offset ? "# 后半段" : "# 首段",
+    next_offset: offset ? null : 65_535,
+  }) as never);
+  renderWithProviders(<FilePreviewPane locator={{ category: "library", agentId: "", stableId: "doc-b", relativePath: "改名之前.pdf" }} requestContext={{}} />);
+  expect(await screen.findByRole("heading", { name: "首段" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "下一段" }));
+  expect(await screen.findByRole("heading", { name: "后半段" })).toBeVisible();
+  expect(readText).toHaveBeenLastCalledWith("doc-b", 65_535);
+  await userEvent.click(screen.getByRole("button", { name: "上一段" }));
+  expect(await screen.findByRole("heading", { name: "首段" })).toBeVisible();
+  expect(readText).toHaveBeenLastCalledWith("doc-b", 0);
 });

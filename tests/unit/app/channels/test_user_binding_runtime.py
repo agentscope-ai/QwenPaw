@@ -399,6 +399,17 @@ def test_personal_connector_media_uses_existing_authenticated_preview_scope(
         "qwenpaw.access.dependencies.get_actor",
         lambda request: SimpleNamespace(user_id=uuid4() if foreign else owner),
     )
+    monkeypatch.setattr(
+        "qwenpaw.app.owned_content.get_actor",
+        lambda request: SimpleNamespace(user_id=owner),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.artifacts.repository.PostgresArtifactRepository",
+        lambda **_: SimpleNamespace(
+            runtime_provenance_candidates=AsyncMock(return_value=[]),
+            runtime_scope_knowledge_origins=AsyncMock(return_value=()),
+        ),
+    )
     preview_agent = AsyncMock(return_value=SimpleNamespace(agent_id="shared-agent"))
     monkeypatch.setattr("qwenpaw.app.agent_context.get_agent_for_request", preview_agent)
     app = FastAPI()

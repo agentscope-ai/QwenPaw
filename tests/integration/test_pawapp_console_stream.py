@@ -103,14 +103,14 @@ async def test_queued_kanban_turn_uses_live_device_and_plugin_grant(
 
     try:
         owner = await runtime.users.create_user(
-            "owner", "owner-password", PlatformRole.ADMIN
+            "owner", "owner-password", PlatformRole.ADMIN, display_name="owner"
         )
         admin = ActorContext(
             owner.id, ActorType.USER, PlatformRole.ADMIN, True, "setup"
         )
         members = [
             await runtime.users.create_user(
-                name, f"{name}-password", PlatformRole.MEMBER
+                name, f"{name}-password", PlatformRole.MEMBER, display_name=name
             )
             for name in ("alpha", "bravo")
         ]

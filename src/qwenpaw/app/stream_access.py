@@ -1,4 +1,4 @@
-"""Enforce continuing device, user, agent and plugin access on authenticated SSE."""
+"""Enforce continuing authorization on authenticated streams and knowledge downloads."""
 
 import asyncio
 import logging
@@ -14,6 +14,18 @@ from ..identity.runtime import get_identity_runtime, get_identity_schema
 logger = logging.getLogger(__name__)
 RECHECK_SECONDS = 5
 CHECK_TIMEOUT_SECONDS = 3
+FILE_KNOWLEDGE_RECHECK_SECONDS = 1
+
+
+def _download_uses_knowledge_authorization(path: str) -> bool:
+    path = path.rstrip("/")
+    if path.startswith("/api/agents/"):
+        chunks = path.split("/", 4)
+        path = "/api/" + chunks[4] if len(chunks) == 5 else ""
+    return path.startswith("/api/files/preview/") or path.endswith("/download") and path.startswith((
+        "/api/knowledge-sharing/", "/api/enterprise-knowledge/",
+        "/api/console/personal-library/", "/api/console/artifacts/",
+    ))
 
 
 async def _still_authorized(authenticated, accesses, plugin) -> bool:
@@ -98,7 +110,7 @@ class _AccessWatch:
 
 
 class StreamAccessMiddleware:
-    """Select streams by response type, including route aliases and replay."""
+    """Monitor SSE and protected file transfers without requiring Agent use to download owned files."""
 
     def __init__(self, app):
         self.app = app
@@ -110,7 +122,17 @@ class StreamAccessMiddleware:
         if scope["type"] != "http" or authenticated is None:
             return await self.app(scope, receive, send)
 
+        extensions = scope.get("extensions", {})
+        if "http.response.pathsend" in extensions and _download_uses_knowledge_authorization(scope.get("path", "")):
+            # The server pathsend shortcut streams directly from disk and bypasses
+            # application body authorization checks.
+            scope = {**scope, "extensions": {
+                name: value for name, value in extensions.items() if name != "http.response.pathsend"
+            }}
+
         closed = finished = False
+        file_transfer = False
+        last_knowledge_check: float | None = None
         watch = key = None
         with anyio.CancelScope() as lifetime:
 
@@ -120,16 +142,22 @@ class StreamAccessMiddleware:
                 lifetime.cancel()
 
             async def guarded_send(message):
-                nonlocal finished, watch, key
+                nonlocal finished, watch, key, file_transfer, last_knowledge_check
                 if message["type"] == "http.response.start":
                     mime = Headers(raw=message.get("headers", [])).get("content-type", "")
-                    if mime.partition(";")[0].strip().lower() == "text/event-stream":
+                    is_sse = mime.partition(";")[0].strip().lower() == "text/event-stream"
+                    file_transfer = (
+                        not is_sse
+                        and 200 <= message["status"] < 300
+                        and state.get("knowledge_access_recheck") is not None
+                    )
+                    if is_sse or file_transfer:
                         accesses = tuple(
                             access
                             for name in ("agent_access", "delegation_source_access")
                             if (access := state.get(name)) is not None
-                        )
-                        plugin = state.get("authorized_plugin")
+                        ) if is_sse else ()
+                        plugin = state.get("authorized_plugin") if is_sse else None
                         key = (
                             asyncio.get_running_loop(),
                             authenticated.session.id,
@@ -143,10 +171,31 @@ class StreamAccessMiddleware:
                                 authenticated, accesses, plugin
                             )
                         watch.listeners.add(close)
+                elif watch is not None and message["type"] == "http.response.pathsend":
+                    # Fail closed if an additional protected route still tries
+                    # to bypass the chunked transfer.
+                    close()
+                    return
                 elif watch is not None and message["type"] == "http.response.body":
                     await watch.allowed.wait()
                     if watch.revoked:
                         return
+                    check_knowledge = state.get("knowledge_access_recheck")
+                    now = asyncio.get_running_loop().time()
+                    if check_knowledge is not None and (
+                        not file_transfer or last_knowledge_check is None
+                        or now - last_knowledge_check >= FILE_KNOWLEDGE_RECHECK_SECONDS
+                    ):
+                        try:
+                            with anyio.fail_after(CHECK_TIMEOUT_SECONDS):
+                                valid = await check_knowledge()
+                        except Exception as exc:
+                            logger.warning("Stream knowledge check failed (%s)", type(exc).__name__)
+                            valid = False
+                        if not valid:
+                            close()
+                            return
+                        last_knowledge_check = now
                     finished = not message.get("more_body", False)
                 await send(message)
 
@@ -162,5 +211,5 @@ class StreamAccessMiddleware:
                         watch.task.cancel()
                         with anyio.CancelScope(shield=True):
                             await asyncio.gather(watch.task, return_exceptions=True)
-        if closed and not finished:
+        if closed and not finished and not file_transfer:
             await send({"type": "http.response.body", "body": b"", "more_body": False})

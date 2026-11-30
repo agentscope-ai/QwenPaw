@@ -1,6 +1,7 @@
 import { Alert, Button, Empty, Popconfirm, Skeleton, message } from "antd";
 import prettyBytes from "pretty-bytes";
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { artifactsApi, type AgentArtifact } from "../../api/modules/artifacts";
 import type { AgentRequestContext } from "../../api/modules/agentRequestContext";
 import { personalLibraryApi } from "../../api/modules/personalLibrary";
@@ -23,6 +24,7 @@ const sourceLabels: Record<string, string> = {
 };
 
 export default function ArtifactPanel({onLibraryChanged, onOpen, requestContext, refreshToken = 0}: ArtifactPanelProps) {
+  const { t } = useTranslation();
   const [items, setItems] = useState<AgentArtifact[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -41,10 +43,10 @@ export default function ArtifactPanel({onLibraryChanged, onOpen, requestContext,
         sourcePath: item.relative_path,
         destinationPath: `artifacts/${item.original_name}`,
       }, requestContext);
-      message.success(`已保存到个人资料库：${document.relative_path}`);
+      message.success(t("files.personalLibrary.copySucceeded", { path: document.relative_path }));
       onLibraryChanged?.();
     } catch {
-      message.error("保存到个人资料库失败，请检查是否存在同名文件");
+      message.error(t("files.personalLibrary.copyFailed"));
     }
   };
   const collect = async () => {
@@ -70,7 +72,7 @@ export default function ArtifactPanel({onLibraryChanged, onOpen, requestContext,
     {items.length === 0 ? <Empty description="暂无已登记产物" /> : null}
     {items.map((item) => <article key={item.id} className={styles.attachmentCard}>
       <div className={styles.attachmentBody}><strong>{item.original_name}</strong><span>{prettyBytes(item.size)} · {sourceLabels[item.source_tool] ?? "Agent 生成的文件"}{item.conversation_id ? ` · 来源会话 ${item.conversation_id}` : ""}</span></div>
-      <Button size="small" onClick={() => void saveToLibrary(item)}>保存到个人资料库</Button>
+      <Button size="small" onClick={() => void saveToLibrary(item)}>{t("files.personalLibrary.saveToLibrary")}</Button>
       <Button size="small" disabled={!requestContext.agentId} onClick={() => requestContext.agentId && onOpen?.({category: "artifact", agentId: requestContext.agentId, stableId: item.id, relativePath: item.original_name, conversationId: item.conversation_id ?? undefined})}>查看</Button>
       <Button size="small" onClick={() => void artifactsApi.download(item.id, item.original_name, requestContext).catch(() => message.error("下载产物失败，文件可能已缺失；请检查未登记文件或重试"))}>下载</Button>
       <Popconfirm title="确定删除此产物？" onConfirm={() => void artifactsApi.remove(item.id, requestContext).then(() => setItems((current) => current?.filter((entry) => entry.id !== item.id) ?? [])).catch(() => message.error("删除产物失败，文件可能已被删除；请刷新后重试"))}>

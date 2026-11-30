@@ -77,14 +77,10 @@ async def test_real_postgres_login_refresh_logout_and_preferences(
             )
         )
         admin = await users.create_user(
-            "admin",
-            "admin-password",
-            PlatformRole.MEMBER,
+            "admin", "admin-password", PlatformRole.MEMBER, display_name="admin"
         )
         member = await users.create_user(
-            "member",
-            "member-password",
-            PlatformRole.MEMBER,
+            "member", "member-password", PlatformRole.MEMBER, display_name="member"
         )
         assert admin.platform_role is PlatformRole.ADMIN
         assert member.platform_role is PlatformRole.MEMBER
@@ -164,14 +160,10 @@ async def test_real_postgres_admin_user_governance_and_session_revocation(
 
     try:
         admin = await governance.create_user(
-            "admin",
-            "admin-password",
-            PlatformRole.MEMBER,
+            "admin", "admin-password", PlatformRole.MEMBER, display_name="admin"
         )
         member = await governance.create_user(
-            "member",
-            "member-password",
-            PlatformRole.MEMBER,
+            "member", "member-password", PlatformRole.MEMBER, display_name="member"
         )
         issued = await sessions.issue(member, {"device": "browser-governance"})
 
@@ -248,7 +240,7 @@ def test_real_postgres_http_two_users_keep_independent_sessions(
             yield session
 
     library = PersonalLibraryService(repository=PostgresPersonalLibraryRepository(
-        schema=postgres_test_schema.name, session_factory=library_session,
+        schema=postgres_test_schema.name, session_factory=library_session, working_dir=tmp_path,
     ), working_dir=tmp_path)
     monkeypatch.setattr(personal_library, "_get_service", lambda: library)
     monkeypatch.setattr(auth_router, "is_multi_user_enabled", lambda: True)
@@ -273,16 +265,17 @@ def test_real_postgres_http_two_users_keep_independent_sessions(
 
     async def seed_users():
         admin = await runtime.users.create_user(
-            "admin",
-            "admin-password",
-            PlatformRole.ADMIN,
+            "admin", "admin-password", PlatformRole.ADMIN, display_name="admin"
         )
         first = await runtime.users.create_user(
-            "member",
-            "member-password",
-            PlatformRole.MEMBER,
+            "member", "member-password", PlatformRole.MEMBER, display_name="member"
         )
-        second = await runtime.users.create_user("member-b", "member-b-password", PlatformRole.MEMBER)
+        second = await runtime.users.create_user(
+            "member-b",
+            "member-b-password",
+            PlatformRole.MEMBER,
+            display_name="member-b",
+        )
         await agents.register_owner(
             agent=LegacyAgentRecord("office", "Office", "", str(tmp_path), "active"), owner_user_id=admin.id,
         )
@@ -337,7 +330,10 @@ def test_real_postgres_http_two_users_keep_independent_sessions(
             assert opened.json()["content"] == ("first", "second")[winner]
 
             await agents.revoke_member(agent_key="office", user_id=second_id, actor=admin_actor)
-            assert (await second.get(path, headers=second_headers)).status_code == 403
+            second_library = await second.get(path, headers=second_headers)
+            assert second_library.status_code == 200
+            assert [document["id"] for document in second_library.json()] == [saved[1].json()["id"]]
+            assert (await second.get(f"{path}/{saved[0].json()['id']}/text", headers=second_headers)).status_code == 404
             assert (await first.get(path, headers=first_headers)).status_code == 200
             logout, still_active = await asyncio.gather(
                 first.post("/api/auth/logout"), second.get("/api/me", headers=second_headers),

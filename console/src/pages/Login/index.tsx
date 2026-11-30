@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Form, Input } from "antd";
+import { Alert, Button, ConfigProvider, Form, Input } from "antd";
 import { useAppMessage } from "../../hooks/useAppMessage";
-import { LockOutlined, UserOutlined } from "@ant-design/icons";
+import {
+  LockOutlined,
+  UserOutlined,
+  SafetyCertificateOutlined,
+  ArrowRightOutlined,
+} from "@ant-design/icons";
+import LoginConnections from "./LoginConnections";
+import styles from "./index.module.less";
 import AuthBootstrapStatus from "../../components/AuthBootstrapStatus";
 import { useAuthStore } from "../../stores/authStore";
 import { useTheme } from "../../contexts/ThemeContext";
-import { getPostLoginHref, isLoginPath } from "../../utils/navigationMode";
+import {
+  getPostLoginHref,
+  resolveLoginRedirect,
+} from "../../utils/navigationMode";
 import { PRODUCT_NAME } from "../../config/brand";
 import { AuthResponseError } from "../../api/authErrors";
 import { interactionErrorText } from "../../utils/interactionText";
@@ -34,22 +44,8 @@ export default function LoginPage() {
   const { message } = useAppMessage();
   const login = useAuthStore((state) => state.login);
   const register = useAuthStore((state) => state.register);
-  const rawRedirect = searchParams.get("redirect") || "/chat";
-  let redirect = "/chat";
-  if (
-    rawRedirect.startsWith("/") &&
-    !rawRedirect.startsWith("//") &&
-    !rawRedirect.includes("\\")
-  ) {
-    try {
-      const target = new URL(rawRedirect, "https://app.invalid");
-      const path = decodeURIComponent(target.pathname).replace(/\/+$/, "");
-      if (!isLoginPath(path))
-        redirect = target.pathname + target.search + target.hash;
-    } catch {
-      /* Malformed return paths fall back to the home chat. */
-    }
-  }
+  const redirect =
+    resolveLoginRedirect(searchParams.get("redirect")) ?? "/chat";
 
   const finishNavigation = useCallback(
     (target: string) => {
@@ -94,12 +90,20 @@ export default function LoginPage() {
     retrySeconds % 60,
   ).padStart(2, "0")}`;
 
-  const onFinish = async (values: { username: string; password: string }) => {
+  const onFinish = async (values: {
+    username: string;
+    password: string;
+    display_name?: string;
+  }) => {
     if (retrySeconds > 0) return;
     setLoading(true);
     try {
       if (isRegister) {
-        await register(values.username, values.password);
+        await register(
+          values.username,
+          values.password,
+          values.display_name?.trim() || undefined,
+        );
         message.success(t("login.registerSuccess"));
         finishNavigation(redirect);
       } else {
@@ -145,159 +149,210 @@ export default function LoginPage() {
   if (phase !== "anonymous") return <AuthBootstrapStatus />;
 
   return (
-    <div
-      style={{
-        height: "100vh",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: isDark
-          ? "linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%)"
-          : "linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%)",
-      }}
+    <ConfigProvider
+      theme={{ token: { colorPrimary: isDark ? "#75a6ff" : "#245fe5" } }}
     >
-      <div
-        style={{
-          width: 400,
-          padding: 32,
-          borderRadius: 12,
-          background: isDark ? "#1f1f1f" : "#fff",
-          boxShadow: isDark
-            ? "0 4px 24px rgba(0,0,0,0.4)"
-            : "0 4px 24px rgba(0,0,0,0.1)",
-        }}
-      >
-        <div style={{ textAlign: "center", marginBottom: 32 }}>
-          <div
-            aria-label={PRODUCT_NAME}
-            style={{
-              marginBottom: 12,
-              color: isDark ? "#fff" : "#1f1f1f",
-              fontSize: 28,
-              fontWeight: 700,
-              letterSpacing: "0.01em",
-            }}
-          >
-            {PRODUCT_NAME}
+      <div className={`${styles.page} ${isDark ? styles.dark : ""}`}>
+        <aside className={styles.story} aria-label="平台介绍">
+          <div className={styles.storyHeader}>
+            <div className={styles.brand}>
+              <span className={styles.brandSymbol}>W</span>
+              {PRODUCT_NAME}
+            </div>
+            <span className={styles.headerTag}>智能协作平台</span>
           </div>
-          <h2 style={{ margin: 0, fontWeight: 600, fontSize: 20 }}>
-            {isRegister ? t("login.registerTitle") : t("login.title")}
-          </h2>
-          {!hasUsers && (
-            <p
-              style={{
-                margin: "8px 0 0",
-                color: isDark ? "rgba(255,255,255,0.45)" : "#666",
-                fontSize: 13,
-              }}
-            >
-              {t("login.firstUserHint")}
+          <div className={styles.intro}>
+            <p className={styles.eyebrow}>
+              <span /> KNOWLEDGE IN MOTION
             </p>
-          )}
-        </div>
+            <h1>
+              连接知识，
+              <br />
+              <em>让想法成为行动。</em>
+            </h1>
+            <p>
+              知识随时可用，智能触手可及。
+              <br />
+              让团队的每一次协作，都从这里开始。
+            </p>
+          </div>
+          <LoginConnections />
+          <p className={styles.storyFooter}>
+            <span>知识有归属 · 协作有边界</span>
+            <span>WELDONAGENT WORKSPACE</span>
+          </p>
+        </aside>
+        <section className={styles.formArea} aria-label="账户登录">
+          <div className={styles.formCard}>
+            <div className={`${styles.brand} ${styles.mobileBrand}`}>
+              <span className={styles.brandSymbol}>W</span>
+              {PRODUCT_NAME}
+            </div>
+            <div className={styles.formEyebrow}>
+              <span className={styles.statusDot} /> 你的智能工作空间
+            </div>
+            <div className={styles.formHeader}>
+              <h2>
+                {isRegister ? t("login.registerTitle") : t("login.title")}
+              </h2>
+              <p>
+                {!hasUsers
+                  ? t("login.firstUserHint")
+                  : "欢迎回来，使用你的平台账户继续。"}
+              </p>
+            </div>
 
-        <Form
-          layout="vertical"
-          onFinish={onFinish}
-          onValuesChange={(changed) => {
-            if ("username" in changed)
-              setUsername(String(changed.username ?? ""));
-          }}
-          autoComplete="off"
-          size="large"
-        >
-          <Form.Item
-            name="username"
-            rules={[{ required: true, message: t("login.usernameRequired") }]}
-          >
-            <Input
-              prefix={
-                <UserOutlined
-                  style={{
-                    color: isDark ? "rgba(255,255,255,0.45)" : undefined,
-                  }}
-                />
-              }
-              placeholder={t("login.usernamePlaceholder")}
-              autoFocus
-            />
-          </Form.Item>
-
-          <Form.Item
-            name="password"
-            rules={[{ required: true, message: t("login.passwordRequired") }]}
-          >
-            <Input.Password
-              prefix={
-                <LockOutlined
-                  style={{
-                    color: isDark ? "rgba(255,255,255,0.45)" : undefined,
-                  }}
-                />
-              }
-              placeholder={t("login.passwordPlaceholder")}
-            />
-          </Form.Item>
-
-          <Form.Item style={{ marginBottom: 0, marginTop: 8 }}>
-            {visibleFeedback && (
-              <Alert
-                role="alert"
-                showIcon
-                type={
-                  retrySeconds > 0
-                    ? "warning"
-                    : visibleFeedback.deadline
-                    ? "info"
-                    : "error"
-                }
-                style={{ marginBottom: 16 }}
-                message={
-                  retrySeconds > 0
-                    ? t("login.lockedCountdown", { time: countdown })
-                    : visibleFeedback.deadline
-                    ? t("login.lockExpired")
-                    : visibleFeedback.remaining !== undefined
-                    ? t("login.remainingAttempts", {
-                        count: visibleFeedback.remaining,
-                      })
-                    : visibleFeedback.message
-                }
-                description={
-                  retrySeconds > 0 ? (
-                    <>
-                      {t("login.lockedHelp")}
-                      {visibleFeedback.code === "account_locked" && (
-                        <Button
-                          block
-                          htmlType="button"
-                          style={{ marginTop: 8 }}
-                          onClick={() => setFeedback(null)}
-                        >
-                          {t(
-                            "login.retryAfterUnlock",
-                            "管理员已解锁，重新尝试",
-                          )}
-                        </Button>
-                      )}
-                    </>
-                  ) : undefined
-                }
-              />
-            )}
-            <Button
-              type="primary"
-              htmlType="submit"
-              loading={loading}
-              disabled={retrySeconds > 0}
-              block
-              style={{ height: 44, borderRadius: 8, fontWeight: 500 }}
+            <Form
+              layout="vertical"
+              onFinish={onFinish}
+              onValuesChange={(changed) => {
+                if ("username" in changed)
+                  setUsername(String(changed.username ?? ""));
+              }}
+              className={styles.loginForm}
+              autoComplete="on"
+              size="large"
             >
-              {isRegister ? t("login.register") : t("login.submit")}
-            </Button>
-          </Form.Item>
-        </Form>
+              <Form.Item
+                name="username"
+                label={t("login.usernameLabel", "用户名")}
+                rules={[
+                  { required: true, message: t("login.usernameRequired") },
+                ]}
+              >
+                <Input
+                  prefix={
+                    <UserOutlined
+                      style={{
+                        color: isDark ? "rgba(255,255,255,0.45)" : undefined,
+                      }}
+                    />
+                  }
+                  placeholder={t("login.usernamePlaceholder")}
+                  autoComplete="username"
+                  autoFocus
+                />
+              </Form.Item>
+
+              {isRegister && (
+                <Form.Item
+                  name="display_name"
+                  label={t("account.nickname", "昵称")}
+                  extra={t(
+                    "account.nicknameHelp",
+                    "用于平台内展示，登录时仍使用用户名。",
+                  )}
+                  rules={[
+                    {
+                      required: true,
+                      whitespace: true,
+                      message: t(
+                        "account.nicknameRequired",
+                        "请输入昵称，不能只包含空格",
+                      ),
+                    },
+                    { max: 128 },
+                  ]}
+                >
+                  <Input
+                    prefix={<UserOutlined />}
+                    maxLength={128}
+                    placeholder={t("account.nicknamePlaceholder", "例如：张三")}
+                    autoComplete="nickname"
+                  />
+                </Form.Item>
+              )}
+
+              <Form.Item
+                name="password"
+                label={t("login.passwordLabel", "密码")}
+                rules={[
+                  { required: true, message: t("login.passwordRequired") },
+                ]}
+              >
+                <Input.Password
+                  prefix={
+                    <LockOutlined
+                      style={{
+                        color: isDark ? "rgba(255,255,255,0.45)" : undefined,
+                      }}
+                    />
+                  }
+                  placeholder={t("login.passwordPlaceholder")}
+                  autoComplete={
+                    isRegister ? "new-password" : "current-password"
+                  }
+                />
+              </Form.Item>
+
+              <Form.Item style={{ marginBottom: 0, marginTop: 8 }}>
+                {visibleFeedback && (
+                  <Alert
+                    role="alert"
+                    showIcon
+                    type={
+                      retrySeconds > 0
+                        ? "warning"
+                        : visibleFeedback.deadline
+                        ? "info"
+                        : "error"
+                    }
+                    style={{ marginBottom: 16 }}
+                    message={
+                      retrySeconds > 0
+                        ? t("login.lockedCountdown", { time: countdown })
+                        : visibleFeedback.deadline
+                        ? t("login.lockExpired")
+                        : visibleFeedback.remaining !== undefined
+                        ? t("login.remainingAttempts", {
+                            count: visibleFeedback.remaining,
+                          })
+                        : visibleFeedback.message
+                    }
+                    description={
+                      retrySeconds > 0 ? (
+                        <>
+                          {t("login.lockedHelp")}
+                          {visibleFeedback.code === "account_locked" && (
+                            <Button
+                              block
+                              htmlType="button"
+                              style={{ marginTop: 8 }}
+                              onClick={() => setFeedback(null)}
+                            >
+                              {t(
+                                "login.retryAfterUnlock",
+                                "管理员已解锁，重新尝试",
+                              )}
+                            </Button>
+                          )}
+                        </>
+                      ) : undefined
+                    }
+                  />
+                )}
+                <Button
+                  type="primary"
+                  htmlType="submit"
+                  loading={loading}
+                  disabled={retrySeconds > 0}
+                  block
+                  className={styles.submit}
+                >
+                  {isRegister ? t("login.register") : t("login.submit")}
+                  {!loading && <ArrowRightOutlined aria-hidden="true" />}
+                </Button>
+              </Form.Item>
+            </Form>
+            <p className={styles.formFooter}>
+              <SafetyCertificateOutlined />
+              <span>
+                账户由平台统一管理。如需开通账户或重置密码，请联系管理员。
+              </span>
+            </p>
+          </div>
+        </section>
       </div>
-    </div>
+    </ConfigProvider>
   );
 }

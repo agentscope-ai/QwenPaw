@@ -39,11 +39,12 @@ export const useOsPlugins = create<PluginStore>()(
     }),
     {
       name: "qwenpaw-os-installed",
-      version: 1,
-      migrate: (persisted) => {
+      version: 2,
+      migrate: (persisted, version) => {
         const prev = (persisted ?? {}) as Partial<PluginStore>;
         const existing = prev.installed ?? [];
-        const merged = Array.from(new Set([...existing, ...DEFAULT_INSTALLED]));
+        const additions = version === 1 ? ["core.knowledge-base"] : DEFAULT_INSTALLED;
+        const merged = Array.from(new Set([...existing, ...additions]));
         return { ...prev, installed: merged } as PluginStore;
       },
     },

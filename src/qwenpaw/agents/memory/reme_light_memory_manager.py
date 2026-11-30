@@ -566,6 +566,17 @@ class ReMeLightMemoryManager(BaseMemoryManager):
             access_checker = getattr(self, "_scope_access_checker", None)
             if scope_user_id is not None and access_checker:
                 await access_checker(scope_user_id)
+            if name == "auto_memory" and source_conversation_id:
+                from ...app.chats.access import allows_conversation_memory_capture
+
+                if not await allows_conversation_memory_capture(
+                    conversation_id=source_conversation_id,
+                    actor_user_id=scope_user_id,
+                    agent_key=self.agent_id,
+                ):
+                    if manual_memory:
+                        raise MemoryScopeDenied("此会话含有个人知识，无法将其提炼为跨会话记忆。")
+                    return None
             if needs_llm:
                 from ...identity.runtime import is_multi_user_enabled
                 from ...models.governance import ModelAccessError

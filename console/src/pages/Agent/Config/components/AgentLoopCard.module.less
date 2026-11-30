@@ -1,17 +1,17 @@
 .loopCard,
 .createForm {
-  --loop-accent: #ff7f16;
-  --loop-accent-strong: #c65300;
-  --loop-accent-soft: rgba(255, 127, 22, 0.08);
-  --loop-accent-border: rgba(255, 127, 22, 0.32);
+  --loop-accent: var(--app-primary);
+  --loop-accent-strong: var(--app-primary);
+  --loop-accent-soft: rgba(36, 95, 229, 0.08);
+  --loop-accent-border: rgba(36, 95, 229, 0.32);
   --loop-surface: #fff;
-  --loop-surface-subtle: #f9f8f4;
+  --loop-surface-subtle: var(--app-surface-muted);
   --loop-border: #eae8e7;
-  --loop-border-hover: #f0b07b;
+  --loop-border-hover: var(--app-primary-border);
   --loop-text: rgba(26, 23, 22, 0.88);
   --loop-text-secondary: rgba(26, 23, 22, 0.58);
   --loop-text-tertiary: rgba(26, 23, 22, 0.42);
-  --loop-shadow: 0 5px 16px rgba(43, 18, 0, 0.06);
+  --loop-shadow: 0 5px 16px rgba(36, 95, 229, 0.06);
 }
 
 .loopCard {
@@ -487,14 +487,14 @@
 :global(.dark-mode) {
   .loopCard,
   .createForm {
-    --loop-accent: #ff7f16;
-    --loop-accent-strong: #ff9d4d;
-    --loop-accent-soft: rgba(255, 127, 22, 0.14);
-    --loop-accent-border: rgba(255, 127, 22, 0.42);
+    --loop-accent: var(--app-primary);
+    --loop-accent-strong: var(--app-primary-hover);
+    --loop-accent-soft: rgba(36, 95, 229, 0.14);
+    --loop-accent-border: rgba(36, 95, 229, 0.42);
     --loop-surface: #1f1f1f;
     --loop-surface-subtle: #262626;
     --loop-border: rgba(255, 255, 255, 0.1);
-    --loop-border-hover: rgba(255, 127, 22, 0.5);
+    --loop-border-hover: rgba(36, 95, 229, 0.5);
     --loop-text: rgba(255, 255, 255, 0.85);
     --loop-text-secondary: rgba(255, 255, 255, 0.58);
     --loop-text-tertiary: rgba(255, 255, 255, 0.38);

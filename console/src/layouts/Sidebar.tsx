@@ -44,6 +44,7 @@ import { buildChatPath, getSessionIdFromPath } from "../utils/sessionRoute";
 import { useAgentStore } from "../stores/agentStore";
 import sessionApi from "../pages/Chat/sessionApi";
 import { useInboxWobble } from "../hooks/useInboxWobble";
+import { useEnterpriseManagementAccess } from "../hooks/useEnterpriseManagementAccess";
 import styles from "./index.module.less";
 import { useTheme } from "../contexts/ThemeContext";
 import { useMenuItems, useRoutes } from "../plugins/registry/hooks";
@@ -58,6 +59,7 @@ import {
 } from "./registry/adapter";
 import type { FlatMenuEntry } from "./registry/adapter";
 import { filterMenuForAgentCapabilities } from "./registry/capabilities";
+import { filterEnterpriseManagementMenu } from "./registry/enterpriseManagement";
 import { filterMenuByCapabilities } from "../access/filterMenu";
 import type { MenuItem } from "../plugins/registry/types";
 import type { ReactNode } from "react";
@@ -84,7 +86,7 @@ const INBOX_BADGE_POLLING_MS = 6000;
 
 /** Menu item IDs that remain visible in simple sidebar mode (no groups). */
 const SIMPLE_MODE_WHITELIST = new Set([
-  "core.files",
+  "core.knowledge-base",
   "core.inbox",
   "core.app-center",
   "core.cron-jobs",
@@ -158,6 +160,7 @@ export default function Sidebar({ selectedKey }: SidebarProps) {
   const authEnabled = useAuthStore((state) => state.authEnabled);
   const authMode = useAuthStore((state) => state.mode);
   const authUser = useAuthStore((state) => state.user);
+  const canOpenEnterpriseManagement = useEnterpriseManagementAccess();
   const logout = useAuthStore((state) => state.logout);
   const currentAgent = agents.find((agent) => agent.id === selectedAgent);
   const backendCapabilities = useMemo(
@@ -190,15 +193,24 @@ export default function Sidebar({ selectedKey }: SidebarProps) {
       : visibleMenu;
   }, [backendCapabilities, rawAgentMenu, sidebarMode]);
   const settingsMenu = useMemo(() => {
-    const authorized = filterMenuByCapabilities(
-      rawSettingsMenu,
-      authMode,
-      authUser?.platform_role ?? null,
+    const authorized = filterEnterpriseManagementMenu(
+      filterMenuByCapabilities(
+        rawSettingsMenu,
+        authMode,
+        authUser?.platform_role ?? null,
+      ),
+      canOpenEnterpriseManagement,
     );
     return sidebarMode === "simple"
       ? flattenMenuForSimpleMode(authorized)
       : authorized;
-  }, [authMode, authUser?.platform_role, rawSettingsMenu, sidebarMode]);
+  }, [
+    authMode,
+    authUser?.platform_role,
+    canOpenEnterpriseManagement,
+    rawSettingsMenu,
+    sidebarMode,
+  ]);
 
   // Flat nav entries for simple mode (icon + label + path)
   const simpleFlatNav = useMemo(() => {
@@ -321,7 +333,7 @@ export default function Sidebar({ selectedKey }: SidebarProps) {
   const hasInboxUnread = hasUnreadMessages || hasPendingApprovals;
   const inboxDotColor = hasPendingApprovals
     ? "#e04848"
-    : "rgba(255, 157, 77, 1)";
+    : "var(--app-primary-solid)";
   const effectiveShake = shakeInbox && wobbleEnabled;
 
   // ── Adapter: convert MenuItem trees to antd, with inbox badge decoration.

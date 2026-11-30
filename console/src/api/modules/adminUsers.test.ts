@@ -12,6 +12,7 @@ describe("adminUsersApi", () => {
     await adminUsersApi.list();
     await adminUsersApi.create({
       username: "member",
+      display_name: "团队成员",
       password: "password",
       platform_role: "member",
     });

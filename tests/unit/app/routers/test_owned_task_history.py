@@ -30,6 +30,18 @@ async def test_finished_console_result_remains_owned_after_agent_revocation(
         result={"text": "私人执行结果"},
     )
     monkeypatch.setitem(console._bg_tasks, "durable-owner-test", task)
+    from qwenpaw.app.chats.repo.postgres_repo import PostgresConversationRepository
+
+    async def source_allowed(repository, *conversation_ids, **_options):
+        assert repository.request_user_id == owner
+        assert {str(value) for value in conversation_ids} == {
+            task.conversation_id, task.parent_conversation_id,
+        }
+        return True
+
+    monkeypatch.setattr(
+        PostgresConversationRepository, "knowledge_dependencies_are_authorized", source_allowed,
+    )
     monkeypatch.setattr(console, "is_multi_user_enabled", lambda: True)
     monkeypatch.setattr(
         console,

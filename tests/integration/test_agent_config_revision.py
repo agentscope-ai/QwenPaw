@@ -74,6 +74,7 @@ async def test_config_revision_rejects_a_stale_collaborator_save(
             "config-owner",
             "config-owner-password",
             PlatformRole.MEMBER,
+            display_name="config-owner",
         )
         agent = LegacyAgentRecord(
             key="config-revision-agent",

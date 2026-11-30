@@ -16,6 +16,7 @@ from .models import (
 )
 from .passwords import PasswordManager
 from .repository import UserRepository
+from .validation import normalize_display_name
 
 logger = logging.getLogger(__name__)
 
@@ -57,15 +58,21 @@ class UserService:
         username: str,
         password: str,
         platform_role: PlatformRole,
+        *,
+        display_name: str | None = None,
+        require_empty: bool = False,
     ) -> UserRecord:
         """创建用户；首个用户无条件成为管理员。"""
         normalized_username = _normalize_username(username)
+        nickname = normalize_display_name(display_name)
         if not password:
             raise ValueError("password_required")
         credential = await self._repository.create_credential(
             username=normalized_username,
             password_hash=self._passwords.hash_password(password),
             platform_role=PlatformRole(platform_role),
+            display_name=nickname,
+            **({"require_empty": True} if require_empty else {}),
         )
         logger.info(
             "Created platform user id=%s username=%s role=%s",
@@ -171,6 +178,8 @@ class UserService:
         self,
         username: str,
         password: str,
+        *,
+        display_name: str | None = None,
     ) -> UserRecord:
         """显式开关开启前拒绝自助注册。"""
         if not self._self_registration_enabled:
@@ -179,6 +188,7 @@ class UserService:
             username,
             password,
             PlatformRole.MEMBER,
+            display_name=display_name,
         )
 
 
@@ -218,8 +228,10 @@ def _normalize_profile(profile: UserProfileUpdate) -> UserProfileUpdate:
         raise ValueError("invalid_phone")
     return UserProfileUpdate(
         username=username,
-        display_name=_optional_text(
-            profile.display_name, maximum=128, error="display_name_too_long"
+        display_name=(
+            normalize_display_name(profile.display_name)
+            if profile.display_name is not None
+            else None
         ),
         email=email,
         phone=phone,

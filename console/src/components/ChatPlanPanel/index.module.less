@@ -2,10 +2,14 @@
   flex: 0 0 auto;
   margin: 0 0 8px;
   padding: 12px;
-  border: 1px solid rgba(15, 23, 42, 0.1);
+  border: 1px solid var(--app-border);
   border-radius: 8px;
-  background: linear-gradient(180deg, #ffffff 0%, #fbfbfc 100%);
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  background: linear-gradient(
+    180deg,
+    var(--app-surface) 0%,
+    var(--app-surface-muted) 100%
+  );
+  box-shadow: var(--app-shadow-sm);
 }
 
 .summary {
@@ -29,7 +33,7 @@
 .title {
   min-width: 0;
   overflow: hidden;
-  color: #111827;
+  color: var(--app-text);
   font-size: 14px;
   font-weight: 650;
   line-height: 22px;
@@ -41,7 +45,7 @@
 .current,
 .subtaskDesc,
 .subtaskOutcome {
-  color: #64748b;
+  color: var(--app-text-tertiary);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -56,7 +60,7 @@
 
 .current {
   margin-top: 6px;
-  color: #475569;
+  color: var(--app-text-secondary);
 }
 
 .progressBox {
@@ -66,7 +70,7 @@
 
 .progressText {
   margin-bottom: 2px;
-  color: #64748b;
+  color: var(--app-text-tertiary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -117,15 +121,15 @@
 }
 
 .stateTodo {
-  border-color: #e2e8f0;
-  background: #f8fafc;
-  color: #64748b;
+  border-color: var(--app-border);
+  background: var(--app-surface-muted);
+  color: var(--app-text-tertiary);
 }
 
 .stateInProgress {
-  border-color: #c7d2fe;
-  background: #eef2ff;
-  color: #4338ca;
+  border-color: var(--app-primary);
+  background: var(--app-primary-soft);
+  color: var(--app-primary);
 }
 
 .stateInProgress .stateIcon {
@@ -147,7 +151,7 @@
 .subtasks {
   margin: 12px 0 0;
   padding: 10px 0 0;
-  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  border-top: 1px solid var(--app-border);
   list-style: none;
   max-height: 224px;
   overflow-x: hidden;
@@ -180,7 +184,7 @@
 .subtaskName {
   min-width: 0;
   overflow-wrap: anywhere;
-  color: #1f2937;
+  color: var(--app-text);
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
@@ -208,43 +212,47 @@
 
 :global(.dark-mode) {
   .panel {
-    border-color: rgba(148, 163, 184, 0.22);
-    background: linear-gradient(180deg, #18181b 0%, #111113 100%);
+    border-color: var(--app-border);
+    background: linear-gradient(
+      180deg,
+      var(--app-surface-raised) 0%,
+      var(--app-surface) 100%
+    );
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
   }
 
   .title {
-    color: rgba(255, 255, 255, 0.9);
+    color: var(--app-text);
   }
 
   .description,
   .progressText,
   .subtaskDesc {
-    color: rgba(255, 255, 255, 0.58);
+    color: var(--app-text-tertiary);
   }
 
   .current {
-    color: rgba(255, 255, 255, 0.68);
+    color: var(--app-text-secondary);
   }
 
   .subtaskName {
-    color: rgba(255, 255, 255, 0.82);
+    color: var(--app-text);
   }
 
   .subtasks {
-    border-top-color: rgba(148, 163, 184, 0.18);
+    border-top-color: var(--app-border);
   }
 
   .stateTodo {
-    border-color: rgba(148, 163, 184, 0.2);
-    background: rgba(148, 163, 184, 0.1);
-    color: rgba(255, 255, 255, 0.68);
+    border-color: var(--app-border);
+    background: var(--app-surface-muted);
+    color: var(--app-text-secondary);
   }
 
   .stateInProgress {
-    border-color: rgba(129, 140, 248, 0.34);
-    background: rgba(79, 70, 229, 0.18);
-    color: #c7d2fe;
+    border-color: var(--app-primary);
+    background: var(--app-primary-soft);
+    color: var(--app-primary);
   }
 
   .stateDone {

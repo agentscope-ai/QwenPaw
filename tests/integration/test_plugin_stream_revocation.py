@@ -104,7 +104,9 @@ async def test_kanban_audience_revocation_during_live_stream(
 
     registry.register_http_router("control", control_router, prefix="/control")
     try:
-        owner = await runtime.users.create_user("owner", "owner-password", PlatformRole.ADMIN)
+        owner = await runtime.users.create_user(
+            "owner", "owner-password", PlatformRole.ADMIN, display_name="owner"
+        )
         admin = ActorContext(owner.id, ActorType.USER, PlatformRole.ADMIN, True, "seed")
         await agents.register_owner(
             agent=LegacyAgentRecord("office", "Office", "", str(tmp_path), "active"),
@@ -112,7 +114,9 @@ async def test_kanban_audience_revocation_during_live_stream(
         )
         members = []
         for name in ("alpha", "bravo"):
-            user = await runtime.users.create_user(name, f"{name}-password", PlatformRole.MEMBER)
+            user = await runtime.users.create_user(
+                name, f"{name}-password", PlatformRole.MEMBER, display_name=name
+            )
             await agents.grant_member(
                 agent_key="office", user_id=user.id, role=AgentResourceRole.USER, actor=admin
             )

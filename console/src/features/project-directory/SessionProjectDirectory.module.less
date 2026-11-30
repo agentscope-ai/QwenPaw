@@ -6,15 +6,15 @@
   align-items: center;
   gap: 6px;
   overflow: hidden;
-  color: var(--ant-color-text-secondary);
-  background: rgba(243, 107, 33, 0.07);
-  border: 1px solid rgba(243, 107, 33, 0.2);
+  color: var(--app-text-secondary);
+  background: var(--app-primary-soft);
+  border: 1px solid var(--app-primary-border);
   border-radius: 8px;
   cursor: pointer;
 
   > span {
     overflow: hidden;
-    color: var(--ant-color-text);
+    color: var(--app-text);
     font-size: 12px;
     font-weight: 550;
     text-overflow: ellipsis;
@@ -22,15 +22,15 @@
   }
 
   em {
-    color: #d95b17;
+    color: var(--app-primary);
     font-size: 9px;
     font-style: normal;
     white-space: nowrap;
   }
 
   &:hover {
-    border-color: #f36b21;
-    background: rgba(243, 107, 33, 0.11);
+    border-color: var(--app-primary);
+    background: var(--app-primary-soft);
   }
 }
 
@@ -64,7 +64,7 @@
 
   > svg:last-child {
     flex: 0 0 auto;
-    color: var(--ant-color-text-tertiary);
+    color: var(--app-text-tertiary);
   }
 
   &:hover {
@@ -89,14 +89,14 @@
   }
 
   strong {
-    color: var(--ant-color-text);
+    color: var(--app-text);
     font-size: 11px;
     font-weight: 650;
     line-height: 1.25;
   }
 
   small {
-    color: var(--ant-color-text-secondary);
+    color: var(--app-text-secondary);
     flex: 1;
     font-family: "SFMono-Regular", Consolas, monospace;
     font-size: 9px;
@@ -129,7 +129,7 @@
   }
 
   strong {
-    color: var(--ant-color-text);
+    color: var(--app-text);
     font-size: 14px;
     font-weight: 650;
   }
@@ -142,9 +142,9 @@
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  color: #f36b21;
+  color: var(--app-primary);
   border-radius: 11px;
-  background: rgba(243, 107, 33, 0.1);
+  background: var(--app-primary-soft);
 }
 
 .pathInput {
@@ -152,8 +152,8 @@
   border-radius: 10px;
 
   &:focus-within {
-    border-color: rgba(243, 107, 33, 0.5);
-    box-shadow: 0 0 0 3px rgba(243, 107, 33, 0.08);
+    border-color: var(--app-primary-border);
+    box-shadow: 0 0 0 3px var(--app-primary-soft);
   }
 }
 
@@ -165,10 +165,10 @@
   grid-template-columns: 32px minmax(0, 1fr) 28px;
   align-items: center;
   gap: 9px;
-  border: 1px solid rgba(243, 107, 33, 0.34);
+  border: 1px solid var(--app-primary-border);
   border-radius: 11px;
-  background: rgba(243, 107, 33, 0.08);
-  box-shadow: inset 3px 0 0 #f36b21;
+  background: var(--app-primary-soft);
+  box-shadow: inset 3px 0 0 var(--app-primary);
 }
 
 .pathChipIcon {
@@ -177,9 +177,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #f36b21;
+  color: var(--app-primary);
   border-radius: 9px;
-  background: var(--ant-color-bg-container);
+  background: var(--app-surface);
 }
 
 .pathChipCopy {
@@ -195,13 +195,13 @@
   }
 
   strong {
-    color: var(--ant-color-text);
+    color: var(--app-text);
     font-size: 12px;
     font-weight: 650;
   }
 
   small {
-    color: var(--ant-color-text-secondary);
+    color: var(--app-text-secondary);
     font-family: "SFMono-Regular", Consolas, monospace;
     font-size: 9px;
   }
@@ -214,15 +214,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--ant-color-text-secondary);
+  color: var(--app-text-secondary);
   border: 0;
   border-radius: 8px;
   background: transparent;
   cursor: pointer;
 
   &:hover {
-    color: var(--ant-color-text);
-    background: var(--ant-color-bg-container);
+    color: var(--app-text);
+    background: var(--app-surface);
   }
 }
 
@@ -233,7 +233,7 @@
   flex: 1 1 236px;
   grid-template-columns: minmax(170px, 0.82fr) minmax(230px, 1.18fr);
   overflow: hidden;
-  border: 1px solid var(--ant-color-border-secondary);
+  border: 1px solid var(--app-border);
   border-radius: 12px;
 }
 
@@ -248,12 +248,8 @@
 .recentPane {
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--ant-color-border-secondary);
-  background: color-mix(
-    in srgb,
-    var(--ant-color-fill-quaternary) 58%,
-    transparent
-  );
+  border-right: 1px solid var(--app-border);
+  background: color-mix(in srgb, var(--app-surface-muted) 58%, transparent);
 }
 
 .sectionHeading {
@@ -261,11 +257,11 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  color: var(--ant-color-text-tertiary);
+  color: var(--app-text-tertiary);
   font-size: 10px;
 
   strong {
-    color: var(--ant-color-text-secondary);
+    color: var(--app-text-secondary);
     font-size: 11px;
     font-weight: 650;
   }
@@ -287,7 +283,7 @@
     grid-template-columns: 30px minmax(0, 1fr) 18px;
     align-items: center;
     gap: 9px;
-    color: var(--ant-color-text-secondary);
+    color: var(--app-text-secondary);
     text-align: left;
     border: 1px solid transparent;
     border-radius: 10px;
@@ -299,18 +295,18 @@
       background 150ms ease;
 
     &:hover {
-      color: var(--ant-color-text);
-      border-color: var(--ant-color-border-secondary);
-      background: var(--ant-color-bg-container);
+      color: var(--app-text);
+      border-color: var(--app-border);
+      background: var(--app-surface);
     }
   }
 }
 
 .recent button.recentSelected {
-  color: #f36b21;
-  border-color: rgba(243, 107, 33, 0.34);
-  background: rgba(243, 107, 33, 0.09);
-  box-shadow: inset 3px 0 0 #f36b21;
+  color: var(--app-primary);
+  border-color: var(--app-primary-border);
+  background: var(--app-primary-soft);
+  box-shadow: inset 3px 0 0 var(--app-primary);
 }
 
 .recentIcon {
@@ -320,10 +316,10 @@
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  background: var(--ant-color-fill-tertiary);
+  background: var(--app-surface-muted);
 
   .recentSelected & {
-    background: var(--ant-color-bg-container);
+    background: var(--app-surface);
   }
 }
 
@@ -340,13 +336,13 @@
   }
 
   strong {
-    color: var(--ant-color-text);
+    color: var(--app-text);
     font-size: 11px;
     font-weight: 650;
   }
 
   small {
-    color: var(--ant-color-text-secondary);
+    color: var(--app-text-secondary);
     font-family: "SFMono-Regular", Consolas, monospace;
     font-size: 9px;
   }
@@ -359,14 +355,14 @@
   align-items: center;
   justify-content: center;
   color: transparent;
-  border: 1px solid var(--ant-color-border);
+  border: 1px solid var(--app-border);
   border-radius: 50%;
-  background: var(--ant-color-bg-container);
+  background: var(--app-surface);
 
   .recentSelected & {
     color: #fff;
-    border-color: #f36b21;
-    background: #f36b21;
+    border-color: var(--app-primary);
+    background: var(--app-primary-solid);
   }
 }
 
@@ -374,7 +370,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: var(--ant-color-bg-container);
+  background: var(--app-surface);
 }
 
 .browserHeading {
@@ -391,14 +387,14 @@
   }
 
   strong {
-    color: var(--ant-color-text-secondary);
+    color: var(--app-text-secondary);
     font-size: 11px;
     font-weight: 650;
   }
 
   code {
     overflow: hidden;
-    color: var(--ant-color-text-tertiary);
+    color: var(--app-text-tertiary);
     font-size: 9px;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -435,7 +431,7 @@
     grid-template-columns: 17px minmax(0, 1fr) 14px;
     align-items: center;
     gap: 8px;
-    color: var(--ant-color-text-secondary);
+    color: var(--app-text-secondary);
     text-align: left;
     border: 1px solid transparent;
     border-radius: 8px;
@@ -448,7 +444,7 @@
 
     span {
       overflow: hidden;
-      color: var(--ant-color-text);
+      color: var(--app-text);
       font-size: 11px;
       font-weight: 550;
       text-overflow: ellipsis;
@@ -456,23 +452,23 @@
     }
 
     > svg:last-child {
-      color: var(--ant-color-text-tertiary);
+      color: var(--app-text-tertiary);
     }
 
     &:hover {
-      border-color: var(--ant-color-border-secondary);
-      background: var(--ant-color-fill-quaternary);
+      border-color: var(--app-border);
+      background: var(--app-surface-muted);
     }
   }
 }
 
 .directories > button.directorySelected:not(:global(.ant-btn)) {
-  color: #f36b21;
-  border-color: rgba(243, 107, 33, 0.3);
-  background: rgba(243, 107, 33, 0.08);
+  color: var(--app-primary);
+  border-color: var(--app-primary-border);
+  background: var(--app-primary-soft);
 
   > svg:last-child {
-    color: #f36b21;
+    color: var(--app-primary);
   }
 }
 
@@ -481,13 +477,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--ant-color-text-tertiary);
+  color: var(--app-text-tertiary);
 }
 
 .emptyState {
   padding: 24px 8px;
   display: block;
-  color: var(--ant-color-text-tertiary);
+  color: var(--app-text-tertiary);
   font-size: 10px;
   text-align: center;
 }
@@ -504,33 +500,33 @@
 
   :global(.ant-btn-primary) {
     min-width: 74px;
-    background: #f36b21;
-    box-shadow: 0 5px 14px rgba(243, 107, 33, 0.18);
+    background: var(--app-primary-solid);
+    box-shadow: 0 5px 14px rgba(36, 95, 229, 0.18);
 
     &:hover {
-      background: #d95613 !important;
+      background: var(--app-primary-hover) !important;
     }
   }
 }
 
 .recent strong {
-  color: var(--ant-color-text);
+  color: var(--app-text);
 }
 
 .recent button:hover {
   .recentIcon {
-    color: #f36b21;
+    color: var(--app-primary);
   }
 }
 
 .recentSelected {
   .recentIcon {
-    color: #f36b21;
+    color: var(--app-primary);
   }
 }
 
 .hint {
-  color: var(--ant-color-text-tertiary);
+  color: var(--app-text-tertiary);
   font-size: 10px;
 }
 
@@ -546,16 +542,16 @@
 
 :global(.dark-mode) {
   .trigger {
-    background: rgba(255, 145, 77, 0.1);
-    border-color: rgba(255, 145, 77, 0.24);
+    background: var(--app-primary-soft);
+    border-color: var(--app-primary-border);
 
     em {
-      color: #ff914d;
+      color: var(--app-primary);
     }
   }
 
   .panelHeading {
-    color: #ff914d;
+    color: var(--app-primary);
   }
 }
 
@@ -587,7 +583,7 @@
     max-height: 170px;
     overflow: auto;
     border-right: 0;
-    border-bottom: 1px solid var(--ant-color-border-secondary);
+    border-bottom: 1px solid var(--app-border);
   }
 
   .browserPane {

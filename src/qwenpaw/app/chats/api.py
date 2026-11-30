@@ -27,6 +27,7 @@ from .session import SafeJSONSession
 from .manager import ChatManager, MAX_BATCH_SIZE
 from .access import (
     ChatAccessDeniedError,
+    conversation_knowledge_is_available,
     require_chat_access,
     require_chat_owner,
     resolve_chat_user_id,
@@ -42,6 +43,7 @@ from .models import (
 from .repo import (
     AttachmentRecord,
     ConversationMemberRecord,
+    ConversationPrivateLibraryError,
     ConversationShareEligibilityError,
     ShareCandidate,
 )
@@ -56,6 +58,18 @@ logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/chats", tags=["chats"])
+
+
+async def _require_knowledge_history_access(request: Request, manager: ChatManager, chat_id: str) -> None:
+    actor = get_actor(request)
+    if actor.user_id is None:
+        raise HTTPException(404, "Chat not found")
+    if not await conversation_knowledge_is_available(
+        repository=manager.conversation_repository,
+        user_id=actor.user_id,
+        conversation_ids=(chat_id,),
+    ):
+        raise HTTPException(409, "knowledge_access_revoked")
 
 
 async def _load_postgres_history_messages(
@@ -457,6 +471,10 @@ async def list_conversation_share_candidates(
     repository, conversation, actor = await _require_owned_conversation(
         request, mgr, workspace, chat_id
     )
+    if conversation.private_library_used:
+        raise HTTPException(
+            status_code=409, detail="conversation_contains_private_knowledge",
+        )
     return await repository.list_share_candidates(
         conversation_id=conversation.id,
         owner_user_id=actor.user_id,
@@ -483,6 +501,11 @@ async def add_conversation_member(
             user_id=payload.user_id,
             granted_by=actor.user_id,
         )
+    except ConversationPrivateLibraryError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="conversation_contains_private_knowledge",
+        ) from exc
     except ConversationShareEligibilityError as exc:
         raise HTTPException(
             status_code=409,
@@ -675,7 +698,8 @@ async def create_chat(
     spec = ChatSpec(
         id=chat_id,
         name=payload.name,
-        session_id=payload.session_id,
+        # 新会话不得借用旧会话别名加载其上下文并丢掉知识来源限制。
+        session_id=chat_id if is_multi_user_enabled() else payload.session_id,
         user_id=_trusted_chat_user_id(request, payload.user_id),
         channel=payload.channel,
         meta=payload.meta,
@@ -903,6 +927,7 @@ async def get_chat(
         chat_spec, access = await _require_readable_chat(
             request, mgr, workspace, chat_id
         )
+        await _require_knowledge_history_access(request, mgr, chat_id)
     else:
         chat_spec = await _require_owned_chat(request, mgr, chat_id)
 
@@ -954,6 +979,7 @@ async def get_chat(
             messages, user_id=actor.user_id, access=access, workspace=workspace,
             manager=mgr, conversation_id=UUID(chat_id),
         )
+        await _require_knowledge_history_access(request, mgr, chat_id)
         return ChatHistory(
             messages=messages,
             status=status,
@@ -1030,6 +1056,7 @@ async def get_chat(
             messages, user_id=actor.user_id, access=access, workspace=workspace,
             manager=mgr, conversation_id=UUID(chat_id),
         )
+        await _require_knowledge_history_access(request, mgr, chat_id)
     has_more, next_before = False, None
     if page_size is not None:
         from .history import compact_tool_output, page_legacy_messages
@@ -1068,6 +1095,7 @@ async def get_chat_summary(
     """用原有会话权限读取轻量消息存在性，避免首次跳转投影整个历史。"""
     if is_multi_user_enabled():
         await _require_readable_chat(request, mgr, workspace, chat_id)
+        await _require_knowledge_history_access(request, mgr, chat_id)
         if load_cutover_policy().read_uses_postgres(CutoverDomain.MESSAGES):
             actor = get_actor(request)
             return {
@@ -1098,6 +1126,7 @@ async def get_chat_tool_output(
         CutoverDomain.MESSAGES
     ):
         _chat, access = await _require_readable_chat(request, mgr, workspace, chat_id)
+        await _require_knowledge_history_access(request, mgr, chat_id)
         actor = get_actor(request)
         try:
             conversation_id, record_id = UUID(chat_id), UUID(message_id)
@@ -1123,6 +1152,7 @@ async def get_chat_tool_output(
             messages, user_id=actor.user_id, access=access, workspace=workspace,
             manager=mgr, conversation_id=conversation_id,
         )
+        await _require_knowledge_history_access(request, mgr, chat_id)
     else:
         history = await get_chat(
             chat_id, request, mgr=mgr, session=session, workspace=workspace

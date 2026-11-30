@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import hashlib
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -11,6 +13,38 @@ from qwenpaw.access.agent_repository import agent_database_id
 from qwenpaw.app.chats.repo.conversation import AttachmentRecord
 from qwenpaw.personal_library.service import PersonalLibrarySourceDenied, PersonalLibraryService
 from tests.unit.personal_library.test_service import InMemoryRepository
+
+
+@pytest.mark.asyncio
+async def test_capture_delivery_is_idempotent_and_rejects_changed_bytes(tmp_path):
+    owner, source_id, chat = uuid4(), uuid4(), uuid4()
+    source = tmp_path / "交付.md"
+    source.write_text("交付正文", encoding="utf-8")
+    repository = InMemoryRepository()
+    service = PersonalLibraryService(repository=repository, working_dir=tmp_path)
+    options = dict(
+        owner_user_id=owner, source_id=source_id, source=source,
+        filename=source.name, media_type="text/markdown", source_kind="generated",
+        agent_key="writer", conversation_id=chat,
+        expected_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+        expected_size=source.stat().st_size,
+    )
+    first, second = await asyncio.gather(
+        service.capture_delivery(**options), service.capture_delivery(**options),
+    )
+    assert first.id == second.id
+    assert len(repository.documents) == 1
+    assert first.source_kind == "generated"
+    assert first.source_conversation_id == chat
+    assert first.source_agent_key == "writer"
+    assert source.read_text(encoding="utf-8") == "交付正文"
+
+    with pytest.raises(PersonalLibrarySourceDenied, match="knowledge_source_changed"):
+        await service.capture_delivery(**{
+            **options, "source_id": uuid4(), "expected_sha256": "0" * 64,
+        })
+    assert len(repository.documents) == 1
+    assert not list((tmp_path / "user_libraries").rglob(".upload-*.tmp"))
 
 
 class AttachmentRepository:
@@ -93,3 +127,49 @@ async def test_copy_artifact_only_accepts_artifacts_subtree(tmp_path: Path) -> N
         await service.copy_from_artifact(
             owner_user_id=owner_id, agent_id="default", source_path="output.md", destination_path="output.md",
         )
+
+
+@pytest.mark.asyncio
+async def test_artifact_import_streams_and_failed_overwrite_retains_original(tmp_path, monkeypatch):
+    class FailingRepository(InMemoryRepository):
+        should_fail = False
+
+        async def save_document(self, document):
+            if self.should_fail:
+                raise RuntimeError("test persistence failure")
+            return await super().save_document(document)
+
+    owner = uuid4()
+    source = tmp_path / "user_workspaces" / str(owner) / "default" / "artifacts" / "result.bin"
+    source.parent.mkdir(parents=True)
+    original = b"\xaa\x00\x55" * (1024 * 1024)
+    source.write_bytes(original)
+    read_bytes = Path.read_bytes
+
+    def read_bytes_without_materializing_source(path):
+        assert path != source, "import must use a bounded read"
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes_without_materializing_source)
+    repository = FailingRepository()
+    service = PersonalLibraryService(repository=repository, working_dir=tmp_path)
+    imported = await service.copy_from_artifact(
+        owner_user_id=owner, agent_id="default", source_path="artifacts/result.bin",
+        destination_path="reports/result.bin",
+    )
+    assert imported.size == len(original)
+    assert imported.sha256 == hashlib.sha256(original).hexdigest()
+
+    repository.should_fail = True
+    source.write_bytes(b"new generation")
+    with pytest.raises(RuntimeError, match="test persistence failure"):
+        await service.copy_from_artifact(
+            owner_user_id=owner, agent_id="default", source_path="artifacts/result.bin",
+            destination_path="reports/result.bin", overwrite=True,
+        )
+
+    record, destination, _ = await service.resolve_owned_download(owner_user_id=owner, document_id=imported.id)
+    assert record.sha256 == imported.sha256
+    assert destination.read_bytes() == original
+    assert read_bytes(source) == b"new generation"
+    assert sorted(path.name for path in destination.parent.iterdir()) == [destination.name]

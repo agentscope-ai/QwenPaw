@@ -58,12 +58,14 @@ class AgentMemberResponse(BaseModel):
     user_id: UUID
     username: str
     role: AgentResourceRole
+    display_name: str | None = None
 
 
 class DirectoryUserResponse(BaseModel):
     id: UUID
     username: str
     platform_role: PlatformRole
+    display_name: str | None = None
 
 
 class AdminAgentSummary(BaseModel):
@@ -118,6 +120,18 @@ def _admin_history_persistence(repository, agent_key):
         / ".qwenpaw"
         / "chat-event-payloads",
     )
+
+
+async def _require_admin_history_access(repository, agent_key, conversation_id):
+    """诊断权限不替代知识授权；载荷读取前后均核对当前访问。"""
+    from ...access.agent_repository import agent_database_id
+
+    conversation = await repository.get_conversation_for_admin(
+        agent_database_id(agent_key), conversation_id
+    )
+    if conversation is None:
+        raise HTTPException(404, "Chat not found")
+    return conversation
 
 
 @router.get("/admin/agents/{agentId}/conversations", tags=["admin-agents"])
@@ -184,20 +198,17 @@ async def get_admin_conversation(
         )
     except (AgentGovernanceDeniedError, ValueError) as exc:
         raise _map_error(exc) from exc
-    from ...access.agent_repository import agent_database_id
-
     repository = get_admin_conversation_repository(actor)
-    conversation = await repository.get_conversation_for_admin(
-        agent_database_id(agentId), conversation_id
+    conversation = await _require_admin_history_access(
+        repository, agentId, conversation_id
     )
-    if conversation is None:
-        raise HTTPException(404, "Chat not found")
     if view == "raw":
         messages, has_more, next_before = await repository.list_raw_message_page(
             conversation_id,
             limit=limit,
             before_sequence=before_sequence,
         )
+        await _require_admin_history_access(repository, agentId, conversation_id)
         return {
             "messages": messages,
             "has_more": has_more,
@@ -229,6 +240,7 @@ async def get_admin_conversation(
         )
     except RuntimeError as exc:
         raise HTTPException(503, "conversation_history_unavailable") from exc
+    await _require_admin_history_access(repository, agentId, conversation_id)
     result = {
         "conversation": conversation,
         "history_messages": history_messages,
@@ -262,16 +274,10 @@ async def get_admin_conversation_tool_output(
         )
     except (AgentGovernanceDeniedError, ValueError) as exc:
         raise _map_error(exc) from exc
-    from ...access.agent_repository import agent_database_id
     from ..chats.history import TOOL_OUTPUT_TYPES, project_history_messages
 
     repository = get_admin_conversation_repository(actor)
-    conversation = await repository.get_conversation_for_admin(
-        agent_database_id(agentId),
-        conversation_id,
-    )
-    if conversation is None:
-        raise HTTPException(404, "Chat not found")
+    await _require_admin_history_access(repository, agentId, conversation_id)
     record = await repository.get_message(conversation_id, message_id)
     if record is None or record.conversation_id != conversation_id:
         raise HTTPException(404, "Message not found")
@@ -284,6 +290,7 @@ async def get_admin_conversation_tool_output(
         )
     except RuntimeError as exc:
         raise HTTPException(503, "conversation_history_unavailable") from exc
+    await _require_admin_history_access(repository, agentId, conversation_id)
     if 0 <= part < len(messages) and messages[part].type.value in TOOL_OUTPUT_TYPES:
         return messages[part]
     raise HTTPException(404, "Message not found")
@@ -308,6 +315,7 @@ async def list_agent_members(
             user_id=member.user_id,
             username=member.username,
             role=member.role,
+            display_name=getattr(member, "display_name", None),
         )
         for member in members
     ]
@@ -396,6 +404,7 @@ async def list_shareable_users(
             id=user.id,
             username=user.username,
             platform_role=user.platform_role,
+            display_name=getattr(user, "display_name", None),
         )
         for user in users
         if user.status == "active" and user.id != actor.user_id

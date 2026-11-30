@@ -26,6 +26,7 @@ from qwenpaw.identity.models import (
 from qwenpaw.identity.passwords import PasswordManager
 from qwenpaw.identity.repository import (
     DuplicateUsernameError,
+    InitialRegistrationClosedError,
     PostgresUserRepository,
 )
 from qwenpaw.identity.service import (
@@ -50,7 +51,11 @@ class FakeUserRepository:
         username: str,
         password_hash: str,
         platform_role: PlatformRole,
+        display_name: str | None = None,
+        require_empty: bool = False,
     ) -> CredentialRecord:
+        if require_empty and self.credentials:
+            raise InitialRegistrationClosedError()
         if username in self.credentials:
             raise DuplicateUsernameError(username)
         effective_role = platform_role if self.credentials else PlatformRole.ADMIN
@@ -58,6 +63,7 @@ class FakeUserRepository:
             user=UserRecord(
                 id=uuid4(),
                 username=username,
+                display_name=display_name,
                 platform_role=effective_role,
                 status="active",
             ),
@@ -105,7 +111,10 @@ class FakeUserRepository:
                 continue
             if profile.username != username and profile.username in self.credentials:
                 raise DuplicateUsernameError(profile.username)
-            updated = replace(credential.user, **asdict(profile))
+            values = asdict(profile)
+            if profile.display_name is None:
+                values.pop("display_name")
+            updated = replace(credential.user, **values)
             del self.credentials[username]
             self.credentials[profile.username] = replace(credential, user=updated)
             return updated
@@ -201,6 +210,7 @@ async def test_first_user_is_forced_to_admin_and_hash_is_not_exposed() -> None:
         " owner ",
         "correct horse battery staple",
         PlatformRole.MEMBER,
+        display_name=" owner ",
     )
 
     assert user.username == "owner"
@@ -215,21 +225,155 @@ async def test_first_user_is_forced_to_admin_and_hash_is_not_exposed() -> None:
 async def test_subsequent_user_keeps_requested_role_and_username_is_unique() -> None:
     repository = FakeUserRepository()
     service = UserService(repository)
-    await service.create_user("admin", "admin-password", PlatformRole.ADMIN)
+    await service.create_user(
+        "admin", "admin-password", PlatformRole.ADMIN, display_name="admin"
+    )
 
     member = await service.create_user(
-        "member",
-        "member-password",
-        PlatformRole.MEMBER,
+        "member", "member-password", PlatformRole.MEMBER, display_name="member"
     )
 
     assert member.platform_role is PlatformRole.MEMBER
     with pytest.raises(DuplicateUsernameError):
         await service.create_user(
-            "member",
-            "different-password",
-            PlatformRole.MEMBER,
+            "member", "different-password", PlatformRole.MEMBER, display_name="member"
         )
+
+
+@pytest.mark.asyncio
+async def test_nickname_creation_does_not_change_login_or_authorization_identity() -> (
+    None
+):
+    repository = FakeUserRepository()
+    service = UserService(repository)
+
+    user = await service.create_user(
+        "admin", "admin-password", PlatformRole.ADMIN, display_name=" 管理员 "
+    )
+
+    assert user.display_name == "管理员"
+    assert user.username == "admin"
+    assert (await service.authenticate("admin", "admin-password")).id == user.id
+    assert await service.authenticate("管理员", "admin-password") is None
+
+
+@pytest.mark.asyncio
+async def test_invalid_nickname_does_not_create_a_partial_account() -> None:
+    repository = FakeUserRepository()
+    service = UserService(repository)
+
+    with pytest.raises(ValueError, match="display_name_too_long"):
+        await service.create_user(
+            "admin", "admin-password", PlatformRole.ADMIN, display_name="长" * 129
+        )
+
+    assert repository.credentials == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nickname", [None, "", " \t\n"])
+async def test_new_user_requires_nickname(nickname) -> None:
+    repository = FakeUserRepository()
+    with pytest.raises(ValueError, match="display_name_required"):
+        await UserService(repository).create_user(
+            "admin",
+            "test-password",
+            PlatformRole.ADMIN,
+            display_name=nickname,
+        )
+    assert repository.credentials == {}
+
+
+@pytest.mark.asyncio
+async def test_new_user_rejects_omitted_nickname() -> None:
+    repository = FakeUserRepository()
+    with pytest.raises(ValueError, match="display_name_required"):
+        await UserService(repository).create_user(
+            "admin", "test-password", PlatformRole.ADMIN
+        )
+    assert repository.credentials == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nickname", [None, "已有昵称"])
+async def test_profile_update_omission_preserves_legacy_nickname(nickname) -> None:
+    repository = FakeUserRepository()
+    original = await repository.create_credential(
+        username="legacy",
+        password_hash="unused",
+        platform_role=PlatformRole.MEMBER,
+        display_name=nickname,
+    )
+    updated = await UserService(repository).update_profile(
+        original.user.id,
+        UserProfileUpdate(username="legacy", department="研发部"),
+    )
+    assert updated.display_name == nickname
+    assert updated.department == "研发部"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "nickname,error",
+    [
+        ("", "display_name_required"),
+        (" \t", "display_name_required"),
+        ("长" * 129, "display_name_too_long"),
+    ],
+)
+async def test_profile_update_rejects_invalid_nickname_without_modification(
+    nickname, error
+) -> None:
+    repository = FakeUserRepository()
+    service = UserService(repository)
+    original = await service.create_user(
+        "admin",
+        "test-password",
+        PlatformRole.ADMIN,
+        display_name="已有昵称",
+    )
+    with pytest.raises(ValueError, match=error):
+        await service.update_profile(
+            original.id, UserProfileUpdate(username="admin", display_name=nickname)
+        )
+    assert repository.credentials["admin"].user == original
+
+
+@pytest.mark.asyncio
+async def test_enabled_self_registration_requires_and_trims_nickname() -> None:
+    repository = FakeUserRepository()
+    service = UserService(repository, self_registration_enabled=True)
+    with pytest.raises(ValueError, match="display_name_required"):
+        await service.self_register("member", "test-password")
+    user = await service.self_register(
+        "member", "test-password", display_name=" 新用户 "
+    )
+    assert user.display_name == "新用户"
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_registration_refuses_a_later_admin_without_affecting_existing_user() -> None:
+    repository = FakeUserRepository()
+    service = UserService(repository)
+    owner = await service.create_user(
+        "owner",
+        "owner-password",
+        PlatformRole.ADMIN,
+        require_empty=True,
+        display_name="owner",
+    )
+
+    with pytest.raises(InitialRegistrationClosedError):
+        await service.create_user(
+            "second-owner",
+            "admin-password",
+            PlatformRole.ADMIN,
+            display_name="第二位管理员",
+            require_empty=True,
+        )
+
+    assert set(repository.credentials) == {"owner"}
+    assert repository.credentials["owner"].user.id == owner.id
 
 
 @pytest.mark.asyncio
@@ -239,9 +383,7 @@ async def test_authenticate_accepts_valid_active_user_without_logging_password(
     repository = FakeUserRepository()
     service = UserService(repository)
     user = await service.create_user(
-        "admin",
-        "never-log-this-password",
-        PlatformRole.ADMIN,
+        "admin", "never-log-this-password", PlatformRole.ADMIN, display_name="admin"
     )
 
     with caplog.at_level(logging.INFO, logger="qwenpaw.identity.service"):
@@ -259,7 +401,9 @@ async def test_authenticate_accepts_valid_active_user_without_logging_password(
 async def test_disabled_user_is_rejected_before_password_verification() -> None:
     repository = FakeUserRepository()
     service = UserService(repository)
-    await service.create_user("admin", "admin-password", PlatformRole.ADMIN)
+    await service.create_user(
+        "admin", "admin-password", PlatformRole.ADMIN, display_name="admin"
+    )
     repository.disable("admin")
 
     assert await service.authenticate("admin", "admin-password") is None
@@ -270,7 +414,9 @@ async def test_disabled_user_is_rejected_before_password_verification() -> None:
 async def test_wrong_password_returns_none_without_changing_hash() -> None:
     repository = FakeUserRepository()
     service = UserService(repository)
-    await service.create_user("admin", "admin-password", PlatformRole.ADMIN)
+    await service.create_user(
+        "admin", "admin-password", PlatformRole.ADMIN, display_name="admin"
+    )
     original_hash = repository.credentials["admin"].password_hash
 
     assert await service.authenticate("admin", "wrong-password") is None
@@ -282,7 +428,9 @@ async def test_wrong_password_returns_none_without_changing_hash() -> None:
 async def test_profile_update_normalizes_enterprise_fields() -> None:
     repository = FakeUserRepository()
     service = UserService(repository)
-    user = await service.create_user("alice", "OldPass!2026", PlatformRole.ADMIN)
+    user = await service.create_user(
+        "alice", "OldPass!2026", PlatformRole.ADMIN, display_name="alice"
+    )
 
     updated = await service.update_profile(
         user.id,
@@ -310,7 +458,9 @@ async def test_profile_update_normalizes_enterprise_fields() -> None:
 async def test_profile_update_rejects_invalid_email_and_phone() -> None:
     repository = FakeUserRepository()
     service = UserService(repository)
-    user = await service.create_user("alice", "OldPass!2026", PlatformRole.ADMIN)
+    user = await service.create_user(
+        "alice", "OldPass!2026", PlatformRole.ADMIN, display_name="alice"
+    )
 
     with pytest.raises(ValueError, match="invalid_email"):
         await service.update_profile(
@@ -328,7 +478,9 @@ async def test_profile_update_rejects_invalid_email_and_phone() -> None:
 async def test_change_password_requires_current_password() -> None:
     repository = FakeUserRepository()
     service = UserService(repository)
-    user = await service.create_user("alice", "OldPass!2026", PlatformRole.ADMIN)
+    user = await service.create_user(
+        "alice", "OldPass!2026", PlatformRole.ADMIN, display_name="alice"
+    )
     repository.password_updates.clear()
 
     with pytest.raises(CurrentPasswordIncorrectError):
@@ -341,7 +493,9 @@ async def test_change_password_requires_current_password() -> None:
 async def test_change_and_reset_password_replace_hash() -> None:
     repository = FakeUserRepository()
     service = UserService(repository)
-    user = await service.create_user("alice", "OldPass!2026", PlatformRole.ADMIN)
+    user = await service.create_user(
+        "alice", "OldPass!2026", PlatformRole.ADMIN, display_name="alice"
+    )
     original_hash = repository.credentials["alice"].password_hash
     repository.password_updates.clear()
 
@@ -421,7 +575,9 @@ async def test_legacy_sha256_admin_migrates_once_and_upgrades_on_login() -> None
 async def test_legacy_auth_data_is_only_used_when_no_users_exist() -> None:
     repository = FakeUserRepository()
     service = UserService(repository)
-    await service.create_user("admin", "admin-password", PlatformRole.ADMIN)
+    await service.create_user(
+        "admin", "admin-password", PlatformRole.ADMIN, display_name="admin"
+    )
     legacy = LegacyAdminCredential.from_auth_data(
         {
             "user": {
@@ -460,9 +616,7 @@ async def test_repository_decides_first_user_role_inside_creation_lock() -> None
     )
 
     member = await UserService(repository).create_user(
-        "member",
-        "member-password",
-        PlatformRole.MEMBER,
+        "member", "member-password", PlatformRole.MEMBER, display_name="member"
     )
 
     assert member.platform_role is PlatformRole.MEMBER
@@ -539,6 +693,7 @@ async def test_postgres_repository_forces_first_user_admin_inside_lock() -> None
                     "password_hash": "$argon2id$example",
                     "platform_role": "admin",
                     "status": "active",
+                    "display_name": "管理员",
                 }
             ),
         ]
@@ -552,13 +707,18 @@ async def test_postgres_repository_forces_first_user_admin_inside_lock() -> None
         username="owner",
         password_hash="$argon2id$example",
         platform_role=PlatformRole.MEMBER,
+        display_name="管理员",
     )
 
     assert credential.user.platform_role is PlatformRole.ADMIN
+    assert credential.user.display_name == "管理员"
     assert "pg_advisory_xact_lock" in session.statements[0][0]
     insert_parameters = session.statements[2][1]
     assert insert_parameters is not None
     assert insert_parameters["platform_role"] == "admin"
+    assert insert_parameters["display_name"] == "管理员"
+    assert "display_name" in session.statements[2][0]
+    assert len(session.statements) == 3
 
 
 @pytest.mark.asyncio
@@ -592,6 +752,26 @@ async def test_postgres_repository_keeps_member_role_after_first_user() -> None:
 
     assert credential.user.platform_role is PlatformRole.MEMBER
     assert session.statements[2][1]["platform_role"] == "member"
+
+
+@pytest.mark.asyncio
+async def test_postgres_initial_registration_rechecks_empty_table_inside_creation_lock() -> None:
+    session = RecordingSession([ScalarResult(None), ScalarResult(True)])
+    repository = PostgresUserRepository(
+        schema="qwenpaw", session_factory=session_factory(session),
+    )
+
+    with pytest.raises(InitialRegistrationClosedError):
+        await repository.create_credential(
+            username="second-owner", password_hash="$argon2id$example",
+            platform_role=PlatformRole.ADMIN, display_name="管理员",
+            require_empty=True,
+        )
+
+    assert "pg_advisory_xact_lock" in session.statements[0][0]
+    assert "EXISTS" in session.statements[1][0]
+    assert len(session.statements) == 2
+    assert all("INSERT" not in statement for statement, _ in session.statements)
 
 
 @pytest.mark.asyncio
@@ -739,6 +919,41 @@ async def test_postgres_repository_reads_and_updates_public_profile_fields() -> 
         "job_title": "平台工程师",
         "remark": "维护账户平台",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nickname", [None, "已有昵称"])
+async def test_postgres_profile_omission_preserves_nickname_in_one_statement(
+    nickname,
+) -> None:
+    user_id = uuid4()
+    session = RecordingSession(
+        [
+            MappingResult(
+                {
+                    "id": user_id,
+                    "username": "legacy",
+                    "platform_role": "member",
+                    "status": "active",
+                    "display_name": nickname,
+                    "department": "研发部",
+                }
+            )
+        ]
+    )
+    repository = PostgresUserRepository(session_factory=session_factory(session))
+
+    updated = await repository.update_profile(
+        user_id,
+        UserProfileUpdate(username="legacy", department="研发部"),
+    )
+
+    assert updated.display_name == nickname
+    assert len(session.statements) == 1
+    statement, parameters = session.statements[0]
+    assert parameters["display_name"] is None
+    # 省略昵称应在 UPDATE 内保留数据库当前值，避免先读再写覆盖并发修改。
+    assert "display_name = COALESCE(:display_name, display_name)" in statement
 
 
 @pytest.mark.asyncio

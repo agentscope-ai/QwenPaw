@@ -240,12 +240,13 @@ async def test_owned_history_outlives_agent_access_and_migration_is_reversible(
         await asyncio.to_thread(
             command.downgrade, _config(target), "0023_console_tasks"
         )
-        assert (
-            await owner_repo.get_conversation_for_user(
-                conversation_id=chat, user_id=owner
-            )
-            is None
-        )
+        # 回滚时验证该版本的真实 RLS，不调用依赖新知识权限函数的现版仓储。
+        async with runtime_sessions() as session:
+            await set_request_user(session, owner)
+            assert await session.scalar(
+                text(f'SELECT id FROM "{schema}".conversations WHERE id=:chat'),
+                {"chat": chat},
+            ) is None
         assert (
             await writable(owner) is True
         )  # Exact original 0009 write-helper behavior.

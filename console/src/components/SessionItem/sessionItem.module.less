@@ -52,8 +52,8 @@
   &:hover {
     background-color: var(--colorBgBase, #fff);
     background-image: linear-gradient(
-      var(--color-fill-tertiary, rgba(43, 18, 0, 0.03)),
-      var(--color-fill-tertiary, rgba(43, 18, 0, 0.03))
+      var(--color-fill-tertiary, rgba(36, 95, 229, 0.03)),
+      var(--color-fill-tertiary, rgba(36, 95, 229, 0.03))
     );
 
     .moreBtn {
@@ -73,7 +73,7 @@
   }
 
   &.active {
-    background: var(--color-fill-secondary, rgba(43, 18, 0, 0.08));
+    background: var(--color-fill-secondary, rgba(36, 95, 229, 0.08));
   }
 
   &.editing .content {
@@ -98,7 +98,7 @@
   margin-bottom: 2px;
 
   &:hover {
-    background: var(--color-fill-tertiary, rgba(43, 18, 0, 0.05));
+    background: var(--color-fill-tertiary, rgba(36, 95, 229, 0.05));
 
     .moreBtn {
       opacity: 1;
@@ -111,7 +111,7 @@
   }
 
   &.active {
-    background: var(--color-fill-secondary, rgba(43, 18, 0, 0.08));
+    background: var(--color-fill-secondary, rgba(36, 95, 229, 0.08));
 
     .name {
       font-weight: 500;
@@ -119,7 +119,7 @@
     }
 
     &:hover {
-      background: var(--color-fill-secondary, rgba(43, 18, 0, 0.1));
+      background: var(--color-fill-secondary, rgba(36, 95, 229, 0.1));
     }
   }
 
@@ -305,7 +305,7 @@
     font-weight: 500;
     line-height: 18px;
     color: var(--colorTextSecondary, rgba(26, 23, 22, 0.55));
-    background: var(--color-fill-tertiary, rgba(43, 18, 0, 0.06));
+    background: var(--color-fill-tertiary, rgba(36, 95, 229, 0.06));
     min-width: 0;
     opacity: 1;
   }
@@ -345,7 +345,7 @@
   }
 
   &[data-pinned="true"] {
-    color: var(--colorPrimary, #ff9d4d);
+    color: var(--colorPrimary, var(--app-primary-hover));
   }
 }
 
@@ -377,7 +377,7 @@
   transition: background 0.15s;
 
   &:hover {
-    background: var(--color-fill-secondary, rgba(43, 18, 0, 0.08));
+    background: var(--color-fill-secondary, rgba(36, 95, 229, 0.08));
   }
 }
 
@@ -399,7 +399,7 @@
   flex-shrink: 0;
 
   &:hover {
-    background: var(--color-fill-secondary, rgba(43, 18, 0, 0.08));
+    background: var(--color-fill-secondary, rgba(36, 95, 229, 0.08));
     color: var(--colorText, rgba(26, 23, 22, 0.88));
   }
 
@@ -492,7 +492,7 @@
     color: rgba(255, 255, 255, 0.72);
 
     &[data-pinned="true"] {
-      color: var(--colorPrimary, #ff9d4d);
+      color: var(--colorPrimary, var(--app-primary-hover));
     }
   }
 

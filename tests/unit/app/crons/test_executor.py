@@ -45,6 +45,86 @@ async def test_runtime_identity_comes_from_validated_authorization(monkeypatch):
     assert execution_user_id(observed[0]["request_context"]) == user
 
 
+@pytest.mark.asyncio
+async def test_cron_saved_metadata_cannot_select_another_users_memory(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from qwenpaw.runtime.builder import AgentBuilder
+    from qwenpaw.agents.memory.scoped_memory_pool import ScopedMemoryManagerView
+
+    owner, victim = str(uuid4()), str(uuid4())
+    observed = {}
+
+    class Memory:
+        agent_id = "shared-agent"
+        scoped_memory_search = AsyncMock(return_value=[])
+
+        def for_model_request(self, context, authority):
+            return ScopedMemoryManagerView(self, context, model_authority=authority)
+
+    memory = Memory()
+
+    class Workspace(_Workspace):
+        async def stream_query(self, request):
+            observed.update(request)
+            ctx = SimpleNamespace(
+                agent_id=memory.agent_id, session_id=request["session_id"],
+                root_session_id=request["session_id"], workspace_dir=None,
+                request=SimpleNamespace(**request), workspace=SimpleNamespace(memory_manager=memory),
+            )
+            await AgentBuilder._get_memory_manager(ctx).memory_search("private marker")
+            if False:
+                yield None
+
+    _patch_trace_storage(monkeypatch)
+    monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
+    monkeypatch.setattr(CronExecutor, "_require_safe_source_session", AsyncMock())
+    job = make_cron_job_spec(job_id="identity-bound-job", user_id=owner)
+    job.request = job.request.model_copy(update={"request_context": {
+        "user_id": victim, "approval_user_id": victim,
+        "conversation_id": str(uuid4()), "chat_id": str(uuid4()),
+        "_spawn_subagent": True, "root_agent_id": "other-agent",
+        "private_library_conversation_id": str(uuid4()),
+    }})
+    await CronExecutor(workspace=Workspace(), channel_manager=AsyncMock()).execute(
+        job, authorization={"authorized_by_user_id": owner},
+    )
+    assert observed["user_id"] == owner
+    assert observed["request_context"]["user_id"] == owner
+    assert observed["request_context"]["approval_user_id"] == owner
+    assert observed["request_context"]["session_id"] == observed["session_id"]
+    assert not {"conversation_id", "chat_id", "_spawn_subagent", "root_agent_id", "private_library_conversation_id"}.intersection(observed["request_context"])
+    assert memory.scoped_memory_search.await_args.kwargs["actor_user_id"] == owner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("share_session", [True, False])
+async def test_cron_rejects_knowledge_history_before_session_load(monkeypatch, share_session):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    owner = str(uuid4())
+    workspace = _Workspace()
+    workspace.agent_id = "shared-agent"
+    chat = SimpleNamespace(id=uuid4())
+    workspace.chat_manager = SimpleNamespace(get_or_create_chat=AsyncMock(return_value=chat))
+    _patch_trace_storage(monkeypatch)
+    history = AsyncMock(return_value=[])
+    monkeypatch.setattr("qwenpaw.app.crons.executor.read_session_messages", history)
+    monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
+    access = AsyncMock(return_value=False)
+    monkeypatch.setattr("qwenpaw.app.chats.access.allows_conversation_memory_capture", access)
+    job = make_cron_job_spec(job_id="restricted-context", user_id=owner)
+    job.runtime.share_session = share_session
+    with pytest.raises(PermissionError, match="知识库引用"):
+        await CronExecutor(workspace=workspace, channel_manager=AsyncMock()).execute(job)
+    history.assert_not_awaited()
+    assert workspace.events_consumed == 0
+    assert access.await_args.kwargs == {
+        "conversation_id": str(chat.id), "actor_user_id": owner, "agent_key": workspace.agent_id,
+    }
+
+
 def _patch_trace_storage(monkeypatch):
     monkeypatch.setattr(
         "qwenpaw.app.crons.executor.read_session_messages",

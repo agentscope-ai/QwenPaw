@@ -111,9 +111,21 @@ async def test_crash_claims_execution_and_results_across_processes(postgres_test
             users = UserService(
                 PostgresUserRepository(schema=schema, session_factory=identity_session)
             )
-            await users.create_user("root", "test-root-password", PlatformRole.ADMIN)
-            a = await users.create_user("ordinary-a", "test-a-password", PlatformRole.MEMBER)
-            b = await users.create_user("ordinary-b", "test-b-password", PlatformRole.MEMBER)
+            await users.create_user(
+                "root", "test-root-password", PlatformRole.ADMIN, display_name="root"
+            )
+            a = await users.create_user(
+                "ordinary-a",
+                "test-a-password",
+                PlatformRole.MEMBER,
+                display_name="ordinary-a",
+            )
+            b = await users.create_user(
+                "ordinary-b",
+                "test-b-password",
+                PlatformRole.MEMBER,
+                display_name="ordinary-b",
+            )
             assert a.platform_role == b.platform_role == PlatformRole.MEMBER
 
             async def enqueue(label, member):
@@ -270,7 +282,9 @@ async def console_http(postgres_test_schema, tmp_path, monkeypatch):
         monkeypatch.setattr(
             agent_context, "_get_agent_membership_service", lambda: AgentMembershipService(agents)
         )
-        admin = await runtime.users.create_user("admin", "admin-password", PlatformRole.ADMIN)
+        admin = await runtime.users.create_user(
+            "admin", "admin-password", PlatformRole.ADMIN, display_name="admin"
+        )
         actor = ActorContext(admin.id, ActorType.USER, PlatformRole.ADMIN, True, "seed")
         await agents.register_owner(
             agent=LegacyAgentRecord("office", "Office", "", str(tmp_path), "active"),
@@ -279,8 +293,20 @@ async def console_http(postgres_test_schema, tmp_path, monkeypatch):
         chats = {}
         executed = []
         conversations = PostgresConversationRepository(schema=schema, session_factory=repo.session)
+        knowledge_check = console.conversation_knowledge_is_available
+
+        async def check_task_knowledge(*, repository, **kwargs):
+            # 已结束任务不再加载运行工作区，仍用真实隔离仓储验证知识权限。
+            return await knowledge_check(
+                repository=conversations if repository is None else repository,
+                **kwargs,
+            )
+
+        monkeypatch.setattr(console, "conversation_knowledge_is_available", check_task_knowledge)
         for name in ("alice", "bob"):
-            user = await runtime.users.create_user(name, f"{name}-password", PlatformRole.MEMBER)
+            user = await runtime.users.create_user(
+                name, f"{name}-password", PlatformRole.MEMBER, display_name=name
+            )
             await agents.grant_member(
                 actor=actor, user_id=user.id, agent_key="office", role=AgentResourceRole.USER
             )

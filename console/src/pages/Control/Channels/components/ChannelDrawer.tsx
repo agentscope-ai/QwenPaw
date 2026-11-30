@@ -1603,7 +1603,7 @@ export function ChannelDrawer({
               openExternalLink(finalUrl);
             }}
             className={styles.dingtalkDocBtn}
-            style={{ color: "#FF7F16" }}
+            style={{ color: "var(--app-primary)" }}
           >
             {label} Doc
           </Button>
@@ -1624,7 +1624,7 @@ export function ChannelDrawer({
             icon={<LinkOutlined />}
             onClick={() => openExternalLink(url)}
             className={styles.dingtalkDocBtn}
-            style={{ color: "#FF7F16" }}
+            style={{ color: "var(--app-primary)" }}
           >
             {label} Doc
           </Button>
@@ -1637,7 +1637,7 @@ export function ChannelDrawer({
           icon={<LinkOutlined />}
           onClick={() => openExternalLink(TWILIO_CONSOLE_URL)}
           className={styles.dingtalkDocBtn}
-          style={{ color: "#FF7F16" }}
+          style={{ color: "var(--app-primary)" }}
         >
           {t("channels.voiceSetupLink")}
         </Button>

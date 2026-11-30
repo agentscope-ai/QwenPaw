@@ -10,7 +10,9 @@ from pydantic import BaseModel
 
 from ...access.dependencies import get_actor
 from ...artifacts.repository import PostgresArtifactRepository
-from ...artifacts.service import ArtifactNotFound, ArtifactService
+from ...artifacts.service import (
+    KNOWLEDGE_EXPORT_DENIED_MESSAGE, ArtifactExportDenied, ArtifactNotFound, ArtifactService,
+)
 from ...identity.runtime import get_identity_schema
 from ...config import load_config
 from ...workspaces.resolver import WorkspaceKind, WorkspaceResolver
@@ -126,8 +128,20 @@ async def download_artifact(request: Request, artifact_id: UUID):
     service, user_id = _owner_scope(request)
     try:
         artifact, path = await service.download_owned_path(owner_user_id=user_id, artifact_id=artifact_id)
+    except ArtifactExportDenied as exc:
+        raise HTTPException(403, KNOWLEDGE_EXPORT_DENIED_MESSAGE) from exc
     except ArtifactNotFound as exc:
         raise HTTPException(status_code=404, detail="artifact_not_found") from exc
+    async def recheck():
+        current = await service._repository.get(owner_user_id=user_id, artifact_id=artifact_id)
+        if current is None or current.status != "active":
+            return False
+        try:
+            await service._require_knowledge_access(current, action="export")
+            return True
+        except ArtifactNotFound:
+            return False
+    request.state.knowledge_access_recheck = recheck
     return FileResponse(path, filename=artifact.original_name, media_type=artifact.media_type)
 
 

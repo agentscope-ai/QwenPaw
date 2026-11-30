@@ -9,7 +9,10 @@ from fastapi import FastAPI
 
 from qwenpaw.persistence.database import DatabaseHealth
 from qwenpaw.persistence.mode import StorageMode
-from qwenpaw.persistence.repository_provider import MigrationState
+from qwenpaw.persistence.repository_provider import (
+    MigrationState,
+    EXPECTED_SCHEMA_REVISION,
+)
 
 
 async def _async_value(value):
@@ -44,7 +47,9 @@ async def test_legacy_status_is_healthy_without_touching_migration_reader(
             )
         ),
     )
-    monkeypatch.setattr(system_status, "read_migration_state", migration_reader)
+    monkeypatch.setattr(
+        system_status, "read_migration_state", migration_reader
+    )
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=_build_app(system_status)),
@@ -57,7 +62,7 @@ async def test_legacy_status_is_healthy_without_touching_migration_reader(
         "status": "legacy",
         "connected": False,
         "schema_version": None,
-        "expected_schema_version": "0023_console_tasks",
+        "expected_schema_version": EXPECTED_SCHEMA_REVISION,
         "schema_ready": False,
         "storage_mode": "legacy",
         "active_repository": "legacy",
@@ -68,8 +73,18 @@ async def test_legacy_status_is_healthy_without_touching_migration_reader(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "revision",
+    [
+        "0032_knowledge_chat_inspection",
+        "0033_knowledge_groups_crud",
+        "0034_enterprise_member_deletion",
+        "0035_enterprise_group_membership",
+    ],
+)
 async def test_postgres_status_reads_schema_without_exposing_credentials(
     monkeypatch: pytest.MonkeyPatch,
+    revision: str,
 ) -> None:
     from qwenpaw.app.routers import system_status
 
@@ -90,8 +105,8 @@ async def test_postgres_status_reads_schema_without_exposing_credentials(
         "read_migration_state",
         lambda: _async_value(
             MigrationState(
-                current_revision="0018_automation_authorization",
-                expected_revision="0018_automation_authorization",
+                current_revision=revision,
+                expected_revision=EXPECTED_SCHEMA_REVISION,
                 ready=True,
                 error_code=None,
             )
@@ -115,12 +130,20 @@ async def test_postgres_status_reads_schema_without_exposing_credentials(
     assert payload["status"] == "ready"
     assert payload["connected"] is True
     assert payload["schema_ready"] is True
-    assert payload["schema_version"] == "0018_automation_authorization"
+    assert payload["schema_version"] == revision
+    assert (
+        payload["expected_schema_version"]
+        == "0035_enterprise_group_membership"
+    )
     assert payload["migration_lock_state"] == "locked"
     assert payload["active_repository"] == "postgres"
     assert len(payload["domains"]) == 9
-    assert all(item["read_repository"] == "postgres" for item in payload["domains"])
-    assert all(item["write_repository"] == "postgres" for item in payload["domains"])
+    assert all(
+        item["read_repository"] == "postgres" for item in payload["domains"]
+    )
+    assert all(
+        item["write_repository"] == "postgres" for item in payload["domains"]
+    )
     serialized = response.text.lower()
     for secret_name in ("dsn", "password", "secret", "database_url"):
         assert secret_name not in serialized

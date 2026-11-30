@@ -1,10 +1,10 @@
 .surface {
-  --surface: #fffdfb;
-  --panel: #faf7f3;
-  --line: #e8e0d8;
-  --muted: #7b746d;
-  --ink: #292522;
-  --accent: #f36b21;
+  --surface: var(--app-surface, #fff);
+  --panel: var(--app-surface-muted, #f7faff);
+  --line: var(--app-border, #e0e9f5);
+  --muted: var(--app-text-secondary, #5d7190);
+  --ink: var(--app-text, #172c4c);
+  --accent: var(--app-primary, #245fe5);
   height: 100%;
   min-height: 0;
   color: var(--ink);
@@ -93,21 +93,139 @@
   background: var(--surface);
 }
 
+.librarySurface {
+  container: knowledge-library / inline-size;
+}
+
+.libraryPanel {
+  min-width: 0;
+  color: var(--ink);
+
+  > .sectionHeading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 16px;
+    > div:last-child {
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  }
+}
+
+.previewToolbar {
+  position: sticky;
+  inset-block-start: -20px;
+  z-index: 1;
+  margin: -8px 0 12px;
+  padding-block: 5px;
+  background: var(--surface);
+}
+
+.libraryFileCell {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+
+  > svg {
+    margin-top: 2px;
+    color: var(--accent);
+  }
+
+  > div {
+    min-width: 0;
+  }
+}
+
+.libraryFileName {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 500;
+  white-space: normal;
+  text-align: start;
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+}
+
+.libraryFileLabel {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+@container knowledge-library (max-width: 1100px) {
+  .categoryLayoutWithPreview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .categoryLayoutWithPreview .categoryList {
+    display: none;
+  }
+
+  .categoryPreview {
+    border-top: 0;
+  }
+}
+
 .libraryToolbar {
   display: flex;
-  gap: 8px;
-  margin: 12px 0;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 20px 0 16px;
+  :global(.ant-select),
+  :global(.qwenpaw-select) {
+    min-width: 132px;
+    max-width: 100%;
+  }
+  :global(.ant-input-search),
+  :global(.qwenpaw-input-search) {
+    flex: 1;
+    min-width: min(240px, 100%);
+    max-width: 560px;
+  }
 }
 
 .libraryRow {
   flex-wrap: wrap;
   gap: 10px;
-  :global(.ant-list-item-meta) { min-width: 160px; }
-  :global(.ant-list-item-meta-content) { overflow-wrap: anywhere; }
-  :global(.ant-btn-link) { max-width: 100%; height: auto; white-space: normal; text-align: left; padding: 0; }
+  :global(.ant-list-item-meta) {
+    min-width: 160px;
+  }
+  :global(.ant-list-item-meta-content) {
+    overflow-wrap: anywhere;
+  }
+  :global(.ant-btn-link) {
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
+    text-align: left;
+    padding: 0;
+  }
 }
 
-.libraryPagination { margin-top: 16px; }
+.libraryPagination {
+  margin-top: 16px;
+}
 
 @media (max-width: 900px) {
   .categoryLayout {
@@ -170,12 +288,21 @@
   }
 
   button {
+    min-height: 36px;
     padding: 6px 10px;
     color: var(--muted);
     border: 1px solid transparent;
     border-radius: 8px;
     background: transparent;
     cursor: pointer;
+    transition:
+      background 180ms ease,
+      color 180ms ease,
+      border-color 180ms ease;
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
   }
 
   button[aria-selected="true"] {
@@ -246,6 +373,13 @@
   background: transparent;
   cursor: pointer;
   text-align: left;
+  transition:
+    background 180ms ease,
+    color 180ms ease;
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
 }
 
 .memoryFile:hover,
@@ -307,17 +441,17 @@
   justify-content: space-between;
   margin-bottom: 14px;
 
-  div {
+  > div {
     display: flex;
     flex-direction: column;
     gap: 3px;
   }
 
-  strong {
+  > div > strong {
     font-size: 16px;
   }
 
-  span {
+  > div > span {
     color: var(--muted);
     font-size: 12px;
   }
@@ -330,9 +464,9 @@
   margin-bottom: 10px;
   padding: 14px 16px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--surface);
-  box-shadow: 0 6px 20px rgba(75, 49, 30, 0.05);
+  box-shadow: var(--app-shadow-sm, 0 6px 20px rgba(34, 76, 135, 0.05));
 }
 
 .fileIcon {
@@ -343,7 +477,7 @@
   flex: 0 0 auto;
   color: var(--accent);
   border-radius: 10px;
-  background: #fff0e7;
+  background: var(--app-primary-soft, #edf4ff);
 }
 
 .attachmentBody {
@@ -386,15 +520,60 @@
 
 :global(.dark-mode) {
   .surface {
-    --surface: #181614;
-    --panel: #211d1a;
-    --line: #3b332d;
-    --muted: #aaa099;
-    --ink: #f4efeb;
-    --accent: #ff914d;
+    --surface: var(--app-surface, #11233c);
+    --panel: var(--app-surface-muted, #172c46);
+    --line: var(--app-border, #2b4260);
+    --muted: var(--app-text-secondary, #adc1dc);
+    --ink: var(--app-text, #e6efff);
+    --accent: var(--app-primary, #8bb6ff);
   }
 
   .fileIcon {
-    background: #40271a;
+    background: var(--app-primary-soft, #19365a);
+  }
+}
+.libraryActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+@media (max-width: 600px) {
+  .libraryPanel {
+    :global(.ant-table-cell-fix-right),
+    :global(.qwenpaw-table-cell-fix-right) {
+      position: static !important;
+      &::after {
+        display: none;
+      }
+    }
+  }
+}
+
+.libraryActionButton:global(.ant-btn),
+.libraryActionButton:global(.qwenpaw-btn) {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (pointer: coarse) {
+  .libraryActionButton:global(.ant-btn),
+  .libraryActionButton:global(.qwenpaw-btn) {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .memoryToolbar button,
+  .memoryFile {
+    transition: none;
   }
 }

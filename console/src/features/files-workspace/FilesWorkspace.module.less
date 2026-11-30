@@ -1,11 +1,11 @@
 .drawer {
-  --files-bg: #fffdfb;
-  --files-panel: #faf7f3;
-  --files-line: #e8e0d8;
-  --files-muted: #7b746d;
-  --files-ink: #292522;
-  --files-accent: #f36b21;
-  --files-accent-soft: #fff0e7;
+  --files-bg: var(--app-surface, #fff);
+  --files-panel: var(--app-surface-muted, #f7faff);
+  --files-line: var(--app-border, #e0e9f5);
+  --files-muted: var(--app-text-secondary, #5d7190);
+  --files-ink: var(--app-text, #172c4c);
+  --files-accent: var(--app-primary, #245fe5);
+  --files-accent-soft: var(--app-primary-soft, #edf4ff);
   position: relative;
   flex: 0 0 auto;
   min-width: 420px;
@@ -16,7 +16,7 @@
   color: var(--files-ink);
   background: var(--files-bg);
   border-right: 1px solid var(--files-line);
-  box-shadow: 18px 0 52px rgba(75, 49, 30, 0.11);
+  box-shadow: 18px 0 52px rgba(34, 76, 135, 0.1);
   transform-origin: left center;
   will-change: transform, opacity;
   z-index: 20;
@@ -136,12 +136,12 @@
 
 .primaryButton {
   color: #fff;
-  border-color: var(--files-accent);
-  background: var(--files-accent);
+  border-color: var(--app-primary-solid, #245fe5);
+  background: var(--app-primary-solid, #245fe5);
 
   &:hover {
     color: #fff;
-    background: color-mix(in srgb, var(--files-accent) 88%, #000);
+    background: var(--app-primary-solid-hover, #174fcf);
   }
 }
 
@@ -298,7 +298,7 @@
     var(--files-bg)
   );
   box-shadow:
-    0 1px 2px rgba(56, 38, 25, 0.04),
+    0 1px 2px rgba(34, 76, 135, 0.04),
     inset 0 1px 0 rgba(255, 255, 255, 0.45);
 
   &[data-root="workspace"] {
@@ -506,12 +506,12 @@
 }
 
 .conflictModal {
-  --files-bg: #fffdfb;
-  --files-panel: #faf7f3;
-  --files-line: #e8e0d8;
-  --files-muted: #7b746d;
-  --files-ink: #292522;
-  --files-accent: #f36b21;
+  --files-bg: var(--app-surface, #fff);
+  --files-panel: var(--app-surface-muted, #f7faff);
+  --files-line: var(--app-border, #e0e9f5);
+  --files-muted: var(--app-text-secondary, #5d7190);
+  --files-ink: var(--app-text, #172c4c);
+  --files-accent: var(--app-primary, #245fe5);
 }
 
 .conflictChoices {
@@ -843,13 +843,13 @@
 
 :global(.dark-mode) {
   .drawer {
-    --files-bg: #181614;
-    --files-panel: #211d1a;
-    --files-line: #3b332d;
-    --files-muted: #aaa099;
-    --files-ink: #f4efeb;
-    --files-accent: #ff914d;
-    --files-accent-soft: #40271a;
+    --files-bg: var(--app-surface, #11233c);
+    --files-panel: var(--app-surface-muted, #172c46);
+    --files-line: var(--app-border, #2b4260);
+    --files-muted: var(--app-text-secondary, #adc1dc);
+    --files-ink: var(--app-text, #e6efff);
+    --files-accent: var(--app-primary, #8bb6ff);
+    --files-accent-soft: var(--app-primary-soft, #19365a);
     box-shadow: 18px 0 52px rgba(0, 0, 0, 0.35);
   }
 
@@ -907,12 +907,12 @@
   }
 
   .conflictModal {
-    --files-bg: #181614;
-    --files-panel: #211d1a;
-    --files-line: #3b332d;
-    --files-muted: #aaa099;
-    --files-ink: #f4efeb;
-    --files-accent: #ff914d;
+    --files-bg: var(--app-surface, #11233c);
+    --files-panel: var(--app-surface-muted, #172c46);
+    --files-line: var(--app-border, #2b4260);
+    --files-muted: var(--app-text-secondary, #adc1dc);
+    --files-ink: var(--app-text, #e6efff);
+    --files-accent: var(--app-primary, #8bb6ff);
   }
 
   .conflictChoice[data-danger="true"]:hover {

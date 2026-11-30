@@ -76,8 +76,8 @@
   display: flex;
   gap: 4px;
   padding: 4px;
-  background: rgba(255, 127, 22, 0.09);
-  border: 1px solid rgba(255, 127, 22, 0.18);
+  background: rgba(36, 95, 229, 0.09);
+  border: 1px solid rgba(36, 95, 229, 0.18);
   border-radius: 10px;
 }
 
@@ -335,7 +335,7 @@
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  color: #f07e26;
+  color: var(--app-primary);
   font-size: 24px;
   flex-shrink: 0;
 
@@ -531,7 +531,7 @@
 
   .filterTabActive {
     background: #2a2a2a;
-    color: #ff7f16;
+    color: var(--app-primary);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
   }
 
@@ -651,7 +651,7 @@
     }
 
     &:focus-visible {
-      outline-color: #ff7f16;
+      outline-color: var(--app-primary);
     }
   }
 

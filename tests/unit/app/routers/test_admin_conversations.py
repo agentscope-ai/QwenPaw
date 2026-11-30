@@ -144,3 +144,59 @@ async def test_inspection_reuses_chat_history_projection_and_hydrates_payloads(
     assert len(result["messages"]) == 3
     assert result["history_messages"][1].metadata["timestamp"] == now.isoformat()
     assert result["read_only"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("view", ["history", "page", "raw", "tool"])
+@pytest.mark.parametrize("revoked_during_read", [False, True])
+async def test_admin_history_rechecks_knowledge_for_every_output(
+    monkeypatch, view, revoked_during_read
+):
+    from fastapi import HTTPException
+    from qwenpaw.app.chats import history
+
+    chat_id, message_id = uuid4(), uuid4()
+    access = SimpleNamespace(id=chat_id)
+    repository = SimpleNamespace(
+        get_conversation_for_admin=AsyncMock(
+            side_effect=[access, None] if revoked_during_read else [None]
+        ),
+        list_messages=AsyncMock(return_value=[]),
+        list_history_page=AsyncMock(return_value=([], False, None)),
+        list_raw_message_page=AsyncMock(return_value=([], False, None)),
+        get_message=AsyncMock(
+            return_value=SimpleNamespace(conversation_id=chat_id)
+        ),
+    )
+    monkeypatch.setattr(
+        agent_members, "get_admin_conversation_repository", lambda _: repository
+    )
+    monkeypatch.setattr(
+        agent_members, "_admin_history_persistence",
+        lambda *_: SimpleNamespace(load_event_payload=None),
+    )
+    project = AsyncMock(return_value=[])
+    monkeypatch.setattr(history, "project_history_messages", project)
+    actor = ActorContext(uuid4(), ActorType.USER, PlatformRole.ADMIN, False, "test")
+    service = SimpleNamespace(require_admin_agent=AsyncMock())
+    with pytest.raises(HTTPException) as error:
+        if view == "tool":
+            await agent_members.get_admin_conversation_tool_output(
+                "agent", chat_id, message_id, actor, service
+            )
+        else:
+            await agent_members.get_admin_conversation(
+                "agent", chat_id, actor, service,
+                view="raw" if view == "raw" else None,
+                page_size=5 if view == "page" else None,
+            )
+    assert error.value.status_code == 404
+    assert repository.get_conversation_for_admin.await_count == (
+        2 if revoked_during_read else 1
+    )
+    if not revoked_during_read:
+        repository.list_messages.assert_not_awaited()
+        repository.list_history_page.assert_not_awaited()
+        repository.list_raw_message_page.assert_not_awaited()
+        repository.get_message.assert_not_awaited()
+        project.assert_not_awaited()

@@ -1,0 +1,162 @@
+.panel {
+  min-width: 0;
+  color: var(--app-text);
+}
+
+.header,
+.toolbar,
+.headerActions,
+.rowActions,
+.roleLabel,
+.selectedMember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 20px;
+  h2 {
+    margin: 0;
+    font-size: 18px;
+  }
+}
+
+.headerActions,
+.toolbar,
+.rowActions {
+  flex-wrap: wrap;
+}
+
+.toolbar {
+  padding: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface-muted);
+  margin-bottom: 16px;
+}
+
+.search {
+  width: min(100%, 320px);
+}
+
+.filter {
+  width: 170px;
+}
+
+.identity {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+  strong {
+    font-weight: 500;
+  }
+  small {
+    color: var(--app-text-secondary);
+    font-size: 12px;
+  }
+}
+
+.count {
+  margin-left: 8px;
+  padding: 2px 8px;
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
+  border: 1px solid var(--app-primary-border);
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.roleLabel svg {
+  flex-shrink: 0;
+}
+
+.actionButton:global(.ant-btn),
+.actionButton:global(.qwenpaw-btn) {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+}
+
+.editor {
+  margin-top: 20px;
+  :global(.ant-select),
+  :global(.qwenpaw-select) {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+.selectedMember {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--app-surface-muted);
+  overflow-wrap: anywhere;
+}
+
+.feedback {
+  margin-bottom: 12px;
+}
+
+.groupPicker {
+  display: grid;
+  gap: 10px;
+}
+
+.groupOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  small {
+    color: var(--app-text-secondary);
+    font-size: 12px;
+  }
+}
+
+.sourceTags {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  :global(.ant-tag),
+  :global(.qwenpaw-tag) {
+    margin: 0;
+  }
+}
+
+.fieldHint {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.targetSwitch {
+  margin: 18px 0 12px;
+}
+
+@media (max-width: 600px) {
+  .headerActions {
+    margin-left: auto;
+  }
+  .search {
+    width: 100%;
+  }
+  .filter {
+    width: calc(50% - 4px);
+  }
+}
+
+@media (pointer: coarse) {
+  .actionButton:global(.ant-btn),
+  .actionButton:global(.qwenpaw-btn) {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+}

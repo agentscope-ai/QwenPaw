@@ -91,12 +91,13 @@ export const authApi = {
   register: async (
     username: string,
     password: string,
+    displayName?: string,
   ): Promise<LoginResponse> => {
     const res = await fetch(getApiUrl("/auth/register"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, display_name: displayName }),
     });
     if (!res.ok) {
       throw await detailError(res, "Registration failed");

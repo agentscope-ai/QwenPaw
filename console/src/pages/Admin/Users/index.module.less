@@ -1,0 +1,292 @@
+.page {
+  padding: 24px;
+  color: var(--app-text);
+}
+
+.userCard {
+  overflow: hidden;
+  border: 1px solid var(--app-border);
+  border-radius: 16px;
+  background: var(--app-surface);
+  box-shadow: var(--app-shadow-sm);
+
+  :global(.ant-card-body),
+  :global(.qwenpaw-card-body) {
+    padding: 24px;
+  }
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.heading {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.headingIcon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
+  font-size: 21px;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 5px;
+
+  h3 {
+    margin: 0 !important;
+    font-size: 20px;
+    line-height: 28px;
+  }
+}
+
+.totalCount {
+  min-width: 27px;
+  padding: 2px 8px;
+  border: 1px solid var(--app-primary-border);
+  border-radius: 7px;
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.headerActions {
+  flex: 0 0 auto;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 24px 0 16px;
+  padding: 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface-muted);
+}
+
+.searchInput {
+  flex: 1 1 240px;
+  max-width: 360px;
+  min-width: 180px;
+
+  :global(.ant-input-prefix),
+  :global(.qwenpaw-input-prefix) {
+    color: var(--app-text-tertiary);
+  }
+}
+
+.filterSelect {
+  width: 145px;
+  flex: 0 0 auto;
+}
+
+.resultCount {
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.userTable {
+  :global(.ant-table-thead > tr > th),
+  :global(.qwenpaw-table-thead > tr > th) {
+    color: var(--app-text-secondary);
+    background: var(--app-surface-muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  :global(.ant-table-tbody > tr > td),
+  :global(.qwenpaw-table-tbody > tr > td) {
+    border-bottom-color: var(--app-border);
+    padding-block: 16px;
+  }
+}
+
+.userIdentity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.userAvatar {
+  flex: 0 0 auto;
+  color: var(--app-primary);
+  background: var(--app-primary-soft);
+  border: 1px solid var(--app-primary-border);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.identityText {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.department,
+.failureCount {
+  font-size: 12px;
+}
+
+.username {
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.roleLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+
+  > :global(.anticon) {
+    color: var(--app-text-tertiary);
+  }
+}
+
+.roleSelect {
+  width: 140px;
+
+  :global(.ant-select-selector),
+  :global(.qwenpaw-select-selector) {
+    border-radius: 8px;
+  }
+}
+
+.adminRole {
+  :global(.ant-select-selector),
+  :global(.qwenpaw-select-selector) {
+    border-color: var(--app-primary-border) !important;
+    background: var(--app-primary-soft) !important;
+  }
+
+  .roleLabel {
+    color: var(--app-primary);
+
+    > :global(.anticon) {
+      color: var(--app-primary);
+    }
+  }
+}
+
+.statusTag {
+  margin-inline-end: 0;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.rowActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.actionButton {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  color: var(--app-text-secondary);
+
+  &:not(:disabled):not(:global(.ant-btn-dangerous)):not(
+      :global(.qwenpaw-btn-dangerous)
+    ):hover {
+    color: var(--app-primary);
+    background: var(--app-primary-soft);
+  }
+
+  &:global(.ant-btn-dangerous),
+  &:global(.qwenpaw-btn-dangerous) {
+    color: var(--ant-color-error, #e64656);
+  }
+}
+
+.confirmContent {
+  display: grid;
+  gap: 10px;
+  padding-top: 4px;
+
+  p {
+    margin: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .rowActions {
+    max-width: 100%;
+    gap: 6px;
+  }
+
+  .actionButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 768px) {
+  .page {
+    padding: 14px;
+  }
+
+  .userCard {
+    :global(.ant-card-body),
+    :global(.qwenpaw-card-body) {
+      padding: 16px;
+    }
+  }
+
+  .header {
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+
+  .headerActions {
+    margin-left: auto;
+  }
+
+  .toolbar {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .searchInput {
+    flex-basis: 100%;
+    max-width: none;
+    min-width: 0;
+  }
+
+  .filterSelect {
+    width: calc(50% - 4px);
+    min-width: 0;
+  }
+
+  .resultCount {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+}

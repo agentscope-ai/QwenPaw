@@ -36,6 +36,17 @@ EXPECTED_REVISIONS = (
     "0022_artifact_sample_answer",
     "0023_console_tasks",
     "0024_owner_history_durability",
+    "0025_knowledge_catalog",
+    "0026_knowledge_index_jobs",
+    "0027_enterprise_knowledge",
+    "0028_knowledge_personal_shares",
+    "0029_knowledge_dependencies",
+    "0030_knowledge_spaces",
+    "0031_personal_knowledge_folders",
+    "0032_knowledge_chat_inspection",
+    "0033_knowledge_groups_crud",
+    "0034_enterprise_member_deletion",
+    "0035_enterprise_group_membership",
 )
 EXPECTED_TABLES = frozenset(
     {
@@ -68,6 +79,32 @@ EXPECTED_TABLES = frozenset(
         "credential_records",
         "driver_revisions",
         "external_identities",
+        "enterprise_knowledge_documents",
+        "enterprise_knowledge_memberships",
+        "enterprise_knowledge_group_grants",
+        "enterprise_knowledge_objects",
+        "enterprise_knowledge_versions",
+        "knowledge_conversation_dependencies",
+        "knowledge_documents",
+        "knowledge_index_jobs",
+        "knowledge_legacy_library_mappings",
+        "knowledge_objects",
+        "knowledge_personal_shares",
+        "knowledge_versions",
+        "knowledge_organizations",
+        "knowledge_spaces",
+        "knowledge_space_members",
+        "knowledge_space_group_grants",
+        "knowledge_space_creator_grants",
+        "knowledge_folders",
+        "knowledge_folder_members",
+        "knowledge_folder_group_grants",
+        "knowledge_groups",
+        "knowledge_group_members",
+        "knowledge_space_access_requests",
+        "knowledge_space_audit_events",
+        "knowledge_enterprise_version_publications",
+        "personal_knowledge_folders",
         "mcp_oauth_sessions",
         "messages",
         "model_grants",
@@ -152,7 +189,9 @@ def _check_constraint(admin, schema: str, name: str) -> str:
     )
 
 
-def _column_definitions(admin, schema: str, table: str) -> dict[str, tuple[str, ...]]:
+def _column_definitions(
+    admin, schema: str, table: str
+) -> dict[str, tuple[str, ...]]:
     rows = admin.execute(
         "SELECT column_name,udt_name,is_nullable,"
         "coalesce(character_maximum_length::text,''),coalesce(column_default,'') "
@@ -218,7 +257,9 @@ def test_revision_chain_is_linear_and_named_by_domain() -> None:
     script = ScriptDirectory.from_config(_alembic_config())
     revisions = tuple(reversed(tuple(script.walk_revisions())))
 
-    assert tuple(revision.revision for revision in revisions) == (EXPECTED_REVISIONS)
+    assert tuple(revision.revision for revision in revisions) == (
+        EXPECTED_REVISIONS
+    )
     assert tuple(revision.down_revision for revision in revisions) == (
         None,
         *EXPECTED_REVISIONS[:-1],
@@ -260,7 +301,9 @@ def test_empty_schema_upgrade_repeat_and_downgrade(
         "job_title": ("varchar", "YES", "128", ""),
         "remark": ("varchar", "YES", "500", ""),
     }
-    library_columns = _column_definitions(admin, schema, "user_library_documents")
+    library_columns = _column_definitions(
+        admin, schema, "user_library_documents"
+    )
     assert library_columns["agent_id"] == ("uuid", "NO", "", "")
     assert _column_definitions(admin, schema, "skill_pool_agent_grants") == {
         "skill_id": ("uuid", "NO", "", ""),
@@ -294,7 +337,9 @@ def test_empty_schema_upgrade_repeat_and_downgrade(
         "review_version",
         "published_version_id",
     }
-    request_columns = _column_definitions(admin, schema, "skill_publish_requests")
+    request_columns = _column_definitions(
+        admin, schema, "skill_publish_requests"
+    )
     expected_new_columns = {
         "snapshot_key": ("text", "YES", "", ""),
         "content_hash": ("varchar", "YES", "128", ""),
@@ -442,12 +487,15 @@ def test_empty_schema_upgrade_repeat_and_downgrade(
             "shared_app_publications",
             "shared_app_user_workspaces",
         ):
-            assert _table_privileges(
-                admin,
-                postgres_test_schema.name,
-                table,
-                "qwenpaw_runtime",
-            ) == expected_privileges
+            assert (
+                _table_privileges(
+                    admin,
+                    postgres_test_schema.name,
+                    table,
+                    "qwenpaw_runtime",
+                )
+                == expected_privileges
+            )
     command.upgrade(config, "head")
     assert (
         admin.execute(
@@ -457,7 +505,9 @@ def test_empty_schema_upgrade_repeat_and_downgrade(
     )
 
     command.downgrade(config, "base")
-    assert _schema_tables(admin, postgres_test_schema.name) == {"alembic_version"}
+    assert _schema_tables(admin, postgres_test_schema.name) == {
+        "alembic_version"
+    }
     assert (
         admin.execute(
             f'SELECT count(*) FROM "{postgres_test_schema.name}".alembic_version',
@@ -508,7 +558,7 @@ def test_attachment_scope_migration_backfills_existing_rows(
     assert (
         admin.execute(
             f"SELECT agent_id::text || '|' || original_name || '|' || lifecycle "
-            f"FROM \"{schema}\"."
+            f'FROM "{schema}".'
             f"attachments WHERE id = '{attachment_id}'",
         )
         == f"{agent_id}|report.txt|temporary"
@@ -533,7 +583,9 @@ def test_nonempty_unversioned_schema_is_rejected_without_changes(
     with pytest.raises(RuntimeError, match="nonempty_unversioned_schema"):
         command.upgrade(_alembic_config(postgres_test_schema), "head")
 
-    assert _schema_tables(admin, postgres_test_schema.name) == {"legacy_sentinel"}
+    assert _schema_tables(admin, postgres_test_schema.name) == {
+        "legacy_sentinel"
+    }
     assert (
         admin.execute(
             "SELECT value FROM "

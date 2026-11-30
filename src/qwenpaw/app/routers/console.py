@@ -11,9 +11,10 @@ import json
 import logging
 import mimetypes
 import re
+import tempfile
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,7 +39,8 @@ from qwenpaw.schemas import (
 from ...access.dependencies import get_actor, require_platform_settings_manage
 from ...access.agent_repository import agent_database_id
 from ...envs import load_envs
-from ...identity.runtime import is_multi_user_enabled
+from ...identity.runtime import get_identity_runtime, is_multi_user_enabled
+from ...knowledge_base.dependencies import knowledge_dependency, only_enterprise_dependencies
 from ...platform_ops.log_redaction import redact_log_text
 from ...utils.logging import LOG_FILE_PATH, sanitize_log_value
 from ...utils.io_utils import run_sync_io
@@ -47,16 +49,21 @@ from ..agent_context import (
     get_agent_for_request,
 )
 from ..approvals.display import approval_display_fields
-from ..console_delegation import bind_console_stream, is_terminal_response
+from ..console_delegation import (
+    bind_console_stream,
+    is_terminal_response,
+    personal_library_parent_scope,
+)
 from ..console_task_worker import task_timeout_seconds
 from ..chats.access import (
     ChatAccessDeniedError,
+    conversation_knowledge_is_available,
     require_conversation_access,
     resolve_chat_user_id,
 )
 from ..chats.title_generator import generate_and_update_title
 from ..chats.repo import AttachmentRecord
-from ..utils import check_upload_size
+from ..utils import check_upload_byte_count
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +109,7 @@ MAX_DEBUG_LOG_LINES = 1000
 MAX_PERSONAL_LIBRARY_REFERENCES = 5
 
 
-def _personal_library_service():
+def _personal_library_service(*, enterprise_only: bool = False):
     """构造当前请求使用的个人资料库服务。"""
     from ...identity.runtime import get_identity_schema
     from ...personal_library.repository import PostgresPersonalLibraryRepository
@@ -112,6 +119,7 @@ def _personal_library_service():
         repository=PostgresPersonalLibraryRepository(
             schema=get_identity_schema(),
         ),
+        enterprise_only=enterprise_only,
     )
 
 
@@ -202,6 +210,7 @@ async def _require_owned_chat(request, workspace, conversation_id, *, delegated)
         if delegated and access.conversation.publication_id is not None:
             # 发布应用必须保持发布快照，不能派发到未绑定发布版本的私人会话。
             raise HTTPException(status_code=403, detail="publication_subtask_scope")
+        return access
     except (ValueError, ChatAccessDeniedError) as exc:
         raise HTTPException(status_code=404, detail="Chat not found") from exc
 
@@ -214,7 +223,7 @@ async def _require_source_chat(request, source_agent, conversation_id):
     request.state.delegation_source_access = source_request.state.agent_access
 
 
-async def _require_console_conversation_write(request: Request, workspace, conversation_id: str) -> None:
+async def _require_console_conversation_write(request: Request, workspace, conversation_id: str):
     """委托同时要求父会话写权、目标智能体使用权和显式目标会话写权。"""
     if not is_multi_user_enabled():
         return
@@ -228,7 +237,7 @@ async def _require_console_conversation_write(request: Request, workspace, conve
             if conversation_id and conversation_id != delegation.conversation_id:
                 raise HTTPException(403, detail="forbidden")
             conversation_id = delegation.conversation_id
-    await _require_owned_chat(request, workspace, conversation_id, delegated=delegation is not None)
+    return await _require_owned_chat(request, workspace, conversation_id, delegated=delegation is not None)
 
 
 async def _resolve_console_runtime_project(
@@ -599,6 +608,7 @@ def _apply_trusted_chat_identity(request: Request, native_payload: dict) -> None
     for key in (
         "automation_authorization", "automation_kind", "authorized_by_user_id", "cron_job_id",
         "fork_project_dir", "fork_scope_id", "fork_worktree_branch",
+        "private_library_conversation_id", "enterprise_knowledge_only",
     ):
         request_context.pop(key, None)
     delegation = request.scope.get("qwenpaw.subtask")
@@ -627,7 +637,7 @@ def _apply_trusted_chat_identity(request: Request, native_payload: dict) -> None
     meta["request_context"] = request_context
 
 
-def _chat_file_resolver(request, workspace, conversation_id):
+def _chat_file_resolver(request, workspace, conversation_id, *, allow_personal=True, enterprise_only=False):
     from ..chat_file_references import ChatFileReferences
     from ...artifacts.repository import PostgresArtifactRepository
     from ...artifacts.service import ArtifactService
@@ -642,7 +652,10 @@ def _chat_file_resolver(request, workspace, conversation_id):
         agent_key=str(workspace.agent_id),
         conversation_id=conversation_id,
         profile_root=workspace.workspace_dir,
-        library=_personal_library_service(),
+        library=(
+            (_personal_library_service(enterprise_only=True) if enterprise_only else _personal_library_service())
+            if allow_personal else None
+        ),
         attachments=repository.with_user(actor.user_id)
         if repository is not None
         else None,
@@ -657,19 +670,97 @@ async def list_chat_file_references(
     request: Request, conversation_id: UUID | None = None
 ):
     async with _console_workspace(request) as workspace:
+        allow_personal = "personal_library_read" in await _console_library_tools(workspace)
+        scope = "private"
         if conversation_id:
-            await _require_console_conversation_write(
+            access = await _require_console_conversation_write(
                 request, workspace, str(conversation_id)
             )
+            if access is not None:
+                conversation = access.conversation
+                repository = workspace.chat_manager.conversation_repository
+                scope = await repository.with_user(conversation.owner_user_id).conversation_knowledge_scope(
+                    conversation.id,
+                )
         return await _chat_file_resolver(
-            request, workspace, str(conversation_id) if conversation_id else ""
+            request, workspace, str(conversation_id) if conversation_id else "",
+            allow_personal=allow_personal and scope != "disabled", enterprise_only=scope == "enterprise",
         ).catalog()
+
+
+async def _console_library_tools(workspace) -> set[str]:
+    from ...agents.tools.personal_library import enabled_personal_library_tools
+    from ...config.config import load_agent_config_async
+
+    return enabled_personal_library_tools(await load_agent_config_async(workspace.agent_id))
+
+
+async def _prepare_console_library(request, workspace, native_payload, conversation_id):
+    native_payload["_reference_conversation_id"] = conversation_id
+    claim_access = None
+    knowledge_scope = "private"
+    if is_multi_user_enabled():
+        repository = workspace.chat_manager.conversation_repository
+        owner = get_actor(request).user_id
+        parent_scope = personal_library_parent_scope(
+            request.scope.get("qwenpaw.subtask"),
+            conversation_id=conversation_id,
+            agent_id=workspace.agent_id,
+        )
+        scope = {
+            "conversation_id": UUID(conversation_id),
+            "owner_user_id": owner,
+            "expected_agent_id": agent_database_id(workspace.agent_id),
+            **parent_scope,
+        }
+        owned_repository = repository.with_user(owner) if repository is not None and owner is not None else None
+        if parent_scope and (
+            owned_repository is None
+            or not await owned_repository.propagate_private_library_access(**scope)
+        ):
+            raise HTTPException(403, "private_library_delegation_requires_private_chats")
+
+        async def claim_access(knowledge_dependencies=(), keep_private=True):
+            if owned_repository is None:
+                return False
+            authenticated = getattr(request.state, "authenticated_session", None)
+            if authenticated is not None and await get_identity_runtime().sessions.active_parent_session(
+                authenticated.session.id, owner,
+            ) is None:
+                return False
+            options = scope.copy()
+            if knowledge_dependencies:
+                options["knowledge_dependencies"] = knowledge_dependencies
+            if not keep_private:
+                options["keep_private"] = False
+            return await owned_repository.claim_personal_library_access(**options)
+
+        conversation_ids = (scope["conversation_id"], *(
+            (parent_scope["parent_conversation_id"],) if parent_scope else ()
+        ))
+        if owned_repository is None:
+            knowledge_scope = "disabled"
+        else:
+            knowledge_scope = await owned_repository.conversation_knowledge_scope(*conversation_ids)
+        context = native_payload["meta"]["request_context"]
+        if knowledge_scope != "disabled":
+            context["private_library_conversation_id"] = conversation_id
+            context["enterprise_knowledge_only"] = knowledge_scope == "enterprise"
+    await _resolve_personal_library_references(
+        request, workspace, native_payload, claim_access=claim_access,
+        enabled_tools=await _console_library_tools(workspace),
+        knowledge_scope=knowledge_scope,
+    )
 
 
 async def _resolve_personal_library_references(
     request: Request,
     workspace: Any,
     native_payload: dict[str, Any],
+    *,
+    claim_access=None,
+    enabled_tools: set[str] | None = None,
+    knowledge_scope: str = "private",
 ) -> None:
     """按认证用户和当前 Agent 授权解析本轮显式选择的资料。"""
     meta = native_payload.setdefault("meta", {})
@@ -683,22 +774,55 @@ async def _resolve_personal_library_references(
         raise HTTPException(400, "invalid_file_references")
     request_context.pop("resolved_file_references", None)
     meta["request_context"] = request_context
+    allowed = request_context.get("subagent_allowed_tools")
+    if not isinstance(allowed, list):
+        allowed = enabled_tools
+    elif enabled_tools is not None:
+        allowed = enabled_tools.intersection(allowed)
+    read_restricted = allowed is not None and "personal_library_read" not in allowed
+    enterprise_only = knowledge_scope == "enterprise"
+
+    async def claim_references(dependencies, count):
+        if claim_access is None:
+            return True
+        if not dependencies:
+            return await claim_access()
+        return await claim_access(
+            knowledge_dependencies=dependencies,
+            keep_private=not only_enterprise_dependencies(dependencies, count),
+        )
+
     if file_refs:
         if raw_ids:
             raise HTTPException(400, "mixed_file_reference_protocols")
+        has_library_reference = any(
+            isinstance(ref, dict) and ref.get("source") == "personal_library"
+            for ref in file_refs
+        )
+        if has_library_reference:
+            if read_restricted:
+                raise HTTPException(403, "personal_library_tools_disabled")
+            if knowledge_scope == "disabled":
+                raise HTTPException(403, "private_library_requires_private_chat")
         conversation_id = str(native_payload.get("_reference_conversation_id") or "")
-        request_context["personal_library_references"] = await _chat_file_resolver(
+        resolved_file_refs = await _chat_file_resolver(
             request,
             workspace,
             conversation_id,
+            enterprise_only=enterprise_only,
         ).resolve(file_refs)
+        dependencies = tuple(
+            dependency for item in resolved_file_refs
+            if (dependency := item.pop("knowledge_dependency", None))
+        )
+        if (has_library_reference or dependencies) and not await claim_references(dependencies, len(resolved_file_refs)):
+            raise HTTPException(403, "private_library_requires_private_chat")
+        request_context["personal_library_references"] = resolved_file_refs
         return
     automatic_match = raw_ids in (None, [])
+    offsets = {}
     if automatic_match:
-        allowed = request_context.get("subagent_allowed_tools")
-        if isinstance(allowed, list) and (
-            "personal_library_search" not in allowed or "personal_library_read" not in allowed
-        ):
+        if knowledge_scope == "disabled" or read_restricted or (allowed is not None and "personal_library_search" not in allowed):
             return
         actor = get_actor(request)
         text = "\n".join(
@@ -708,12 +832,14 @@ async def _resolve_personal_library_references(
         )
         if actor.user_id is None or not text.strip():
             return
-        documents = await _personal_library_service().match_prompt_documents(
+        service = _personal_library_service(enterprise_only=True) if enterprise_only else _personal_library_service()
+        references = await service.match_prompt_references(
             owner_user_id=actor.user_id,
             agent_key=str(workspace.agent_id),
             text=text,
         )
-        raw_ids = [str(document.id) for document in documents]
+        offsets = {str(document.id): offset for document, offset in references}
+        raw_ids = list(offsets)
         if not raw_ids:
             return
     if (
@@ -726,6 +852,10 @@ async def _resolve_personal_library_references(
             detail="invalid_personal_library_references",
         )
 
+    if read_restricted:
+        raise HTTPException(403, "personal_library_tools_disabled")
+    if knowledge_scope == "disabled":
+        raise HTTPException(403, "private_library_requires_private_chat")
     actor = get_actor(request)
     if actor.user_id is None:
         raise HTTPException(status_code=401, detail="not_authenticated")
@@ -734,8 +864,9 @@ async def _resolve_personal_library_references(
         PersonalLibraryNotFound,
     )
 
-    service = _personal_library_service()
+    service = _personal_library_service(enterprise_only=True) if enterprise_only else _personal_library_service()
     resolved: list[dict[str, Any]] = []
+    dependencies = []
     seen: set[UUID] = set()
     try:
         for raw_id in raw_ids:
@@ -747,8 +878,11 @@ async def _resolve_personal_library_references(
                 owner_user_id=actor.user_id,
                 agent_key=str(workspace.agent_id),
                 document_id=document_id,
+                offset=offsets.get(str(document_id), 0),
                 limit=65_536,
             )
+            if dependency := knowledge_dependency(result):
+                dependencies.append(dependency)
             resolved.append(
                 {
                     "document_id": str(result.document.id),
@@ -767,6 +901,10 @@ async def _resolve_personal_library_references(
             detail="personal_library_reference_unavailable",
         ) from exc
 
+    if not await claim_references(tuple(dependencies), len(resolved)):
+        if automatic_match:
+            return
+        raise HTTPException(403, "knowledge_access_revoked" if dependencies else "private_library_requires_private_chat")
     request_context["personal_library_references"] = resolved
     if automatic_match:
         request_context["personal_library_retrieval_trace"] = {
@@ -835,6 +973,43 @@ def _persisting_stream_source(workspace, chat, stream_fn):
     if wrapper is None:
         return stream_fn
     return wrapper(workspace.chat_manager, chat, stream_fn)
+
+
+async def _bind_knowledge_stream_access(request, workspace, conversation_id: str) -> None:
+    if not is_multi_user_enabled():
+        return
+    owner = get_actor(request).user_id
+    if owner is None:
+        raise HTTPException(401, "not_authenticated")
+    parent = request.scope.get("qwenpaw.subtask")
+    conversation_ids = (conversation_id, parent.conversation_id) if parent else (conversation_id,)
+
+    async def check():
+        return await conversation_knowledge_is_available(
+            repository=workspace.chat_manager.conversation_repository,
+            user_id=owner, conversation_ids=conversation_ids, check_audience=True,
+        )
+
+    if not await check():
+        raise HTTPException(409, "knowledge_access_revoked")
+    request.state.knowledge_access_recheck = check
+
+
+def _with_knowledge_stream_access(request, stream_fn):
+    check = getattr(request.state, "knowledge_access_recheck", None)
+    if check is None:
+        return stream_fn
+
+    async def checked(payload):
+        if not await check():
+            raise HTTPException(409, "knowledge_access_revoked")
+        async with aclosing(stream_fn(payload)) as stream:
+            async for event in stream:
+                if not await check():
+                    raise HTTPException(409, "knowledge_access_revoked")
+                yield event
+
+    return checked
 
 
 def _with_personal_library_retrieval_trace(stream_fn):
@@ -1029,13 +1204,6 @@ async def _post_console_chat(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     _apply_trusted_chat_identity(request, native_payload)
-    if not is_reconnect:
-        native_payload["_reference_conversation_id"] = requested_conversation_id
-        await _resolve_personal_library_references(
-            request,
-            workspace,
-            native_payload,
-        )
     session_id = console_channel.resolve_session_id(
         sender_id=native_payload["sender_id"],
         channel_meta=native_payload["meta"],
@@ -1052,6 +1220,7 @@ async def _post_console_chat(
         channel_id=native_payload["channel_id"],
         name=name,
     )
+    await _bind_knowledge_stream_access(request, workspace, str(chat.id))
     editor = None
     if edit is not None:
         from ..chats.turn_edit import LatestTurnEditor
@@ -1068,6 +1237,7 @@ async def _post_console_chat(
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
     if not is_reconnect:
+        await _prepare_console_library(request, workspace, native_payload, str(chat.id))
         from ...models.runtime import prepare_console_model
 
         await prepare_console_model(
@@ -1157,7 +1327,9 @@ async def _post_console_chat(
         stream_source = _persisting_stream_source(
             workspace,
             chat,
-            bind_console_stream(request, workspace, chat, console_stream),
+            _with_knowledge_stream_access(
+                request, bind_console_stream(request, workspace, chat, console_stream),
+            ),
         )
         try:
             queue = await _admit_console_submission(
@@ -1381,6 +1553,27 @@ async def post_console_upload(
         return await _post_console_upload(request, file, conversation_id, workspace)
 
 
+def _store_console_upload(file: UploadFile, path: Path) -> tuple[int, str]:
+    if file.size is not None:
+        check_upload_byte_count(file.size)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    size = 0
+    digest = hashlib.sha256()
+    staged = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".upload-", delete=False)
+    temporary_path = Path(staged.name)
+    try:
+        with staged:
+            while chunk := file.file.read(1024 * 1024):
+                size += len(chunk)
+                check_upload_byte_count(size)
+                digest.update(chunk)
+                staged.write(chunk)
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    return size, digest.hexdigest()
+
+
 async def _post_console_upload(request, file, conversation_id, workspace):
     await _require_console_conversation_write(
         request,
@@ -1393,14 +1586,15 @@ async def _post_console_upload(request, file, conversation_id, workspace):
         workspace,
         legacy_media_dir=console_channel.media_dir,
     )
-    media_dir.mkdir(parents=True, exist_ok=True)
-    data = await file.read()
-    check_upload_size(data)
     safe_name = _safe_filename(file.filename or "file")
     stored_name = f"{uuid.uuid4().hex}_{safe_name}"
 
     path = (media_dir / stored_name).resolve()
-    path.write_bytes(data)
+    try:
+        size, digest = await run_sync_io(_store_console_upload, file, path)
+    except asyncio.CancelledError:
+        path.unlink(missing_ok=True)
+        raise
     if is_multi_user_enabled():
         actor = get_actor(request)
         if actor.user_id is None:
@@ -1432,8 +1626,8 @@ async def _post_console_upload(request, file, conversation_id, workspace):
             storage_key=str(path),
             original_name=safe_name,
             media_type=media_type or "application/octet-stream",
-            size=len(data),
-            content_hash=f"sha256:{hashlib.sha256(data).hexdigest()}",
+            size=size,
+            content_hash=f"sha256:{digest}",
             created_at=now,
             updated_at=now,
         )
@@ -1442,16 +1636,36 @@ async def _post_console_upload(request, file, conversation_id, workspace):
         except Exception:
             path.unlink(missing_ok=True)
             raise
+        try:
+            document = await _personal_library_service().capture_delivery(
+                owner_user_id=actor.user_id,
+                source_id=attachment_id,
+                source=path,
+                filename=record.original_name,
+                media_type=record.media_type,
+                source_kind="uploaded",
+                agent_key=workspace.agent_id,
+                conversation_id=record.conversation_id,
+            )
+        except Exception as exc:
+            logger.warning("Attachment registered but knowledge capture failed (type=%s)", type(exc).__name__)
+            raise HTTPException(
+                503, detail={
+                    "code": "knowledge_upload_retry_required",
+                    "attachment_id": str(attachment_id),
+                },
+            ) from exc
         return {
             "url": f"/api/console/attachments/{attachment_id}",
             "attachment_id": str(attachment_id),
             "file_name": safe_name,
-            "size": len(data),
+            "size": size,
+            "knowledge_document_id": str(document.id) if document is not None else None,
         }
     return {
         "url": path,
         "file_name": safe_name,
-        "size": len(data),
+        "size": size,
     }
 
 
@@ -1814,14 +2028,6 @@ async def _run_console_chat_task(request_data, request, workspace, *, claimed):
 
     native_payload = _extract_session_and_payload(request_data)
     _apply_trusted_chat_identity(request, native_payload)
-    native_payload["_reference_conversation_id"] = _requested_conversation_id(
-        request_data
-    )
-    await _resolve_personal_library_references(
-        request,
-        workspace,
-        native_payload,
-    )
     session_id = console_channel.resolve_session_id(
         sender_id=native_payload["sender_id"],
         channel_meta=native_payload["meta"],
@@ -1844,6 +2050,8 @@ async def _run_console_chat_task(request_data, request, workspace, *, claimed):
         channel_id=native_payload["channel_id"],
         name=name,
     )
+    await _bind_knowledge_stream_access(request, workspace, str(chat.id))
+    await _prepare_console_library(request, workspace, native_payload, str(chat.id))
     run_id = str(claimed["run_id"]) if claimed is not None else str(uuid.uuid4())
     from ...models.runtime import prepare_console_model
 
@@ -1946,9 +2154,11 @@ async def _run_console_chat_task(request_data, request, workspace, *, claimed):
             stream_source = _persisting_stream_source(
                 workspace,
                 chat,
-                bind_console_stream(
-                    request, workspace, chat,
-                    _with_subtask_result(_with_personal_library_retrieval_trace(console_channel.stream_one)),
+                _with_knowledge_stream_access(
+                    request, bind_console_stream(
+                        request, workspace, chat,
+                        _with_subtask_result(_with_personal_library_retrieval_trace(console_channel.stream_one)),
+                    ),
                 ),
             )
             async for sse_line in stream_source(native_payload):
@@ -2180,6 +2390,11 @@ async def get_console_chat_task(
                     await _require_console_conversation_write(
                         request, workspace, bg.parent_conversation_id or bg.conversation_id,
                     )
+        elif bg.result is not None and not await conversation_knowledge_is_available(
+            repository=None, user_id=actor.user_id,
+            conversation_ids=(bg.conversation_id, bg.parent_conversation_id),
+        ):
+            raise HTTPException(409, "knowledge_access_revoked")
     response: Dict[str, Any] = {
         "status": bg.status,
         "conversation_id": bg.conversation_id,

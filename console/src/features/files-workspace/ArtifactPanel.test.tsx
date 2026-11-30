@@ -2,13 +2,15 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import ArtifactPanel from "./ArtifactPanel";
+import i18n from "../../i18n";
 const list = vi.hoisted(() => vi.fn());
 const copyArtifact = vi.hoisted(() => vi.fn());
 const collect = vi.hoisted(() => vi.fn());
 vi.mock("../../api/modules/artifacts", () => ({artifactsApi: {list, collect, download: vi.fn(), remove: vi.fn()}}));
 vi.mock("../../api/modules/personalLibrary", () => ({personalLibraryApi: {copyArtifact}}));
 
-beforeEach(() => {
+beforeEach(async () => {
+  await i18n.changeLanguage("zh");
   list.mockReset();
   copyArtifact.mockReset();
   collect.mockReset();
@@ -48,7 +50,7 @@ it("saves an artifact to the personal library and reports the new document", asy
   copyArtifact.mockResolvedValueOnce({relative_path: "artifacts/report.pdf"});
   render(<ArtifactPanel requestContext={{ agentId: "agent-a" }} onLibraryChanged={onLibraryChanged} />);
 
-  await userEvent.click(await screen.findByRole("button", {name: "保存到个人资料库"}));
+  await userEvent.click(await screen.findByRole("button", {name: "保存到个人知识库"}));
 
   expect(copyArtifact).toHaveBeenCalledWith(
     {sourcePath: "artifacts/report.pdf", destinationPath: "artifacts/report.pdf"},

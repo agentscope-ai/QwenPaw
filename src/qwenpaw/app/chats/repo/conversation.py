@@ -36,6 +36,7 @@ class ConversationRecord(_Record):
     model_override_id: UUID | None = None
     shared_app_id: UUID | None = None
     publication_id: UUID | None = None
+    private_library_used: bool = False
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
@@ -63,6 +64,7 @@ class ConversationMemberRecord(_Record):
     conversation_id: UUID
     user_id: UUID
     username: str
+    display_name: str | None = None
     role: Literal["viewer"] = "viewer"
     granted_by: UUID
     created_at: datetime
@@ -73,6 +75,7 @@ class ShareCandidate(_Record):
 
     user_id: UUID
     username: str
+    display_name: str | None = None
     platform_role: Literal["admin", "member"]
 
 
@@ -160,6 +163,10 @@ class ConversationShareEligibilityError(RuntimeError):
     """目标用户不满足当前 Agent 的会话分享资格。"""
 
 
+class ConversationPrivateLibraryError(ConversationShareEligibilityError):
+    """已读取个人知识的会话不能再向其他用户开放。"""
+
+
 class ConversationRepository(ABC):
 
     async def bind_publication(
@@ -235,6 +242,32 @@ class ConversationRepository(ABC):
         owner_user_id: UUID,
     ) -> list[ShareCandidate]:
         raise NotImplementedError
+
+    async def claim_personal_library_access(
+        self,
+        *,
+        conversation_id: UUID,
+        owner_user_id: UUID,
+        expected_agent_id: UUID,
+        parent_conversation_id: UUID | None = None,
+        parent_agent_id: UUID | None = None,
+        knowledge_dependencies: tuple[dict[str, str], ...] = (),
+        keep_private: bool = True,
+    ) -> bool:
+        """在授予个人知识正文访问前，将该会话固定为私有。"""
+        return False
+
+    async def propagate_private_library_access(
+        self,
+        *,
+        conversation_id: UUID,
+        owner_user_id: UUID,
+        expected_agent_id: UUID,
+        parent_conversation_id: UUID,
+        parent_agent_id: UUID,
+    ) -> bool:
+        """允许委托前，保护已有个人知识的来源和接收会话。"""
+        return False
 
     async def add_viewer(
         self,

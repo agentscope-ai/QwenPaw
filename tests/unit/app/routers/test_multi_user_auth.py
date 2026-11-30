@@ -6,6 +6,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
@@ -13,6 +15,7 @@ from qwenpaw.app.routers import auth as auth_router
 from qwenpaw.app.routers import me as me_router
 from qwenpaw.identity.models import PlatformRole, UserProfileUpdate, UserRecord
 from qwenpaw.identity.service import CurrentPasswordIncorrectError
+from qwenpaw.identity.repository import InitialRegistrationClosedError
 from qwenpaw.identity.preferences import UserPreferences
 from qwenpaw.identity.sessions import (
     AuthenticatedSession,
@@ -52,11 +55,13 @@ def issued(access: str = "access-one", refresh: str = "refresh-one"):
 class FakeUsers:
     def __init__(self) -> None:
         self.has_users_value = True
+        self.created = []
 
     async def has_users(self) -> bool:
         return self.has_users_value
 
-    async def create_user(self, username, password, platform_role):
+    async def create_user(self, username, password, platform_role, *, display_name=None, require_empty=False):
+        self.created.append((username, platform_role, display_name, require_empty))
         return ADMIN
 
     async def authenticate(self, username, password):
@@ -178,7 +183,7 @@ def test_incomplete_first_registration_can_recover_on_login(monkeypatch):
 
     monkeypatch.setattr(auth_router, "initialize_admin_agents", fail)
     response = client.post(
-        "/api/auth/register", json={"username": "admin", "password": "correct"}
+        "/api/auth/register", json={"username": "admin", "password": "correct", "display_name": "管理员"}
     )
     assert response.status_code == 503
     assert "secret-dsn" not in response.text
@@ -278,10 +283,11 @@ def test_first_registration_creates_admin_but_self_registration_stays_closed(
     client = build_client(monkeypatch, runtime)
     response = client.post(
         "/api/auth/register",
-        json={"username": "owner", "password": "correct"},
+        json={"username": "owner", "password": "correct", "display_name": "平台管理员"},
     )
     assert response.status_code == 200
     assert response.json()["user"]["platform_role"] == "admin"
+    assert runtime.users.created == [("owner", PlatformRole.ADMIN, "平台管理员", True)]
 
     runtime.users.has_users_value = True
     rejected = client.post(
@@ -289,6 +295,27 @@ def test_first_registration_creates_admin_but_self_registration_stays_closed(
         json={"username": "member", "password": "correct"},
     )
     assert rejected.status_code == 403
+    assert len(runtime.users.created) == 1
+
+
+def test_racing_first_registration_cannot_create_an_extra_admin(monkeypatch):
+    runtime = FakeRuntime()
+    runtime.users.has_users_value = False
+    client = build_client(monkeypatch, runtime)
+
+    async def concurrent_registration(*_args, **kwargs):
+        assert kwargs["require_empty"] is True
+        raise InitialRegistrationClosedError()
+
+    monkeypatch.setattr(runtime.users, "create_user", concurrent_registration)
+    response = client.post(
+        "/api/auth/register",
+        json={"username": "second-owner", "password": "correct", "display_name": "管理员"},
+    )
+
+    assert response.status_code == 403
+    assert "set-cookie" not in response.headers
+    assert "token" not in response.json()
 
 
 def test_me_preferences_sessions_logout_and_revoke_all(monkeypatch) -> None:
@@ -346,6 +373,68 @@ def test_current_user_updates_profile_without_accepting_governance_fields(
     assert updated.json()["user"]["department"] == "研发部"
     assert "password" not in updated.text.lower()
     assert rejected.status_code == 422
+
+
+@pytest.mark.parametrize("nickname", [None, "", " \t\n", "长" * 129])
+def test_current_user_profile_rejects_explicit_invalid_nickname(
+    monkeypatch, nickname
+) -> None:
+    response = build_client(monkeypatch, FakeRuntime()).patch(
+        "/api/me/profile",
+        json={"username": "admin", "display_name": nickname},
+    )
+    assert response.status_code == 422
+
+
+def test_current_user_profile_omission_keeps_legacy_account_supported(
+    monkeypatch,
+) -> None:
+    response = build_client(monkeypatch, FakeRuntime()).patch(
+        "/api/me/profile",
+        json={"username": "admin", "department": "研发部"},
+    )
+    assert response.status_code == 200
+    assert response.json()["user"]["display_name"] is None
+
+
+@pytest.mark.parametrize(
+    "fields,expected",
+    [
+        ({}, 400),
+        ({"display_name": None}, 400),
+        ({"display_name": " \t\n"}, 400),
+        ({"display_name": "长" * 129}, 400),
+    ],
+)
+def test_first_registration_requires_nickname_without_creating_account(
+    monkeypatch, fields, expected
+) -> None:
+    runtime = FakeRuntime()
+    runtime.users.has_users_value = False
+    response = build_client(monkeypatch, runtime).post(
+        "/api/auth/register",
+        json={"username": "admin", "password": "test-password", **fields},
+    )
+    assert response.status_code == expected
+    assert runtime.users.created == []
+    assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize("fields", [{}, {"display_name": None}, {"display_name": ""}])
+def test_legacy_registration_remains_compatible_without_nickname(
+    monkeypatch, fields
+) -> None:
+    client = build_client(monkeypatch, FakeRuntime())
+    monkeypatch.setattr(auth_router, "is_multi_user_enabled", lambda: False)
+    monkeypatch.setenv("QWENPAW_AUTH_ENABLED", "true")
+    monkeypatch.setattr(auth_router, "has_registered_users", lambda: False)
+    monkeypatch.setattr(auth_router, "register_user", lambda *_args: "legacy-token")
+    response = client.post(
+        "/api/auth/register",
+        json={"username": "admin", "password": "test-password", **fields},
+    )
+    assert response.status_code == 200
+    assert response.json()["token"] == "legacy-token"
 
 
 def test_current_user_change_password_requires_old_password_and_revokes_sessions(

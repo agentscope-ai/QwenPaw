@@ -32,7 +32,7 @@
 
   &.toolCallCompactLoading {
     .toolCallLabel {
-      color: var(--ant-color-primary, #1677ff);
+      color: var(--app-primary);
     }
   }
 
@@ -74,7 +74,7 @@
 }
 
 .toolCallIconSuccess {
-  color: var(--ant-color-text-secondary, #8c8c8c);
+  color: var(--app-text-secondary);
 }
 
 .toolCallIconError {
@@ -84,8 +84,8 @@
 .toolCallSpinner {
   width: 14px;
   height: 14px;
-  border: 2px solid var(--ant-color-border, rgba(0, 0, 0, 0.1));
-  border-top-color: var(--ant-color-primary, #1677ff);
+  border: 2px solid var(--app-border);
+  border-top-color: var(--app-primary);
   border-radius: 50%;
   flex-shrink: 0;
   animation: toolSpin 0.8s linear infinite;
@@ -98,7 +98,7 @@
 }
 
 .toolCallLabel {
-  color: var(--ant-color-text, rgba(0, 0, 0, 0.88));
+  color: var(--app-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -107,7 +107,7 @@
   max-width: 100%;
 
   &:hover {
-    color: var(--ant-color-primary, #1677ff);
+    color: var(--app-primary);
     text-decoration: underline;
   }
 }
@@ -151,7 +151,7 @@
   max-height: 360px;
   overflow-y: auto;
   border-radius: 8px;
-  box-shadow: 0 1px 4px var(--ant-color-border, rgba(0, 0, 0, 0.08));
+  box-shadow: 0 1px 4px var(--app-border);
 }
 
 .diffLineDel {
@@ -179,7 +179,7 @@
   max-width: 256px;
   border-radius: 8px;
   overflow: hidden;
-  border: 1px solid var(--ant-color-border-secondary, rgba(0, 0, 0, 0.06));
+  border: 1px solid var(--app-border);
 }
 
 // Bubble media (reused by MediaPreview)
@@ -187,13 +187,13 @@
   width: 256px;
   height: 144px;
   border-radius: 8px;
-  border: 1px solid rgba(0, 0, 0, 0.06);
+  border: 1px solid var(--app-border);
   overflow: hidden;
 }
 
 .bubbleAudio {
-  background-color: var(--ant-color-bg-base, #fff);
-  border: 1px solid rgba(0, 0, 0, 0.06);
+  background-color: var(--app-surface-muted);
+  border: 1px solid var(--app-border);
   padding-right: 4px;
   border-radius: 20px;
   width: fit-content;
@@ -206,8 +206,8 @@
 
 :global(.dark-mode) {
   .bubbleAudio {
-    background-color: #2a2a2a;
-    border-color: rgba(255, 255, 255, 0.12);
+    background-color: var(--app-surface-muted);
+    border-color: var(--app-border);
   }
 }
 
@@ -219,7 +219,7 @@
 .filePreviewLink {
   flex: 0 0 auto;
   padding: 0;
-  color: var(--ant-color-link, #1677ff);
+  color: var(--app-primary);
   font: inherit;
   font-size: 12px;
   line-height: 1;
@@ -228,12 +228,12 @@
   cursor: pointer;
 
   &:hover {
-    color: var(--ant-color-link-hover, #69b1ff);
+    color: var(--app-primary);
     text-decoration: underline;
   }
 
   &:focus-visible {
-    outline: 2px solid var(--ant-color-primary-border, #91caff);
+    outline: 2px solid var(--app-primary-border);
     outline-offset: 2px;
     border-radius: 2px;
   }
@@ -241,18 +241,18 @@
 
 :global(.dark-mode) {
   .filePreviewLink {
-    color: var(--ant-blue-4, #69b1ff);
+    color: var(--app-primary);
   }
 }
 
 // Default block (input/output sections)
 .defaultBlock {
   margin: 4px 0 4px 0;
-  border: 1px solid var(--ant-color-border-secondary, rgba(0, 0, 0, 0.06));
+  border: 1px solid var(--app-border);
   border-radius: 8px;
   overflow: hidden;
-  box-shadow: 0 1px 3px var(--ant-color-border-secondary, rgba(0, 0, 0, 0.06));
-  background: var(--ant-color-bg-container, #fff);
+  box-shadow: 0 1px 3px var(--app-border);
+  background: var(--app-surface);
   max-width: 100%;
   box-sizing: border-box;
 }
@@ -262,9 +262,8 @@
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.02));
-  border-bottom: 1px solid
-    var(--ant-color-border-secondary, rgba(0, 0, 0, 0.06));
+  background: var(--app-surface-muted);
+  border-bottom: 1px solid var(--app-border);
 }
 
 .defaultBlockTitle {
@@ -282,15 +281,15 @@
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--ant-color-text-quaternary, #bbb);
+  color: var(--app-text-tertiary);
   cursor: pointer;
   font-size: 13px;
   padding: 0;
   transition: all 0.15s;
 
   &:hover {
-    background: rgba(0, 0, 0, 0.06);
-    color: var(--ant-color-text-secondary, #666);
+    background: var(--app-primary-soft);
+    color: var(--app-text-secondary);
   }
 }
 
@@ -304,7 +303,7 @@
   word-break: break-all;
   max-height: 300px;
   overflow-y: auto;
-  color: var(--ant-color-text, #000) !important;
+  color: var(--app-text) !important;
 }
 
 .defaultBlockContentMd {
@@ -313,7 +312,7 @@
   line-height: 1.6;
   max-height: 360px;
   overflow-y: auto;
-  color: var(--ant-color-text, #000) !important;
+  color: var(--app-text) !important;
 
   :global(p),
   :global(ul),
@@ -328,12 +327,12 @@
   }
   :global(th),
   :global(td) {
-    border: 1px solid rgba(0, 0, 0, 0.06);
+    border: 1px solid var(--app-border);
     padding: 6px 10px;
     text-align: left;
   }
   :global(th) {
-    background: rgba(0, 0, 0, 0.02);
+    background: var(--app-surface-muted);
     font-weight: 500;
   }
 }
@@ -341,7 +340,7 @@
 // Inline result (next to tool label)
 .toolCallInlineResult {
   font-size: 12px;
-  color: var(--ant-color-text-tertiary, #999);
+  color: var(--app-text-tertiary);
   margin-left: 6px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -387,12 +386,12 @@
   line-height: 1.6;
   margin: 4px 0 2px 18px;
   padding: 8px 12px;
-  background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.03));
+  background: var(--app-surface-muted);
   border-radius: 8px;
   overflow-x: auto;
   max-height: 360px;
-  color: var(--ant-color-text, #000) !important;
-  box-shadow: 0 1px 4px var(--ant-color-border, rgba(0, 0, 0, 0.08));
+  color: var(--app-text) !important;
+  box-shadow: 0 1px 4px var(--app-border);
 
   :global(p),
   :global(ul),
@@ -417,12 +416,12 @@
   }
   :global(th),
   :global(td) {
-    border: 1px solid rgba(0, 0, 0, 0.06);
+    border: 1px solid var(--app-border);
     padding: 6px 10px;
     text-align: left;
   }
   :global(th) {
-    background: rgba(0, 0, 0, 0.02);
+    background: var(--app-surface-muted);
     font-weight: 500;
   }
 }

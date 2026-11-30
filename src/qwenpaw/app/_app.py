@@ -789,6 +789,7 @@ async def lifespan(  # pylint: disable=too-many-statements,too-many-branches
 
     _bg_task = asyncio.create_task(_background_startup())
     console_dispatch = None
+    knowledge_dispatch = None
     if is_multi_user_enabled():
         from functools import partial
         from ..persistence.console_tasks import ConsoleTaskRepository
@@ -800,10 +801,25 @@ async def lifespan(  # pylint: disable=too-many-statements,too-many-branches
         console_dispatch = asyncio.create_task(
             app.state.console_task_worker.serve(app.state.startup_ready),
         )
+        from ..knowledge_base.index_jobs import KnowledgeIndexJobs, KnowledgeIndexWorker
+        from ..personal_library.repository import PostgresPersonalLibraryRepository
+        from ..personal_library.service import PersonalLibraryService
+
+        knowledge_schema = get_identity_schema()
+        knowledge_dispatch = asyncio.create_task(
+            KnowledgeIndexWorker(
+                KnowledgeIndexJobs(knowledge_schema),
+                PersonalLibraryService(repository=PostgresPersonalLibraryRepository(schema=knowledge_schema)),
+            ).serve(app.state.startup_ready),
+        )
 
     try:
         yield
     finally:
+        if knowledge_dispatch is not None:
+            knowledge_dispatch.cancel()
+            with suppress(asyncio.CancelledError):
+                await knowledge_dispatch
         if console_dispatch is not None:
             console_dispatch.cancel()
             with suppress(asyncio.CancelledError):

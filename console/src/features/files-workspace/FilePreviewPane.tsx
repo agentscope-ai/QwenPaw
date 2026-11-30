@@ -1,3 +1,4 @@
+import { Button, Space } from "antd";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   getAccessSessionGeneration,
@@ -63,6 +64,10 @@ function ScopedFilePreview({ locator, requestContext }: FilePreviewPaneProps) {
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [previewPath, setPreviewPath] = useState(locator.relativePath);
+  const [offsets, setOffsets] = useState([0]);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const offset = offsets[offsets.length - 1];
   const binaryUrl = useMemo(() => fileLocatorDownloadUrl(locator), [locator]);
 
   useEffect(() => {
@@ -70,6 +75,7 @@ function ScopedFilePreview({ locator, requestContext }: FilePreviewPaneProps) {
     setLoading(true);
     setFailed(false);
     setContent("");
+    setNextOffset(null);
     const load = async () => {
       if (locator.category === "memory") {
         if (!locator.memoryScope || !locator.memorySection)
@@ -90,16 +96,14 @@ function ScopedFilePreview({ locator, requestContext }: FilePreviewPaneProps) {
       }
       if (locator.category === "library") {
         if (!locator.stableId) throw new Error("missing_library_id");
-        const previewType = getPreviewType(locator.relativePath);
+        const document = await personalLibraryApi.metadata(locator.stableId);
+        if (!active) return "";
+        setPreviewPath(document.name || document.relative_path.split("/").pop() || document.relative_path);
+        const previewType = getPreviewType(document.relative_path);
         if (previewType === "pdf" || previewType === "image") return "";
-        return (
-          await personalLibraryApi.readText(
-            locator.stableId,
-            0,
-            65_536,
-            requestContext,
-          )
-        ).content;
+        const page = await personalLibraryApi.readText(locator.stableId, offset);
+        if (active) setNextOffset(page.next_offset ?? null);
+        return page.content;
       }
       if (!binaryUrl) throw new Error("missing_download_url");
       return readFileResponse(binaryUrl, requestContext, async (response) => {
@@ -125,7 +129,20 @@ function ScopedFilePreview({ locator, requestContext }: FilePreviewPaneProps) {
     return () => {
       active = false;
     };
-  }, [binaryUrl, locator, requestContext]);
+  }, [binaryUrl, locator, offset, requestContext]);
+
+  const pagination = locator.category === "library" && (offsets.length > 1 || nextOffset !== null) && (
+    <Space style={{ marginBottom: 12 }}>
+      <Button size="small" disabled={offsets.length <= 1} onClick={() => setOffsets((current) => current.slice(0, -1))}>
+        {t("files.personalLibrary.previewPrevious")}
+      </Button>
+      <Button size="small" disabled={nextOffset === null} onClick={() => {
+        if (nextOffset !== null && nextOffset > offset) setOffsets((current) => [...current, nextOffset]);
+      }}>
+        {t("files.personalLibrary.previewNext")}
+      </Button>
+    </Space>
+  );
 
   if (loading) return <div className={styles.empty}>加载中</div>;
   if (failed) {
@@ -134,25 +151,32 @@ function ScopedFilePreview({ locator, requestContext }: FilePreviewPaneProps) {
         ? "files.personalLibrary.previewFailed"
         : "files.fileCenter.loadFailed";
     return (
-      <div className={styles.empty} role="alert">
-        {t(messageKey)}
-      </div>
+      <>
+        {pagination}
+        <div className={styles.empty} role="alert">{t(messageKey)}</div>
+      </>
     );
   }
-  if (!isPreviewable(locator.relativePath)) {
-    return content ? (
-      <pre className={styles.textPreview}>{content}</pre>
-    ) : (
-      <div className={styles.empty}>该文件暂不支持预览</div>
+  if (!isPreviewable(previewPath)) {
+    return (
+      <>
+        {pagination}
+        {content ? <pre className={styles.textPreview}>{content}</pre> : (
+          <div className={styles.empty}>该文件暂不支持预览</div>
+        )}
+      </>
     );
   }
   return (
-    <FilePreview
-      filePath={locator.relativePath}
-      content={content}
-      binaryUrl={binaryUrl ?? undefined}
-      binaryHeaders={authenticatedHeaders(requestContext)}
-      workspaceBacked={false}
-    />
+    <>
+      {pagination}
+      <FilePreview
+        filePath={previewPath}
+        content={content}
+        binaryUrl={binaryUrl ?? undefined}
+        binaryHeaders={authenticatedHeaders(requestContext)}
+        workspaceBacked={false}
+      />
+    </>
   );
 }

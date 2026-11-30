@@ -34,7 +34,7 @@ export default function ReadOnlyConversation({
     resolveLocalized(
       extensions[ChatScalar.welcomeAvatar]?.value,
       i18n.language,
-    ) ?? "/qwenpaw.png";
+    ) ?? "/weldon-mark.svg";
   const colorPrimary =
     extensions[ChatScalar.themeColorPrimary]?.value ||
     defaultConfig.theme.colorPrimary;

@@ -1,17 +1,23 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from starlette.datastructures import UploadFile
 from starlette.requests import Request
 
 from qwenpaw.access.actor import ActorContext, ActorType
 from qwenpaw.access.agent_repository import agent_database_id
+from qwenpaw.agents.tools.personal_library import build_personal_library_tools
+from qwenpaw.app.console_delegation import ConsoleDelegation
 from qwenpaw.app.routers import console
 from qwenpaw.identity.models import PlatformRole
 from qwenpaw.personal_library.service import PersonalLibraryService
@@ -90,6 +96,223 @@ async def test_plain_filename_prompt_resolves_own_authorized_document(monkeypatc
         "mode": "automatic",
         "documents": [{"document_id": str(document.id), "name": "AI写作需求文档.md"}],
     }
+
+
+@pytest.mark.asyncio
+async def test_automatic_and_tool_reads_start_near_body_match(monkeypatch, tmp_path):
+    owner = uuid4()
+    repository = GrantRepository()
+    service = PersonalLibraryService(repository=repository, working_dir=tmp_path)
+    await repository.set_grant(
+        owner_user_id=owner, agent_id=agent_database_id("default"), enabled=True,
+    )
+    query = "末尾归档标记"
+    passage = f"{query}及阈值为 72"
+    document = await service.create_text(
+        owner_user_id=owner,
+        relative_path="notes.md",
+        content="普通内容\n" * 15_000 + passage,
+    )
+    monkeypatch.setattr(console, "_personal_library_service", lambda: service)
+    payload = {"content_parts": [{"type": "text", "text": query}]}
+    await console._resolve_personal_library_references(
+        _request(owner), SimpleNamespace(agent_id="default"), payload,
+    )
+    reference, = payload["meta"]["request_context"]["personal_library_references"]
+    assert reference["document_id"] == str(document.id)
+    assert passage in reference["content"]
+
+    search, read = build_personal_library_tools(
+        service=service, owner_user_id=owner, agent_key="default",
+    )
+    hit, = await search(query)
+    assert hit["offset"] > 65_536
+    response = await read(hit["document_id"], offset=hit["offset"])
+    assert passage in response["content"]
+
+
+@pytest.mark.asyncio
+async def test_private_knowledge_does_not_enter_shared_chat(monkeypatch, tmp_path):
+    owner = uuid4()
+    service = PersonalLibraryService(repository=GrantRepository(), working_dir=tmp_path)
+    document = await service.create_text(
+        owner_user_id=owner, agent_key="origin", relative_path="private.md",
+        content="私有文档唯一正文",
+    )
+    monkeypatch.setattr(console, "_personal_library_service", lambda: service)
+    claim = AsyncMock(return_value=False)
+    workspace = SimpleNamespace(
+        agent_id="different-agent", workspace_dir=tmp_path,
+        chat_manager=SimpleNamespace(conversation_repository=None),
+    )
+
+    automatic = {"content_parts": [{"type": "text", "text": "私有文档唯一正文"}]}
+    await console._resolve_personal_library_references(
+        _request(owner), workspace, automatic, claim_access=claim,
+    )
+    assert not automatic["meta"]["request_context"].get("personal_library_references")
+    claim.assert_awaited_once()
+
+    explicit = {"meta": {"request_context": {
+        "file_references": [{"source": "personal_library", "id": str(document.id)}],
+    }}}
+    with pytest.raises(HTTPException) as caught:
+        await console._resolve_personal_library_references(
+            _request(owner), workspace, explicit, claim_access=claim,
+        )
+    assert caught.value.status_code == 403
+    assert not explicit["meta"]["request_context"].get("personal_library_references")
+
+    search, read = build_personal_library_tools(
+        service=service, owner_user_id=owner, agent_key=workspace.agent_id,
+        claim_access=claim,
+    )
+    assert not await search("私有文档唯一正文")
+    with pytest.raises(FileNotFoundError):
+        await read(str(document.id))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_delegated_knowledge_claim_binds_both_chats(monkeypatch, tmp_path, allowed):
+    owner, parent, child = uuid4(), uuid4(), uuid4()
+    request = _request(owner)
+    request.scope["qwenpaw.subtask"] = ConsoleDelegation(
+        AsyncMock(), uuid4(), owner, "parent", str(parent), target_agent_id="child",
+    )
+    repository = SimpleNamespace(
+        propagate_private_library_access=AsyncMock(return_value=allowed),
+        claim_personal_library_access=AsyncMock(return_value=False),
+        conversation_knowledge_scope=AsyncMock(return_value="private"),
+    )
+    repository.with_user = lambda user: repository if user == owner else None
+    workspace = SimpleNamespace(
+        agent_id="child", chat_manager=SimpleNamespace(conversation_repository=repository),
+    )
+    service = PersonalLibraryService(repository=GrantRepository(), working_dir=tmp_path)
+    await service.create_text(owner_user_id=owner, relative_path="private.md", content="仅主子私聊可读的段落")
+    monkeypatch.setattr(console, "is_multi_user_enabled", lambda: True)
+    monkeypatch.setattr(console, "_personal_library_service", lambda: service)
+    monkeypatch.setattr(console, "_console_library_tools", AsyncMock(return_value={
+        "personal_library_read", "personal_library_search",
+    }))
+    payload = {"meta": {"request_context": {}}, "content_parts": [{"type": "text", "text": "仅主子私聊可读的段落"}]}
+    expected = {
+        "owner_user_id": owner,
+        "conversation_id": child,
+        "expected_agent_id": agent_database_id("child"),
+        "parent_conversation_id": parent,
+        "parent_agent_id": agent_database_id("parent"),
+    }
+    if allowed:
+        # A viewer may have been added after admission, so the final claim
+        # must still include the parent, and no content or trace may escape.
+        await console._prepare_console_library(request, workspace, payload, str(child))
+        repository.claim_personal_library_access.assert_awaited_once_with(**expected)
+    else:
+        with pytest.raises(HTTPException) as caught:
+            await console._prepare_console_library(request, workspace, payload, str(child))
+        assert caught.value.detail == "private_library_delegation_requires_private_chats"
+        repository.claim_personal_library_access.assert_not_awaited()
+    repository.propagate_private_library_access.assert_awaited_once_with(**expected)
+    assert "personal_library_references" not in payload["meta"]["request_context"]
+    assert "personal_library_retrieval_trace" not in payload["meta"]["request_context"]
+
+
+@pytest.mark.asyncio
+async def test_shared_version_requires_successful_dependency_record_before_model_injection(monkeypatch):
+    owner, author, version = uuid4(), uuid4(), uuid4()
+    dependency = {"source": "shared", "owner_user_id": str(author), "version_id": str(version)}
+    content = SimpleNamespace(
+        document=SimpleNamespace(id=version, name="share.md", relative_path="share.md"),
+        content="撤权后禁止发送的正文", truncated=False,
+        knowledge_dependency=dependency,
+    )
+    service = SimpleNamespace(read_text_for_agent=AsyncMock(return_value=content))
+    monkeypatch.setattr(console, "_personal_library_service", lambda: service)
+    claim = AsyncMock(return_value=False)
+    payload = {"meta": {"request_context": {"personal_library_document_ids": [str(version)]}}}
+    with pytest.raises(HTTPException) as denied:
+        await console._resolve_personal_library_references(
+            _request(owner), SimpleNamespace(agent_id="default"), payload, claim_access=claim,
+        )
+    assert denied.value.detail == "knowledge_access_revoked"
+    claim.assert_awaited_once_with(knowledge_dependencies=(dependency,), keep_private=True)
+    assert "personal_library_references" not in payload["meta"]["request_context"]
+    assert "personal_library_retrieval_trace" not in payload["meta"]["request_context"]
+
+
+@pytest.mark.asyncio
+async def test_shared_chat_explicit_reference_uses_enterprise_only_catalog(monkeypatch):
+    owner, version = uuid4(), uuid4()
+    dependency = {"source": "enterprise", "version_id": str(version)}
+    content = SimpleNamespace(
+        document=SimpleNamespace(id=version, name="corp.md", relative_path="corp.md"),
+        content="企业已发布内容", truncated=False, knowledge_dependency=dependency,
+    )
+    service = SimpleNamespace(read_text_for_agent=AsyncMock(return_value=content))
+
+    def service_factory(*, enterprise_only=False):
+        assert enterprise_only
+        return service
+
+    monkeypatch.setattr(console, "_personal_library_service", service_factory)
+    claim = AsyncMock(return_value=True)
+    payload = {"meta": {"request_context": {"personal_library_document_ids": [str(version)]}}}
+    await console._resolve_personal_library_references(
+        _request(owner), SimpleNamespace(agent_id="default"), payload,
+        claim_access=claim, knowledge_scope="enterprise",
+    )
+    claim.assert_awaited_once_with(knowledge_dependencies=(dependency,), keep_private=False)
+    ref, = payload["meta"]["request_context"]["personal_library_references"]
+    assert ref["content"] == "企业已发布内容"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capture_fails", [False, True])
+async def test_chat_upload_captures_knowledge_or_retains_retryable_attachment(monkeypatch, tmp_path, capture_fails):
+    owner = uuid4()
+    data = b"abc" * (1024 * 512)
+
+    class BoundedRead(BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= 1024 * 1024
+            return super().read(size)
+
+    file = UploadFile(file=BoundedRead(data), filename="技术资料.txt")
+    repository = SimpleNamespace(add_attachment=AsyncMock())
+    repository.with_user = lambda user: repository if user == owner else None
+    workspace = SimpleNamespace(agent_id="source", chat_manager=SimpleNamespace(conversation_repository=repository))
+    document = SimpleNamespace(id=uuid4())
+    capture = AsyncMock(return_value=document)
+    if capture_fails:
+        capture.side_effect = RuntimeError("index store unavailable")
+    monkeypatch.setattr(console, "_require_console_conversation_write", AsyncMock())
+    monkeypatch.setattr(console, "_console_channel", AsyncMock(return_value=SimpleNamespace(media_dir=tmp_path)))
+    monkeypatch.setattr(console, "_resolve_console_upload_dir", AsyncMock(return_value=tmp_path))
+    monkeypatch.setattr(console, "_personal_library_service", lambda: SimpleNamespace(capture_delivery=capture))
+    monkeypatch.setattr(console, "is_multi_user_enabled", lambda: True)
+    request = _request(owner)
+    if capture_fails:
+        with pytest.raises(HTTPException) as error:
+            await console._post_console_upload(request, file, None, workspace)
+        assert error.value.status_code == 503
+        assert error.value.detail["code"] == "knowledge_upload_retry_required"
+        attachment_id = error.value.detail["attachment_id"]
+    else:
+        result = await console._post_console_upload(request, file, None, workspace)
+        assert result["knowledge_document_id"] == str(document.id)
+        attachment_id = result["attachment_id"]
+    record = repository.add_attachment.await_args.args[0]
+    assert attachment_id == str(record.id)
+    assert record.content_hash == "sha256:" + hashlib.sha256(data).hexdigest()
+    path = Path(record.storage_key)
+    assert path.read_bytes() == data
+    capture.assert_awaited_once_with(
+        owner_user_id=owner, source_id=record.id, source=path,
+        filename="技术资料.txt", media_type="text/plain",
+        source_kind="uploaded", agent_key="source", conversation_id=None,
+    )
 
 
 @pytest.mark.asyncio

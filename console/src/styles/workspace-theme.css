@@ -1,0 +1,95 @@
+/* Shared visual tokens for the workspace and its portalled controls. */
+:root {
+  --app-primary: #245fe5;
+  --app-primary-solid: #245fe5;
+  --app-primary-solid-hover: #174fcf;
+  --app-primary-hover: #174fcf;
+  --app-primary-soft: #edf4ff;
+  --app-primary-border: #bfd3fb;
+  --app-bg: #f4f8fd;
+  --app-surface: #ffffff;
+  --app-surface-raised: #ffffff;
+  --app-surface-muted: #f7faff;
+  --app-border: #e0e9f5;
+  --app-text: #172c4c;
+  --app-text-secondary: #5d7190;
+  --app-text-tertiary: #7486a1;
+  --app-shadow-sm: 0 2px 8px #244b7910;
+  --app-shadow-md: 0 12px 36px #244b7914;
+  --app-focus-ring: 0 0 0 3px #245fe51f;
+  --app-radius: 12px;
+  --app-duration: 180ms;
+  --colorPrimary: var(--app-primary);
+  --colorPrimaryBg: var(--app-primary-soft);
+  --colorBgBase: var(--app-surface);
+  --colorBgContainer: var(--app-surface);
+  --colorBgLayout: var(--app-bg);
+  --colorBorder: var(--app-border);
+  --colorText: var(--app-text);
+  --colorTextSecondary: var(--app-text-secondary);
+  --color-fill-secondary: var(--app-primary-soft);
+  --color-fill-tertiary: var(--app-surface-muted);
+  --text-secondary: var(--app-text-secondary);
+  color-scheme: light;
+}
+
+html.dark-mode {
+  --app-primary: #8bb6ff;
+  --app-primary-hover: #a9c9ff;
+  --app-primary-soft: #19365a;
+  --app-primary-border: #315b88;
+  --app-bg: #0b1628;
+  --app-surface: #11233c;
+  --app-surface-raised: #152c48;
+  --app-surface-muted: #172c46;
+  --app-border: #2b4260;
+  --app-text: #e6efff;
+  --app-text-secondary: #adc1dc;
+  --app-text-tertiary: #90a7c4;
+  --app-shadow-sm: 0 2px 8px #030a1829;
+  --app-shadow-md: 0 12px 36px #030a1845;
+  --app-focus-ring: 0 0 0 3px #8bb6ff2e;
+}
+
+/* Match the legacy vendor prefix and native Ant Design portals. */
+:is(.qwenpaw-modal-content, .ant-modal-content) {
+  border: 1px solid var(--app-border);
+  border-radius: 16px;
+  box-shadow: 0 24px 80px #142d542b;
+}
+
+:is(
+    .qwenpaw-dropdown-menu,
+    .ant-dropdown-menu,
+    .qwenpaw-select-dropdown,
+    .ant-select-dropdown
+  ) {
+  border: 1px solid var(--app-border);
+  box-shadow: var(--app-shadow-md);
+}
+
+:is(.qwenpaw-table-thead, .ant-table-thead) > tr > th {
+  font-weight: 600;
+}
+
+:is(.qwenpaw-btn, .ant-btn) {
+  transition:
+    color var(--app-duration),
+    background-color var(--app-duration),
+    border-color var(--app-duration),
+    box-shadow var(--app-duration);
+}
+
+:is(.qwenpaw-btn, .ant-btn):focus-visible {
+  outline: 2px solid var(--app-primary);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --app-duration: 0ms;
+  }
+  :is(.qwenpaw-btn, .ant-btn) {
+    transition: none;
+  }
+}

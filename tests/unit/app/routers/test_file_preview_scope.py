@@ -9,8 +9,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from qwenpaw.app.routers import files
+from qwenpaw.access.actor import ActorContext, ActorType
 from qwenpaw.access.agent_repository import agent_database_id
 from qwenpaw.app.chats.repo import AttachmentRecord
+from qwenpaw.identity.models import PlatformRole
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +23,27 @@ def authorized_preview_agent(monkeypatch):
     monkeypatch.setattr("qwenpaw.app.agent_context.get_agent_for_request", get_agent)
     monkeypatch.setattr("qwenpaw.artifacts.repository.PostgresArtifactRepository", lambda **kwargs: SimpleNamespace(
         list_active=AsyncMock(return_value=[]), get=AsyncMock(return_value=None),
+        runtime_provenance_candidates=AsyncMock(return_value=[]),
+        runtime_scope_knowledge_origins=AsyncMock(return_value=()),
     ))
+
+
+def _preview_app(actor_id, *, platform_role=PlatformRole.MEMBER):
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def authenticate(request, call_next):
+        request.state.actor = ActorContext(
+            user_id=actor_id,
+            actor_type=ActorType.USER,
+            platform_role=platform_role,
+            admin_mode=False,
+            request_id="preview-scope-test",
+        )
+        return await call_next(request)
+
+    app.include_router(files.router, prefix="/api")
+    return app
 
 
 @pytest.mark.parametrize("foreign", [False, True])
@@ -35,12 +57,7 @@ def test_multi_user_preview_is_limited_to_own_runtime(tmp_path, monkeypatch, for
     monkeypatch.setattr(files, "_ALLOWED_ROOT", tmp_path)
     monkeypatch.setattr(files, "_check_path", lambda path: None)
     monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
-    monkeypatch.setattr(
-        "qwenpaw.access.dependencies.get_actor",
-        lambda request: SimpleNamespace(user_id=owner),
-    )
-    app = FastAPI()
-    app.include_router(files.router, prefix="/api")
+    app = _preview_app(owner)
     client = TestClient(app)
     response = client.get("/api/files/preview/" + target.as_posix())
     assert response.status_code == (403 if foreign else 200)
@@ -71,13 +88,11 @@ def test_legacy_media_preview_requires_matching_live_attachment(tmp_path, monkey
     monkeypatch.setattr(files, "_ALLOWED_ROOT", tmp_path)
     monkeypatch.setattr(files, "_check_path", lambda path: None)
     monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
-    monkeypatch.setattr("qwenpaw.access.dependencies.get_actor", lambda request: SimpleNamespace(user_id=owner))
     if case == "symlink":
         def reject(path):
             raise ValueError("artifact_symlink_denied")
         monkeypatch.setattr("qwenpaw.artifacts.service.reject_symlink_path", reject)
-    app = FastAPI()
-    app.include_router(files.router, prefix="/api")
+    app = _preview_app(owner)
     response = TestClient(app).request(method, "/api/files/preview/" + target.as_posix())
     owned = case in {"owned", "owned_saved"}
     assert response.status_code == (200 if owned else 403)
@@ -92,13 +107,12 @@ def test_legacy_media_preview_requires_matching_live_attachment(tmp_path, monkey
 def test_preview_of_chinese_pdf_rechecks_current_agent_access(tmp_path, monkeypatch, method, case):
     owner = uuid4()
     target = (tmp_path / "user_workspaces" / str(owner) / "designer"
-              / "artifacts" / ".registered" / "snapshot" / "2026-09-17_防水行业新闻简报.pdf")
+              / "artifacts" / "snapshot" / "2026-09-17_防水行业新闻简报.pdf")
     target.parent.mkdir(parents=True)
     target.write_bytes(b"%PDF-owned-waterproofing-brief")
     monkeypatch.setattr(files, "WORKING_DIR", tmp_path)
     monkeypatch.setattr(files, "_ALLOWED_ROOT", tmp_path)
     monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
-    monkeypatch.setattr("qwenpaw.access.dependencies.get_actor", lambda request: SimpleNamespace(user_id=owner))
     authorized = AsyncMock()
 
     async def get_agent(request, agent_id=None, **kwargs):
@@ -109,8 +123,7 @@ def test_preview_of_chinese_pdf_rechecks_current_agent_access(tmp_path, monkeypa
         return SimpleNamespace(agent_id=agent_id)
 
     monkeypatch.setattr("qwenpaw.app.agent_context.get_agent_for_request", get_agent)
-    app = FastAPI()
-    app.include_router(files.router, prefix="/api")
+    app = _preview_app(owner)
     response = TestClient(app).request(
         method, "/api/files/preview/" + quote(target.as_posix(), safe=""),
         headers={"X-Agent-Id": "other-agent" if case == "wrong_agent" else "designer"},
@@ -135,9 +148,7 @@ async def test_preview_does_not_decode_a_literal_percent_filename_again(tmp_path
     monkeypatch.setattr(files, "WORKING_DIR", tmp_path)
     monkeypatch.setattr(files, "_ALLOWED_ROOT", tmp_path)
     monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
-    monkeypatch.setattr("qwenpaw.access.dependencies.get_actor", lambda request: SimpleNamespace(user_id=owner))
-    app = FastAPI()
-    app.include_router(files.router, prefix="/api")
+    app = _preview_app(owner)
     # 当前 Starlette TestClient 兼容层会额外 unquote；直接 ASGI transport
     # 保持与真实服务器一致的一次 URL 解码，才能检测应用层的重复解码。
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -159,9 +170,7 @@ async def test_encoded_traversal_cannot_read_another_agent_in_same_user_tree(tmp
     monkeypatch.setattr(files, "WORKING_DIR", tmp_path)
     monkeypatch.setattr(files, "_ALLOWED_ROOT", tmp_path)
     monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
-    monkeypatch.setattr("qwenpaw.access.dependencies.get_actor", lambda request: SimpleNamespace(user_id=owner))
-    app = FastAPI()
-    app.include_router(files.router, prefix="/api")
+    app = _preview_app(owner)
     attack = own_root.as_posix() + "/designer/../other-agent/private.pdf"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/files/preview/" + quote(attack, safe=""), headers={"X-Agent-Id": "designer"})
@@ -171,7 +180,7 @@ async def test_encoded_traversal_cannot_read_another_agent_in_same_user_tree(tmp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
-@pytest.mark.parametrize("case", ["owned", "other_selected_agent", "foreign_admin", "deleted"])
+@pytest.mark.parametrize("case", ["owned", "other_selected_agent", "foreign_admin", "deleted", "unregistered"])
 async def test_registered_preview_keeps_owner_access_without_agent_runtime(tmp_path, monkeypatch, method, case):
     import httpx
     from dataclasses import replace
@@ -183,37 +192,45 @@ async def test_registered_preview_keeps_owner_access_without_agent_runtime(tmp_p
     runtime.mkdir(parents=True)
     source = runtime / "已交付报告.pdf"
     source.write_bytes(b"%PDF-owned-persistent-report")
+    conversation_id = uuid4()
     repository = SimpleNamespace(
         find_active_by_content=AsyncMock(return_value=None),
         register=AsyncMock(side_effect=lambda record: record),
     )
     record = await ArtifactService(repository=repository, working_dir=tmp_path).publish(
-        owner_user_id=owner, agent_key="designer", source=source, conversation_id=uuid4(),
+        owner_user_id=owner, agent_key="designer", source=source, conversation_id=conversation_id,
     )
     target = runtime / record.relative_path
     if case == "deleted":
         record = replace(record, status="deleted", deleted_at=datetime.now(UTC))
-    repository.list_active = AsyncMock(return_value=[record])
-    repository.get = AsyncMock(return_value=record)
+    repository.list_active = AsyncMock(return_value=[] if case == "unregistered" else [record])
+    repository.get = AsyncMock(return_value=None if case == "unregistered" else record)
+    repository.knowledge_authorized = AsyncMock(return_value=True)
+    repository.knowledge_origins_authorized = AsyncMock(return_value=True)
+    repository.runtime_provenance_candidates = AsyncMock(return_value=[record])
     monkeypatch.setattr("qwenpaw.artifacts.repository.PostgresArtifactRepository", lambda **kwargs: repository)
     monkeypatch.setattr(files, "WORKING_DIR", tmp_path)
     monkeypatch.setattr(files, "_ALLOWED_ROOT", tmp_path)
     monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
-    monkeypatch.setattr("qwenpaw.access.dependencies.get_actor", lambda request: SimpleNamespace(
-        user_id=actor_id, platform_role="admin" if case == "foreign_admin" else "member",
-    ))
     from fastapi import HTTPException
     runtime_lookup = AsyncMock(side_effect=HTTPException(403, "agent_unavailable"))
     monkeypatch.setattr("qwenpaw.app.agent_context.get_agent_for_request", runtime_lookup)
-    app = FastAPI()
-    app.include_router(files.router, prefix="/api")
+    app = _preview_app(
+        actor_id,
+        platform_role=PlatformRole.ADMIN if case == "foreign_admin" else PlatformRole.MEMBER,
+    )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.request(method, "/api/files/preview/" + quote(target.as_posix(), safe=""),
             headers={"X-Agent-Id": "other" if case == "other_selected_agent" else "designer"})
     allowed = case in {"owned", "other_selected_agent"}
-    assert response.status_code == (200 if allowed else 403)
+    expected_status = {"deleted": 404, "unregistered": 404, "foreign_admin": 403}
+    assert response.status_code == (200 if allowed else expected_status[case])
     if allowed:
         runtime_lookup.assert_not_awaited()
+        repository.knowledge_authorized.assert_awaited_once_with(record, action="export")
+        repository.knowledge_origins_authorized.assert_awaited_once_with(
+            owner, (conversation_id,), action="export",
+        )
         assert response.content == (source.read_bytes() if method == "GET" else b"")
     else:
         assert b"%PDF-owned-persistent-report" not in response.content

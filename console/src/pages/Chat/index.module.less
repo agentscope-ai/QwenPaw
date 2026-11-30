@@ -6,8 +6,63 @@
   flex-direction: row;
   position: relative;
   overflow: hidden;
+  color: var(--app-text);
+  background: var(--app-surface);
 
   :global {
+    .qwenpaw-chat-anywhere,
+    .qwenpaw-chat-anywhere-chat {
+      background: var(--app-surface);
+    }
+
+    .qwenpaw-chat-anywhere-header {
+      background: var(--app-surface);
+      border-bottom: 1px solid var(--app-border);
+    }
+
+    .qwenpaw-bubble-end .qwenpaw-bubble-content-filled {
+      background: var(--app-primary-soft);
+      color: var(--app-text);
+      box-shadow: inset 0 0 0 1px var(--app-primary-border);
+      border-radius: 16px 16px 4px 16px;
+    }
+
+    .qwenpaw-sender {
+      border-radius: 16px;
+      background: var(--app-surface);
+      box-shadow: var(--app-shadow-md);
+      transition: box-shadow 180ms ease;
+
+      &::after {
+        border-color: var(--app-border);
+        border-radius: inherit;
+      }
+
+      &:focus-within {
+        box-shadow:
+          0 0 0 3px var(--app-primary-soft),
+          var(--app-shadow-md);
+
+        &::after {
+          border-color: var(--app-primary-border);
+        }
+      }
+    }
+
+    .qwenpaw-welcome-prompts-prompt {
+      background: var(--app-surface-muted);
+      box-shadow: inset 0 0 0 1px var(--app-border);
+      border-radius: 10px;
+      transition:
+        background 180ms ease,
+        box-shadow 180ms ease;
+
+      &:hover {
+        background: var(--app-primary-soft);
+        box-shadow: inset 0 0 0 1px var(--app-primary-border);
+      }
+    }
+
     [class$="-bubble-files-download"] {
       opacity: 1 !important;
       background: transparent !important;
@@ -84,6 +139,139 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Keep the SDK's fixed minimum widths from clipping controls on phones. */
+@media (max-width: 600px) {
+  .chatPageRoot :global {
+    .qwenpaw-chat-anywhere-layout-right {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .qwenpaw-chat-anywhere-layout-right-header {
+      position: relative;
+      flex: 0 0 auto;
+      height: auto;
+      padding: 8px 10px;
+      background: var(--app-surface);
+      border-bottom: 1px solid var(--app-border);
+    }
+
+    .qwenpaw-chat-anywhere-default-header-right {
+      width: 100%;
+      min-width: 0;
+      flex-wrap: wrap;
+      gap: 6px;
+
+      > * {
+        min-width: 0;
+        margin: 0 !important;
+      }
+
+      > :first-child {
+        flex: 1 1 50px;
+      }
+
+      > span:empty {
+        display: none;
+      }
+
+      > :is(.ant-space, .qwenpaw-space) {
+        flex: 1 1 100%;
+        order: 1;
+
+        > :is(.ant-space-item, .qwenpaw-space-item):first-child {
+          min-width: 0;
+          flex: 1;
+        }
+
+        :is(.ant-select, .qwenpaw-select) {
+          width: 100%;
+          min-width: 0 !important;
+          max-width: 100% !important;
+        }
+      }
+
+      > :is(.ant-flex, .qwenpaw-flex) {
+        flex: 0 0 auto;
+        gap: 4px !important;
+      }
+
+      > :is(.ant-btn, .qwenpaw-btn) {
+        padding-inline: 8px;
+        font-size: 12px;
+      }
+    }
+
+    .qwenpaw-chat-anywhere-chat {
+      flex: 1;
+      height: 0;
+      min-height: 0;
+    }
+
+    .qwenpaw-chat-anywhere-layout-right-has-header
+      .qwenpaw-chat-anywhere-message-list
+      .qwenpaw-bubble-list-scroll::before {
+      height: 0;
+      flex-basis: 0;
+    }
+
+    .qwenpaw-chat-anywhere-layout-right-has-header
+      .qwenpaw-chat-anywhere-message-list
+      .qwenpaw-bubble-list-scroll.qwenpaw-bubble-list-order-desc::after {
+      height: 16px;
+      flex-basis: 16px;
+    }
+
+    .qwenpaw-chat-anywhere-input {
+      padding-inline: 10px;
+    }
+
+    .qwenpaw-chat-anywhere-input-wrapper,
+    .qwenpaw-chat-anywhere-sender-wrapper,
+    .qwenpaw-bubble-list,
+    .qwenpaw-chat-anywhere-chat-welcome {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .qwenpaw-sender-content-bottom {
+      min-width: 0;
+      flex-wrap: wrap;
+      row-gap: 4px;
+    }
+
+    .qwenpaw-sender-prefix {
+      width: 100%;
+      min-width: 0;
+      flex: 1 1 100%;
+    }
+
+    .qwenpaw-sender-actions-list {
+      width: 100%;
+      min-width: 0;
+      flex-wrap: wrap;
+      flex: 1 1 100%;
+      gap: 4px;
+    }
+
+    .qwenpaw-sender-actions-list-length {
+      display: none;
+    }
+
+    .qwenpaw-sender-actions-list-presets {
+      flex: 0 0 auto;
+      margin-left: auto;
+    }
+  }
+
+  .senderActionAffix {
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
 }
 
 @media (max-width: 1024px) {
@@ -236,7 +424,7 @@
 .suggestionIcon {
   flex: 0 0 auto;
   width: 18px;
-  color: #ff7f16;
+  color: var(--app-primary);
   text-align: center;
 }
 
@@ -247,7 +435,7 @@
 .suggestionCommand {
   flex: 0 1 auto;
   min-width: 0;
-  color: #ff7f16;
+  color: var(--app-primary);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -257,8 +445,8 @@
 .suggestionGroup {
   flex: 0 0 auto;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.06);
-  color: rgba(0, 0, 0, 0.55);
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
   font-size: 11px;
   font-weight: 500;
   line-height: 18px;
@@ -273,7 +461,7 @@
 .suggestionDescription {
   min-width: 0;
   padding-left: 26px;
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--app-text-tertiary);
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
@@ -321,16 +509,16 @@
 
 :global(.dark-mode) {
   .suggestionCommand {
-    color: #ff7f16;
+    color: var(--app-primary);
   }
 
   .suggestionDescription {
-    color: rgba(255, 255, 255, 0.65);
+    color: var(--app-text-tertiary);
   }
 
   .suggestionGroup {
-    background: rgba(255, 255, 255, 0.12);
-    color: rgba(255, 255, 255, 0.72);
+    background: var(--app-surface-muted);
+    color: var(--app-text-secondary);
   }
 }
 
@@ -340,12 +528,10 @@
   width: min(560px, calc(100vw - 32px));
   max-height: 360px;
   overflow-y: auto;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  border-radius: 8px;
-  background: #fff;
-  box-shadow:
-    0 12px 28px rgba(0, 0, 0, 0.12),
-    0 2px 8px rgba(0, 0, 0, 0.06);
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface-raised);
+  box-shadow: var(--app-shadow-md);
   padding: 4px;
 }
 
@@ -362,13 +548,13 @@
 
 .inlineSlashItemActive,
 .inlineSlashItem:hover {
-  background: rgba(0, 0, 0, 0.045);
+  background: var(--app-primary-soft);
 }
 
 :global(.dark-mode) {
   .inlineSlashMenu {
-    border-color: rgba(255, 255, 255, 0.14);
-    background: #1f1f1f;
+    border-color: var(--app-border);
+    background: var(--app-surface-raised);
     box-shadow:
       0 12px 28px rgba(0, 0, 0, 0.35),
       0 2px 8px rgba(0, 0, 0, 0.24);
@@ -376,7 +562,7 @@
 
   .inlineSlashItemActive,
   .inlineSlashItem:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--app-primary-soft);
   }
 }
 
@@ -385,7 +571,7 @@
   .chat-anywhere-prompt-icon,
   [class*="prompt-icon"],
   [class*="PromptIcon"] {
-    color: #ff7f16 !important;
+    color: var(--app-primary) !important;
   }
 }
 

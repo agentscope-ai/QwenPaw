@@ -9,6 +9,7 @@ from uuid import UUID
 import httpx
 from starlette.types import ASGIApp
 
+from ..access.agent_repository import agent_database_id
 from ..identity.sessions import AuthenticatedSession
 
 
@@ -33,6 +34,7 @@ class ConsoleDelegation:
     target_agent_id: str | None = None
     root_session_id: str | None = None
     session_handle: str | None = None
+    execution_conversation_id: str | None = None
 
     @property
     def destination(self) -> str:
@@ -79,6 +81,36 @@ current_delegation: ContextVar[ConsoleDelegation | None] = ContextVar(
 )
 
 
+def personal_library_parent_scope(
+    delegation: ConsoleDelegation | None,
+    *,
+    conversation_id: str,
+    agent_id: str,
+) -> dict[str, UUID]:
+    if delegation is None or (
+        delegation.conversation_id == conversation_id and delegation.agent_id == agent_id
+    ):
+        return {}
+    return {
+        "parent_conversation_id": UUID(delegation.conversation_id),
+        "parent_agent_id": agent_database_id(delegation.agent_id),
+    }
+
+
+def bound_personal_library_delegation(
+    *, channel: str, owner: str, agent_id: str, conversation_id: str | None,
+) -> ConsoleDelegation | None:
+    """Read the server-bound conversation identity, independent of payload metadata."""
+    binding = current_delegation.get()
+    if (
+        channel == "console" and binding is not None and conversation_id
+        and binding.execution_conversation_id == conversation_id
+        and str(binding.user_id) == owner and binding.destination == agent_id
+    ):
+        return binding
+    return None
+
+
 def trusted_root_conversation(
     *, approval_user_id: str, owner_agent_id: str, agent_id: str, root_session_id: str,
 ) -> str | None:
@@ -114,7 +146,7 @@ def bind_console_stream(request, workspace, chat, stream):
                 limits[field] = tuple(rc[key])
         token = current_delegation.set(replace(
             delegation, model=payload.get("model_slot_override"), is_subtask=parent is not None,
-            session_handle=None, **limits,
+            session_handle=None, execution_conversation_id=str(chat.id), **limits,
         ))
         try:
             async for event in stream(payload):

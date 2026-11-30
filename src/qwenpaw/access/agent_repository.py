@@ -83,6 +83,7 @@ class AgentMemberRecord:
     user_id: UUID
     username: str
     role: AgentResourceRole
+    display_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,7 +462,7 @@ class PostgresAgentRepository:
         async with self._session_factory() as session:
             result = await session.execute(
                 text(
-                    "SELECT am.user_id, u.username, am.role "
+                    "SELECT am.user_id, u.username, u.display_name, am.role "
                     f"FROM {self._members_table} am "
                     f"JOIN {self._users_table} u ON u.id = am.user_id "
                     "WHERE am.agent_id = :agent_id AND am.revoked_at IS NULL "
@@ -475,6 +476,7 @@ class PostgresAgentRepository:
                 user_id=row["user_id"],
                 username=row["username"],
                 role=AgentResourceRole(row["role"]),
+                display_name=row.get("display_name"),
             )
             for row in rows
         ]

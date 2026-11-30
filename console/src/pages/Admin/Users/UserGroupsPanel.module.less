@@ -1,0 +1,147 @@
+.panel {
+  padding: 22px;
+  min-width: 0;
+  color: var(--app-text, #172c4c);
+  background: var(--app-surface, #fff);
+}
+
+.heading,
+.toolbar,
+.memberHeading,
+.memberForm,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.heading,
+.memberHeading {
+  justify-content: space-between;
+  margin-bottom: 16px;
+  h2,
+  h3 {
+    margin: 0;
+  }
+  h2 {
+    font-size: 18px;
+  }
+  h3 {
+    font-size: 15px;
+  }
+}
+
+.subtitle {
+  margin: 6px 0 0;
+  color: var(--app-text-secondary, #5d7190);
+  line-height: 1.7;
+}
+
+.toolbar {
+  margin: 18px 0;
+}
+
+.search {
+  width: min(100%, 360px);
+}
+
+.actions {
+  gap: 4px;
+}
+.actionButton:global(.ant-btn),
+.actionButton:global(.qwenpaw-btn) {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.groupName {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--app-primary, #245fe5);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  svg {
+    flex-shrink: 0;
+  }
+  &:hover {
+    text-decoration: underline;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--app-primary, #245fe5);
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+}
+
+.drawer {
+  :global(.ant-drawer-content),
+  :global(.qwenpaw-drawer-content) {
+    background: var(--app-surface, #fff);
+    color: var(--app-text, #172c4c);
+  }
+}
+.metadata {
+  padding: 16px;
+  margin-bottom: 18px;
+  border: 1px solid var(--app-border, #e0e9f5);
+  border-radius: 14px;
+  background: var(--app-surface-muted, #f7faff);
+}
+.memberSection {
+  margin-top: 22px;
+}
+.memberForm {
+  padding: 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--app-border, #e0e9f5);
+  border-radius: 12px;
+  background: var(--app-surface-muted, #f7faff);
+}
+.feedback {
+  margin-bottom: 14px;
+}
+
+.memberHint {
+  flex-basis: 100%;
+  color: var(--app-text-secondary, #5d7190);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+@media (max-width: 600px) {
+  .panel {
+    padding: 14px;
+    :global(.ant-table-cell-fix-right),
+    :global(.qwenpaw-table-cell-fix-right) {
+      position: static !important;
+      &::after {
+        display: none;
+      }
+    }
+  }
+  .memberForm {
+    align-items: stretch;
+  }
+  .memberForm > * {
+    width: 100%;
+  }
+  .actionButton:global(.ant-btn),
+  .actionButton:global(.qwenpaw-btn) {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+}

@@ -119,3 +119,48 @@ async def require_conversation_access(
         write=write,
         access=access,
     )
+
+
+async def allows_conversation_memory_capture(
+    *, conversation_id: str, actor_user_id: UUID | str | None, agent_key: str,
+) -> bool:
+    """含个人知识的会话保留在本会话内，避免衍生记忆在其他会话再次被引用。"""
+    from ...access.agent_repository import agent_database_id
+    from ...identity.runtime import get_identity_schema, is_multi_user_enabled
+    from .repo.postgres_repo import PostgresConversationRepository
+
+    if not conversation_id or not is_multi_user_enabled():
+        return True
+    try:
+        owner = UUID(str(actor_user_id))
+        chat_id = UUID(conversation_id)
+    except ValueError:
+        return False
+    repository = PostgresConversationRepository(schema=get_identity_schema()).with_user(owner)
+    conversation = await repository.get_conversation(chat_id)
+    return bool(
+        conversation is not None
+        and conversation.owner_user_id == owner
+        and conversation.agent_id == agent_database_id(agent_key)
+        and conversation.status != "deleted"
+        and not conversation.private_library_used
+        and not await repository.has_knowledge_dependencies(chat_id)
+    )
+
+
+async def conversation_knowledge_is_available(
+    *, repository, user_id: UUID, conversation_ids: tuple[str, ...], check_audience: bool = False,
+) -> bool:
+    """Recheck knowledge grants for an already authorized conversation request."""
+    identifiers = tuple(dict.fromkeys(UUID(value) for value in conversation_ids if value))
+    if not identifiers:
+        return True
+    if repository is None:
+        from ...identity.runtime import get_identity_schema
+        from .repo.postgres_repo import PostgresConversationRepository
+
+        repository = PostgresConversationRepository(schema=get_identity_schema())
+    checker = getattr(repository.with_user(user_id), "knowledge_dependencies_are_authorized", None)
+    if checker is None:
+        return False
+    return await checker(*identifiers, check_audience=True) if check_audience else await checker(*identifiers)

@@ -10,6 +10,7 @@ import LanguageSwitcher, {
   LANGUAGE_LIST,
 } from "../components/LanguageSwitcher/index";
 import ThemeToggleButton from "../components/ThemeToggleButton";
+import BrandMark from "../components/BrandMark";
 import { PRODUCT_NAME } from "../config/brand";
 import { useTheme } from "../contexts/ThemeContext";
 import { Slot } from "../plugins/registry/Slot";
@@ -81,7 +82,10 @@ export default function Header() {
     <AntHeader className={styles.header}>
       <div className={styles.logoWrapper} onClick={handleLogoClick}>
         <Slot name="header.logo" kind="replace">
-          <span className={styles.brandName}>{PRODUCT_NAME}</span>
+          <span className={styles.brandLockup}>
+            <BrandMark />
+            <span className={styles.brandName}>{PRODUCT_NAME}</span>
+          </span>
         </Slot>
       </div>
       <Slot name="header.left" kind="fill" />

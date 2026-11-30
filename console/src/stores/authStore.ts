@@ -47,7 +47,11 @@ interface AuthState {
   accessToken: string;
   bootstrap: () => Promise<void>;
   login: (username: string, password: string) => Promise<void>;
-  register: (username: string, password: string) => Promise<void>;
+  register: (
+    username: string,
+    password: string,
+    displayName?: string,
+  ) => Promise<void>;
   logout: () => Promise<void>;
   loadSessions: () => Promise<void>;
   revokeAllSessions: () => Promise<void>;
@@ -252,10 +256,10 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     }
   },
 
-  register: async (username, password) => {
+  register: async (username, password, displayName) => {
     invalidateBootstrap();
     const { response, identity } = await withSessionRefreshLock(async () => {
-      const response = await authApi.register(username, password);
+      const response = await authApi.register(username, password, displayName);
       localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
       setApiAuthMode(get().mode);
       adoptAccessSession(response);

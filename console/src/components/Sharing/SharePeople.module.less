@@ -1,0 +1,215 @@
+.intro {
+  margin: 0 0 20px;
+  color: var(--share-color-text-secondary, #6b7280);
+  line-height: 1.7;
+}
+.pickerGroup {
+  width: 100%;
+  min-width: 0;
+}
+.pickerHeader {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.pickerHeader label {
+  font-weight: 600;
+  color: var(--share-color-text, #1f2937);
+}
+.selectionCount {
+  color: var(--share-color-text-secondary, #6b7280);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.picker {
+  width: 100%;
+}
+.picker :global(.ant-select-selector),
+.picker :global(.qwenpaw-select-selector) {
+  min-height: 44px;
+  padding-block: 6px !important;
+  align-items: flex-start;
+}
+.picker :global(.ant-select-selection-overflow),
+.picker :global(.qwenpaw-select-selection-overflow) {
+  max-height: 160px;
+  overflow-y: auto;
+}
+.pickerActions {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+.pickerActions :global(.ant-btn),
+.pickerActions :global(.qwenpaw-btn) {
+  min-height: 36px;
+  padding-inline: 0;
+}
+.helper {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--share-color-text-secondary, #6b7280);
+}
+.identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.identityText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.45;
+}
+.identityText strong {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.identityText small {
+  font-size: 12px;
+  color: var(--share-color-text-secondary, #6b7280);
+}
+.avatar {
+  flex-shrink: 0;
+  background: var(--share-color-primary-bg, #edf4ff);
+  color: var(--share-color-primary, #245fe5);
+}
+.personChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 16px;
+  padding: 3px 7px 3px 4px;
+  margin-block: 3px;
+  color: var(--share-color-text, #1f2937);
+  background: var(--app-primary-soft, var(--share-color-primary-bg, #edf4ff));
+  border-color: var(
+    --app-primary-border,
+    var(--share-color-border-secondary, #bfd3fb)
+  );
+  max-width: 100%;
+}
+.personChip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.removeChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--share-color-text-secondary, #6b7280);
+  cursor: pointer;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  transition:
+    background 180ms ease,
+    color 180ms ease;
+  &:hover {
+    color: var(--share-color-primary, #245fe5);
+    background: var(--app-surface, #fff);
+  }
+}
+.removeChip:focus-visible {
+  outline: 2px solid var(--share-color-primary, #245fe5);
+  outline-offset: 2px;
+}
+.form {
+  padding: 20px;
+  border: 1px solid var(--share-color-border-secondary, #e5e7eb);
+  border-radius: 16px;
+  background: var(
+    --app-surface-muted,
+    var(--share-color-fill-quaternary, #f7faff)
+  );
+}
+.submitRow {
+  margin-top: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.submitRow :global(.ant-select),
+.submitRow :global(.qwenpaw-select) {
+  min-width: 160px;
+}
+.submitRow :global(.ant-btn-primary),
+.submitRow :global(.qwenpaw-btn-primary) {
+  min-height: 40px;
+}
+.sectionHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 24px 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.memberRow {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--share-color-border-secondary, #e5e7eb);
+}
+.memberActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.feedback {
+  margin-top: 14px;
+}
+.feedback ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+.footer {
+  display: flex;
+  justify-content: flex-end;
+}
+@media (prefers-reduced-motion: reduce) {
+  .removeChip {
+    transition: none;
+  }
+}
+@media (max-width: 575px) {
+  .form {
+    padding: 14px;
+  }
+  .submitRow {
+    align-items: stretch;
+  }
+  .submitRow > * {
+    width: 100%;
+  }
+  .memberRow {
+    align-items: flex-start;
+  }
+  .memberActions {
+    justify-content: flex-end;
+  }
+  .memberActions :global(.ant-btn),
+  .memberActions :global(.qwenpaw-btn) {
+    min-height: 44px;
+  }
+  .submitRow :global(.ant-btn-primary),
+  .submitRow :global(.qwenpaw-btn-primary),
+  .pickerActions :global(.ant-btn),
+  .pickerActions :global(.qwenpaw-btn) {
+    min-height: 44px;
+  }
+}

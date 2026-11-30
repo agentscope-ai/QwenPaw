@@ -23,6 +23,10 @@ def private_delivery_context(monkeypatch):
         "agent_id": "report-agent",
         "conversation_id": "22222222-2222-4222-8222-222222222222",
     }
+    from unittest.mock import AsyncMock
+    from qwenpaw.personal_library.service import PersonalLibraryService
+
+    monkeypatch.setattr(PersonalLibraryService, "capture_delivery", AsyncMock(return_value=None))
     monkeypatch.setattr("qwenpaw.identity.runtime.is_multi_user_enabled", lambda: True)
     set_current_project_dir(None)
     set_current_workspace_dir(None)

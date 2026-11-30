@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any, Dict
 
 from ..inbox_trace_store import (
@@ -24,12 +25,26 @@ class CronExecutor:
         self._workspace = workspace
         self._channel_manager = channel_manager
 
+    async def _require_safe_source_session(self, chat, user_id):
+        """无人值守任务尚无知识依赖传递能力，不能复用受限知识上下文。"""
+        from ...identity.runtime import is_multi_user_enabled
+        from ..chats.access import allows_conversation_memory_capture
+
+        if not is_multi_user_enabled():
+            return
+        if chat is None or not await allows_conversation_memory_capture(
+            conversation_id=str(chat.id), actor_user_id=user_id,
+            agent_key=self._workspace.agent_id,
+        ):
+            raise PermissionError("定时任务无法复用含知识库引用或无法核验的对话，请使用不含知识引用的独立会话。")
+
     # pylint: disable=too-many-statements,too-many-branches
     async def execute(
         self,
         job: CronJobSpec,
         *,
         authorization: dict[str, Any] | None = None,
+        recheck_authorization: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Execute one job once.
 
@@ -45,6 +60,8 @@ class CronExecutor:
         target_user_id = job.dispatch.target.user_id
         target_session_id = job.dispatch.target.session_id
         target_channel = job.dispatch.channel
+        if recheck_authorization is not None:
+            await recheck_authorization()
         dispatch_meta: Dict[str, Any] = dict(job.dispatch.meta or {})
         if job.task_type == "agent":
             # Agent cron replies still print to the console channel, but
@@ -103,7 +120,11 @@ class CronExecutor:
         req: Dict[str, Any] = job.request.model_dump(mode="json")
 
         req["channel"] = target_channel
-        req["user_id"] = target_user_id or "cron"
+        authorized_user = (
+            authorization.get("authorized_by_user_id")
+            if authorization is not None else None
+        )
+        req["user_id"] = str(authorized_user or target_user_id or "cron")
         raw_context = req.get("request_context")
         request_context = (
             dict(raw_context) if isinstance(raw_context, dict) else {}
@@ -112,6 +133,14 @@ class CronExecutor:
         request_context["cron_job_id"] = job.id or ""
         request_context["actor_type"] = "automation"
         request_context["approval_level"] = ToolExecutionLevel.AUTO.value
+        # 已保存的请求内容仍是不可信输入，不能冒充其他用户、会话或子任务。
+        for key in (
+            "conversation_id", "chat_id", "run_id", "root_session_id", "root_agent_id",
+            "_spawn_subagent", "private_library_conversation_id", "enterprise_knowledge_only",
+        ):
+            request_context.pop(key, None)
+        request_context["user_id"] = req["user_id"]
+        request_context["approval_user_id"] = req["user_id"]
         # Never inherit a client-supplied actor from the stored request body.
         request_context.pop("actor_context", None)
         if authorization is not None:
@@ -139,6 +168,7 @@ class CronExecutor:
                 else f"cron:{job.id}"
             )
             req["session_source"] = "cron"
+        request_context["session_id"] = req["session_id"]
 
         # Register a ChatSpec so the session appears in the frontend list.
         chat_manager = getattr(self._workspace, "chat_manager", None)
@@ -160,6 +190,15 @@ class CronExecutor:
                 )
 
         delivery_error: str | None = None
+        async def require_execution():
+            if recheck_authorization is not None:
+                await recheck_authorization()
+            await self._require_safe_source_session(_chat_spec, req["user_id"])
+
+        await require_execution()
+        if _chat_spec is not None:
+            request_context["conversation_id"] = str(_chat_spec.id)
+            request_context["chat_id"] = str(_chat_spec.id)
         baseline_messages = await read_session_messages(
             runner=self._workspace,
             session_id=req["session_id"],
@@ -169,6 +208,7 @@ class CronExecutor:
         baseline_count = len(baseline_messages)
 
         run_id = str(uuid.uuid4())
+        request_context["run_id"] = run_id
         await create_trace(
             run_id,
             meta={
@@ -186,9 +226,12 @@ class CronExecutor:
 
         async def _run() -> None:
             nonlocal delivery_error, final_no_content
+            await require_execution()
 
-            async def _deliver(event: Any) -> None:
+            async def _deliver(event: Any, *, recheck: bool = True) -> None:
                 nonlocal delivery_error
+                if recheck:
+                    await require_execution()
                 try:
                     await self._channel_manager.send_event(
                         channel=target_channel,
@@ -210,6 +253,7 @@ class CronExecutor:
 
             final_event: Any | None = None
             async for event in self._workspace.stream_query(req):
+                await require_execution()
                 if job.dispatch.silent:
                     continue
                 if job.dispatch.mode == "final":
@@ -220,7 +264,7 @@ class CronExecutor:
                     ):
                         final_event = event
                     continue
-                await _deliver(event)
+                await _deliver(event, recheck=False)
 
             if final_event is not None:
                 await _deliver(final_event)
@@ -237,6 +281,7 @@ class CronExecutor:
                 _run(),
                 timeout=job.runtime.timeout_seconds,
             )
+            await require_execution()
             await append_trace_from_session_delta(
                 run_id=run_id,
                 runner=self._workspace,

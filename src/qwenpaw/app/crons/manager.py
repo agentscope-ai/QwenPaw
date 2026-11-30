@@ -834,6 +834,7 @@ class CronManager(ManagerBase):
 
             try:
                 authorization_payload = None
+                execution_options = {}
                 if self._authorization_service is not None:
                     job, authorization = (
                         await self._authorization_service.validate_execution(
@@ -841,10 +842,31 @@ class CronManager(ManagerBase):
                         )
                     )
                     authorization_payload = authorization.model_dump(mode="json")
+                    expected_authorization = authorization.model_dump(mode="json")
+                    expected_version = job.config_version
+                    expected_owner = job.automation_owner_user_id
+                    source_job_id = job.id
+
+                    async def recheck_authorization():
+                        # 重用完整授权判定；旧执行不能继承运行中另行授予的新快照。
+                        fresh_job, fresh_authorization = await self._authorization_service.validate_execution(source_job_id)
+                        if (
+                            fresh_job.config_version != expected_version
+                            or fresh_job.automation_owner_user_id != expected_owner
+                            or fresh_authorization.model_dump(mode="json") != expected_authorization
+                        ):
+                            from ...automation.grants import AutomationAuthorizationError
+
+                            raise AutomationAuthorizationError("automation_execution_authorization_changed")
+
+                    execution_options["recheck_authorization"] = recheck_authorization
                 execution_result = await self._executor.execute(
                     job,
                     authorization=authorization_payload,
+                    **execution_options,
                 )
+                if execution_options:
+                    await recheck_authorization()
                 execution_succeeded = True
                 delivery_failed = (
                     execution_result.get("delivery_status") == "failed"

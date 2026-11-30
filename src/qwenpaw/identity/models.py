@@ -45,7 +45,7 @@ class UserRecord:
 
 @dataclass(frozen=True, slots=True)
 class UserProfileUpdate:
-    """用户名和企业基础资料更新。"""
+    """用户名和企业基础资料更新；昵称为 None 时保留已有昵称。"""
 
     username: str
     display_name: str | None = None

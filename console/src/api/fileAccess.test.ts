@@ -48,6 +48,16 @@ it("never treats an external lookalike as an authenticated file API", async () =
   }
 });
 
+it("omits the workspace agent for owner-wide personal knowledge files", async () => {
+  vi.mocked(request).mockResolvedValue("owner-file");
+  const url = "/api/console/personal-library/documents/document-id/download";
+  await readFileResponse(url, { agentId: "selected-agent" }, (response) => response.text());
+  expect(request).toHaveBeenCalledWith(
+    "/console/personal-library/documents/document-id/download",
+    expect.objectContaining({ includeAgentContext: false }),
+  );
+});
+
 it.each([
   "console/attachments/file-id",
   "console/personal-library/documents/document-id/download",

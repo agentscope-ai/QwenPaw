@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 import logging
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -352,6 +352,27 @@ async def _restore_as_new_chat_unlocked(
     if source_chat is None or source_chat.user_id != user_id:
         raise HTTPException(status_code=403, detail="forbidden")
 
+    from ...access.agent_repository import agent_database_id
+
+    repository = getattr(chat_manager, "conversation_repository", None)
+    if repository is None:
+        raise HTTPException(409, "知识权限校验暂不可用，无法恢复此会话。")
+    repository = repository.with_user(UUID(user_id))
+    source_conversation = await repository.get_conversation(UUID(source_chat_id))
+    if (
+        source_conversation is None
+        or source_conversation.owner_user_id != UUID(user_id)
+        or source_conversation.agent_id != agent_database_id(workspace.agent_id)
+    ):
+        raise HTTPException(403, "forbidden")
+    if not await repository.knowledge_dependencies_are_authorized(UUID(source_chat_id)):
+        raise HTTPException(409, "来源知识权限已失效，无法恢复此会话。")
+    has_knowledge = source_conversation.private_library_used or await repository.has_knowledge_dependencies(UUID(source_chat_id))
+    if has_knowledge and (body.include_files or body.include_memory):
+        raise HTTPException(
+            409, "含知识库引用的检查点目前仅支持恢复会话；文件和记忆恢复需保留各自来源，暂不开放。",
+        )
+
     preview_session_id = f"preview-{body.commit[:12]}"
     if dry_run:
         session_preview = await service.restore_session_copy(
@@ -395,6 +416,28 @@ async def _restore_as_new_chat_unlocked(
     chat_created = False
     scope_result = None
     try:
+        await chat_manager.create_chat(
+            ChatSpec(
+                id=new_chat_id,
+                session_id=new_session_id,
+                user_id=user_id,
+                channel=body.channel,
+                name=f"{source_chat.name} (restored)",
+                meta={
+                    "restored_from_chat_id": source_chat.id,
+                    "restored_from_checkpoint": body.commit,
+                },
+            ),
+        )
+        chat_created = True
+        # 复制正文之前登记父会话来源，恢复后的对话不能逃离撤权或私有标记。
+        if not await repository.propagate_private_library_access(
+            conversation_id=UUID(new_chat_id), owner_user_id=UUID(user_id),
+            expected_agent_id=agent_database_id(workspace.agent_id),
+            parent_conversation_id=UUID(source_chat_id),
+            parent_agent_id=agent_database_id(workspace.agent_id),
+        ):
+            raise HTTPException(409, "来源知识权限已变化，请重新检查后恢复。")
         copied = await service.restore_session_copy(
             target=body.commit,
             source_session_id=body.session_id,
@@ -422,20 +465,8 @@ async def _restore_as_new_chat_unlocked(
                 deleted_paths=file_result.deleted_paths,
                 file_paths=file_result.file_paths,
             )
-        await chat_manager.create_chat(
-            ChatSpec(
-                id=new_chat_id,
-                session_id=new_session_id,
-                user_id=user_id,
-                channel=body.channel,
-                name=f"{source_chat.name} (restored)",
-                meta={
-                    "restored_from_chat_id": source_chat.id,
-                    "restored_from_checkpoint": body.commit,
-                },
-            ),
-        )
-        chat_created = True
+        if not await repository.knowledge_dependencies_are_authorized(UUID(new_chat_id)):
+            raise HTTPException(409, "来源知识权限已变化，恢复已取消。")
     except BaseException:
         if chat_created or await chat_manager.get_chat(new_chat_id) is not None:
             await chat_manager.delete_chats([new_chat_id])

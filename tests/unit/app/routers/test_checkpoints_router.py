@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -14,6 +15,102 @@ from qwenpaw.checkpoints.policy import session_key
 from qwenpaw.access.actor import ActorContext, ActorType
 from qwenpaw.identity.models import PlatformRole
 from qwenpaw.access.agent_repository import AgentResourceRole
+from qwenpaw.access.agent_repository import agent_database_id
+
+
+def _knowledge_restore_service(tmp_path):
+    owner, source = uuid4(), uuid4()
+    chat = SimpleNamespace(id=str(source), user_id=str(owner), name="Source")
+    order = []
+    repository = SimpleNamespace(
+        get_conversation=AsyncMock(return_value=SimpleNamespace(
+            owner_user_id=owner, agent_id=agent_database_id("agent"), private_library_used=True,
+        )),
+        knowledge_dependencies_are_authorized=AsyncMock(return_value=True),
+        has_knowledge_dependencies=AsyncMock(return_value=True),
+    )
+    repository.with_user = lambda actor: repository if actor == owner else None
+
+    async def propagate(**kwargs):
+        order.append("protect")
+        return True
+
+    async def create_chat(spec):
+        order.append("create")
+
+    async def copy(**kwargs):
+        order.append("copy")
+        return RestoreResult(
+            target=kwargs["target"], commit=kwargs["target"], restored_paths=(),
+            pre_restore_ref=None, dry_run=False,
+        )
+
+    repository.propagate_private_library_access = AsyncMock(side_effect=propagate)
+    manager = SimpleNamespace(
+        conversation_repository=repository,
+        get_chat_id_by_session=AsyncMock(return_value=str(source)),
+        get_chat=AsyncMock(return_value=chat),
+        create_chat=AsyncMock(side_effect=create_chat), delete_chats=AsyncMock(),
+    )
+    service = SimpleNamespace(
+        workspace=SimpleNamespace(chat_manager=manager, agent_id="agent"),
+        conversation_workspace_dir=tmp_path,
+        restore_session_copy=AsyncMock(side_effect=copy),
+    )
+    return owner, source, service, repository, manager, order
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_copy_protects_new_conversation_before_loading(tmp_path):
+    owner, source, service, repository, manager, order = _knowledge_restore_service(tmp_path)
+    result = await router._restore_as_new_chat_unlocked(
+        service, router.RestoreRequest(commit="a" * 40, session_id="source"),
+        user_id=str(owner), dry_run=False,
+    )
+    assert order == ["create", "protect", "copy"]
+    inherited = repository.propagate_private_library_access.await_args.kwargs
+    assert inherited["parent_conversation_id"] == source
+    assert str(inherited["conversation_id"]) == result["new_chat_id"]
+    manager.delete_chats.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["source", "inherit", "after_copy"])
+async def test_checkpoint_copy_cannot_escape_source_revocation(tmp_path, stage):
+    owner, source, service, repository, manager, order = _knowledge_restore_service(tmp_path)
+    if stage == "source":
+        repository.knowledge_dependencies_are_authorized.return_value = False
+    elif stage == "inherit":
+        repository.propagate_private_library_access.side_effect = None
+        repository.propagate_private_library_access.return_value = False
+    else:
+        repository.knowledge_dependencies_are_authorized.side_effect = [True, False]
+    with pytest.raises(HTTPException) as denied:
+        await router._restore_as_new_chat_unlocked(
+            service, router.RestoreRequest(commit="a" * 40, session_id="source"),
+            user_id=str(owner), dry_run=False,
+        )
+    assert denied.value.status_code == 409
+    if stage == "source":
+        manager.create_chat.assert_not_awaited()
+    else:
+        manager.delete_chats.assert_awaited_once()
+    if stage != "after_copy":
+        service.restore_session_copy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["include_files", "include_memory"])
+async def test_checkpoint_knowledge_cannot_be_restored_as_untracked_files_or_memory(tmp_path, scope):
+    owner, source, service, repository, manager, order = _knowledge_restore_service(tmp_path)
+    with pytest.raises(HTTPException) as denied:
+        await router._restore_as_new_chat_unlocked(
+            service, router.RestoreRequest(commit="a" * 40, session_id="source", **{scope: True}),
+            user_id=str(owner), dry_run=True,
+        )
+    assert denied.value.status_code == 409
+    manager.create_chat.assert_not_awaited()
+    service.restore_session_copy.assert_not_awaited()
 
 
 def test_checkpoint_entry_exposes_trusted_agent_identity() -> None:

@@ -1,4 +1,4 @@
-"""用户内容读取不依赖原智能体仍可运行，且不能借此扩大文件权限。"""
+"""本人知识库与智能体运行独立，原文件入口继续校验归属。"""
 
 from datetime import UTC, datetime
 from dataclasses import replace
@@ -33,7 +33,7 @@ def actor(user_id, *, admin=False):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("unavailable", ["revoked", "disabled", "removed"])
-async def test_owner_library_reads_survive_agent_unavailability(tmp_path, monkeypatch, unavailable):
+async def test_owner_library_management_survives_agent_unavailability(tmp_path, monkeypatch, unavailable):
     from qwenpaw.app.routers import personal_library as router
     owner = uuid4()
     repository = OwnedRepository()
@@ -66,10 +66,16 @@ async def test_owner_library_reads_survive_agent_unavailability(tmp_path, monkey
         read = await client.get(f"/api/console/personal-library/documents/{document.id}/text",
                                headers={"X-Agent-Id": "another-agent"})
         assert read.status_code == 200 and read.json()["content"] == "属于本人的旅行计划"
+        created = await client.post("/api/console/personal-library/documents/text",
+                                    headers=headers, json={"path": "new.md", "content": "new"})
+        assert created.status_code == 201
         runtime.assert_not_awaited()
-        denied = await client.post("/api/console/personal-library/documents/text",
-                                  headers=headers, json={"path": "new.md", "content": "new"})
+        denied = await client.post(
+            "/api/console/personal-library/imports/artifact", headers=headers,
+            json={"source_path": "outputs/note.md", "destination_path": "note.md"},
+        )
         assert denied.status_code == 403
+        runtime.assert_awaited_once()
 
 
 @pytest.mark.asyncio

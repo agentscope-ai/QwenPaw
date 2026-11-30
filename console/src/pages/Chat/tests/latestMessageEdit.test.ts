@@ -123,5 +123,8 @@ describe("latest user message editing", () => {
       "chat.editConflict",
     );
     expect(editFailureKey(400, "invalid_edit_text")).toBe("chat.editFailed");
+    expect(editFailureKey(403, "private_library_requires_private_chat")).toBe(
+      "chat.privateLibraryRequiresPrivateChat",
+    );
   });
 });

@@ -101,7 +101,9 @@ async def _is_owned_registered_artifact(path: Path, user_id, agent_key: str) -> 
     """旧路径预览也须依据有效产物登记，不把路径本身当成永久授权。"""
     from qwenpaw.access.agent_repository import agent_database_id
     from qwenpaw.artifacts.repository import PostgresArtifactRepository
-    from qwenpaw.artifacts.service import ArtifactNotFound, ArtifactService
+    from qwenpaw.artifacts.service import (
+        KNOWLEDGE_EXPORT_DENIED_MESSAGE, ArtifactExportDenied, ArtifactNotFound, ArtifactService,
+    )
     from qwenpaw.identity.runtime import get_identity_schema
 
     repository = PostgresArtifactRepository(schema=get_identity_schema())
@@ -118,6 +120,8 @@ async def _is_owned_registered_artifact(path: Path, user_id, agent_key: str) -> 
             _, registered_path = await service.download_owned_path(
                 owner_user_id=user_id, artifact_id=record.id,
             )
+        except ArtifactExportDenied as exc:
+            raise HTTPException(403, KNOWLEDGE_EXPORT_DENIED_MESSAGE) from exc
         except ArtifactNotFound:
             continue
         if registered_path == path:
@@ -143,10 +147,10 @@ async def _authorize_private_preview(request: Request, path: Path, unresolved_pa
             if len(relative.parts) < 2:
                 raise ValueError()
             agent_key = relative.parts[0]
-            persistent_owned = (
-                relative.parts[1:3] == ("artifacts", ".registered")
-                and await _is_owned_registered_artifact(path, actor.user_id, agent_key)
-            )
+            registered = relative.parts[1:3] in {("artifacts", ".registered"), ("产物", ".registered")}
+            if registered and not await _is_owned_registered_artifact(path, actor.user_id, agent_key):
+                raise HTTPException(404, "artifact_not_found")
+            persistent_owned = registered
         else:
             if not await _is_owned_legacy_attachment(path, actor.user_id):
                 raise ValueError()
@@ -195,6 +199,13 @@ async def preview_file(
 
     if is_multi_user_enabled():
         await _authorize_private_preview(request, path, unresolved_path)
+        async def recheck():
+            try:
+                await _authorize_private_preview(request, path, unresolved_path)
+                return True
+            except HTTPException:
+                return False
+        request.state.knowledge_access_recheck = recheck
     reason = _check_path(path)
     if reason:
         raise HTTPException(status_code=403, detail=reason)
@@ -203,4 +214,15 @@ async def preview_file(
 
     if not os.access(path, os.R_OK):
         raise HTTPException(status_code=500, detail="Permission denied")
+    if is_multi_user_enabled():
+        from ..owned_content import require_runtime_file_export
+
+        private_recheck = request.state.knowledge_access_recheck
+        await require_runtime_file_export(request, path, working_dir=WORKING_DIR)
+        export_recheck = request.state.knowledge_access_recheck
+        if export_recheck is not private_recheck:
+            async def recheck_private_export():
+                return await private_recheck() and await export_recheck()
+
+            request.state.knowledge_access_recheck = recheck_private_export
     return FileResponse(path, filename=path.name)

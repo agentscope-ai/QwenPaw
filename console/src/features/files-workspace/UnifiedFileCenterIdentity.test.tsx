@@ -9,13 +9,13 @@ import i18n from "../../i18n";
 import UnifiedFileCenter from "./UnifiedFileCenter";
 
 vi.mock("./TemporaryAttachmentsPanel", () => ({
-  default: () => {
+  default: function MockTemporaryAttachmentsPanel() {
     const [owner] = useState(getApiToken);
     return <div>attachments:{owner}</div>;
   },
 }));
 vi.mock("./MemoryPanel", () => ({
-  default: () => {
+  default: function MockMemoryPanel() {
     const [owner] = useState(getApiToken);
     return <div>memory:{owner}</div>;
   },

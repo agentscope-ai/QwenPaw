@@ -37,7 +37,8 @@ class OwnerHistoryRepository:
             user_id=user_id,
         )
         if access is None or (
-            access.conversation.owner_user_id != self._user_id
+            access.conversation.id != conversation_id
+            or access.conversation.owner_user_id != self._user_id
             or access.conversation.agent_id != self._agent_id
         ):
             return None
@@ -67,13 +68,39 @@ class OwnerHistoryRepository:
         )
         if access is None:
             raise RuntimeError("chat_not_found")
-        return await getattr(self._repository, method)(conversation_id, *args, **kwargs)
+        if not await self.knowledge_dependencies_are_authorized(conversation_id):
+            raise RuntimeError("source_knowledge_access_revoked")
+        result = await getattr(self._repository, method)(conversation_id, *args, **kwargs)
+        if not await self.knowledge_dependencies_are_authorized(conversation_id):
+            raise RuntimeError("source_knowledge_access_revoked")
+        return result
+
+    async def knowledge_dependencies_are_authorized(
+        self, *conversation_ids, check_audience=False, action="reference"
+    ):
+        for conversation_id in conversation_ids:
+            if await self.get_conversation_for_user(
+                conversation_id=conversation_id, user_id=self._user_id,
+            ) is None:
+                return False
+        checker = getattr(self._repository, "knowledge_dependencies_are_authorized", None)
+        if checker is None:
+            return False
+        return await checker(
+            *conversation_ids, check_audience=check_audience, action=action,
+        )
+
+    async def has_knowledge_dependencies(self, conversation_id):
+        return await self._read("has_knowledge_dependencies", conversation_id)
 
     async def list_messages(self, conversation_id):
         return await self._read("list_messages", conversation_id)
 
     async def list_history_page(self, conversation_id, **kwargs):
         return await self._read("list_history_page", conversation_id, **kwargs)
+
+    async def list_raw_message_page(self, conversation_id, **kwargs):
+        return await self._read("list_raw_message_page", conversation_id, **kwargs)
 
     async def has_messages(self, conversation_id):
         return await self._read("has_messages", conversation_id)

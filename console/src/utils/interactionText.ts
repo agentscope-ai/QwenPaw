@@ -30,8 +30,15 @@ export function usesChineseInteractions(): boolean {
 
 /** Keep backend diagnostics on the Error, never in a user-facing toast. */
 export function interactionErrorText(raw: string, status = 0): string {
-  if (!usesChineseInteractions()) return raw;
   const text = raw.trim().split(" - {")[0];
+  if (text === "display_name_required")
+    return i18n.t("account.nicknameRequired");
+  if (text === "display_name_too_long")
+    return i18n.t("account.nicknameTooLong");
+  if (status === 409 && text === "knowledge_access_revoked") {
+    return i18n.t("chat.knowledgeAccessRevoked");
+  }
+  if (!usesChineseInteractions()) return raw;
   if (CHINESE_MESSAGES[text]) return CHINESE_MESSAGES[text];
   if (/^Request timeout after /i.test(text))
     return "请求超时，请稍后重试；耗时任务可在任务列表中查看进度";

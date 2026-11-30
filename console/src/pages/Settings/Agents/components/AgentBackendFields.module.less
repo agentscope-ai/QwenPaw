@@ -42,10 +42,10 @@
   align-items: flex-start;
   gap: 12px;
   padding: 15px;
-  border: 1px solid #e8dfd8;
+  border: 1px solid var(--app-border);
   border-radius: 14px;
   color: #2d231d;
-  background: #fffdfa;
+  background: var(--app-surface);
   cursor: pointer;
   text-align: left;
   transition:
@@ -55,15 +55,15 @@
     background 160ms ease;
 
   &:hover {
-    border-color: rgba(255, 127, 22, 0.55);
+    border-color: rgba(36, 95, 229, 0.55);
     box-shadow: 0 8px 24px rgba(186, 83, 0, 0.09);
     transform: translateY(-1px);
   }
 
   &.selected {
-    border-color: #ff7f16;
-    background: #fff6ed;
-    box-shadow: inset 0 0 0 1px rgba(255, 127, 22, 0.14);
+    border-color: var(--app-primary);
+    background: var(--app-primary-soft);
+    box-shadow: inset 0 0 0 1px rgba(36, 95, 229, 0.14);
   }
 }
 
@@ -81,7 +81,7 @@
 .selected .typeIcon,
 .providerCardSelected .providerIcon {
   color: #d45f00;
-  background: #ffe8d3;
+  background: var(--app-primary-soft);
 }
 
 .typeIcon {
@@ -118,7 +118,7 @@
 }
 
 .selected .radioMark {
-  border: 4px solid #ff7f16;
+  border: 4px solid var(--app-primary);
   background: #fff;
 }
 
@@ -127,7 +127,11 @@
   padding: 16px;
   border: 1px solid #eadfd6;
   border-radius: 14px;
-  background: linear-gradient(145deg, #fffdfa 0%, #fff7ef 100%);
+  background: linear-gradient(
+    145deg,
+    var(--app-surface) 0%,
+    var(--app-primary-soft) 100%
+  );
 }
 
 .panelHeading {
@@ -135,7 +139,7 @@
 
   h4 {
     margin: 0 0 2px;
-    color: #30251e;
+    color: var(--app-text);
     font-size: 13px;
   }
 
@@ -165,16 +169,16 @@
 }
 
 .providerCardSelected {
-  border: 1px solid #ff7f16;
-  color: #30251e;
-  background: #fffaf5;
+  border: 1px solid var(--app-primary);
+  color: var(--app-text);
+  background: var(--app-surface-muted);
   cursor: default;
   box-shadow: 0 5px 16px rgba(186, 83, 0, 0.08);
 }
 
 .providerCard {
   border: 1px solid #e5d9cf;
-  color: #30251e;
+  color: var(--app-text);
   background: rgba(255, 255, 255, 0.72);
   cursor: pointer;
   transition:
@@ -183,8 +187,8 @@
     transform 150ms ease;
 
   &:hover {
-    border-color: rgba(255, 127, 22, 0.55);
-    background: #fffaf5;
+    border-color: rgba(36, 95, 229, 0.55);
+    background: var(--app-surface-muted);
     transform: translateY(-1px);
   }
 }
@@ -269,7 +273,7 @@
 
 .notDetected {
   border-color: #eadfd6;
-  background: #faf7f4;
+  background: var(--app-surface-muted);
 }
 
 .binaryStatusLabel {
@@ -320,7 +324,7 @@
 
   &:hover {
     color: #c95700;
-    background: rgba(255, 127, 22, 0.1);
+    background: rgba(36, 95, 229, 0.1);
   }
 }
 
@@ -380,7 +384,7 @@
   border: 1px solid #eadfd6;
   border-radius: 10px;
   color: #d45f00;
-  background: rgba(255, 127, 22, 0.035);
+  background: rgba(36, 95, 229, 0.035);
 
   > span {
     display: grid;
@@ -444,22 +448,22 @@
   .typeCard,
   .panelHeading h4,
   .providerCardSelected {
-    color: #f5eee8;
+    color: var(--app-text);
   }
 
   .providerCard {
     border-color: #3b332d;
-    color: #e8dfd7;
+    color: var(--app-text-secondary);
     background: rgba(255, 255, 255, 0.025);
 
     &:hover {
-      border-color: rgba(255, 127, 22, 0.65);
-      background: rgba(255, 127, 22, 0.07);
+      border-color: rgba(36, 95, 229, 0.65);
+      background: rgba(36, 95, 229, 0.07);
     }
   }
 
   .eyebrow {
-    color: #ff9a47;
+    color: var(--app-primary);
   }
 
   .sectionHeading p,
@@ -475,15 +479,15 @@
     background: #211e1b;
 
     &:hover {
-      border-color: rgba(255, 127, 22, 0.7);
+      border-color: rgba(36, 95, 229, 0.7);
       background: #26211d;
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
     }
   }
 
   .typeCard.selected {
-    border-color: #ff7f16;
-    background: rgba(255, 127, 22, 0.12);
+    border-color: var(--app-primary);
+    background: rgba(36, 95, 229, 0.12);
     box-shadow: inset 0 0 0 1px rgba(255, 153, 70, 0.12);
   }
 
@@ -495,8 +499,8 @@
 
   .selected .typeIcon,
   .providerCardSelected .providerIcon {
-    color: #ff9a47;
-    background: rgba(255, 127, 22, 0.16);
+    color: var(--app-primary);
+    background: rgba(36, 95, 229, 0.16);
   }
 
   .radioMark {
@@ -504,7 +508,7 @@
   }
 
   .selected .radioMark {
-    border-color: #ff7f16;
+    border-color: var(--app-primary);
     background: #211d19;
   }
 
@@ -514,8 +518,8 @@
   }
 
   .providerCardSelected {
-    border-color: #e87313;
-    background: rgba(255, 127, 22, 0.09);
+    border-color: var(--app-primary);
+    background: rgba(36, 95, 229, 0.09);
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
   }
 
@@ -539,7 +543,7 @@
   }
 
   .connectedState {
-    color: #ff9a47;
+    color: var(--app-primary);
   }
 
   .disconnectedState {
@@ -558,7 +562,7 @@
     color: #8f837a;
 
     &:hover {
-      color: #ff9a47;
+      color: var(--app-primary);
     }
   }
 
@@ -583,11 +587,11 @@
 
   .capabilityItem {
     border-color: #423a34;
-    color: #ff9a47;
-    background: rgba(255, 127, 22, 0.06);
+    color: var(--app-primary);
+    background: rgba(36, 95, 229, 0.06);
 
     strong {
-      color: #f5eee8;
+      color: var(--app-text);
     }
   }
 
@@ -604,8 +608,8 @@
     color: #91857c;
 
     &:hover {
-      color: #ff9a47;
-      background: rgba(255, 127, 22, 0.12);
+      color: var(--app-primary);
+      background: rgba(36, 95, 229, 0.12);
     }
   }
 }

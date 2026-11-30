@@ -85,6 +85,12 @@ export function clientMessageId(metadata: unknown): string | undefined {
 }
 
 export function editFailureKey(status: number, detail: unknown): string {
+  if (status === 409 && detail === "knowledge_access_revoked")
+    return "chat.knowledgeAccessRevoked";
+  if (status === 403 && detail === "private_library_requires_private_chat")
+    return "chat.privateLibraryRequiresPrivateChat";
+  if (status === 403 && detail === "personal_library_tools_disabled")
+    return "chat.personalLibraryToolsDisabled";
   if (detail === "edit_run_unavailable") return "chat.editRunUnavailable";
   if (detail === "turn_context_unavailable")
     return "chat.editContextUnavailable";

@@ -3,7 +3,7 @@ import { PRODUCT_NAME } from "../../../config/brand";
 
 const defaultConfig = {
   theme: {
-    colorPrimary: "#FF7F16",
+    colorPrimary: "#245FE5",
     darkMode: false,
     prefix: "qwenpaw",
     leftHeader: {
@@ -28,7 +28,7 @@ const defaultConfig = {
     greeting: "Hello, how can I help you today?",
     description:
       "I am a helpful assistant that can help you with your questions.",
-    avatar: "/online.svg",
+    avatar: "/weldon-mark.svg",
     prompts: [
       {
         value: "Let's start a new journey!",

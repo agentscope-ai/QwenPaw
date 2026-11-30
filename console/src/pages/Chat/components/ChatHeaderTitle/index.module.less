@@ -58,6 +58,13 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .chatName > .marquee {
+    padding-left: 0;
+    animation: none;
+  }
+}
+
 :global(.dark-mode) {
   .chatName {
     color: rgba(255, 255, 255, 0.88);
@@ -75,7 +82,7 @@
 
   &:hover {
     .chatName {
-      color: var(--colorPrimary, #ff7f16);
+      color: var(--app-primary);
     }
   }
 
@@ -105,7 +112,7 @@
 }
 
 .menuItemActive {
-  color: var(--colorPrimary, #ff7f16);
+  color: var(--app-primary);
   font-size: 12px;
   flex-shrink: 0;
 }
