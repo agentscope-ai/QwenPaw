@@ -234,6 +234,18 @@ class TestRemoveNestedKey:
         data = {"a": []}
         assert cu._remove_nested_key(data, ["a", 5, "b"]) is False
 
+    def test_removes_list_element_by_index(self):
+        data = {"a": [{"id": "keep"}, "bad", {"id": "keep2"}]}
+        assert cu._remove_nested_key(data, ["a", 1]) is True
+        assert data == {"a": [{"id": "keep"}, {"id": "keep2"}]}
+
+    def test_list_index_out_of_range_or_bool_returns_false(self):
+        data = {"a": ["only"]}
+        assert cu._remove_nested_key(data, ["a", 5]) is False
+        assert cu._remove_nested_key(data, ["a", -1]) is False
+        assert cu._remove_nested_key(data, ["a", True]) is False
+        assert data == {"a": ["only"]}
+
 
 class TestRemoveBadField:
     def test_exact_location(self):
@@ -245,9 +257,186 @@ class TestRemoveBadField:
         assert cu._remove_bad_field(data, ["a", "b", "c", "d"]) is True
         assert data == {"a": {}}
 
+    def test_falls_back_to_list_element_not_parent_list(self):
+        data = {"rules": [{"id": "valid"}, {"patterns": ["x"]}]}
+        assert cu._remove_bad_field(data, ["rules", 1, "id"]) is True
+        assert data == {"rules": [{"id": "valid"}]}
+
     def test_nothing_removable(self):
         data = {"a": 1}
         assert cu._remove_bad_field(data, ["z"]) is False
+
+
+class TestCustomRulesValidationRecovery:
+    def test_single_bad_custom_rule_keeps_valid_rules_and_warns(
+        self,
+        tmp_path,
+        caplog,
+    ):
+        path = tmp_path / "config.json"
+        payload = {
+            "security": {
+                "tool_guard": {
+                    "enabled": True,
+                    "custom_rules": [
+                        {
+                            "id": "CUSTOM_TOUCH",
+                            "tools": ["execute_shell_command"],
+                            "params": ["command"],
+                            "category": "command_injection",
+                            "severity": "HIGH",
+                            "patterns": ["touch"],
+                            "description": "touch needs approval",
+                        },
+                        "",
+                    ],
+                },
+            },
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with caplog.at_level("WARNING"):
+            cfg = cu._load_and_validate_config(
+                path,
+                json.loads(json.dumps(payload)),
+            )
+
+        assert [r.id for r in cfg.security.tool_guard.custom_rules] == [
+            "CUSTOM_TOUCH",
+        ]
+        assert list(tmp_path.glob("config.*.bak")) == []
+        messages = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "security.tool_guard.custom_rules.1" in messages
+
+    def test_multiple_bad_custom_rules_keep_all_valid_rules(
+        self,
+        tmp_path,
+        caplog,
+    ):
+        path = tmp_path / "config.json"
+        valid_1 = {
+            "id": "VALID_1",
+            "tools": ["execute_shell_command"],
+            "patterns": ["touch"],
+        }
+        valid_2 = {
+            "id": "VALID_2",
+            "tools": ["execute_shell_command"],
+            "patterns": ["chmod"],
+        }
+        payload = {
+            "security": {
+                "tool_guard": {
+                    "enabled": True,
+                    "custom_rules": [
+                        "bad-first",
+                        valid_1,
+                        {"patterns": ["missing-id"]},
+                        valid_2,
+                        42,
+                    ],
+                },
+            },
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with caplog.at_level("WARNING"):
+            cfg = cu._load_and_validate_config(
+                path,
+                json.loads(json.dumps(payload)),
+            )
+
+        assert [r.id for r in cfg.security.tool_guard.custom_rules] == [
+            "VALID_1",
+            "VALID_2",
+        ]
+        assert list(tmp_path.glob("config.*.bak")) == []
+        assert any(rec.levelname == "WARNING" for rec in caplog.records)
+
+    def test_bad_required_field_type_drops_only_bad_rule(
+        self,
+        tmp_path,
+        caplog,
+    ):
+        path = tmp_path / "config.json"
+        payload = {
+            "security": {
+                "tool_guard": {
+                    "enabled": True,
+                    "custom_rules": [
+                        {"id": 123, "patterns": ["bad"]},
+                        {"id": "VALID_RULE", "patterns": ["ok"]},
+                    ],
+                },
+            },
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with caplog.at_level("WARNING"):
+            cfg = cu._load_and_validate_config(
+                path,
+                json.loads(json.dumps(payload)),
+            )
+
+        assert [r.id for r in cfg.security.tool_guard.custom_rules] == [
+            "VALID_RULE",
+        ]
+        assert list(tmp_path.glob("config.*.bak")) == []
+
+    def test_valid_custom_rule_still_enforced_by_governance_policy(
+        self,
+        tmp_path,
+        fresh_config_cache,
+        monkeypatch,
+        caplog,
+    ):
+        from qwenpaw.governance.policy import (
+            GovernanceAction,
+            GovernancePolicy,
+            ToolCallSpec,
+        )
+
+        path = tmp_path / "config.json"
+        payload = {
+            "security": {
+                "tool_guard": {
+                    "enabled": True,
+                    "custom_rules": [
+                        {
+                            "id": "CUSTOM_TOUCH",
+                            "tools": ["execute_shell_command"],
+                            "params": ["command"],
+                            "category": "command_injection",
+                            "severity": "HIGH",
+                            "patterns": ["touch"],
+                            "description": "touch needs approval",
+                        },
+                        "",
+                    ],
+                },
+            },
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with caplog.at_level("WARNING"):
+            loaded = cu.load_config(path)
+
+        monkeypatch.setattr("qwenpaw.config.load_config", lambda: loaded)
+        policy = GovernancePolicy(execution_level="smart")
+        decision = policy.evaluate(
+            ToolCallSpec(
+                tool_name="Bash",
+                target="touch /work/canary/x.txt",
+                agent_id="default",
+                session_id="s1",
+                raw_params={"command": "touch /work/canary/x.txt"},
+            ),
+        )
+        assert decision.action is GovernanceAction.ASK
+        assert any(
+            getattr(f, "rule_id", "") == "CUSTOM_TOUCH"
+            for f in (decision.findings or [])
+        )
 
 
 # ---------------------------------------------------------------------------

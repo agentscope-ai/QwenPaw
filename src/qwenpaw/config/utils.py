@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -460,25 +461,37 @@ def get_heartbeat_query_path() -> Path:
 
 
 def _remove_nested_key(data: dict, path: list) -> bool:
-    """Remove a nested key from *data* given a path list.
+    """Remove a nested dict key or list element from *data* given *path*.
 
-    Returns True if the key was found and removed.
+    Returns True if the target was found and removed.
     """
-    obj = data
+    if not path:
+        return False
+    obj: Any = data
     for segment in path[:-1]:
         if isinstance(segment, str) and isinstance(obj, dict):
             obj = obj.get(segment)
-        elif isinstance(segment, int) and isinstance(obj, list):
-            try:
-                obj = obj[segment]
-            except IndexError:
-                return False
+        elif (
+            isinstance(segment, int)
+            and not isinstance(segment, bool)
+            and isinstance(obj, list)
+            and 0 <= segment < len(obj)
+        ):
+            obj = obj[segment]
         else:
             return False
         if obj is None:
             return False
     last = path[-1]
     if isinstance(last, str) and isinstance(obj, dict) and last in obj:
+        del obj[last]
+        return True
+    if (
+        isinstance(last, int)
+        and not isinstance(last, bool)
+        and isinstance(obj, list)
+        and 0 <= last < len(obj)
+    ):
         del obj[last]
         return True
     return False
@@ -492,6 +505,68 @@ def _remove_bad_field(data: dict, loc: list) -> bool:
         if _remove_nested_key(data, loc[:end]):
             return True
     return False
+
+
+def _format_validation_loc(loc: list) -> str:
+    """Format a Pydantic error location path for warning logs."""
+    return ".".join(str(part) for part in loc)
+
+
+def _validation_loc_sort_key(loc: list) -> tuple[tuple[int, Any], ...]:
+    """Order higher list indices before lower ones to avoid index shifting."""
+    return tuple(
+        (1, -part)
+        if isinstance(part, int) and not isinstance(part, bool)
+        else (0, str(part))
+        for part in loc
+    )
+
+
+def _resolve_list_lengths(
+    data: dict,
+    loc: list,
+) -> list[tuple[tuple, int, int]]:
+    """Capture ``(list_path, elem_index, current_len)`` entries along *loc*."""
+    snapshots: list[tuple[tuple, int, int]] = []
+    obj: Any = data
+    for idx, segment in enumerate(loc):
+        if isinstance(segment, str) and isinstance(obj, dict):
+            obj = obj.get(segment)
+        elif (
+            isinstance(segment, int)
+            and not isinstance(segment, bool)
+            and isinstance(obj, list)
+        ):
+            snapshots.append((tuple(loc[:idx]), segment, len(obj)))
+            if 0 <= segment < len(obj):
+                obj = obj[segment]
+            else:
+                break
+        else:
+            break
+        if obj is None:
+            break
+    return snapshots
+
+
+def _get_nested_value(data: dict, path: tuple) -> Any:
+    """Look up a nested value at *path*, returning None if unavailable."""
+    obj: Any = data
+    for segment in path:
+        if isinstance(segment, str) and isinstance(obj, dict):
+            obj = obj.get(segment)
+        elif (
+            isinstance(segment, int)
+            and not isinstance(segment, bool)
+            and isinstance(obj, list)
+            and 0 <= segment < len(obj)
+        ):
+            obj = obj[segment]
+        else:
+            return None
+        if obj is None:
+            return None
+    return obj
 
 
 def _backup_config_file(config_path: Path, reason: str) -> Optional[Path]:
@@ -553,6 +628,88 @@ def _read_config_data(
     return data
 
 
+def _repair_config_validation_error(
+    config_path: Path,
+    data: dict,
+    exc: ValidationError,
+    validate: Callable[[], Config],
+) -> Optional[Config]:
+    """Drop invalid fields/list elements iteratively and re-validate.
+
+    Returns the validated :class:`Config` on success, or ``None`` after
+    backing up *config_path* if validation cannot be recovered.
+    """
+    max_repair_passes = 4
+    current_exc: ValidationError = exc
+    for repair_pass in range(max_repair_passes):
+        before = copy.deepcopy(data)
+        unique_errors: list[tuple[list, str]] = []
+        seen_locs: set[tuple] = set()
+        for err in current_exc.errors():
+            loc = list(err.get("loc", []))
+            loc_key = tuple(loc)
+            if not loc or loc_key in seen_locs:
+                continue
+            seen_locs.add(loc_key)
+            unique_errors.append((loc, str(err.get("msg", ""))))
+        unique_errors.sort(
+            key=lambda item: _validation_loc_sort_key(item[0]),
+        )
+
+        fixed_any = False
+        removed_list_items: set[tuple[tuple, int]] = set()
+        for loc, err_msg in unique_errors:
+            if any(
+                (tuple(loc[:i]), seg) in removed_list_items
+                for i, seg in enumerate(loc)
+                if isinstance(seg, int) and not isinstance(seg, bool)
+            ):
+                continue
+            list_snapshots = _resolve_list_lengths(data, loc)
+            if _remove_bad_field(data, loc):
+                fixed_any = True
+                for list_path, elem_idx, old_len in list_snapshots:
+                    container = _get_nested_value(data, list_path)
+                    if (
+                        isinstance(container, list)
+                        and len(container) < old_len
+                    ):
+                        removed_list_items.add((list_path, elem_idx))
+                logger.warning(
+                    "Config %s has invalid field '%s' (%s); "
+                    "dropped invalid entry and kept remaining settings.",
+                    config_path,
+                    _format_validation_loc(loc),
+                    err_msg or "validation error",
+                )
+
+        if not fixed_any:
+            _backup_config_file(
+                config_path,
+                (
+                    "validation error"
+                    if repair_pass == 0
+                    else "validation error after field removal"
+                ),
+            )
+            return None
+        try:
+            return validate()
+        except ValidationError as next_exc:
+            current_exc = next_exc
+            if data == before:
+                _backup_config_file(
+                    config_path,
+                    "validation error after field removal",
+                )
+                return None
+    _backup_config_file(
+        config_path,
+        "validation error after field removal",
+    )
+    return None
+
+
 def _load_and_validate_config(
     config_path: Path,
     data: dict,
@@ -597,22 +754,15 @@ def _load_and_validate_config(
     try:
         config = validate()
     except ValidationError as exc:
-        fixed_any = False
-        for err in exc.errors():
-            loc = list(err.get("loc", []))
-            if loc and _remove_bad_field(data, loc):
-                fixed_any = True
-        if not fixed_any:
-            _backup_config_file(config_path, "validation error")
+        repaired = _repair_config_validation_error(
+            config_path,
+            data,
+            exc,
+            validate,
+        )
+        if repaired is None:
             return Config()
-        try:
-            config = validate()
-        except ValidationError:
-            _backup_config_file(
-                config_path,
-                "validation error after field removal",
-            )
-            return Config()
+        config = repaired
 
     if not deferred_mcp and (migrated_weixin or migrated_display):
         try:

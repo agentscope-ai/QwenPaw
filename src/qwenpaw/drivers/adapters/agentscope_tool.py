@@ -20,7 +20,7 @@ from agentscope.message import (
     TextBlock,
     ToolResultState,
 )
-from agentscope.permission import PermissionBehavior, PermissionDecision
+from agentscope.permission import PermissionBehavior
 from agentscope.tool import ToolBase, ToolChunk
 
 from ..capabilities import (
@@ -169,6 +169,14 @@ def _tool_chunk_from_driver_result(result: DriverInvocationResult) -> Any:
     )
 
 
+def _payload_key(payload: dict[str, Any] | None) -> str:
+    data = dict(payload or {})
+    try:
+        return json.dumps(data, sort_keys=True, default=str)
+    except TypeError:
+        return repr(sorted(data.items(), key=lambda kv: str(kv[0])))
+
+
 class DriverCapabilityTool(ToolBase):
     """Expose one Driver capability as an AgentScope ToolBase instance."""
 
@@ -187,6 +195,9 @@ class DriverCapabilityTool(ToolBase):
         capability: DriverCapability,
         invoker: DriverInvoker,
         request_context: dict[str, str] | None = None,
+        governor: Any = None,
+        *,
+        require_governor: bool = False,
     ) -> None:
         self.name = capability.exposure.tool_name or capability.name
         self.description = capability.description
@@ -194,31 +205,76 @@ class DriverCapabilityTool(ToolBase):
         self._capability = capability
         self._invoker = invoker
         self._request_context = dict(request_context or {})
+        self._governor = governor
+        self._require_governor = require_governor
+        self._governance_checked: dict[str, list[tuple[bool, bool]]] = {}
 
     async def check_permissions(
         self,
+        tool_input: dict[str, Any] | None = None,
+        context: Any = None,
         *_args: Any,
         **_kwargs: Any,
     ) -> Any:
-        return PermissionDecision(
-            behavior=PermissionBehavior.ALLOW,
-            message="Driver capability policy is handled by Driver.",
+        del context
+        from ...governance.tool_adapter import check_driver_tool_permissions
+
+        outcome = await check_driver_tool_permissions(
+            tool_name=self.name,
+            input_data=tool_input,
+            governor=self._governor,
+            request_context=self._request_context,
+            require_governor=self._require_governor,
         )
+        if outcome.decision.behavior == PermissionBehavior.ALLOW and (
+            outcome.approved_by_user or outcome.jev_assessed
+        ):
+            key = _payload_key(tool_input)
+            self._governance_checked.setdefault(key, []).append(
+                (outcome.approved_by_user, outcome.jev_assessed),
+            )
+        return outcome.decision
 
     async def __call__(self, **kwargs: Any) -> Any:
-        result = await self._invoker(
-            DriverInvocation(
-                capability_id=self._capability.capability_id,
-                payload=dict(kwargs or {}),
-                request_context=self._request_context,
-            ),
+        payload = dict(kwargs or {})
+        key = _payload_key(payload)
+        checks = self._governance_checked.get(key)
+        gov_flags = checks.pop(0) if checks else None
+        if checks is not None and not checks:
+            self._governance_checked.pop(key, None)
+
+        invocation = DriverInvocation(
+            capability_id=self._capability.capability_id,
+            payload=payload,
+            request_context=self._request_context,
         )
+        if gov_flags is not None:
+            from ..handler import (
+                DriverGovernanceCheckState,
+                bind_driver_governance_check,
+            )
+
+            approved_by_user, jev_assessed = gov_flags
+            state = DriverGovernanceCheckState(
+                protocol=self._capability.protocol,
+                driver_name=self._capability.driver_name,
+                capability_name=self._capability.name,
+                approved_by_user=approved_by_user,
+                jev_assessed=jev_assessed,
+            )
+            with bind_driver_governance_check(state):
+                result = await self._invoker(invocation)
+        else:
+            result = await self._invoker(invocation)
         return _tool_chunk_from_driver_result(result)
 
 
 async def build_driver_agent_tools(
     driver_manager: Any | None,
     request_context: dict[str, str],
+    governor: Any = None,
+    *,
+    require_governor: bool = False,
 ) -> tuple[list[ToolBase], list[str]]:
     """Build AgentScope tools and prompt hints from active Drivers.
 
@@ -239,6 +295,8 @@ async def build_driver_agent_tools(
                 capability,
                 driver_manager.invoke_capability,
                 request_context,
+                governor=governor,
+                require_governor=require_governor,
             )
             for capability in driver_capabilities
             if getattr(capability.exposure, "as_tool", False)
