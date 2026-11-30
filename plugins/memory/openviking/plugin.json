@@ -1,7 +1,7 @@
 {
   "id": "memory-openviking",
   "name": "OpenViking Memory",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "OpenViking long-term memory backend",
   "author": "QwenPaw Team",
   "type": "memory",

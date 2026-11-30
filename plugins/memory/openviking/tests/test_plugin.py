@@ -5,11 +5,22 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
+from plugins.memory.openviking import plugin as plugin_module
 from plugins.memory.openviking.backend.manager import OpenVikingMemoryManager
 from plugins.memory.openviking.plugin import OpenVikingMemoryPlugin
 
 
-def test_plugin_registers_memory_backend_and_network_tool_governance():
+@pytest.mark.parametrize(
+    "current_version",
+    ["2.3.0b3", "2.3.0rc1", "2.3.0", "2.4.0"],
+)
+def test_plugin_registers_memory_backend_and_network_tool_governance(
+    monkeypatch,
+    current_version,
+):
+    monkeypatch.setattr(plugin_module, "host_version", current_version)
     api = Mock()
 
     OpenVikingMemoryPlugin().register(api)
@@ -25,13 +36,39 @@ def test_plugin_registers_memory_backend_and_network_tool_governance():
     }
 
 
+@pytest.mark.parametrize(
+    "current_version",
+    ["2.2.1", "2.3.0.dev1", "2.3.0b1", "2.3.0b2"],
+)
+def test_plugin_rejects_older_hosts_before_registering_backend(
+    monkeypatch,
+    current_version,
+):
+    monkeypatch.setattr(plugin_module, "host_version", current_version)
+    api = Mock()
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"requires QwenPaw >= 2\.3\.0b3",
+    ) as exc_info:
+        OpenVikingMemoryPlugin().register(api)
+
+    assert f"current version is {current_version}" in str(exc_info.value)
+    assert "Please upgrade QwenPaw" in str(exc_info.value)
+    api.register_memory_backend.assert_not_called()
+
+
 def test_manifest_matches_plugin_registration_and_frontend_entry():
     root = Path(__file__).parents[1]
     manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
 
     assert manifest["id"] == "memory-openviking"
+    assert manifest["version"] == "1.0.1"
     assert manifest["type"] == "memory"
     assert manifest["qwenpaw_version"]["min"] == "2.3.0b3"
+    assert (
+        manifest["qwenpaw_version"]["min"] == plugin_module.MIN_QWENPAW_VERSION
+    )
     assert manifest["meta"]["memory_backends"] == [
         {"id": "openviking", "label": "OpenViking"},
     ]

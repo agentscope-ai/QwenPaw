@@ -72,8 +72,11 @@ Then install the local plugin:
 qwenpaw plugin install plugins/memory/openviking
 ```
 
-Use `--force` when reinstalling a changed copy. QwenPaw must have memory
-backend plugin support (the host version declared in `plugin.json`).
+Use `--force` when reinstalling a changed copy. Starting with plugin `1.0.1`,
+QwenPaw `2.3.0b3` or newer is required. Registration checks the original host
+version and rejects older hosts with an upgrade message. Upgrade QwenPaw before
+using this release, or keep the historical `1.0.0` plugin on an older host.
+The `1.0.1` package uses a separate download URL rather than replacing `1.0.0`.
 
 ## Configure an Agent
 
