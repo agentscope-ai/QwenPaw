@@ -26,7 +26,9 @@ function consoleIndexUrl(apiBaseUrl?: string): string {
 function handoffId(): string {
   const bytes = new Uint8Array(16);
   window.crypto.getRandomValues(bytes);
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join(
+    "",
+  );
 }
 
 type Availability = "checking" | "ready" | "missing";

@@ -245,7 +245,7 @@ async def _provision_workspace(identity: str) -> None:
         graph_ready = bool(
             config.neo4j.uri.strip()
             and config.neo4j.user.strip()
-            and config.neo4j.password
+            and config.neo4j.password,
         )
         child_env_keys = {
             "path",
@@ -571,7 +571,7 @@ def _context_runtime_issue() -> dict[str, str] | None:
     context_external = mode == "external" or bool(external_url)
     engine_mode = os.getenv("QWENPAW_DATA_ENGINE_MODE", "").strip().lower()
     engine_external = engine_mode == "external" or bool(
-        os.getenv("QWENPAW_DATA_ENGINE_URL", "").strip()
+        os.getenv("QWENPAW_DATA_ENGINE_URL", "").strip(),
     )
     if context_external or engine_external:
         missing = [

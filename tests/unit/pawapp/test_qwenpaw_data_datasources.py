@@ -434,7 +434,9 @@ async def test_on_before_start_resets_restore_flag(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_proxy_set_active_leaves_scoped_persistence_to_data(monkeypatch) -> None:
+async def test_proxy_set_active_leaves_scoped_persistence_to_data(
+    monkeypatch,
+) -> None:
     module = _load_backend()
     proxy = AsyncMock(
         return_value=Response(status_code=200, content=b'{"success": true}'),
