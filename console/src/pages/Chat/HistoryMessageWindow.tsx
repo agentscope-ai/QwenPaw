@@ -712,6 +712,7 @@ export function HistoryMessageWindowCard() {
                 className={`${styles.list} qwenpaw-bubble-list-scroll qwenpaw-bubble-list`}
                 data-history-message-window="true"
                 data-history-loading={String(current.loading)}
+                tabIndex={0}
                 onScroll={updateActiveMessage}
               >
                 <HistoryContents

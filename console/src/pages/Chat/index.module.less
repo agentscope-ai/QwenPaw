@@ -429,6 +429,11 @@
   overflow-y: auto;
   overflow-x: hidden;
 
+  :global(.qwenpaw-bubble-list-scroll):focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: calc(-1 * var(--app-focus-ring-width));
+  }
+
   :global {
     [class*="chat-anywhere-message-list-bubble-scroll"][class*="bubble-list-order-desc"] {
       overflow-anchor: none;

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Browser regression for returning from an old chat-history page."""
+"""Browser regressions for chat-history scrolling."""
 from __future__ import annotations
 
 import json
@@ -60,7 +60,7 @@ def _chat_history() -> dict:
     return {"messages": messages, "status": "idle"}
 
 
-def _register_chat_routes(page: Page) -> None:
+def _register_chat_routes(page: Page, *, status: str | None = None) -> None:
     chat = {
         "id": CHAT_ID,
         "session_id": CHAT_ID,
@@ -69,7 +69,7 @@ def _register_chat_routes(page: Page) -> None:
         "name": "Scroll smoke history",
         "created_at": "2026-01-01T00:00:00Z",
         "updated_at": "2026-01-01T00:00:00Z",
-        "status": "idle",
+        "status": status or "idle",
     }
     groups = [
         {
@@ -94,7 +94,7 @@ def _register_chat_routes(page: Page) -> None:
         elif path == "/api/chats":
             route.fulfill(json=[chat])
         elif path == f"/api/chats/{CHAT_ID}/status":
-            route.fulfill(json={"status": "idle"})
+            route.fulfill(json={"status": status or "idle"})
         elif path == f"/api/chats/{CHAT_ID}/thinking":
             route.fulfill(
                 json={
@@ -145,18 +145,22 @@ def _register_chat_routes(page: Page) -> None:
             query = parse_qs(urlsplit(request.url).query)
             messages = _chat_history()["messages"]
             older = bool(query.get("before"))
+            limit = int(query.get("limit", [5])[0])
             route.fulfill(json={
-                "messages": messages[:int(query.get("limit", [5])[0])]
-                    if older else messages[-5:],
+                "messages": messages[:limit] if older else messages[-5:],
                 "has_more": False,
                 "next_before": None,
             })
         elif path == f"/api/chats/{CHAT_ID}":
             history = _chat_history()
-            history["messages"] = history["messages"][-5:]
-            history["history"] = {
-                "has_more": True, "next_before": "latest-before",
-            }
+            if status is None:
+                history["messages"] = history["messages"][-5:]
+                history["history"] = {
+                    "has_more": True, "next_before": "latest-before",
+                }
+            else:
+                history["status"] = status
+                history["messages"] = history["messages"][-24:]
             route.fulfill(json=history)
         else:
             route.fallback()
@@ -215,3 +219,67 @@ def test_old_history_bottom_keeps_return_to_latest_visible(
     expect(return_to_latest).to_be_visible()
     return_to_latest.click()
     expect(page.locator("#history-1")).to_be_in_viewport()
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.test_id("CHAT-SCROLL-002")
+@pytest.mark.parametrize("status", ["idle", "running"])
+def test_message_list_scrolls_with_the_keyboard(
+    page: Page,
+    status: str,
+) -> None:
+    """Click or tab into saved history and the live SDK list."""
+    page.set_viewport_size({"width": 1366, "height": 705})
+    _register_api_mocks(page)
+    _register_chat_routes(page, status=status)
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'scroll-smoke-token');"
+    )
+    chat = ChatPage(page)
+    chat.goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    composer = page.locator(ChatPage.CHAT_INPUT).first
+    scroller = page.locator(
+        '[data-history-message-window="true"]' if status == "idle"
+        else '[class*="chat-anywhere-message-list-bubble-scroll"]',
+    )
+    message = scroller.get_by_text("history message 1", exact=True)
+    expect(message).to_be_in_viewport()
+
+    composer.click()
+    message.click()
+    expect(scroller).to_be_focused()
+
+    page.keyboard.press("Shift+Tab")
+    expect(scroller).not_to_be_focused()
+    page.keyboard.press("Tab")
+    expect(scroller).to_be_focused()
+    expect(scroller).to_have_css("outline-style", "solid")
+
+    element = scroller.element_handle()
+    top = scroller.evaluate("el => el.scrollTop")
+    page.keyboard.press("PageUp")
+    page.wait_for_function(
+        "([el, top]) => el.scrollTop < top - 1", arg=[element, top],
+    )
+
+    message.scroll_into_view_if_needed()
+    message.dblclick()
+    assert page.evaluate("window.getSelection().toString().trim()")
+
+    composer.click()
+    copy = scroller.locator("#history-1").get_by_role("button", name="Copy")
+    message.hover()
+    copy.click()
+    expect(scroller).not_to_be_focused()
+
+    scroller.hover()
+    top = scroller.evaluate("el => el.scrollTop")
+    page.mouse.wheel(0, -300)
+    page.wait_for_function(
+        "([el, top]) => el.scrollTop < top - 1", arg=[element, top],
+    )
+
+    composer.click()
+    page.keyboard.press("ArrowUp")
+    expect(composer).to_be_focused()

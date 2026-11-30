@@ -230,6 +230,7 @@ import { LongTextPasteInput, LongTextPasteProvider } from "./LongTextPaste";
 import type { ParsedFileReference } from "./fileReferenceFormatting";
 import {
   captureMessageScrollAnchor,
+  focusMessageScrollerOnClick,
   getMessageScroller,
   getUnscrollableHistoryTarget,
   isOldestLoadedMessageVisible,
@@ -5926,6 +5927,7 @@ export default function ChatPage() {
         <div className={styles.chatMainArea}>
           <div
             ref={chatMessagesAreaRef}
+            onClick={focusMessageScrollerOnClick}
             onScrollCapture={handleHistoryScroll}
             className={[
               styles.chatMessagesArea,
