@@ -87,6 +87,7 @@
     "genericTitle": "Đã xảy ra lỗi",
     "genericSubTitle": "Có lỗi không mong muốn khi hiển thị trang này.",
     "reload": "Tải lại",
+    "reloadFailed": "Không thể tải lại bảng điều khiển. Hãy thử lại.",
     "details": "Xem chi tiết lỗi",
     "copy": "Sao chép thông tin lỗi",
     "copied": "Đã sao chép thông tin lỗi",
@@ -1165,6 +1166,16 @@
     "runtimeRestartFailed": "Không thể khởi động lại môi trường"
   },
   "chat": {
+    "fork": "Tạo nhánh",
+    "forkTitle": "Tạo nhánh từ lượt này?",
+    "forkDescription": "Cuộc trò chuyện độc lập mới sẽ bao gồm lượt này và tất cả các lượt trước đó.",
+    "forkCreated": "Đã tạo nhánh",
+    "forkFailed": "Không thể tạo nhánh cuộc trò chuyện",
+    "forkPreparing": "Đang chuẩn bị nhánh",
+    "forkUnavailable": "Không thể tạo nhánh từ lượt này",
+    "forkUnsupported": "Backend của tác nhân này không hỗ trợ tạo nhánh",
+    "forkBoundaryMissing": "Lượt này chưa có ranh giới tạo nhánh gốc đã hoàn tất nên chưa thể tạo nhánh",
+    "sessionLoadFailed": "Không thể tải cuộc trò chuyện. Vui lòng mở lại.",
     "longTextPaste": {
       "title": "Dán văn bản dài",
       "asText": "Dán dưới dạng văn bản",
@@ -1185,6 +1196,13 @@
     },
     "modelSelectTooltip": "Chọn mô hình",
     "chatHistoryTooltip": "Lịch sử trò chuyện",
+    "olderHistoryLoadFailed": "Không thể tải các tin nhắn trước đó",
+    "messageNavigation": {
+      "title": "Điều hướng ({{count}})",
+      "locate": "Tìm tin nhắn hiện tại trong danh sách",
+      "userMessage": "Tin nhắn người dùng",
+      "bottom": "Cuộn xuống cuối"
+    },
     "messageDisplay": {
       "stepsRunning": "Đang chạy… · {{count}} bước",
       "stepsCanceled": "Đã hủy · {{count}} bước",
@@ -1303,6 +1321,7 @@
     },
     "regenerate": "Tạo lại",
     "regenerateUnavailable": "Lượt cũ này không có mã yêu cầu. Hãy gửi tin nhắn mới để tiếp tục.",
+    "canceledWithoutReply": "Người dùng đã hủy, không có phản hồi",
     "turnCanceled": "Đã dừng",
     "outputTruncated": "Mô hình đã đạt giới hạn đầu ra. Câu trả lời này chưa đầy đủ. Hãy yêu cầu mô hình tiếp tục hoặc tăng giới hạn đầu ra."
   },
@@ -1532,6 +1551,7 @@
     "loadFailed": "Không thể tải cài đặt phiên âm giọng nói",
     "saveSuccess": "Đã lưu chế độ âm thanh",
     "saveFailed": "Lưu chế độ âm thanh thất bại",
+    "localWhisperInstallFailed": "Chưa hoàn tất cài đặt Whisper cục bộ",
     "audioModeLabel": "Chế độ âm thanh",
     "audioModeDescription": "Chọn cách xử lý tin nhắn giọng nói từ các kênh trước khi gửi đến mô hình.",
     "modeAuto": "Tự động (Khuyến nghị)",
@@ -2114,6 +2134,7 @@
     "webSearchConfigLoadError": "Không tải được thông tin xác thực của nhà cung cấp này. Thử lại trước khi lưu."
   },
   "mcp": {
+    "legacyArchived": "Một số kết nối cũ chưa được chuyển sang phiên bản mới. Cấu hình gốc đã được sao lưu.",
     "title": "MCP Client",
     "qwenpawManaged": "Do QwenPaw quản lý",
     "qwenpawManagedHint": "Cấu hình dùng chung được đưa vào các Agent bên thứ ba được hỗ trợ khi chạy.",
@@ -2146,7 +2167,14 @@
     "toolSchema": "Mô tả & Tham số",
     "local": "Cục bộ",
     "remote": "Từ xa",
-    "invalidJson": "Nhập JSON hợp lệ có chứa ít nhất một máy chủ MCP."
+    "invalidJson": "Nhập JSON hợp lệ có chứa ít nhất một máy chủ MCP.",
+    "plugin": {
+      "version": "Phiên bản plugin MCP: {{version}}",
+      "updateAvailable": "Có plugin MCP {{version}}",
+      "update": "Cập nhật plugin",
+      "versionCheckUnavailable": "Không thể kiểm tra phiên bản. MCP vẫn có thể hoạt động.",
+      "frontendRefreshFailed": "Plugin đã cập nhật nhưng giao diện chưa tải lại. Hãy tải lại trang."
+    }
   },
   "market": {
     "searchPlaceholder": "Tìm kiếm kỹ năng trên các nền tảng",
@@ -2344,6 +2372,11 @@
     "installing": "Đang cài đặt...",
     "installSuccess": "Cài đặt plugin thành công",
     "installFailed": "Cài đặt plugin thất bại",
+    "dependencyErrors": {
+      "ambiguous": "Không thể xác định nguồn duy nhất của thành phần phụ thuộc. Xem tên gói trong nhật ký ứng dụng, sửa môi trường phụ thuộc rồi thử lại.",
+      "invalidMetadata": "Thông tin cài đặt của thành phần phụ thuộc không đầy đủ hoặc không hợp lệ. Xem nhật ký ứng dụng, sửa môi trường phụ thuộc rồi thử lại.",
+      "failed": "Chưa hoàn tất chuẩn bị các thành phần phụ thuộc. Xem nhật ký ứng dụng, xử lý vấn đề rồi thử lại."
+    },
     "update": "Cập nhật",
     "updateAll": "Cập nhật tất cả",
     "updateSuccess": "Cập nhật plugin thành công",
@@ -2372,7 +2405,8 @@
         "confirm": "Interrupt and disable",
         "cancel": "Keep enabled"
       }
-    }
+    },
+    "kindProtocol": "Giao thức"
   },
   "codingMode": {
     "title": "Chế độ Lập trình",
@@ -3471,6 +3505,7 @@
     "sipUsername": "Tên người dùng SIP",
     "streamingEnabledDingtalkHint": "Chỉ có hiệu lực với tin nhắn dạng thẻ",
     "streamingEnabledFeishuHint": "Bật quyền cardkit:card:write trong nền tảng nhà phát triển Feishu",
+    "streamingEnabledQQHint": "Chỉ cuộc trò chuyện riêng QQ (C2C) hỗ trợ xuất streaming; tin nhắn nhóm và kênh vẫn được gửi dưới dạng tin nhắn hoàn chỉnh",
     "sttProvider": "Nhà cung cấp nhận dạng giọng nói",
     "time": "Thời gian",
     "ttsProvider": "Nhà cung cấp tổng hợp giọng nói",
@@ -4013,6 +4048,10 @@
     "name": "Tên kỹ năng"
   },
   "skillPool": {
+    "statusRemoved": "Kỹ năng tích hợp cũ",
+    "statusRemovedHint": "Các phiên bản mới của ứng dụng không còn cung cấp kỹ năng này. Bản sao bạn đã cài đặt vẫn được giữ lại.",
+    "statusConflict": "Không thể so sánh phiên bản",
+    "updatedAgo": "Cập nhật {{time}}",
     "description": "Kho kỹ năng cục bộ dùng chung cho kỹ năng tích hợp và tải lên từ workspace.",
     "broadcast": "Phân phối cho Agent",
     "broadcastHint": "Phân phối kỹ năng đến các agent được chọn",
@@ -4025,18 +4064,9 @@
     "builtinAutoUpdateFlow": "Gói tích hợp → Kho kỹ năng",
     "autoSyncFlow": "Kho kỹ năng → Workspace của agent",
     "automationBoth": "Tự động cập nhật + đồng bộ",
-    "automationMixedHint": "Mở chi tiết để chọn tự động cập nhật hoặc tự động đồng bộ.",
-    "automationEnableHint": "Bật tự động cập nhật và tự động đồng bộ.",
-    "automationDisableHint": "Tắt tự động cập nhật và tự động đồng bộ.",
-    "automationEnabled": "Đã bật tự động cập nhật và tự động đồng bộ cho {{name}}",
-    "automationDisabled": "Đã tắt tự động cập nhật và tự động đồng bộ cho {{name}}",
     "automationFailed": "Không thể cập nhật cài đặt tự động hóa",
     "automationNeedsAttention": "Đã lưu. Có {{count}} mục cần xử lý; xem Hộp thư đến.",
     "autoSync": "Tự động đồng bộ",
-    "autoSyncEnableHint": "Bật tự động đồng bộ.",
-    "autoSyncDisableHint": "Tắt tự động đồng bộ.",
-    "autoSyncEnabled": "Đã bật tự động đồng bộ cho {{name}}",
-    "autoSyncDisabled": "Đã tắt tự động đồng bộ cho {{name}}",
     "autoSyncAgentsPlaceholder": "Tất cả agent có kỹ năng này",
     "autoSyncAgentsHint": "Để trống để đồng bộ các bản sao hiện có, hoặc chọn agent cụ thể.",
     "importBuiltin": "Cập nhật kỹ năng tích hợp",
