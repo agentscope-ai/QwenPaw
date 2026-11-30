@@ -1078,10 +1078,11 @@ def _stub_media_probe(monkeypatch, seconds_by_file):
 @pytest.fixture
 def edit_project_services(tmp_path, monkeypatch):
     _stub_media_probe(
-        monkeypatch, {"file-first": 29.918, "file-second": 54.153}
+        monkeypatch,
+        {"file-first": 29.918, "file-second": 54.153},
     )
     project = Project.model_validate(
-        _edit_candidate(first_seconds=None, second_seconds=None)
+        _edit_candidate(first_seconds=None, second_seconds=None),
     )
     services = CreatorFileServices.create(tmp_path)
     services.projects.create(project)

@@ -640,8 +640,7 @@ AGENT_PROJECT_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                             },
                             "value": {
                                 "description": (
-                                    "add/replace/upsert_entity 的写入值；"
-                                    "保持浅嵌套"
+                                    "add/replace/upsert_entity 的写入值；" "保持浅嵌套"
                                 ),
                             },
                             "collection": {
@@ -1294,8 +1293,7 @@ class AgentProjectTools:
             "剧本正文已进入待审阅，审阅通过后才会成为当前版本；"
             "不要重新起草，也不要为该素材创建 ProjectSource 或委派素材理解。"
             if outcome.review_id is not None
-            else "剧本正文已登记为当前版本；不要重新起草覆盖它，也不要为该"
-            "素材创建 ProjectSource 或委派素材理解。"
+            else "剧本正文已登记为当前版本；不要重新起草覆盖它，也不要为该" "素材创建 ProjectSource 或委派素材理解。"
         )
         return payload
 

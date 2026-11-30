@@ -97,7 +97,10 @@ def session(tmp_path, monkeypatch):
     [("--dry-run",), ("--project-id", "someone-else")],
 )
 def test_reporting_and_project_scope_do_not_write(
-    session, tmp_path, capsys, options
+    session,
+    tmp_path,
+    capsys,
+    options,
 ):
     path, _, run = session
     before = path.read_bytes()
@@ -110,7 +113,9 @@ def test_reporting_and_project_scope_do_not_write(
 
 
 def test_elision_preserves_identity_and_keeps_a_backup(
-    session, tmp_path, capsys
+    session,
+    tmp_path,
+    capsys,
 ):
     path, store, run = session
     before = path.read_bytes()
@@ -139,7 +144,7 @@ def test_elision_preserves_identity_and_keeps_a_backup(
     assert payload["target"] == str(path)
     assert payload["expected_last_seq"] == 4
     (backup,) = (tmp_path / elide.BACKUP_SUBDIR).rglob(
-        f"*{elide.BACKUP_SUFFIX}"
+        f"*{elide.BACKUP_SUFFIX}",
     )
     assert gzip.decompress(backup.read_bytes()) == before
 
@@ -152,7 +157,7 @@ def test_elision_preserves_identity_and_keeps_a_backup(
     assert path.read_bytes() == collapsed
     assert "nothing to collapse" in capsys.readouterr().out
     assert list(
-        (tmp_path / elide.BACKUP_SUBDIR).rglob(f"*{elide.BACKUP_SUFFIX}")
+        (tmp_path / elide.BACKUP_SUBDIR).rglob(f"*{elide.BACKUP_SUFFIX}"),
     ) == [backup]
 
 

@@ -106,7 +106,8 @@ def _references(project: Project, element_id: str) -> dict:
         "video": video["references"],
         "useStoryboard": include_storyboard,
         "storyboardBudgetDroppedVersionIds": storyboard.get(
-            "budgetDroppedVersionIds", []
+            "budgetDroppedVersionIds",
+            [],
         ),
         "storyboardReferenceLimit": storyboard.get("referenceLimit"),
     }
@@ -227,7 +228,8 @@ def _validate_prompts(
         )
     for reference_stage in (stage,) if stage else ("storyboard", "video"):
         if reference_stage == "storyboard" and not references.get(
-            "useStoryboard", True
+            "useStoryboard",
+            True,
         ):
             continue
         text = creation[f"{reference_stage}_prompt"]
@@ -390,7 +392,7 @@ class PromptSyncService:
             {source},
         ):
             raise ValidationError(
-                "同步来源与本次修改不一致，请使用最新修改的内容同步"
+                "同步来源与本次修改不一致，请使用最新修改的内容同步",
             )
         if source == "currentPlan" or (
             source == "mixed" and "currentPlan" in sync["changedSources"]
@@ -547,7 +549,8 @@ class PromptSyncService:
             )
             text = (turn.content or "").strip()
         result = _parse_proposal_result(
-            text, use_storyboard=references["useStoryboard"]
+            text,
+            use_storyboard=references["useStoryboard"],
         )
         storyboard_prompt = media_prompt_entity_names(
             result["storyboardPrompt"].strip(),
@@ -658,7 +661,7 @@ class PromptSyncService:
             raise NotFoundError("提示词草稿不存在") from error
         except ModelValidationError as error:
             raise ConflictError(
-                "该草稿已过期，请基于当前片段内容重新同步"
+                "该草稿已过期，请基于当前片段内容重新同步",
             ) from error
         if (
             proposal.project_id,

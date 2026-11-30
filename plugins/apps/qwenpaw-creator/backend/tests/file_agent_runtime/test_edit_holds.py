@@ -1000,7 +1000,7 @@ def test_accepting_regenerated_storyboard_does_not_auto_start_held_video(
     services = _services_with_pending_review(tmp_path, monkeypatch)
     review_id = _accept_pending_review(services, "decision-held")
     graph = derive_work_graph(
-        services.projects.read(REVIEW_PROJECT_ID).project
+        services.projects.read(REVIEW_PROJECT_ID).project,
     )
     holds = ManualRegenerationHoldStore(services.root)
     node = graph.by_id[f"storyboard:{ELEMENT_ID}"]

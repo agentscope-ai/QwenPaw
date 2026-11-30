@@ -476,7 +476,10 @@ def test_preparing_asr_reference_keeps_audio_bytes_out_of_logs(
 
 @pytest.mark.parametrize("name", ["cat.jpg", "猫咪 photo #1.jpg"])
 def test_wan_upload_receives_native_file_path(
-    tmp_path, monkeypatch, patch_attributes, name
+    tmp_path,
+    monkeypatch,
+    patch_attributes,
+    name,
 ):
     photo = tmp_path / name
     photo.write_bytes(b"photo-reference")

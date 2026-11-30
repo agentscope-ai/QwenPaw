@@ -941,14 +941,18 @@ def _assert_windows_archive_recovery(
 
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_windows_uri_rewrite_preserves_archived_transaction(
-    tmp_path, monkeypatch, interrupted
+    tmp_path,
+    monkeypatch,
+    interrupted,
 ):
     _assert_windows_archive_recovery(tmp_path, monkeypatch, interrupted)
 
 
 @pytest.mark.parametrize("old_schema", [9, 10, 11])
 def test_old_project_archive_imports_and_allows_editing(
-    app, run_scenario, old_schema
+    app,
+    run_scenario,
+    old_schema,
 ):
     project_id = f"project-legacy-{old_schema}"
     legacy = Project.new(project_id=project_id, name="旧版短片").model_dump(
@@ -965,7 +969,8 @@ def test_old_project_archive_imports_and_allows_editing(
     }
     if old_schema == 11:
         timeline["elements_by_id"]["old-shot"]["creation"].update(
-            transition_intent="one_take", storyboard_intent="none"
+            transition_intent="one_take",
+            storyboard_intent="none",
         )
     payload = io.BytesIO()
     with zipfile.ZipFile(payload, "w") as archive:
@@ -999,7 +1004,9 @@ def test_old_project_archive_imports_and_allows_editing(
         assert edited.status_code == 200, edited.text
         project = (await client.get(url)).json()["project"]
         assert project["schema_version"] == 12
-        elements = project["timelines"]["items"]["timeline:main"]["elements_by_id"]
+        elements = project["timelines"]["items"]["timeline:main"][
+            "elements_by_id"
+        ]
         shot = elements["old-shot"]
         assert shot["label"] == "编辑后的旧镜头"
         assert shot["creation"]["narrative"] == "雨中相遇"

@@ -619,7 +619,7 @@ def _edit_client(*, description: str):
     async def callback(messages, tools):
         nonlocal turn
         assert {item["function"]["name"] for item in tools} - {
-            "confirm_prompt_sync"
+            "confirm_prompt_sync",
         } == {
             "read_project",
             "read_project_file",
@@ -931,7 +931,9 @@ async def test_specialist_rejects_invalid_model_turns(tmp_path, kind, reason):
         return AgentModelTurn(
             tool_calls=tuple(
                 AgentToolCall(
-                    call_id=f"multi-{index}", name=name, arguments={}
+                    call_id=f"multi-{index}",
+                    name=name,
+                    arguments={},
                 )
                 for index, name in enumerate(names[:2], start=1)
             ),
@@ -3371,7 +3373,8 @@ def test_manual_prompt_repair_respects_review_and_never_dispatches_media(
         driver_module,
         get_media_review_mode=lambda: "manual",
         derive_work_graph=lambda _project, tasks, *, media_models=None: WorkGraph(
-            nodes=(node,), generation=1
+            nodes=(node,),
+            generation=1,
         ),
     )
     wakes = []
@@ -3437,7 +3440,8 @@ def test_completion_resume_preserves_manual_regeneration_pause(
         driver_module,
         get_media_review_mode=lambda: review_mode,
         derive_work_graph=lambda *_args, **_kwargs: WorkGraph(
-            nodes=(downstream,), generation=1
+            nodes=(downstream,),
+            generation=1,
         ),
     )
     before = len(services.sessions.list_messages(PROJECT_ID, SESSION_ID))
@@ -3666,7 +3670,8 @@ def test_yolo_resume_carries_quiet_digest_and_respects_fuse(
         driver_module,
         get_media_review_mode=lambda: "manual",
         derive_work_graph=lambda _project, tasks, *, media_models=None: WorkGraph(
-            nodes=(node,), generation=1
+            nodes=(node,),
+            generation=1,
         ),
     )
 
@@ -3808,7 +3813,8 @@ def test_yolo_does_not_resume_while_scheduler_owns_remaining_work(
         driver_module,
         get_media_review_mode=lambda: "auto_approve",
         derive_work_graph=lambda *_a, **_kw: WorkGraph(
-            nodes=(node,), generation=snapshot.generation
+            nodes=(node,),
+            generation=snapshot.generation,
         ),
     )
     monkeypatch.setattr(driver.work_scheduler, "enabled", lambda: True)
@@ -3828,7 +3834,8 @@ def test_yolo_does_not_resume_while_scheduler_owns_remaining_work(
 
 
 def test_automatic_goal_completes_only_after_the_render(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ):
     status = WorkNodeStatus.RUNNING
 
@@ -3854,27 +3861,40 @@ def test_automatic_goal_completes_only_after_the_render(
         driver = _driver(services, callback)
         monkeypatch.setattr(driver_module, "derive_work_graph", derive)
         monkeypatch.setattr(
-            driver_module, "get_media_review_mode", lambda: "auto_approve",
+            driver_module,
+            "get_media_review_mode",
+            lambda: "auto_approve",
         )
         monkeypatch.setattr(driver.work_scheduler, "enabled", lambda: True)
         monkeypatch.setattr(driver.work_scheduler, "wake", lambda _: None)
         await _run_to_idle(driver, services)
         try:
-            assert services.sessions.get_goal(
-                PROJECT_ID, GOAL_ID,
-            ).status.value == "ACTIVE"
+            assert (
+                services.sessions.get_goal(
+                    PROJECT_ID,
+                    GOAL_ID,
+                ).status.value
+                == "ACTIVE"
+            )
 
             status = WorkNodeStatus.DONE
             session = services.sessions.get_project_session_snapshot(
                 PROJECT_ID,
             )
             await driver._maybe_wake_for_unfinished_work(PROJECT_ID, session)
-            assert services.sessions.get_goal(
-                PROJECT_ID, GOAL_ID,
-            ).status.value == "COMPLETED"
-            assert services.sessions.get_project_session_snapshot(
-                PROJECT_ID,
-            ).active_goal_id == GOAL_ID
+            assert (
+                services.sessions.get_goal(
+                    PROJECT_ID,
+                    GOAL_ID,
+                ).status.value
+                == "COMPLETED"
+            )
+            assert (
+                services.sessions.get_project_session_snapshot(
+                    PROJECT_ID,
+                ).active_goal_id
+                == GOAL_ID
+            )
         finally:
             await driver.stop()
 
@@ -5302,7 +5322,7 @@ async def test_uploads_start_one_understanding_run_per_asset(
         if arrival == "initial":
             assert dispatched == targets
             sources = services.projects.read(
-                PROJECT_ID
+                PROJECT_ID,
             ).project.sources.sources.items
             assert (
                 next(iter(sources.values())).selected_asset_version_id
@@ -5335,7 +5355,9 @@ async def test_uploads_start_one_understanding_run_per_asset(
 
 
 @pytest.mark.parametrize(
-    "specialist", [False, True], ids=["creator", "editing"]
+    "specialist",
+    [False, True],
+    ids=["creator", "editing"],
 )
 def test_recalled_media_arrives_after_its_own_tool_group(
     tmp_path,

@@ -3251,7 +3251,8 @@ class FileCreatorAgentRuntime:
                     CreatorGoalStatus.WAITING_REVIEW,
                 )
             elif not await asyncio.to_thread(
-                self._has_unfinished_automatic_production, project_id,
+                self._has_unfinished_automatic_production,
+                project_id,
             ):
                 await asyncio.to_thread(
                     self.sessions.set_goal_status,
@@ -9519,7 +9520,8 @@ class FileCreatorAgentRuntime:
             )
         except Exception:  # pylint: disable=broad-except
             logger.exception(
-                "could not verify production completion for %s", project_id,
+                "could not verify production completion for %s",
+                project_id,
             )
             return True
         return any(node.kind != "script" for node in graph.unfinished())
@@ -9603,11 +9605,15 @@ class FileCreatorAgentRuntime:
                     session.active_goal_id == last.goal_id
                     and (
                         await asyncio.to_thread(
-                            self.sessions.get_goal, project_id, last.goal_id,
+                            self.sessions.get_goal,
+                            project_id,
+                            last.goal_id,
                         )
-                    ).status is CreatorGoalStatus.ACTIVE
+                    ).status
+                    is CreatorGoalStatus.ACTIVE
                     and not await asyncio.to_thread(
-                        self.services.reviews.all_pending, project_id,
+                        self.services.reviews.all_pending,
+                        project_id,
                     )
                 ):
                     await asyncio.to_thread(
@@ -11565,7 +11571,8 @@ async def billing_arguments_for(
 
         snapshot = await asyncio.to_thread(services.projects.read, project_id)
         timeline, element = find_timeline_element(
-            snapshot.project, str(arguments.get("extensionElementId") or "")
+            snapshot.project,
+            str(arguments.get("extensionElementId") or ""),
         )
         timeline_seconds = (
             element.span.duration_tick / timeline.ticks_per_second
@@ -11748,8 +11755,7 @@ def _authorization_summary(
         result_seconds = tool_arguments.get("timelineDurationSeconds")
         if mode == "video_extend" and duration and result_seconds is not None:
             parts.append(
-                f"视频续写 · 新增 {result_seconds:g} 秒"
-                f" · 提交 {duration} 秒（含前段）",
+                f"视频续写 · 新增 {result_seconds:g} 秒" f" · 提交 {duration} 秒（含前段）",
             )
         elif duration:
             # video_edit follows its input video, so name the source of the

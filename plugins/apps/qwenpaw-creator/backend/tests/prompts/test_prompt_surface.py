@@ -126,7 +126,9 @@ def test_runtime_prompts_scope_workspace_schema_by_role() -> None:
 
 
 def _specialist_prompt(
-    role: SpecialistRole, *, project: Project | None = None
+    role: SpecialistRole,
+    *,
+    project: Project | None = None,
 ) -> str:
     return specialist_system_prompt(
         role,
@@ -162,7 +164,8 @@ def test_image_model_guidance_uses_the_configured_reference_limit(
 ) -> None:
     monkeypatch.setattr(model_config, "get_image_model_name", lambda: model)
     prompt = render_creator_system_prompt(
-        project_id=_PROJECT_ID, external_skills=""
+        project_id=_PROJECT_ID,
+        external_skills="",
     )
     assert f"当前图片生成模型是 `{model}`" in prompt
     for rule in rules:
@@ -180,8 +183,7 @@ def test_image_budget_guidance_blocks_paid_calls_before_exceeding_user_limit():
     assert "共享设计图仅作为视觉参考" in prompt
     assert re.search(r"不得建立 cast lineup[^。]*第二个可调度视觉节点", prompt)
     assert re.search(
-        r"共享角色/场景设计资产只能生成 1 张[^。]*"
-        r"一个复合 `scene` 实体及其一个 Variant",
+        r"共享角色/场景设计资产只能生成 1 张[^。]*" r"一个复合 `scene` 实体及其一个 Variant",
         prompt,
     )
 
@@ -253,7 +255,8 @@ def test_creator_prompt_includes_configured_video_model_rules(
     monkeypatch.setattr(model_config, "get_video_model_name", lambda: model)
     monkeypatch.setattr(model_config, "get_video_backend", lambda: backend)
     prompt = render_creator_system_prompt(
-        project_id=_PROJECT_ID, external_skills=""
+        project_id=_PROJECT_ID,
+        external_skills="",
     )
     for rule in rules:
         assert rule in prompt
@@ -288,10 +291,12 @@ def test_kling_guidance_uses_only_the_configured_channel_reference_syntax(
         else {},
     )
     assert "r2v" in video_model_supported_modes(
-        model, model_config.get_video_backend()
+        model,
+        model_config.get_video_backend(),
     )
     prompt = render_creator_system_prompt(
-        project_id=_PROJECT_ID, external_skills=""
+        project_id=_PROJECT_ID,
+        external_skills="",
     )
 
     assert constraint in prompt
@@ -303,7 +308,7 @@ def test_kling_guidance_uses_only_the_configured_channel_reference_syntax(
     prefix = marker.split("{", 1)[0]
     assert all(reference.startswith(prefix) for reference in references)
     storyboard_references = set(
-        re.findall(rf"storyboard\s*(?:是|为|用)\s*`({wire_token})`", prompt)
+        re.findall(rf"storyboard\s*(?:是|为|用)\s*`({wire_token})`", prompt),
     )
     assert storyboard_references == {marker.format("image_1")}
 
@@ -315,18 +320,23 @@ def _tts(monkeypatch, *, model: str, configured: bool = True) -> None:
 
 @pytest.mark.parametrize("configured", [False, True])
 def test_configured_tts_guidance_preserves_native_dialogue(
-    monkeypatch, configured
+    monkeypatch,
+    configured,
 ) -> None:
     _tts(monkeypatch, model="qwen3-tts-flash", configured=configured)
     project = Project.new(
-        project_id=_PROJECT_ID, name="Drama", scenario="short_drama"
+        project_id=_PROJECT_ID,
+        name="Drama",
+        scenario="short_drama",
     )
     editing = _specialist_prompt(
-        SpecialistRole.AI_EDITING_DIRECTOR, project=project
+        SpecialistRole.AI_EDITING_DIRECTOR,
+        project=project,
     )
     source = _specialist_prompt(SpecialistRole.SOURCE_INTELLIGENCE)
     creator = render_creator_system_prompt(
-        project_id=_PROJECT_ID, external_skills=""
+        project_id=_PROJECT_ID,
+        external_skills="",
     )
     assert "tts_generation" not in source
 
@@ -369,7 +379,8 @@ def test_editing_guidance_reflects_voice_enrollment_needs(
     requires_bound_voice = "必须传已绑定音色的 characterRef" in editing
     assert requires_bound_voice is not system_voice_available
     creator = render_creator_system_prompt(
-        project_id=_PROJECT_ID, external_skills=""
+        project_id=_PROJECT_ID,
+        external_skills="",
     )
     assert ("sampleText 不可用" in creator) is not system_voice_available
 
@@ -390,7 +401,9 @@ def test_native_dialogue_voice_guidance_matches_video_capability(
 ) -> None:
     _tts(monkeypatch, model="cosyvoice-v3.5-plus")
     monkeypatch.setattr(
-        model_config, "get_video_model_name", lambda: video_model
+        model_config,
+        "get_video_model_name",
+        lambda: video_model,
     )
     monkeypatch.setattr(model_config, "get_video_backend", lambda: backend)
     prompt = render_creator_system_prompt(project_id=_PROJECT_ID)
@@ -411,7 +424,9 @@ def test_execution_guidance_tracks_authorization_mode(
         else model_config.EXECUTION_AUTHORIZATION_ALLOW_ALL
     )
     monkeypatch.setattr(
-        model_config, "get_execution_authorization_mode", lambda: mode
+        model_config,
+        "get_execution_authorization_mode",
+        lambda: mode,
     )
     prompt = render_creator_system_prompt(project_id=_PROJECT_ID)
     sync_instructions = (

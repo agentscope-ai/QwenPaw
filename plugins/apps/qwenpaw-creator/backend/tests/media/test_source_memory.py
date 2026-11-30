@@ -585,9 +585,6 @@ def test_extract_subgraph_checkpoints_then_resumes_without_reclip(
         out_path.write_bytes(b"clip")
         return out_path
 
-    stop_type = getattr(source_memory, "_BuildStop", None)
-    stop_args = (stop_type(),) if stop_type is not None else ()
-
     async def fake_chat(_content, **_kwargs):
         return json.dumps(
             {
@@ -621,7 +618,6 @@ def test_extract_subgraph_checkpoints_then_resumes_without_reclip(
                 asyncio.Semaphore(1),
                 ckpt_dir,
                 "checksum-1",
-                *stop_args,
             ),
         )
 
@@ -769,7 +765,8 @@ def _exercise_chunked_memory_build(
 
 
 def test_execute_runs_chunked_pipeline_with_segment_checkpoints(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     _exercise_chunked_memory_build(tmp_path, monkeypatch)
 
@@ -784,7 +781,9 @@ def test_ffmpeg_invocations_detach_stdin(tmp_path, monkeypatch):
 
     monkeypatch.setattr(source_observation, "require_ffmpeg", lambda: "ffmpeg")
     monkeypatch.setattr(
-        getattr(source_observation, "media_gate", subprocess), "run", run
+        getattr(source_observation, "media_gate", subprocess),
+        "run",
+        run,
     )
     video = tmp_path / "source.mp4"
     clip = tmp_path / "clip.mp4"

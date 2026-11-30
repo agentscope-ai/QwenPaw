@@ -799,7 +799,7 @@ def test_profile_splits_scratch_and_transactions_at_the_baseline(
     tmp_path: Path,
 ) -> None:
     legacy, fresh, old_tx, new_tx = _scratch_on_both_sides_of_baseline(
-        tmp_path
+        tmp_path,
     )
 
     entry = project_storage_profile(

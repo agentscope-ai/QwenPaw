@@ -95,7 +95,11 @@ def _pending_review(services, base, *, interrupted_run_id="run-1"):
 
 
 def _select_historical_video(
-    tmp_path, api_request, *, selected="new", final_already_stale=False
+    tmp_path,
+    api_request,
+    *,
+    selected="new",
+    final_already_stale=False,
 ):
     project = Project.new(project_id="project-1", name="Selected video")
     document = project.model_dump(mode="json")

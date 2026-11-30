@@ -265,7 +265,9 @@ class _CountingProvider:
     model_name = "qwen-image-2.0-pro"
 
     def __init__(
-        self, *, fail_with: str | BaseException | None = None
+        self,
+        *,
+        fail_with: str | BaseException | None = None,
     ) -> None:
         self.calls = 0
         self._fail_with = fail_with

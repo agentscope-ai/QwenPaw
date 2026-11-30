@@ -65,7 +65,9 @@ it("discloses the added and submitted lengths on a video-extension card", () => 
   });
 
   render(<ExecutionAuthorizationCard authorization={authorization} />);
-  expect(screen.getByText(/视频续写.*新增 4 秒.*提交 8 秒（含前段）/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/视频续写.*新增 4 秒.*提交 8 秒（含前段）/),
+  ).toBeInTheDocument();
   expect(screen.getByText(/画幅跟随前段/)).toBeInTheDocument();
   expect(screen.queryByText(/画幅 16:9/)).not.toBeInTheDocument();
 });

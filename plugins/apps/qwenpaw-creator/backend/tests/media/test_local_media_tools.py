@@ -53,7 +53,9 @@ def _install_render_fakes(monkeypatch, commands: list[list[str]]) -> None:
 
     monkeypatch.setattr(overlay_tools, "_render_pet_os_png", render_png)
     monkeypatch.setattr(
-        getattr(overlay_tools, "media_gate", subprocess), "run", run
+        getattr(overlay_tools, "media_gate", subprocess),
+        "run",
+        run,
     )
 
 

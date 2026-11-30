@@ -159,10 +159,14 @@ def test_new_commit_waits_for_unfinalized_publication_recovery(
 
 
 @pytest.mark.parametrize(
-    "legacy", [False, True], ids=["native", "repaired-legacy"]
+    "legacy",
+    [False, True],
+    ids=["native", "repaired-legacy"],
 )
 @pytest.mark.parametrize(
-    "published", [False, True], ids=["before-publish", "after-publish"]
+    "published",
+    [False, True],
+    ids=["before-publish", "after-publish"],
 )
 def test_prepared_journal_recovers_the_project_publication(
     tmp_path,
@@ -181,7 +185,8 @@ def test_prepared_journal_recovers_the_project_publication(
 
     def interrupt_transition(record_store, entry):
         if record_store.path == journal_path and isinstance(
-            entry, ProjectCommitJournal
+            entry,
+            ProjectCommitJournal,
         ):
             interrupted = (
                 entry.state is not CommitJournalState.PREPARED
@@ -190,7 +195,7 @@ def test_prepared_journal_recovers_the_project_publication(
             )
             if interrupted:
                 raise SimulatedProcessDeath(
-                    "journal transition was not durable"
+                    "journal transition was not durable",
                 )
         return original_write(record_store, entry)
 
@@ -239,7 +244,7 @@ def test_prepared_journal_recovers_the_project_publication(
     assert state is CommitJournalState.RUNTIME_FINALIZED
     changeset = read_changeset(store, round_id)
     assert [change.json_pointer for change in changeset.changes] == [
-        f"/{field}"
+        f"/{field}",
     ]
     assert changeset.base_etag == base.etag
     assert changeset.final_etag == current.etag
@@ -995,8 +1000,12 @@ def test_a_moved_snapshot_invalidates_the_ledger(tmp_path, monkeypatch):
     calls.clear()
 
     frozen = transaction_root(store, "tx-ledger") / "final.json"
-    stamp = os.stat(frozen).st_atime_ns
-    os.utime(frozen, ns=(stamp, os.stat(frozen).st_mtime_ns + 5))
+    before = frozen.stat()
+    os.utime(
+        frozen,
+        ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000),
+    )
+    assert frozen.stat().st_mtime_ns > before.st_mtime_ns
 
     recover(store)
 
@@ -1184,8 +1193,12 @@ def test_a_changed_project_json_invalidates_the_ledger(tmp_path, monkeypatch):
 
     # Touch project.json alone (mtime), leaving every Runtime fact intact.
     project_json = runtime_root(store).parent / "project.json"
-    stamp = os.stat(project_json).st_atime_ns
-    os.utime(project_json, ns=(stamp, os.stat(project_json).st_mtime_ns + 5))
+    before = project_json.stat()
+    os.utime(
+        project_json,
+        ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000),
+    )
+    assert project_json.stat().st_mtime_ns > before.st_mtime_ns
 
     recover(store)
 

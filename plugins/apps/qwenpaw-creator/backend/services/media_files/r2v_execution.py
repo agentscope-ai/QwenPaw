@@ -318,9 +318,11 @@ class R2VProvider(Protocol):
         last_frame_url: str | None = None,
         video_url: str | None = None,
         reference_voice_urls: Sequence[str] = (),
-    ) -> str: ...
+    ) -> str:
+        ...
 
-    async def poll(self, provider_task_id: str) -> Mapping[str, Any]: ...
+    async def poll(self, provider_task_id: str) -> Mapping[str, Any]:
+        ...
 
     async def submit_s2v(
         self,
@@ -328,9 +330,11 @@ class R2VProvider(Protocol):
         image_url: str,
         audio_url: str,
         resolution: str,
-    ) -> str: ...
+    ) -> str:
+        ...
 
-    async def poll_s2v(self, provider_task_id: str) -> Mapping[str, Any]: ...
+    async def poll_s2v(self, provider_task_id: str) -> Mapping[str, Any]:
+        ...
 
 
 class ExistingR2VProvider:
@@ -1411,7 +1415,8 @@ def _reference_ids_with_continuity(
         if mode != "r2v" or plan is None or plan.method != "r2v_last_frame":
             return base
     elif (
-        isinstance(creation, I2VCreation) and not creation.first_frame_version_id
+        isinstance(creation, I2VCreation)
+        and not creation.first_frame_version_id
     ):
         base = ()
     else:
@@ -1420,7 +1425,10 @@ def _reference_ids_with_continuity(
     if predecessor is None:
         return base
     anchors = continuity_reference_ids(
-        project, timeline, element, predecessor=predecessor
+        project,
+        timeline,
+        element,
+        predecessor=predecessor,
     )
     return (*anchors[:1], *base)
 
@@ -1593,7 +1601,10 @@ def _matches_submission_inputs(
     # Verify old digest formats against current inputs and the already
     # frozen request. Recovery never re-runs the old creative heuristics.
     references = _legacy_submission_references(
-        project, element_id, mode=mode, payload_refs=payload_refs or ()
+        project,
+        element_id,
+        mode=mode,
+        payload_refs=payload_refs or (),
     )
     return any(
         frozen
@@ -1627,14 +1638,18 @@ def _legacy_submission_references(
     base = video_reference_plan(project, element)
     if mode == "video_extend":
         version = _extension_material_version(
-            project, timeline, element, legacy=True
+            project,
+            timeline,
+            element,
+            legacy=True,
         )
         if version and (version,) == tuple(payload_refs):
             return (base, (version,))
         return ()
     anchor = next(
         (
-            ref for ref in payload_refs
+            ref
+            for ref in payload_refs
             if ref.startswith("continuity:last_frame:")
         ),
         None,
@@ -1792,11 +1807,7 @@ def _rebuild_prompt_without_anchor(
             "猜测删除。",
         )
     if cancelled or has_lastframe or opening_dangles:
-        note = (
-            "\n[衔接说明] 本段不发送上一段末帧引用；"
-            + "叙述中关于上一段末帧的指令作废，"
-            + "参考职责以职责表为准。"
-        )
+        note = "\n[衔接说明] 本段不发送上一段末帧引用；" + "叙述中关于上一段末帧的指令作废，" + "参考职责以职责表为准。"
         if opening_dangles:
             note += "本段未发送任何参考图，开场对齐指令亦作废。"
         prompt += note
@@ -1933,8 +1944,7 @@ def _resolve_bgm_reference(
             component="r2v.bgm",
             code="BGM_SKIPPED_BUDGET",
             message=(
-                "reference_audio 槽位预算不足以同时装角色音色与配乐，"
-                "本段跳过 bgm 参考音频（音乐退回原生生成）"
+                "reference_audio 槽位预算不足以同时装角色音色与配乐，" "本段跳过 bgm 参考音频（音乐退回原生生成）"
             ),
             project_id=str(project.project_id),
             element_id=element_id,
@@ -1947,10 +1957,7 @@ def _resolve_bgm_reference(
         report_error(
             component="r2v.bgm",
             code="BGM_SKIPPED_AUDIO_BUDGET",
-            message=(
-                "角色音色参考音频已占满 15s 总时长预算，"
-                "本段跳过 bgm 参考音频（音乐退回原生生成）"
-            ),
+            message=("角色音色参考音频已占满 15s 总时长预算，" "本段跳过 bgm 参考音频（音乐退回原生生成）"),
             project_id=str(project.project_id),
             element_id=element_id,
             voice_count=voice_count,
@@ -2150,7 +2157,7 @@ def _build_task_plan(
         raise ValidationError("生成方案引用的前段视频尚未发布")
     if not probe_ffmpeg_ready():
         raise ValidationError(
-            "当前生成方案需要 ffmpeg/ffprobe；修复依赖或重选生成方案"
+            "当前生成方案需要 ffmpeg/ffprobe；修复依赖或重选生成方案",
         )
     if plan.method == "r2v_last_frame":
         return VideoTaskPlan(
@@ -2170,7 +2177,7 @@ def _build_task_plan(
     ffprobe = resolve_ffprobe(ffmpeg_path=resolve_ffmpeg())
     if not ffprobe or not source.exists():
         raise ValidationError(
-            "无法读取延长素材时长；请检查前段视频或重选生成方案"
+            "无法读取延长素材时长；请检查前段视频或重选生成方案",
         )
     material_seconds = _probe_duration(source, ffprobe)
     budget = (
@@ -2221,7 +2228,7 @@ def _resolve_extend_request(
 
     if CANONICAL_MARKER_PATTERN.search(prompt):
         raise ValidationError(
-            "视频延长只发送前段视频，提示词不能引用未发送的图片"
+            "视频延长只发送前段视频，提示词不能引用未发送的图片",
         )
     prev_version = plan.predecessor_version_id
     video_url, checksum, ref, entry = _resolve_single_media_version(
@@ -2402,7 +2409,7 @@ def _resolve_request(
                 model_config.get_video_backend(),
             ):
                 raise ValidationError(
-                    "当前视频模型不支持指定尾帧；请修改 I2V 生成方案或选择支持的模型"
+                    "当前视频模型不支持指定尾帧；请修改 I2V 生成方案或选择支持的模型",
                 )
     i2v_continuity_entry = None
     if mode == "i2v" and not first_frame_ref:
@@ -2432,7 +2439,7 @@ def _resolve_request(
         and creation.predecessor_element_id
     ):
         raise ValidationError(
-            "请求首帧与项目指定的前段冲突；请先修改项目生成方案"
+            "请求首帧与项目指定的前段冲突；请先修改项目生成方案",
         )
     if first_frame_ref and mode != "i2v":
         raise ValidationError("firstFrameRef 仅用于 i2v 模式")
@@ -2448,11 +2455,11 @@ def _resolve_request(
         storyboard = project.assets.artifact_versions_by_id.get(storyboard_id)
         if storyboard is None:
             raise StorageIntegrityError(
-                "selected storyboard ArtifactVersion 不存在"
+                "selected storyboard ArtifactVersion 不存在",
             )
         if storyboard.owner_ref != f"element:{element_id}":
             raise StorageIntegrityError(
-                "selected storyboard 不属于目标 Element"
+                "selected storyboard 不属于目标 Element",
             )
 
     prompt = str(arguments.get("prompt") or creation.video_prompt).strip()
@@ -2531,7 +2538,7 @@ def _resolve_request(
             )
             if strong_anchor_entry is None:
                 raise ValidationError(
-                    "无法提取生成方案指定的末帧；请修复素材或重选方案"
+                    "无法提取生成方案指定的末帧；请修复素材或重选方案",
                 )
             version_ids = (strong_anchor_entry.reference_id, *version_ids)
         if creation.generation_plan is None and strong_anchor_entry is None:
@@ -3045,7 +3052,7 @@ class FileR2VExecutionService:
         )
         if not expected or fingerprint != expected:
             raise StorageIntegrityError(
-                "R2V frozen request fingerprint 不一致"
+                "R2V frozen request fingerprint 不一致",
             )
         if (
             request.get("inputGeneration") != run.input_generation
@@ -3053,7 +3060,7 @@ class FileR2VExecutionService:
             or request.get("targetRef") not in run.target_refs
         ):
             raise StorageIntegrityError(
-                "R2V frozen request 与 Run input 不一致"
+                "R2V frozen request 与 Run input 不一致",
             )
         if task is not None and (
             task.run_id != run.run_id
@@ -3523,13 +3530,13 @@ class FileR2VExecutionService:
             # same fingerprint-identity rule as the voice field.
             payload["continuityShape"] = resolved.continuity_shape
             if resolved.continuity_trim_offset:
-                payload["continuityTrimOffset"] = (
-                    resolved.continuity_trim_offset
-                )
+                payload[
+                    "continuityTrimOffset"
+                ] = resolved.continuity_trim_offset
         if resolved.provider_duration_seconds:
-            payload["providerDurationSeconds"] = (
-                resolved.provider_duration_seconds
-            )
+            payload[
+                "providerDurationSeconds"
+            ] = resolved.provider_duration_seconds
         if resolved.mode != "r2v":
             # Only non-default modes join the frozen request so legacy r2v
             # tasks keep their fingerprint identity across the upgrade.
@@ -4483,7 +4490,7 @@ class FileR2VExecutionService:
                 and snapshot.etag != current.request["inputEtag"]
             ):
                 raise ValidationError(
-                    "视频输入已改变，请按最新分镜重新确认生成。"
+                    "视频输入已改变，请按最新分镜重新确认生成。",
                 )
             dumped = current.model_dump(mode="python")
             dumped.update(
@@ -5401,7 +5408,7 @@ class FileR2VExecutionService:
             )
         except (TypeError, ValueError) as error:
             raise ValidationError(
-                "R2V provider durationSeconds 非法"
+                "R2V provider durationSeconds 非法",
             ) from error
         if duration <= 0:
             raise ValidationError("R2V provider durationSeconds 必须为正数")
@@ -6118,7 +6125,10 @@ class FileR2VExecutionService:
                     return False
                 try:
                     material = _extension_material_version(
-                        project, timeline, element, legacy=legacy
+                        project,
+                        timeline,
+                        element,
+                        legacy=legacy,
                     )
                 except ValidationError:
                     return False
@@ -6236,7 +6246,7 @@ class FileR2VExecutionService:
                         timeline,
                         element,
                         predecessor=predecessor,
-                    )
+                    ),
                 )
             authored_first_frame = creation.first_frame_version_id
             if (

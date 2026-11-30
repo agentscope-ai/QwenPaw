@@ -678,7 +678,7 @@ class ProjectCommitBoundary:
                     from domain.errors import ConflictError
 
                     raise ConflictError(
-                        "剧本已更新，请查看最新内容后重新确认。"
+                        "剧本已更新，请查看最新内容后重新确认。",
                     )
                 if (
                     prompt_sync_expected_etag is not None
@@ -687,7 +687,7 @@ class ProjectCommitBoundary:
                     from domain.errors import ConflictError
 
                     raise ConflictError(
-                        "项目在保存同步结果时已更新，请按最新内容重新生成"
+                        "项目在保存同步结果时已更新，请按最新内容重新生成",
                     )
                 latest_doc = _snapshot_document(latest)
                 latest_data = _json(latest.project)

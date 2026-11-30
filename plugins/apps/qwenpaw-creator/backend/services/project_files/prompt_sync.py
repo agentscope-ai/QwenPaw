@@ -338,13 +338,13 @@ def _refresh_authored_stage_stamps(
         if creation.get(field, "").strip() and creation.get(
             field,
         ) != old_creation.get(field):
-            creation["prompt_sync"][f"{stage}_input_fingerprint"] = (
-                stage_input_fingerprint(
-                    document,
-                    timeline_id,
-                    element_id,
-                    stage,
-                )
+            creation["prompt_sync"][
+                f"{stage}_input_fingerprint"
+            ] = stage_input_fingerprint(
+                document,
+                timeline_id,
+                element_id,
+                stage,
             )
 
 
@@ -453,13 +453,13 @@ def derive_prompt_sync_changes(
                 creation["prompt_sync"] = dict(
                     old_sync or sync_stamp(before, timeline_id, element_id),
                 )
-                creation["prompt_sync"][f"{stage}_input_fingerprint"] = (
-                    stage_input_fingerprint(
-                        after,
-                        timeline_id,
-                        element_id,
-                        stage,
-                    )
+                creation["prompt_sync"][
+                    f"{stage}_input_fingerprint"
+                ] = stage_input_fingerprint(
+                    after,
+                    timeline_id,
+                    element_id,
+                    stage,
                 )
                 continue
             if (

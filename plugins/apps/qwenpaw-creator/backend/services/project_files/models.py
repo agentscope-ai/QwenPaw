@@ -867,12 +867,12 @@ class R2VGenerationPlan(StrictModel):
     def _validate_inputs(self) -> R2VGenerationPlan:
         if (self.method != "r2v") != bool(self.predecessor_element_id):
             raise ValueError(
-                "只有末帧参考和视频延长使用 predecessor_element_id"
+                "只有末帧参考和视频延长使用 predecessor_element_id",
             )
         if self.method == "video_extend" and self.use_storyboard:
             raise ValueError("视频延长只接收前段视频，不能同时使用分镜")
         if (self.method == "r2v_last_frame") != bool(
-            self.anchor_instruction.strip()
+            self.anchor_instruction.strip(),
         ):
             raise ValueError("仅末帧参考方式需要填写 anchor_instruction")
         return self
