@@ -265,7 +265,13 @@ class TestApprovalScopeConsumer:
 )
 @pytest.mark.parametrize(
     "source",
-    ["fallback", "detection_rules", "user_rules"],
+    [
+        "fallback",
+        "detection_rules",
+        "user_rules",
+        "builtin_rules",
+        "STRICT mode",
+    ],
 )
 @pytest.mark.parametrize("sandbox_retry", [False, True])
 async def test_strict_metadata_uses_evaluated_level(
@@ -306,6 +312,17 @@ async def test_strict_metadata_uses_evaluated_level(
                 action=GovernanceAction.ASK,
             ),
         )
+    elif source in {"builtin_rules", "STRICT mode"}:
+        policy.builtin_rules.append(
+            GovernanceRule(
+                match="Read(*)",
+                action=(
+                    GovernanceAction.ALLOW
+                    if source == "STRICT mode"
+                    else GovernanceAction.ASK
+                ),
+            ),
+        )
     monkeypatch.setattr(policy, "_deep_security_scan", lambda *_: findings)
     governor = ResourceGovernor(
         str(tmp_path),
@@ -343,6 +360,7 @@ async def test_strict_metadata_uses_evaluated_level(
 
     assert decision.behavior.value == "allow"
     if sandbox_retry:
+        service._pending.extra = {}
         denied = ToolChunk(
             is_last=True,
             state=ToolResultState.DENIED,

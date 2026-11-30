@@ -738,12 +738,12 @@ async def _ask_user_approval(
     )
     display_target = generalized_target or target
     # Describe the existing consumer without promising rule persistence.
-    if source in {"jev", "decision_model"} or governor.is_builtin_ask(
+    if execution_level == "strict" or source == "STRICT mode":
+        approval_behavior = "strict"
+    elif source in {"jev", "decision_model"} or governor.is_builtin_ask(
         tc_spec,
     ):
         approval_behavior = "once"
-    elif execution_level == "strict" or source == "STRICT mode":
-        approval_behavior = "strict"
     elif target and agent_id and session_id:
         approval_behavior = "session_rule"
     else:
