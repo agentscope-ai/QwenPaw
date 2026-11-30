@@ -291,7 +291,8 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 handler.card,
                 card,
             ):
-                handler.sync_runtime_metadata(card)
+                if handler.card != card:
+                    handler.sync_runtime_metadata(card)
                 self._accepted_sources[name] = deepcopy(card)
                 return self._runtime_info_from_card(card)
 
