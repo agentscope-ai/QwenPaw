@@ -482,7 +482,7 @@ async def test_subprocess_active_pipe_close_exits_cleanly(
             if stderr:
                 error.add_note(
                     f"ACP subprocess stderr:\n"
-                    f"{stderr.decode(errors='replace')}"
+                    f"{stderr.decode(errors='replace')}",
                 )
 
     stderr = b""
