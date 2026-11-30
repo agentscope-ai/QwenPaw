@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import hashlib
 import os
@@ -38,6 +39,37 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A channel that overrides ``send_event`` with the older four-argument form
+# rejects the ``dispatched`` keyword. Probing is memoised per class so the
+# dispatch path does not pay for it on every event.
+_DISPATCHED_SUPPORT: Dict[type, bool] = {}
+
+
+def _accepts_dispatched(channel: Any) -> bool:
+    """Return whether *channel*'s ``send_event`` declares ``dispatched``."""
+    cls = type(channel)
+    cached = _DISPATCHED_SUPPORT.get(cls)
+    if cached is not None:
+        return cached
+    handler = getattr(cls, "send_event", None)
+    if handler is None:
+        _DISPATCHED_SUPPORT[cls] = False
+        return False
+    try:
+        parameters = inspect.signature(handler).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    # A channel that forwards ``**kwargs`` to ``BaseChannel.send_event``
+    # accepts the mapping just as one that names it, and it still dedupes
+    # per turn. Only a signature that can accept neither is left out.
+    accepts = "dispatched" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    _DISPATCHED_SUPPORT[cls] = accepts
+    return accepts
+
+
 # Callback when user reply was sent: (channel, user_id, session_id)
 OnLastDispatch = Optional[Callable[[str, str, str], Awaitable[None]]]
 
@@ -69,6 +101,7 @@ class StopReceipt:
     returncode: int | None = None
     forced: bool = False
     residual: tuple[str, ...] = ()
+    recovered_crash: bool = False
 
 
 @dataclass(frozen=True)
@@ -354,6 +387,14 @@ def instantiate_channel(
     from .registry import selected_process_channels
 
     plugin_registry = PluginRegistry()
+    show_tool_details = getattr(workspace_config, "show_tool_details", None)
+    if show_tool_details is None:
+        from ...config import load_config
+
+        # Dynamic plugin projection receives an agent profile, whereas initial
+        # service construction supplies a merged Config. Keep the root policy
+        # in both paths instead of silently enabling hidden tool details.
+        show_tool_details = load_config().show_tool_details
     if key in selected_process_channels():
         if context is None or context.prepared is None:
             raise RuntimeError("CHANNEL_PREPARATION_STALE")
@@ -372,11 +413,16 @@ def instantiate_channel(
         )
         from ...plugins.ownership import RuntimeKey, RuntimeStopReceipt
 
-        identity_claims = ()
+        from ...plugins.channel_config import channel_resource_claims
+
+        identity_claims = channel_resource_claims(
+            row.description_record.descriptor.config_schema,
+            prepared_config.config,
+        )
         if key == "voice":
             from .conflict import get_channel_bot_identity
 
-            identity_claims = tuple(
+            identity_claims += tuple(
                 ("channel:voice:" + name, value)
                 for name, value in (
                     get_channel_bot_identity(key, ch_cfg) or ()
@@ -419,14 +465,11 @@ def instantiate_channel(
                 instance_id=instance_id,
                 generation=lease.generation,
                 workspace_dir=workspace_dir,
+                workspace_id=context.configured_id,
                 on_reply_sent=on_last_dispatch,
                 display_config=ChannelDisplayConfig.from_config(
                     ch_cfg,
-                    show_tool_details=getattr(
-                        workspace_config,
-                        "show_tool_details",
-                        True,
-                    ),
+                    show_tool_details=show_tool_details,
                 ),
                 no_text_debounce=getattr(ch_cfg, "no_text_debounce", True),
                 startup_timeout=settings.startup_timeout,
@@ -464,11 +507,6 @@ def instantiate_channel(
     ch_cfg = channel_cfg_for_key(workspace_config, key)
     if ch_cfg is None:
         raise RuntimeError(f"No config found for channel '{key}'")
-    show_tool_details = getattr(
-        workspace_config,
-        "show_tool_details",
-        True,
-    )
     no_text_debounce = getattr(ch_cfg, "no_text_debounce", True)
     from_config_kwargs: dict[str, Any] = {
         "process": process,
@@ -639,7 +677,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self._workspace_config: Any = None
 
         # New unified queue system
-        self._command_registry = CommandRegistry()
+        self._command_registry = CommandRegistry(
+            control_resolver=self._is_sdk_control,
+        )
         self._queue_manager: UnifiedQueueManager | None = None
         self._workspace = None
 
@@ -704,6 +744,13 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 expected=self._channel_handle(old),
                 token=handle,
             )
+
+    def _is_sdk_control(self, query: str) -> bool:
+        """Read the live workspace declaration, avoiding duplicate registrations."""
+        plugins = getattr(self._workspace, "plugins", None)
+        registry = getattr(plugins, "slash_command_registry", None)
+        match = registry.resolve(query) if registry is not None else None
+        return bool(match and match[0].metadata.get("sdk_control") is True)
 
     def register_control_command(
         self,
@@ -874,9 +921,8 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 )
             except Exception as e:
                 logger.warning(
-                    "Failed to initialize channel '%s', skipping: %s",
-                    key,
-                    e,
+                    f"Failed to initialize channel {key}; "
+                    f"skipping ({type(e).__name__})",
                 )
                 continue
 
@@ -1109,22 +1155,21 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             )
             logger.debug(
                 f"Enqueued: channel={channel_id} "
-                f"session={session_id[:30]} "
                 f"priority={priority_level} "
-                f"query={query[:40] if query else '(empty)'}",
+                f"query_chars={len(query) if query else 0}",
             )
         except asyncio.TimeoutError:
             pass
         except asyncio.CancelledError:
             logger.debug(
                 f"Enqueue cancelled: channel={channel_id} "
-                f"session={session_id[:30]}",
+                f"priority={priority_level}",
             )
             raise
         except Exception as e:
-            logger.exception(
+            logger.error(
                 f"Enqueue failed: channel={channel_id} "
-                f"session={session_id[:30]} error={e}",
+                f"priority={priority_level} ({type(e).__name__})",
             )
 
     def enqueue(self, channel_id: str, payload: Any) -> None:
@@ -1162,7 +1207,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         """
         logger.info(
             f"Consumer started: channel={channel_id} "
-            f"session={session_id[:30]} "
             f"priority={priority_level}",
         )
 
@@ -1214,9 +1258,8 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 # never merge across ACL identities.
                 if not await _complete_queue_batch(ch, batch):
                     logger.debug(
-                        "Cancelled queue batch: channel=%s session=%s",
-                        channel_id,
-                        session_id[:30],
+                        f"Cancelled queue batch: channel={channel_id} "
+                        f"priority={priority_level} batch_size={len(batch)}",
                     )
                     continue
 
@@ -1231,7 +1274,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
 
                 logger.debug(
                     f"Processed batch: channel={channel_id} "
-                    f"session={session_id[:30]} "
                     f"priority={priority_level} "
                     f"batch_size={len(batch)}",
                 )
@@ -1239,15 +1281,13 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             except asyncio.CancelledError:
                 logger.debug(
                     f"Consumer cancelled: channel={channel_id} "
-                    f"session={session_id[:30]} "
                     f"priority={priority_level}",
                 )
                 raise
-            except Exception:
-                logger.exception(
+            except Exception as exc:
+                logger.error(
                     f"Consumer failed: channel={channel_id} "
-                    f"session={session_id[:30]} "
-                    f"priority={priority_level}",
+                    f"priority={priority_level} ({type(exc).__name__})",
                 )
             finally:
                 # Start custody at the first get, including channel lookup
@@ -1267,6 +1307,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self._stopping = False
         if self._defer_channel_start:
             return
+        logger.debug(f"Checking startup tasks: channels={len(self.channels)}")
         for channel in list(self.channels):
             if id(
                 channel,
@@ -1508,6 +1549,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         pending: set[asyncio.Task] = set()
         done: set[asyncio.Task]
         if unowned:
+            logger.debug(f"Cancelling {len(unowned)} channel startup tasks")
             done, pending = await asyncio.wait(
                 unowned,
                 timeout=_CHANNEL_START_STOP_TIMEOUT,
@@ -1536,16 +1578,21 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             and r.detail != "not running"
         ]
         if failures:
+            logger.warning(f"Channel cleanup failed: count={len(failures)}")
             raise QuiescenceError(
                 "Channel cleanup incomplete",
                 receipt=failures[0],
             )
         if pending:
+            logger.warning(
+                f"Channel startup tasks pending: count={len(pending)}",
+            )
             raise QuiescenceError("Channel startup tasks are still pending")
         if self._queue_manager is not None:
             await self._queue_manager.stop_all()
             self._queue_manager = None
         self._stopping = True
+        logger.info(f"Channel manager stopped")
 
     def _find_channel(self, key: str) -> BaseChannel | None:
         return next((c for c in self.channels if c.channel == key), None)
@@ -1706,6 +1753,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         *,
         expected: ChannelHandle | None = None,
         channel_handoff: bool = False,
+        retire_reaped: bool = False,
     ) -> StopReceipt:
         """Stop one channel, retaining its handle until stop succeeds."""
         channel = self._find_channel(key)
@@ -1723,6 +1771,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     timeout=_CHANNEL_START_STOP_TIMEOUT,
                 )
                 if pending:
+                    logger.warning(
+                        f"Channel {key} startup still pending during stop",
+                    )
                     return self._stop_receipt(
                         channel,
                         False,
@@ -1745,9 +1796,15 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 )
             from ...utils.io_utils import run_async_to_completion
 
-            return await run_async_to_completion(
+            receipt = await run_async_to_completion(
                 self._stop_one_unlocked(key, channel_handoff=channel_handoff),
             )
+            if retire_reaped and not receipt.stopped:
+                if await self._retire_reaped_channel(channel, receipt):
+                    receipt.recovered_crash = (
+                        channel.channel_process.exited_before_stop
+                    )
+            return receipt
 
     async def _stop_one_unlocked(
         self,
@@ -1771,6 +1828,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 timeout=_CHANNEL_START_STOP_TIMEOUT,
             )
             if pending:
+                logger.warning(
+                    f"Channel {key} startup still pending during stop",
+                )
                 return StopReceipt(
                     key=key,
                     stopped=False,
@@ -1796,7 +1856,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             self._failed_channels.add(key)
             raise
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Failed to stop channel '%s'", key)
+            logger.error(
+                f"Failed to stop channel {key} ({type(exc).__name__})",
+            )
             self._failed_channels.add(key)
             return self._stop_receipt(
                 channel,
@@ -1811,12 +1873,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             receipt.detail = receipt.detail or "CHANNEL_STOP_INCOMPLETE"
             return receipt
         async with self._lock:
-            self.channels = [
-                item for item in self.channels if item is not channel
-            ]
-        self._failed_channels.discard(key)
-        self._prepared_stop_channels.discard(key)
-        self._started_channels.discard(id(channel))
+            self._forget_channel(channel)
         if (
             isinstance(channel, IsolatedChannelProxy)
             and getattr(channel, "_runtime_lease", None) is not None
@@ -1831,8 +1888,44 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 channel._runtime_lease,
                 evidence,
             )
-        self._start_contexts.pop(channel, None)
         return receipt
+
+    def _forget_channel(self, channel):
+        self.channels = [item for item in self.channels if item is not channel]
+        self._failed_channels.discard(channel.channel)
+        self._prepared_stop_channels.discard(channel.channel)
+        self._started_channels.discard(id(channel))
+        self._start_contexts.pop(channel, None)
+
+    async def _retire_reaped_channel(self, channel, receipt):
+        if receipt.detail != "CHANNEL_STOP_INCOMPLETE" or not isinstance(
+            channel,
+            IsolatedChannelProxy,
+        ):
+            return False
+        lease = getattr(channel, "_runtime_lease", None)
+        result = channel.last_stop_result
+        async with self._lock:
+            if (
+                lease is None
+                or result is None
+                or self._find_channel(receipt.key) is not channel
+                or receipt.instance_id != lease.instance_id
+                or receipt.generation != lease.generation
+            ):
+                return False
+            owners = channel._owner_registry.runtime_owners
+            if not owners.retire_reaped_channel(lease, channel, result):
+                return False
+            self._forget_channel(channel)
+            channel._wechat_auth_claims = ()
+        logger.warning(
+            "Retired %s generation %s after exit %s without a stop reply",
+            receipt.key,
+            receipt.generation,
+            result.returncode,
+        )
+        return True
 
     @staticmethod
     def _stop_receipt(channel, stopped, detail=""):
@@ -1891,9 +1984,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         try:
             return await channel_instance.health_check()
         except Exception as exc:
-            logger.exception(
-                "health_check failed for channel=%s",
-                channel_name,
+            logger.error(
+                f"Channel {channel_name} health check failed "
+                f"({type(exc).__name__})",
             )
             return {
                 "channel": channel_name,
@@ -1912,7 +2005,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             raise RuntimeError("Cannot restart channel: workspace not set")
         if self._workspace is not None:
             config = load_agent_config(self._workspace.agent_id)
-        await self.replace_channel(channel_name, config)
+        logger.info(f"Restarting channel {channel_name}")
+        await self.replace_channel(channel_name, config, recover_reaped=True)
+        logger.info(f"Channel {channel_name} restarted")
         return {
             "channel": channel_name,
             "status": "restarted",
@@ -1960,6 +2055,8 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self,
         new_channel: BaseChannel | str,
         workspace_config=None,
+        *,
+        recover_reaped: bool = False,
     ) -> None:
         """Drain and stop the old owner before constructing its successor."""
         from ...plugins.lifecycle import QuiescenceError
@@ -1993,7 +2090,10 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 receipt = await run_async_to_completion(
                     self._stop_one_unlocked(key),
                 )
-                if not receipt.stopped:
+                if not receipt.stopped and not (
+                    recover_reaped
+                    and await self._retire_reaped_channel(old, receipt)
+                ):
                     raise QuiescenceError(receipt.detail, receipt=receipt)
             config = workspace_config or self._workspace_config
             if isinstance(new_channel, str):
@@ -2037,6 +2137,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         session_id: str,
         event: Any,
         meta: Optional[Dict[str, Any]] = None,
+        dispatched: Optional[Dict[str, Any]] = None,
     ) -> None:
         ch = await self.get_channel(channel)
         if not ch:
@@ -2051,12 +2152,21 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         )
         if bot_prefix and "bot_prefix" not in merged_meta:
             merged_meta["bot_prefix"] = bot_prefix
-        await ch.send_event(
-            user_id=user_id,
-            session_id=session_id,
-            event=event,
-            meta=merged_meta,
-        )
+        dispatch_kwargs: Dict[str, Any] = {
+            "user_id": user_id,
+            "session_id": session_id,
+            "event": event,
+            "meta": merged_meta,
+        }
+        # ``dispatched`` belongs to BaseChannel's signature, but a channel
+        # overriding ``send_event`` with the older form rejects it — passing
+        # it unconditionally turned every ordinary call into a ``TypeError``
+        # for those channels. Hand it over only where it is declared; such a
+        # channel then simply sends its notices without the per-turn
+        # deduplication it never had.
+        if dispatched is not None and _accepts_dispatched(ch):
+            dispatch_kwargs["dispatched"] = dispatched
+        await ch.send_event(**dispatch_kwargs)
 
     async def send_text(
         self,
@@ -2081,12 +2191,8 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         )
         ch_name = getattr(ch, "channel", channel)
         logger.info(
-            "channel send_text: channel=%s user_id=%s session_id=%s "
-            "to_handle=%s",
-            ch_name,
-            (user_id or "")[:40],
-            (session_id or "")[:40],
-            (to_handle or "")[:60],
+            f"channel send_text: channel={ch_name} chars={len(text)} "
+            f"target_resolved={bool(to_handle)}",
         )
 
         # Keep the same behavior as the agent pipeline:
