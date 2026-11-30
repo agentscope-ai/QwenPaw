@@ -203,6 +203,9 @@ def test_windows_verify_config_wiring() -> None:
     ).read_text(encoding="utf-8")
     assert "$env:WEBVIEW2_USER_DATA_FOLDER" in ps1_text
     assert "msedgewebview2.exe" in ps1_text
+    assert r"runtime\shared\runtime.json" in ps1_text
+    assert "Backend readiness probe state" in ps1_text
+    assert "catch {}" not in ps1_text
 
     for wf_name in ("desktop-build.yml", "desktop-release.yml"):
         wf_text = (ROOT / ".github" / "workflows" / wf_name).read_text(
