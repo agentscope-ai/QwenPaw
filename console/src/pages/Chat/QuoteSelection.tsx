@@ -33,7 +33,9 @@ export function QuoteSelection({
   useEffect(() => {
     setSelection(undefined);
     if (!enabled) return;
+    let selecting = false;
     const update = () => {
+      if (selecting) return;
       if (document.activeElement === buttonRef.current) return;
       const selected = window.getSelection();
       const range =
@@ -70,10 +72,35 @@ export function QuoteSelection({
       });
     };
     const dismiss = () => setSelection(undefined);
+    const mouseDown = (event: MouseEvent) => {
+      if (
+        event.button !== 0 ||
+        (event.target instanceof Node &&
+          buttonRef.current?.contains(event.target))
+      )
+        return;
+      selecting = true;
+      dismiss();
+    };
+    const mouseUp = () => {
+      if (!selecting) return;
+      selecting = false;
+      update();
+    };
+    const cancelSelection = () => {
+      selecting = false;
+      dismiss();
+    };
+    window.addEventListener("mousedown", mouseDown, true);
+    window.addEventListener("mouseup", mouseUp, true);
+    window.addEventListener("blur", cancelSelection);
     document.addEventListener("selectionchange", update);
     window.addEventListener("resize", dismiss);
     window.addEventListener("scroll", dismiss, true);
     return () => {
+      window.removeEventListener("mousedown", mouseDown, true);
+      window.removeEventListener("mouseup", mouseUp, true);
+      window.removeEventListener("blur", cancelSelection);
       document.removeEventListener("selectionchange", update);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("scroll", dismiss, true);
