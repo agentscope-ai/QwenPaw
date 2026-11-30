@@ -25,6 +25,7 @@ from .legacy_storage import (
     LibraryFingerprintMismatch,
     UnsafeLibrarySource,
     publish_object,
+    remove_object,
     resolve_legacy_source,
     resolve_object,
     verify_bytes,
@@ -68,6 +69,14 @@ class LegacyLibraryBatch:
     deleted: int
 
 
+@dataclass(frozen=True, slots=True)
+class KnowledgeObjectPurge:
+    deleted_objects: int = 0
+    deleted_bytes: int = 0
+    retained_objects: int = 0
+    missing_objects: int = 0
+
+
 class LegacyLibraryCatalog:
     """在所有者事务里逐页核对旧登记，不作为在线 ACL 或读取入口。"""
 
@@ -85,12 +94,21 @@ class LegacyLibraryCatalog:
         self._working_dir = working_dir.resolve()
         self._sessions = session_factory
 
+    @staticmethod
+    async def lock_owner(session: AsyncSession, owner_user_id: UUID) -> None:
+        """发布、登记和回收共用所有者锁；调用方必须先于文档行锁获取。"""
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"knowledge-object-owner:{owner_user_id}"},
+        )
+
     async def register_document(
         self,
         session: AsyncSession,
         document: PersonalLibraryDocument,
     ) -> UUID:
         """将原件快照和版本登记在调用方的元数据事务中。"""
+        await self.lock_owner(session, document.owner_user_id)
         result = await run_sync_io(self._check_file, document, True)
         if result.status != "mapped":
             raise KnowledgeVersionUnavailable(
@@ -106,10 +124,88 @@ class LegacyLibraryCatalog:
         session: AsyncSession,
         document: PersonalLibraryDocument,
     ) -> None:
+        await self.lock_owner(session, document.owner_user_id)
+        # 未回填的旧资料也保留可核对的最后版本指纹；不再发布或复制原件。
+        await self._save_record(
+            session,
+            document,
+            LegacyLibraryResult(document.id, "mapped", document.size),
+        )
         await self._save_record(
             session,
             document,
             LegacyLibraryResult(document.id, "deleted", document.size),
+        )
+
+    async def purge_document_objects(
+        self, *, owner_user_id: UUID, document_id: UUID
+    ) -> KnowledgeObjectPurge:
+        """回收已删除文档的独占内容，保留版本和撤权墓碑以阻止旧入口复活。"""
+        schema = self._schema
+        deleted_objects = deleted_bytes = retained_objects = (
+            missing_objects
+        ) = 0
+        async with self._sessions() as session:
+            await set_request_user(session, owner_user_id)
+            await self.lock_owner(session, owner_user_id)
+            retired = (
+                await session.execute(
+                    text(
+                        "SELECT EXISTS(SELECT 1 FROM "
+                        f"{schema}.knowledge_legacy_library_mappings m "
+                        "WHERE m.owner_user_id=:owner "
+                        "AND m.legacy_id=:document AND m.status='deleted' "
+                        "AND NOT EXISTS(SELECT 1 FROM "
+                        f"{schema}.user_library_documents d "
+                        "WHERE d.owner_user_id=m.owner_user_id "
+                        "AND d.id=m.legacy_id))"
+                    ),
+                    {"owner": owner_user_id, "document": document_id},
+                )
+            ).scalar_one()
+            if not retired:
+                raise KnowledgeVersionUnavailable(
+                    "knowledge_document_not_deleted"
+                )
+            objects = (
+                (
+                    await session.execute(
+                        text(
+                            "SELECT DISTINCT v.sha256,v.size,EXISTS(SELECT 1 "
+                            f"FROM {schema}.knowledge_versions other "
+                            f"JOIN {schema}.user_library_documents d "
+                            "ON d.owner_user_id=other.owner_user_id "
+                            "AND d.id=other.document_id "
+                            "WHERE other.owner_user_id=v.owner_user_id "
+                            "AND other.sha256=v.sha256 "
+                            "AND other.size=v.size) AS retained "
+                            f"FROM {schema}.knowledge_versions v "
+                            "WHERE v.owner_user_id=:owner "
+                            "AND v.document_id=:document "
+                            "ORDER BY v.sha256,v.size"
+                        ),
+                        {"owner": owner_user_id, "document": document_id},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            for record in objects:
+                if record["retained"]:
+                    retained_objects += 1
+                elif await run_sync_io(
+                    remove_object,
+                    self._working_dir,
+                    owner_user_id,
+                    sha256=record["sha256"],
+                    size=record["size"],
+                ):
+                    deleted_objects += 1
+                    deleted_bytes += record["size"]
+                else:
+                    missing_objects += 1
+        return KnowledgeObjectPurge(
+            deleted_objects, deleted_bytes, retained_objects, missing_objects
         )
 
     async def get_snapshot(
@@ -220,6 +316,8 @@ class LegacyLibraryCatalog:
                     )
                 )
             await set_request_user(session, owner_user_id)
+            if apply:
+                await self.lock_owner(session, owner_user_id)
             deleted = 0
             if apply and after_id is None:
                 retirement = await session.execute(
@@ -316,7 +414,10 @@ class LegacyLibraryCatalog:
                     else:
                         if has_index_queue:
                             await enqueue_index_job(
-                                session, self._schema_name, document, force=False
+                                session,
+                                self._schema_name,
+                                document,
+                                force=False,
                             )
                         results.append(
                             LegacyLibraryResult(

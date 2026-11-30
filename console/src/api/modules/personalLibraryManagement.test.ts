@@ -51,3 +51,17 @@ it("sends the trusted access token and explicit agent for page and management re
     ),
   ).toBe(document.updated_at);
 });
+
+it.each([false, true])(
+  "returns the server cleanup state (%s) after deletion",
+  async (cleanupPending) => {
+    const result = { deleted: true, cleanup_pending: cleanupPending };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(result)));
+    await expect(
+      personalLibraryApi.remove({
+        id: "doc-a",
+        updated_at: "2026-11-30T08:00:00Z",
+      } as PersonalLibraryDocument),
+    ).resolves.toEqual(result);
+  },
+);

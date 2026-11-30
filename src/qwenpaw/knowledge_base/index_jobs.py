@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -125,8 +126,12 @@ class KnowledgeIndexWorker:
 
     async def serve(self, ready: asyncio.Event) -> None:
         await ready.wait()
+        next_cleanup = 0.0
         while True:
             try:
+                if time.monotonic() >= next_cleanup:
+                    next_cleanup = time.monotonic() + 30
+                    await self.service.retry_deletions(limit=10)
                 claim = await self.jobs.claim()
                 if claim is None:
                     await asyncio.sleep(2)

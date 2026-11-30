@@ -105,12 +105,16 @@ class LibraryIndexStore:
         mtime_ns: int,
         status: str,
         index: PersonalLibrarySearchIndex | None,
-    ):
+    ) -> bool:
         payload = (
             json.dumps(index.to_json_dict(), ensure_ascii=False) if index else None
         )
         tokens = _document_postings(index.content) if index else set()
         with self.connection() as conn:
+            # 与删除事务串行，避免其他进程在检查标记后重新写入已删资料。
+            conn.execute("BEGIN IMMEDIATE")
+            if self.is_retired(str(document.id)):
+                return False
             conn.execute(
                 "DELETE FROM postings WHERE document_id = ?", (str(document.id),)
             )
@@ -135,6 +139,7 @@ class LibraryIndexStore:
                 "INSERT INTO postings (token, document_id) VALUES (?, ?)",
                 ((token, str(document.id)) for token in tokens),
             )
+        return True
 
     def load(self, document_id: str) -> PersonalLibrarySearchIndex | None:
         with self.connection() as conn:
@@ -167,9 +172,43 @@ class LibraryIndexStore:
             }
 
     def delete(self, document_id: str):
+        """仅清除派生缓存，允许仍然有效的资料重新建立索引。"""
         with self.connection() as conn:
             conn.execute("DELETE FROM postings WHERE document_id = ?", (document_id,))
             conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+
+    def _retired_path(self, document_id: str) -> Path:
+        identifier = str(UUID(document_id))
+        marker = self.path.parent / f"deleted-{identifier}.marker"
+        if is_link_or_junction(self.path.parent) or is_link_or_junction(marker):
+            raise PersonalLibraryPathDenied("library_index_symlink_denied")
+        return marker
+
+    def is_retired(self, document_id: str) -> bool:
+        """删除标记独立于可重建的 SQLite，修复索引也不能复活旧任务。"""
+        marker = self._retired_path(document_id)
+        if marker.exists() and not marker.is_file():
+            raise PersonalLibraryPathDenied("library_index_marker_invalid")
+        return marker.exists()
+
+    def retire(self, document_id: str) -> None:
+        """永久阻止该资料 ID 回写，并物理回收索引空闲页。"""
+        with self.lock:
+            marker = self._retired_path(document_id)
+            try:
+                with marker.open("xb"):
+                    pass
+            except FileExistsError:
+                if not self.is_retired(document_id):
+                    raise PersonalLibraryPathDenied("library_index_marker_invalid")
+            with self.connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM postings WHERE document_id = ?", (document_id,))
+                conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+                conn.commit()
+                # DELETE 只释放数据库内部页；VACUUM 才把空间交还文件系统。
+                if conn.execute("PRAGMA freelist_count").fetchone()[0]:
+                    conn.execute("VACUUM")
 
     def repair(self):
         """显式重建时隔离损坏的派生数据库，保留诊断副本及所有原文件。"""

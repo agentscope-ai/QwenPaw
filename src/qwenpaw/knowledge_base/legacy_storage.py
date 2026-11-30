@@ -96,6 +96,19 @@ def resolve_legacy_source(
     return target
 
 
+def library_copies(working_dir: Path, owner: UUID, scope: UUID, relative: str) -> dict[str, Path]:
+    """定位已登记知识的受控副本，不包含会话原件或任何来源工作区。"""
+    root = _check_components(working_dir, ("user_libraries", str(owner)))
+    scoped = _check_components(root, (str(scope),))
+    paths = {"scoped": _trusted_path(scoped, relative)}
+    if scope != PERSONAL_LIBRARY_SCOPE:
+        try:
+            UUID(relative.split("/", maxsplit=1)[0])
+        except ValueError:
+            paths["legacy"] = _trusted_path(root, relative)
+    return paths
+
+
 def _file_signature(info: os.stat_result) -> tuple[int, ...]:
     if not stat.S_ISREG(info.st_mode):
         raise UnsafeLibrarySource("library_source_not_regular")
@@ -177,6 +190,37 @@ def resolve_object(
     )
     verify_bytes(target, sha256=sha256, size=size)
     return target
+
+
+def remove_object(
+    working_dir: Path,
+    owner_user_id: UUID,
+    *,
+    sha256: str,
+    size: int,
+) -> bool:
+    """在调用方持有所有者事务锁并确认无引用后，回收一个已核验的对象。"""
+    target = _object_path(
+        working_dir, owner_user_id, sha256, size, create=False
+    )
+    try:
+        if is_link_or_junction(target):
+            raise UnsafeLibrarySource("library_path_link")
+        signature = _file_signature(target.lstat())
+        verify_bytes(target, sha256=sha256, size=size)
+        # 核验内容期间目录或文件被替换时，不沿替换后的路径删除。
+        if (
+            _object_path(
+                working_dir, owner_user_id, sha256, size, create=False
+            )
+            != target
+            or _file_signature(target.lstat()) != signature
+        ):
+            raise LibraryFingerprintMismatch("library_source_changed")
+    except FileNotFoundError:
+        return False
+    target.unlink()
+    return True
 
 
 def publish_object(

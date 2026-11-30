@@ -426,9 +426,13 @@ function LibraryContents({
     setBusy(true);
     setOperationError("");
     try {
+      const deletion =
+        action === "delete"
+          ? await personalLibraryApi.remove(document, requestContext)
+          : undefined;
       const changed =
         action === "delete"
-          ? (await personalLibraryApi.remove(document, requestContext), null)
+          ? null
           : await personalLibraryApi.move(
               document,
               action === "rename" ? parent + value : value,
@@ -438,7 +442,17 @@ function LibraryContents({
       setEditing(null);
       onDocumentChanged?.(document.id, changed);
       setRevision((previous) => previous + 1);
-      message.success(t("files.personalLibrary.operationSucceeded"));
+      if (deletion?.cleanup_pending) {
+        message.warning(t("files.personalLibrary.deleteCleanupPending"));
+      } else {
+        message.success(
+          t(
+            deletion
+              ? "files.personalLibrary.deleteSucceeded"
+              : "files.personalLibrary.operationSucceeded",
+          ),
+        );
+      }
     } catch (error) {
       if (current())
         setOperationError(

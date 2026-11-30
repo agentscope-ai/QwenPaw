@@ -73,7 +73,8 @@ def test_page_search_and_mutations_preserve_stable_id(client):
     stale = client.delete(BASE + "/" + first["id"], params={"expected_updated_at": first["updated_at"]})
     assert stale.status_code == 409
     removed = client.delete(BASE + "/" + first["id"], params={"expected_updated_at": moved.json()["updated_at"]})
-    assert removed.status_code == 204
+    assert removed.status_code == 200
+    assert removed.json() == {"deleted": True, "cleanup_pending": False}
     assert client.get(BASE + "/" + first["id"] + "/text").status_code == 404
 
 
@@ -106,7 +107,9 @@ def test_owner_routes_work_with_no_active_agent_runtime(client):
         "destination_path": "moved.md", "expected_updated_at": document["updated_at"],
     })
     assert moved.status_code == 200
-    assert client.delete(path, params={"expected_updated_at": moved.json()["updated_at"]}).status_code == 204
+    removed = client.delete(path, params={"expected_updated_at": moved.json()["updated_at"]})
+    assert removed.status_code == 200
+    assert removed.json() == {"deleted": True, "cleanup_pending": False}
 
 
 @pytest.mark.parametrize("method, path", [("GET", "/page"), ("POST", "/text")])

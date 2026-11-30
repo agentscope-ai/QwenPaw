@@ -290,13 +290,13 @@ async def move_document(request: Request, document_id: UUID, payload: MoveDocume
     return _document_response(document)
 
 
-@router.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/documents/{document_id}")
 async def delete_document(
     request: Request, document_id: UUID,
     expected_updated_at: datetime = Query(...),
 ):
     try:
-        await _get_service().delete(
+        return await _get_service().delete(
             owner_user_id=_owner_id(request), agent_key=_legacy_scope(request),
             document_id=document_id, expected_updated_at=expected_updated_at,
         )

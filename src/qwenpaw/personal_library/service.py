@@ -29,6 +29,7 @@ from ..knowledge_base.file_policy import IMAGE_UPLOAD_MESSAGE, is_image_document
 from ..knowledge_base.legacy_storage import (
     LibraryFingerprintMismatch,
     UnsafeLibrarySource,
+    library_copies,
     resolve_legacy_source,
     verify_bytes,
 )
@@ -54,6 +55,7 @@ from .content_extractor import (
 )
 from .search_index import INDEX_VERSION, MAX_INDEXED_CHARACTERS, PersonalLibrarySearchIndex, build_search_index
 from .derived_index import LibraryIndexStore
+from .deletion_queue import LibraryDeletionQueue
 
 MAX_INDEX_FILE_BYTES = 128 * 1024 * 1024
 logger = logging.getLogger(__name__)
@@ -180,6 +182,7 @@ class PersonalLibraryService:
         self._document_versions: dict[UUID, UUID] = {}
         self._snapshot_unavailable: set[UUID] = set()
         self._durable_indexing = getattr(repository, "durable_indexing", False)
+        self._deletions = LibraryDeletionQueue(self._working_dir)
 
     async def _document_path(self, document: PersonalLibraryDocument, *, action: str = "reference") -> Path:
         self._snapshots.pop(document.id, None)
@@ -680,39 +683,103 @@ class PersonalLibraryService:
         document_id: UUID,
         agent_key: str | None = "default",
         expected_updated_at: datetime | None = None,
-    ) -> None:
-        """删除当前用户资料库中已登记的一个文件。"""
-        document = await self._owned_document(owner_user_id, document_id, agent_key)
-        agent_id = document.agent_id
+    ) -> dict[str, bool]:
+        """先持久退休访问，再回收内容；失败保留可重试意图，不复活授权。"""
+        try:
+            document = await self._owned_document(owner_user_id, document_id, agent_key)
+        except PersonalLibraryNotFound:
+            document = await run_sync_io(self._deletions.read, owner_user_id, document_id)
+            if document is None:
+                raise
+            if agent_key is not None and document.agent_id != self._library_scope(agent_key):
+                raise PersonalLibraryNotFound("library_document_not_found") from None
+            self._check_revision(document, expected_updated_at)
+            return {"deleted": True, "cleanup_pending": not await self._finish_deletion(document)}
         self._check_revision(document, expected_updated_at)
-        target = await run_sync_io(self._resolve_existing, document, materialize=True)
-        if not target.is_file() or target.is_symlink():
-            raise PersonalLibraryNotFound("library_document_not_found")
-        # 先验证文件可移走；元数据写入失败时恢复，避免登记丢失而文件遗留。
-        staged = target.with_name(f".{secrets.token_hex(8)}.deleting")
-        target.rename(staged)
-        try:
+        target = self._resolve(owner_user_id, document.agent_id, document.relative_path)
+        async with get_path_lock(target):
+            # 提交前落盘，进程在提交后退出仍能恢复清理；清单本身不授予删除权。
+            if not self._durable_indexing:
+                await run_sync_io(self._deletions.save, document)
+            revision = {
+                "expected_updated_at": document.updated_at,
+                "prepare_cleanup": self._deletions.save,
+            } if self._durable_indexing else {}
             if not await self._repository.delete_document(
-                owner_user_id=owner_user_id,
-                agent_id=agent_id,
-                document_id=document_id,
+                owner_user_id=owner_user_id, agent_id=document.agent_id,
+                document_id=document_id, **revision,
             ):
-                raise PersonalLibraryNotFound("library_document_not_found")
-        except BaseException:
-            staged.rename(target)
-            raise
+                raise PersonalLibraryConflict("library_document_changed")
+            completed = await self._finish_deletion(document)
+        return {"deleted": True, "cleanup_pending": not completed}
+
+    def _remove_deleted_files(self, document: PersonalLibraryDocument, live_references) -> None:
+        """只回收这份知识的受控副本，绝不沿来源路径删除会话或企业文件。"""
+        self._delete_index(document, strict=True)
+        owner, scope = document.owner_user_id, document.agent_id
+        protected = {
+            os.path.normcase(str(path))
+            for agent, relative in live_references
+            for path in library_copies(self._working_dir.resolve(), owner, agent, relative).values()
+        }
+        signatures = self._deletions.signatures(document)
+        for kind, target in library_copies(
+            self._working_dir.resolve(), owner, scope, document.relative_path,
+        ).items():
+            if os.path.normcase(str(target)) in protected:
+                continue
+            expected = signatures.get(kind)
+            if expected is None:
+                continue
+            try:
+                info = target.stat()
+                if [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns] != expected:
+                    # 同一路径已被重新上传替换，不能删除新文件，即使其字节相同。
+                    continue
+                verify_bytes(target, sha256=document.sha256, size=document.size)
+            except FileNotFoundError:
+                pass
+            else:
+                target.unlink()
+
+    async def _finish_deletion(self, document: PersonalLibraryDocument) -> bool:
         try:
-            staged.unlink()
-        except OSError:
-            await self._repository.save_document(document)
-            staged.rename(target)
-            raise
-        try:
-            self._search_index_path(owner_user_id, agent_id, document.id).unlink(missing_ok=True)
-        except OSError:
-            # 检索先按元数据过滤，遗留索引不会再次进入召回结果。
-            logger.warning("Unable to remove deleted personal-library search index", exc_info=True)
-        await asyncio.to_thread(self._delete_index, document)
+            cleanup = getattr(self._repository, "cleanup_deleted_files", None)
+            if cleanup is not None:
+                if not await cleanup(document, self._remove_deleted_files):
+                    return False
+                await self._repository.purge_deleted_objects(
+                    owner_user_id=document.owner_user_id, document_id=document.id,
+                )
+            else:
+                if await self._repository.get_owned_document(
+                    owner_user_id=document.owner_user_id, document_id=document.id,
+                ) is not None:
+                    return False
+                remaining = await self._repository.list_documents(
+                    owner_user_id=document.owner_user_id, agent_id=None,
+                )
+                references = [(item.agent_id, item.relative_path) for item in remaining]
+                await run_sync_io(self._remove_deleted_files, document, references)
+            await run_sync_io(self._deletions.remove, document)
+            self._snapshots.pop(document.id, None)
+            self._document_versions.pop(document.id, None)
+            return True
+        except Exception:
+            logger.exception("personal_library_physical_cleanup_pending document_id=%s", document.id)
+            return False
+
+    async def retry_deletions(self, *, limit: int = 10) -> None:
+        """仅重试明确删除过的清单；身份和退休指纹每次由数据库重新验证。"""
+        for owner, identifier in await run_sync_io(self._deletions.pending, limit):
+            try:
+                document = await run_sync_io(self._deletions.read, owner, identifier)
+                if document is not None:
+                    target = self._resolve(owner, document.agent_id, document.relative_path)
+                    async with get_path_lock(target):
+                        await self._finish_deletion(document)
+            except Exception:
+                logger.exception("personal_library_cleanup_retry_failed document_id=%s", identifier)
 
     @staticmethod
     def _library_scope(agent_key: str | None) -> UUID:
@@ -1275,12 +1342,19 @@ class PersonalLibraryService:
         stat = path.stat()
         return (metadata["size"], metadata["mtime_ns"]) == (stat.st_size, stat.st_mtime_ns)
 
-    def _delete_index(self, document):
+    def _delete_index(self, document, *, strict: bool = False):
         try:
-            self._index_store(document.owner_user_id, document.agent_id).delete(str(document.id))
+            self._index_store(document.owner_user_id, document.agent_id).retire(str(document.id))
+            self._search_index_path(
+                document.owner_user_id, document.agent_id, document.id,
+            ).unlink(missing_ok=True)
         except (OSError, sqlite3.Error, ValueError):
             # 权威元数据已删除，即使派生缓存不可写也不会再授权或返回此文件。
             logger.warning("personal_library_index_delete_failed document_id=%s", document.id)
+            if strict:
+                raise
+            return False
+        return True
 
     async def index_status(self, *, owner_user_id: UUID, agent_key: str | None, include_jobs: bool = True):
         documents = await self._documents_in_scope(owner_user_id, agent_key)
@@ -1353,6 +1427,8 @@ class PersonalLibraryService:
         try:
             store = self._index_store(document.owner_user_id, document.agent_id)
             with store.lock:
+                if store.is_retired(str(document.id)):
+                    return None
                 size, mtime_ns, search_index = -1, -1, None
                 if not path.is_file() or path.is_symlink():
                     state = "missing"
@@ -1378,8 +1454,8 @@ class PersonalLibraryService:
                         # 解析期间被替换的文件留待下一次重建，不能发布混合版本索引。
                         if not path.is_file() or (path.stat().st_size, path.stat().st_mtime_ns) != (size, mtime_ns):
                             return None
-                store.save(document, version=INDEX_VERSION, size=size, mtime_ns=mtime_ns, status=state, index=search_index)
-                return search_index
+                saved = store.save(document, version=INDEX_VERSION, size=size, mtime_ns=mtime_ns, status=state, index=search_index)
+                return search_index if saved else None
         except (OSError, sqlite3.Error, ValueError):
             logger.warning("personal_library_index_update_failed document_id=%s", document.id)
             return None

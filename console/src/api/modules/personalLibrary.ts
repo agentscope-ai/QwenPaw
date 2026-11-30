@@ -60,6 +60,11 @@ export interface PersonalLibraryVersion {
   current: boolean;
 }
 
+export interface PersonalLibraryDeleteResult {
+  deleted: true;
+  cleanup_pending: boolean;
+}
+
 export interface PersonalLibraryIndexStatus {
   document_id: string;
   status:
@@ -182,7 +187,7 @@ export const personalLibraryApi = {
       ),
     ),
   remove: (document: PersonalLibraryDocument, context?: AgentRequestContext) =>
-    request<void>(
+    request<PersonalLibraryDeleteResult | void>(
       `/console/personal-library/documents/${encodeURIComponent(
         document.id,
       )}?${new URLSearchParams({ expected_updated_at: document.updated_at })}`,

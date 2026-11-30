@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -20,6 +21,7 @@ from ..knowledge_base.legacy_catalog import (
     KnowledgeVersionSnapshot, KnowledgeVersionUnavailable, LegacyLibraryCatalog,
 )
 from ..persistence.database import database_session, set_request_user
+from ..utils.io_utils import run_sync_io
 from .models import PersonalLibraryDocument
 
 _SAFE_SCHEMA = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
@@ -101,6 +103,7 @@ class PostgresPersonalLibraryRepository:
         """在修改旧原件前补齐其首次版本，避免用当前字节猜测历史。"""
         async with self._session_factory() as session:
             await set_request_user(session, owner_user_id)
+            await self._catalog.lock_owner(session, owner_user_id)
             rows = await session.execute(text(
                 f"SELECT d.*, m.status AS mapping_status FROM {self._documents_table} d "
                 f"LEFT JOIN {self._mappings_table} m ON "
@@ -278,6 +281,7 @@ class PostgresPersonalLibraryRepository:
         }
         async with self._session_factory() as session:
             await set_request_user(session, document.owner_user_id)
+            await self._catalog.lock_owner(session, document.owner_user_id)
             row = (await session.execute(statement, params)).mappings().one()
             saved = self._document_from_row(row)
             version_id = await self._catalog.register_document(session, saved)
@@ -314,22 +318,63 @@ class PostgresPersonalLibraryRepository:
         owner_user_id: UUID,
         agent_id: UUID,
         document_id: UUID,
+        expected_updated_at: datetime | None = None,
+        prepare_cleanup=None,
     ) -> bool:
         statement = text(
             f"DELETE FROM {self._documents_table} "
             "WHERE owner_user_id = :owner_user_id AND agent_id = :agent_id AND id = :document_id "
+            "AND (CAST(:expected AS timestamptz) IS NULL OR updated_at=:expected) "
             "RETURNING *"
         )
         async with self._session_factory() as session:
             await set_request_user(session, owner_user_id)
+            await self._catalog.lock_owner(session, owner_user_id)
             row = (await session.execute(
                 statement,
-                {"owner_user_id": owner_user_id, "agent_id": agent_id, "document_id": document_id},
+                {"owner_user_id": owner_user_id, "agent_id": agent_id, "document_id": document_id,
+                 "expected": expected_updated_at},
             )).mappings().one_or_none()
             if row is None:
                 return False
-            await self._catalog.retire_document(session, self._document_from_row(row))
+            document = self._document_from_row(row)
+            if prepare_cleanup is not None:
+                await run_sync_io(prepare_cleanup, document)
+            await self._catalog.retire_document(session, document)
         return True
+
+    async def cleanup_deleted_files(self, document: PersonalLibraryDocument, cleanup) -> bool:
+        """核对持久清理意图，持锁防止回收与资料登记互相覆盖。"""
+        async with self._session_factory() as session:
+            await set_request_user(session, document.owner_user_id)
+            await self._catalog.lock_owner(session, document.owner_user_id)
+            authorized = (await session.execute(text(
+                f"SELECT EXISTS (SELECT 1 FROM {self._mappings_table} m "
+                "WHERE m.owner_user_id=:owner AND m.legacy_id=:id AND m.status='deleted' "
+                "AND m.legacy_agent_id=:agent AND m.legacy_relative_path=:path "
+                "AND m.legacy_updated_at=:updated "
+                f"AND NOT EXISTS (SELECT 1 FROM {self._documents_table} d "
+                "WHERE d.owner_user_id=:owner AND d.id=:id) "
+                f"AND EXISTS (SELECT 1 FROM {self._versions_table} v "
+                "WHERE v.owner_user_id=:owner AND v.document_id=:id "
+                "AND v.sha256=:sha AND v.size=:size AND v.relative_path=:path))"
+            ), {"owner": document.owner_user_id, "id": document.id,
+                "agent": document.agent_id, "path": document.relative_path,
+                "updated": document.updated_at, "sha": document.sha256, "size": document.size})).scalar_one()
+            if not authorized:
+                return False
+            # 平铺旧原件可能由不同旧 Agent 登记共用，按实际存储范围保护。
+            references = (await session.execute(text(
+                f"SELECT agent_id,relative_path FROM {self._documents_table} "
+                "WHERE owner_user_id=:owner"
+            ), {"owner": document.owner_user_id})).all()
+            await run_sync_io(cleanup, document, references)
+        return True
+
+    async def purge_deleted_objects(self, *, owner_user_id: UUID, document_id: UUID):
+        return await self._catalog.purge_document_objects(
+            owner_user_id=owner_user_id, document_id=document_id,
+        )
 
     @staticmethod
     def _document_from_row(row) -> PersonalLibraryDocument:

@@ -5,7 +5,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { ConfigProvider } from "antd";
+import { ConfigProvider, message } from "antd";
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -411,6 +411,48 @@ describe("PersonalLibraryPanel", () => {
       undefined,
     );
   });
+
+  it.each([
+    {
+      cleanupPending: false,
+      feedback: "文件已删除，未被其他知识使用的内容已清理",
+    },
+    {
+      cleanupPending: true,
+      feedback: "文件已删除，磁盘清理暂未完成，系统会自动重试",
+    },
+  ])(
+    "refreshes deleted files and reports cleanup_pending=$cleanupPending",
+    async ({ cleanupPending, feedback }) => {
+      const user = userEvent.setup();
+      const changed = vi.fn();
+      mocks.listPage
+        .mockResolvedValueOnce({ items: [document], total: 1 })
+        .mockResolvedValue({ items: [], total: 0 });
+      mocks.remove.mockResolvedValue({
+        deleted: true,
+        cleanup_pending: cleanupPending,
+      });
+      render(<PersonalLibraryPanel onDocumentChanged={changed} />);
+      await chooseAction(user, "删除");
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByRole("alert")).toHaveTextContent(
+        "永久删除知识库中此文件及历史版本，并使分享和知识引用失效。企业库副本、原对话附件及其他有效知识共用的内容不受影响。",
+      );
+      expect(mocks.remove).not.toHaveBeenCalled();
+      await user.click(dialog.getByRole("button", { name: "确 认" }));
+      expect(await screen.findByText(feedback)).toBeVisible();
+      expect(changed).toHaveBeenCalledWith(document.id, null);
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+      expect(
+        screen.queryByRole("button", { name: "合同.md" }),
+      ).not.toBeInTheDocument();
+      expect(mocks.listPage).toHaveBeenCalledTimes(2);
+      message.destroy();
+    },
+  );
 
   it("searches on the server and resets pagination", async () => {
     const user = userEvent.setup();
