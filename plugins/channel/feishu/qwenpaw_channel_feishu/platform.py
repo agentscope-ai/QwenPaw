@@ -44,15 +44,14 @@ from .constants import (
     FEISHU_WS_RECV_TIMEOUT,
 )
 from .utils import (
-    build_interactive_content_chunks,
     detect_file_ext,
     extract_interactive_text,
     extract_json_key,
     extract_post_image_keys,
     extract_post_media_file_keys,
     extract_post_text,
-    has_md_table_row,
     normalize_feishu_md,
+    prepare_feishu_text,
 )
 
 
@@ -1103,18 +1102,16 @@ class LarkOapiPlatform:
                 text_parts.append(str(part.get("text") or ""))
             else:
                 media_parts.append(part)
-        body = "\n".join(text_parts).strip()
+        body = f"\n".join(text_parts)
         prefix = str(self._config.get("bot_prefix") or "")
-        if prefix and body:
-            body = f"{prefix}  {body}"
         last_message_id = ""
         side_effect_possible = False
         try:
-            if body:
+            if body.strip():
                 message_ids = await self._send_text(
                     receive_id_type,
                     receive_id,
-                    body,
+                    f"{prefix}  {body}" if prefix else body,
                     reply_message_id=reply_message_id,
                 )
                 if message_ids:
@@ -1204,10 +1201,14 @@ class LarkOapiPlatform:
         *,
         reply_message_id: str = "",
     ) -> list[str]:
-        if not reply_message_id and has_md_table_row(body):
+        body, cards = prepare_feishu_text(
+            body,
+            allow_table_card=not reply_message_id,
+        )
+        if cards:
             message_ids = []
             try:
-                for chunk in build_interactive_content_chunks(body):
+                for chunk in cards:
                     message_ids.append(
                         await self._create_message(
                             receive_id_type,
@@ -1228,7 +1229,7 @@ class LarkOapiPlatform:
         post = {
             "zh_cn": {
                 "content": [
-                    [{"tag": "md", "text": normalize_feishu_md(body)}],
+                    [{f"tag": f"md", f"text": body}],
                 ],
             },
         }

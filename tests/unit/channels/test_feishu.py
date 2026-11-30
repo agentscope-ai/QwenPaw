@@ -407,6 +407,7 @@ async def test_stream_finalizes_same_card(native):
     rt = native
     event = await ingress(rt, message("stream"))
     handle = event["response_handle"]
+    final = f"> {FENCE}python\n> x = 1\n> {FENCE}"
     assert (
         await send(
             rt,
@@ -426,7 +427,7 @@ async def test_stream_finalizes_same_card(native):
             "operation": "stream.end",
             "stream_type": "message",
             "sequence": 1,
-            "accumulated_text": "final answer",
+            f"accumulated_text": final,
         },
     )
     assert (await rt.peer.methods["channel.send"](params, None))[
@@ -437,7 +438,7 @@ async def test_stream_finalizes_same_card(native):
     ]
     assert [r["content"] for r in rt.rows if r["kind"] == "update"][
         -1
-    ] == "final answer"
+    ] == final
     assert "first" in next(r["data"] for r in rt.rows if r["kind"] == "card")
     settings = next(r["settings"] for r in rt.rows if r["kind"] == "settings")
     assert json.loads(settings)["config"]["streaming_mode"] is False
@@ -725,6 +726,46 @@ async def test_send_text_uses_table_card_only_for_tables_outside_code(
         assert post["zh_cn"]["content"][0][0]["text"] == text
 
 
+@pytest.mark.parametrize(f"include_table", [False, True])
+@pytest.mark.parametrize(
+    (f"opener", f"closer"),
+    [(FENCE, FENCE), (f"~~~~", f"~~~~~")],
+)
+async def test_send_text_preserves_indented_fences(
+    native,
+    include_table,
+    opener,
+    closer,
+):
+    code = (
+        f"  {opener}bash\n"
+        f"  # count errors\n"
+        f"  cat app.log\n"
+        f"    | grep ERROR\n"
+        f"  {closer}"
+    )
+    table = f"| a | b |\n| --- | --- |\n| 1 | 2 |"
+    text = f"{code}\n\n{table}" if include_table else code
+    event = await ingress(native, message(f"indented-fence"))
+    result = await send(
+        native,
+        event[f"response_handle"],
+        [{f"type": f"text", f"text": text}],
+    )
+
+    assert result[f"state"] == f"acknowledged"
+    row = next(row for row in native.rows if row[f"kind"] == f"create")
+    payload = json.loads(row[f"content"])
+    if include_table:
+        assert row[f"msg_type"] == f"interactive"
+        markdown, native_table = payload[f"elements"]
+        assert markdown == {f"tag": f"markdown", f"content": code}
+        assert native_table[f"tag"] == f"table"
+    else:
+        assert row[f"msg_type"] == f"post"
+        assert payload[f"zh_cn"][f"content"][0][0][f"text"] == code
+
+
 async def test_normalize_feishu_md_leaves_fenced_code_unchanged():
     feishu_utils = module("feishu", "utils")
     long_fence = "\n".join(
@@ -742,3 +783,76 @@ async def test_normalize_feishu_md_leaves_fenced_code_unchanged():
     assert feishu_utils.normalize_feishu_md(inline) == (
         "Code:\n" + FENCE + "\nx = 1\n" + FENCE
     )
+    inline_code = f"Use {FENCE}literal{FENCE} here."
+    assert feishu_utils.normalize_feishu_md(inline_code) == inline_code
+
+
+@pytest.mark.parametrize(
+    (f"source", f"expected"),
+    [
+        (f"\n\n  hello  \n\n", f"hello"),
+        (f"| xxx", f"| xxx"),
+        (
+            f"Start:\\{FENCE}bash\ntext\n{FENCE}",
+            f"Start:\\{FENCE}bash\ntext\n{FENCE}",
+        ),
+        (
+            f"Close fences with {FENCE} at end.",
+            f"Close fences with {FENCE} at end.",
+        ),
+        (
+            f"- {FENCE}bash\n  | command\n  {FENCE}",
+            f"- {FENCE}bash\n  | command\n  {FENCE}",
+        ),
+        (
+            f"> {FENCE}bash\n> | command\n> {FENCE}\n\n"
+            f"Next:{FENCE}py\nx\n{FENCE}",
+            f"> {FENCE}bash\n> | command\n> {FENCE}\n\n"
+            f"Next:\n{FENCE}py\nx\n{FENCE}",
+        ),
+        (
+            f"  {FENCE}bash\n  | command  \n\n",
+            f"  {FENCE}bash\n  | command  \n\n",
+        ),
+        (
+            f"[Bot]  {FENCE}bash\n| command\n{FENCE}",
+            f"[Bot]  \n{FENCE}bash\n| command\n{FENCE}",
+        ),
+        (
+            f"Use {FENCE}foo{FENCE} then:{FENCE}python\nx = 1\n{FENCE}",
+            f"Use {FENCE}foo{FENCE} then:\n{FENCE}python\nx = 1\n{FENCE}",
+        ),
+    ],
+)
+async def test_send_post_prepares_markdown(native, source, expected):
+    event = await ingress(native, message(f"markdown-post"))
+    result = await send(
+        native,
+        event[f"response_handle"],
+        [{f"type": f"text", f"text": source}],
+    )
+    assert result[f"state"] == f"acknowledged"
+    row = next(row for row in native.rows if row[f"kind"] == f"create")
+    assert row[f"msg_type"] == f"post"
+    post = json.loads(row[f"content"])
+    assert post[f"zh_cn"][f"content"][0][0][f"text"] == expected
+
+
+async def test_send_card_formats_crlf_heading_and_preserves_code(native):
+    block = f"{FENCE}bash\r\n# keep\r\n| command\r\n{FENCE}"
+    table = f"| a | b |\r\n| --- | --- |\r\n| 1 | 2 |"
+    text = f"## Run\r\n\r\n{table}\r\n\r\nRun:{block}"
+    event = await ingress(native, message(f"crlf-table"))
+    result = await send(
+        native,
+        event[f"response_handle"],
+        [{f"type": f"text", f"text": text}],
+    )
+    assert result[f"state"] == f"acknowledged"
+    row = next(row for row in native.rows if row[f"kind"] == f"create")
+    assert row[f"msg_type"] == f"interactive"
+    payload = json.loads(row[f"content"])
+    heading, native_table, fenced_code = payload[f"elements"]
+    assert heading[f"content"] == f"**Run**"
+    assert native_table[f"rows"] == [{f"col0": f"1", f"col1": f"2"}]
+    assert fenced_code[f"content"] == f"Run:\r\n{block}"
