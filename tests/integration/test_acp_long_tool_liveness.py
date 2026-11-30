@@ -435,9 +435,18 @@ async def test_subprocess_active_pipe_close_exits_cleanly(
         cwd=str(pathlib.Path(__file__).resolve().parents[2]),
     )
     conn = connect_to_agent(client, process.stdin, process.stdout)
+    error = None
     try:
-        await conn.initialize(protocol_version=PROTOCOL_VERSION)
-        session = await conn.new_session(cwd=str(tmp_path))
+        # Bound protocol boot separately from the pipe-close watchdog. A
+        # Windows initialization stall must not bring down the xdist worker.
+        await asyncio.wait_for(
+            conn.initialize(protocol_version=PROTOCOL_VERSION),
+            timeout=30,
+        )
+        session = await asyncio.wait_for(
+            conn.new_session(cwd=str(tmp_path)),
+            timeout=30,
+        )
         prompt_task = asyncio.create_task(
             conn.prompt(
                 prompt=[text_block("hello")],
@@ -455,10 +464,26 @@ async def test_subprocess_active_pipe_close_exits_cleanly(
         with contextlib.suppress(Exception):
             await asyncio.wait_for(prompt_task, timeout=2)
         await asyncio.wait_for(process.wait(), timeout=10)
+    except Exception as exc:
+        error = exc
+        raise
     finally:
         if process.returncode is None:
             process.kill()
-            await process.wait()
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(process.wait(), timeout=10)
+        if error is not None and process.stderr is not None:
+            stderr = b""
+            with contextlib.suppress(Exception):
+                stderr = await asyncio.wait_for(
+                    process.stderr.read(),
+                    timeout=2,
+                )
+            if stderr:
+                error.add_note(
+                    f"ACP subprocess stderr:\n"
+                    f"{stderr.decode(errors='replace')}"
+                )
 
     stderr = b""
     if process.stderr is not None:
