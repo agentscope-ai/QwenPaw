@@ -262,6 +262,7 @@ def _prune_artifact_references(
             # the storyboard slot), so a single value is pruned like a list.
             for field in (
                 "first_frame_version_id",
+                "last_frame_version_id",
                 "portrait_version_id",
                 "audio_version_id",
             ):
