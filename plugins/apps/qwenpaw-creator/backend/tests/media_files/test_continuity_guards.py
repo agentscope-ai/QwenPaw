@@ -11,7 +11,8 @@ from pathlib import Path
 import shutil
 import subprocess
 from types import SimpleNamespace
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 import pytest
 
@@ -48,7 +49,9 @@ def _element(element_id: str, start: int, *, creation=None) -> TimelineElement:
         location={},
         creation=creation
         or R2VCreation(
-            narrative="动作", storyboard_prompt="分镜", video_prompt="视频"
+            narrative="动作",
+            storyboard_prompt="分镜",
+            video_prompt="视频",
         ),
     )
 
@@ -126,14 +129,15 @@ def _frozen_task(*references: str, mode="r2v", **snapshot):
                 "mode": mode,
                 "referenceVersionIds": list(references),
                 **snapshot,
-            }
+            },
         },
     )
 
 
 def _inputs_current(project, task):
     return rx.FileR2VExecutionService._frozen_inputs_still_current(
-        project, task
+        project,
+        task,
     )
 
 
@@ -149,7 +153,8 @@ def _bgm_project(tmp_path, *, with_bgm=True):
             label="bgm",
             span=TimelineSpan(start_tick=0, duration_tick=30000),
             creation=AudioCreation(
-                source_asset_version_id="audio-v1", role="bgm"
+                source_asset_version_id="audio-v1",
+                role="bgm",
             ),
         )
         created = "2026-08-05T00:00:00Z"
@@ -290,7 +295,9 @@ def test_bgm_excerpt_parallel_same_source_budget(bgm_excerpt):
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = set(pool.map(lambda _: excerpt(15.0, "sha-x"), range(8)))
     assert len(results) == 1
-    assert Path(unquote(urlsplit(results.pop()).path)).read_bytes() == b"cut"
+    assert (
+        Path(url2pathname(urlsplit(results.pop()).path)).read_bytes() == b"cut"
+    )
 
 
 def test_bgm_cache_identity_separates_budgets_and_sources(bgm_excerpt):
@@ -340,7 +347,8 @@ def test_bgm_reference_budget_matrix(
     reason="ffmpeg and ffprobe are required",
 )
 def test_extension_trims_at_video_end_when_audio_runs_longer(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ):
     from services.media_files.extension_trim import trim_extension_prefix
     from services.media_files.secure_video_stream import MaterializedVideo
@@ -361,26 +369,49 @@ def test_extension_trims_at_video_end_when_audio_runs_longer(
     ):
         subprocess.run(
             [
-                "ffmpeg", "-v", "error", "-nostdin",
-                "-f", "lavfi", "-i", f"color=s=64x64:r=30:d={video_seconds}",
-                "-f", "lavfi", "-i", f"sine=duration={audio_seconds}",
-                "-c:v", "libx264", "-c:a", "aac", "-f", "mp4", str(path),
+                "ffmpeg",
+                "-v",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=s=64x64:r=30:d={video_seconds}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=duration={audio_seconds}",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+                "-f",
+                "mp4",
+                str(path),
             ],
             check=True,
             timeout=15,
         )
 
     plan = rx._build_task_plan(
-        project, tmp_path, timeline, second, base_mode="r2v",
-        duration_seconds=2, ratio="16:9",
+        project,
+        tmp_path,
+        timeline,
+        second,
+        base_mode="r2v",
+        duration_seconds=2,
+        ratio="16:9",
     )
     assert plan.material_duration_seconds > 4.033
     assert plan.submit_duration_seconds == 7
     assert plan.trim_offset_seconds == 4
     trimmed = trim_extension_prefix(
         MaterializedVideo(
-            path=response, media_type="video/mp4", container="mp4",
-            size_bytes=response.stat().st_size, sha256="",
+            path=response,
+            media_type="video/mp4",
+            container="mp4",
+            size_bytes=response.stat().st_size,
+            sha256="",
             source_kind="remote",
         ),
         plan.trim_offset_seconds,
@@ -389,7 +420,8 @@ def test_extension_trims_at_video_end_when_audio_runs_longer(
 
 
 def test_over_budget_extension_cannot_fall_back_to_an_anchor(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     project, timeline, first, second = _two_segment_project("prev-v1")
     second.creation.generation_plan = R2VGenerationPlan(
@@ -403,7 +435,8 @@ def test_over_budget_extension_cannot_fall_back_to_an_anchor(
     monkeypatch.setattr(sc, "_resolve_prev_video_path", lambda *_: source)
     monkeypatch.setattr(sc, "_probe_duration", lambda *_: 31.0)
     monkeypatch.setattr(
-        "models.config.get_video_model_name", lambda: "wan3.0-video-prime"
+        "models.config.get_video_model_name",
+        lambda: "wan3.0-video-prime",
     )
     with pytest.raises(ValidationError, match="时长超过模型限制"):
         rx._build_task_plan(
@@ -416,7 +449,9 @@ def test_over_budget_extension_cannot_fall_back_to_an_anchor(
             ratio="16:9",
         )
     frozen = rx._submission_input_fingerprint(
-        project, "e2", mode="video_extend"
+        project,
+        "e2",
+        mode="video_extend",
     )
     _publish_artifact(project, first, "prev-v2")
     assert not rx._matches_submission_inputs(
@@ -485,7 +520,8 @@ def test_explicit_plan_controls_reference_identity_when_prose_suggests_a_cut():
         "video:e2"
     ].deps == ("video:e1",)
     second.creation.generation_plan = R2VGenerationPlan(
-        method="r2v", use_storyboard=True
+        method="r2v",
+        use_storyboard=True,
     )
     second.creation.continuity = "接上前一帧"
     assert rx._reference_ids_with_continuity(project, timeline, second) == (
@@ -507,14 +543,22 @@ def test_legacy_project_keeps_its_mode_and_can_resume_a_frozen_anchor():
     )
     refs = ("continuity:last_frame:prev-v1",)
     digest = rx._submission_input_fingerprint_legacy(
-        project, "e2", references=refs
+        project,
+        "e2",
+        references=refs,
     )
     assert rx._matches_submission_inputs(
-        project, "e2", digest, payload_refs=refs
+        project,
+        "e2",
+        digest,
+        payload_refs=refs,
     )
     _publish_artifact(project, first, "prev-v2")
     assert not rx._matches_submission_inputs(
-        project, "e2", digest, payload_refs=refs
+        project,
+        "e2",
+        digest,
+        payload_refs=refs,
     )
 
 
@@ -553,7 +597,9 @@ def test_reference_preview_marks_a_disabled_predecessor_unavailable(method):
     project, _, first, second = _two_segment_project("prev-v1")
     if method == "video_extend":
         second.creation.generation_plan = R2VGenerationPlan(
-            method=method, use_storyboard=False, predecessor_element_id="e1"
+            method=method,
+            use_storyboard=False,
+            predecessor_element_id="e1",
         )
 
     def available():
@@ -571,7 +617,8 @@ def test_v10_frozen_i2v_claim_survives_the_upgrade():
         "e2",
         0,
         creation=I2VCreation(
-            video_prompt="镜头推进", first_frame_version_id="first"
+            video_prompt="镜头推进",
+            first_frame_version_id="first",
         ),
     )
     project, timeline = _project(shot)
@@ -590,7 +637,7 @@ def test_v10_frozen_i2v_claim_survives_the_upgrade():
             "ratio": project.settings.aspect_ratio,
             "resolution": project.settings.resolution,
             "references": (),
-        }
+        },
     )
     refs = ["first"]
     assert rx._matches_submission_inputs(
@@ -611,7 +658,8 @@ def test_v10_frozen_i2v_claim_survives_the_upgrade():
 
 
 def test_extension_authorization_uses_the_same_inputs_as_submission(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     from services.file_agent_runtime.driver import (
         _authorization_summary,
@@ -641,7 +689,7 @@ def test_extension_authorization_uses_the_same_inputs_as_submission(
         projects=SimpleNamespace(
             read=lambda _: snapshot,
             project_root=lambda _: tmp_path,
-        )
+        ),
     )
 
     def terms():
@@ -651,7 +699,7 @@ def test_extension_authorization_uses_the_same_inputs_as_submission(
                 project_id=project.project_id,
                 spec=request.spec,
                 tool_arguments=request.parameters,
-            )
+            ),
         )
 
     from services.media_files import visual_reference_resolution
@@ -662,10 +710,14 @@ def test_extension_authorization_uses_the_same_inputs_as_submission(
 
     with monkeypatch.context() as refs_only:
         refs_only.setattr(
-            visual_reference_resolution, "video_reference_plan", unused
+            visual_reference_resolution,
+            "video_reference_plan",
+            unused,
         )
         refs_only.setattr(
-            visual_reference_resolution, "storyboard_reference_plan", unused
+            visual_reference_resolution,
+            "storyboard_reference_plan",
+            unused,
         )
         preview = _references(project, "e2")
         assert preview["storyboard"] == []
