@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable, Iterable
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 from .approval import ApprovalGate
@@ -45,6 +47,83 @@ from .storage import (
 logger = logging.getLogger(__name__)
 _SHUTDOWN_TIMEOUT_SECONDS = 10.0
 EndpointValidator = Callable[[DriverCard], None]
+
+
+def _driver_name_suffix(driver_name: str) -> str:
+    """Return a tool-name token derived from a driver key."""
+    suffix = re.sub(r"[^A-Za-z0-9_-]+", "_", driver_name.strip()).strip("_")
+    if not suffix:
+        suffix = "driver"
+    if not suffix[0].isalpha():
+        suffix = f"d_{suffix}"
+    return suffix
+
+
+def _disambiguate_colliding_tool_names(
+    capabilities: list[DriverCapability],
+) -> list[DriverCapability]:
+    """Give colliding exposed tool names a stable driver-key suffix.
+
+    Display names that differ only by characters outside ``[A-Za-z0-9_-]``
+    sanitize to the same namespace. AgentScope overwrites the earlier tool
+    when those exposed names match. Names that are already unique stay as
+    they are.
+    """
+    grouped: dict[str, list[int]] = {}
+    for index, capability in enumerate(capabilities):
+        tool_name = capability.exposure.tool_name
+        if tool_name:
+            grouped.setdefault(tool_name, []).append(index)
+    collisions = {
+        tool_name: indexes
+        for tool_name, indexes in grouped.items()
+        if len(indexes) > 1
+    }
+    if not collisions:
+        return capabilities
+
+    reserved = {
+        capability.exposure.tool_name
+        for capability in capabilities
+        if capability.exposure.tool_name not in collisions
+    }
+    updated = list(capabilities)
+    for tool_name in sorted(collisions):
+        indexes = collisions[tool_name]
+        drivers = sorted(
+            {capabilities[index].driver_name for index in indexes},
+        )
+        logger.warning(
+            "Duplicate exposed tool name %r from drivers %s; appending a "
+            "driver key so registration does not overwrite a tool. "
+            "Differentiate display_name to keep the short name.",
+            tool_name,
+            ", ".join(drivers),
+        )
+        ordered = sorted(
+            indexes,
+            key=lambda index: (
+                capabilities[index].driver_name,
+                capabilities[index].capability_id,
+            ),
+        )
+        for index in ordered:
+            capability = capabilities[index]
+            suffix = _driver_name_suffix(capability.driver_name)
+            candidate = f"{tool_name}__{suffix}"
+            counter = 2
+            while candidate in reserved:
+                candidate = f"{tool_name}__{suffix}_{counter}"
+                counter += 1
+            reserved.add(candidate)
+            updated[index] = replace(
+                capability,
+                exposure=replace(
+                    capability.exposure,
+                    tool_name=candidate,
+                ),
+            )
+    return updated
 
 
 class DriverManager:  # pylint: disable=too-many-public-methods
@@ -687,6 +766,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             for capability in handler_capabilities:
                 if kind is None or capability.kind == kind:
                     capabilities.append(capability)
+        capabilities = _disambiguate_colliding_tool_names(capabilities)
         return sorted(capabilities, key=lambda item: item.capability_id)
 
     async def list_driver_capabilities(

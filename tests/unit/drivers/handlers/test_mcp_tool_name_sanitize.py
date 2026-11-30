@@ -218,3 +218,115 @@ async def test_exposed_tool_names_are_unique_across_driver_namespaces(
     assert [parsed_id[-1] for parsed_id in parsed_ids] == [
         original_name,
     ] * len(capabilities)
+
+
+async def test_distinct_display_names_keep_current_names_together(
+    tmp_path,
+    monkeypatch,
+    mcp_runtime_host,
+) -> None:
+    """Unique namespaces stay unsuffixed when listed on one manager."""
+    patch_mcp_runtime_clients(monkeypatch)
+
+    async def tools(_self):
+        return [Tool("shared_tool")]
+
+    monkeypatch.setattr(FakeStdIOClient, "list_tools", tools)
+    manager = await sdk_mcp_manager(mcp_runtime_host, tmp_path)
+    cards = (
+        ("mcp-driver", "MCP", "MCP", "MCP__shared_tool"),
+        ("other-driver", "Other", "Other", "Other__shared_tool"),
+        ("foo-a", "Foo A", "Foo_A", "Foo_A__shared_tool"),
+        ("foo-b", "Foo B", "Foo_B", "Foo_B__shared_tool"),
+    )
+    for driver_name, display_name, _namespace, _tool_name in cards:
+        await manager.upsert_driver(
+            DriverCard(
+                name=driver_name,
+                protocol="mcp",
+                endpoint={"transport": "stdio", "command": "synthetic"},
+                config={"display_name": display_name},
+            ),
+        )
+
+    by_driver = {
+        capability.driver_name: capability
+        for capability in await manager.list_capabilities()
+    }
+    assert set(by_driver) == {item[0] for item in cards}
+    for driver_name, _display_name, namespace, tool_name in cards:
+        assert by_driver[driver_name].exposure.namespace == namespace
+        assert by_driver[driver_name].exposure.tool_name == tool_name
+
+
+@pytest.mark.parametrize(
+    (
+        "left_name",
+        "left_display",
+        "right_name",
+        "right_display",
+        "base_name",
+    ),
+    [
+        (
+            "weknora-dali",
+            "WeKnora 大沥水务知识库",
+            "weknora-yejia",
+            "WeKnora 叶家文件库（只读）",
+            "WeKnora___search_knowledge",
+        ),
+        (
+            "foo-jia",
+            "Foo 甲",
+            "foo-yi",
+            "Foo 乙",
+            "Foo___search_knowledge",
+        ),
+    ],
+)
+async def test_shared_latin_prefix_display_names_do_not_collide(
+    left_name,
+    left_display,
+    right_name,
+    right_display,
+    base_name,
+    tmp_path,
+    monkeypatch,
+    mcp_runtime_host,
+) -> None:
+    """Display names that sanitize to one namespace must not overwrite."""
+    patch_mcp_runtime_clients(monkeypatch)
+
+    async def tools(_self):
+        return [Tool("search_knowledge")]
+
+    monkeypatch.setattr(FakeStdIOClient, "list_tools", tools)
+    manager = await sdk_mcp_manager(mcp_runtime_host, tmp_path)
+    for driver_name, display_name in (
+        (left_name, left_display),
+        (right_name, right_display),
+    ):
+        await manager.upsert_driver(
+            DriverCard(
+                name=driver_name,
+                protocol="mcp",
+                endpoint={"transport": "stdio", "command": "synthetic"},
+                config={"display_name": display_name},
+            ),
+        )
+
+    capabilities = await manager.list_capabilities()
+    exposed = [item.exposure.tool_name for item in capabilities]
+    assert len(capabilities) == 2
+    assert len(set(exposed)) == len(exposed)
+    assert all(
+        re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name) for name in exposed
+    )
+    by_driver = {item.driver_name: item for item in capabilities}
+    assert set(by_driver) == {left_name, right_name}
+    for driver_name, item in by_driver.items():
+        assert item.name == "search_knowledge"
+        parsed = parse_capability_id(item.capability_id)
+        assert parsed[1] == driver_name
+        assert parsed[-1] == "search_knowledge"
+        assert item.exposure.tool_name == f"{base_name}__{driver_name}"
