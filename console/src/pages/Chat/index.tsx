@@ -4277,6 +4277,7 @@ export default function ChatPage() {
             historyMessageWindow.begin({
               sessionId,
               turnRows,
+              focusOnMount: target.contains(document.activeElement),
               initialScrollAnchor:
                 distanceFromBottom(target) > BOTTOM_THRESHOLD_PX
                   ? captureMessageScrollAnchor(target) ?? undefined

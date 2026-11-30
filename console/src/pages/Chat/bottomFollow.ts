@@ -46,12 +46,32 @@ export function attachBottomFollow(
     });
   };
   const keydown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.target !== scroll) return;
+    if (event.defaultPrevented || !(event.target instanceof HTMLElement))
+      return;
     const { key } = event;
     const pageUp = key === "PageUp" || (key === " " && event.shiftKey);
     const away = key === "ArrowUp" || key === "Home" || pageUp;
     if (!away && !["ArrowDown", "PageDown", "End", " "].includes(key)) return;
+    if (!scroll.contains(event.target)) return;
+    if (event.target !== scroll) {
+      if (
+        event.target.isContentEditable ||
+        event.target.closest(
+          "input, textarea, select, [contenteditable='true']",
+        )
+      )
+        return;
+      input();
+      return;
+    }
     input();
+    if (
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      (event.shiftKey && key !== " ")
+    )
+      return;
     if (!away || distanceFromBottom(scroll) > BOTTOM_THRESHOLD_PX) return;
 
     // Leave the follow zone before a streamed update can interrupt native

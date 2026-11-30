@@ -60,7 +60,12 @@ def _chat_history() -> dict:
     return {"messages": messages, "status": "idle"}
 
 
-def _register_chat_routes(page: Page, *, status: str | None = None) -> None:
+def _register_chat_routes(
+    page: Page,
+    *,
+    status: str | None = None,
+    with_older_history: bool = False,
+) -> None:
     chat = {
         "id": CHAT_ID,
         "session_id": CHAT_ID,
@@ -161,6 +166,10 @@ def _register_chat_routes(page: Page, *, status: str | None = None) -> None:
             else:
                 history["status"] = status
                 history["messages"] = history["messages"][-24:]
+                if with_older_history:
+                    history["history"] = {
+                        "has_more": True, "next_before": "latest-before",
+                    }
             route.fulfill(json=history)
         else:
             route.fallback()
@@ -325,3 +334,151 @@ def test_arrow_up_leaves_live_list_bottom_during_updates(page: Page) -> None:
     page.keyboard.press("ArrowUp")
     expect(scroller).to_have_attribute("data-test-stream-done", "true")
     assert scroller.evaluate("el => el.scrollTop") < -24
+
+    scroller.hover()
+    page.mouse.wheel(0, 300)
+    page.wait_for_function(
+        "el => Math.abs(el.scrollTop) < 1", arg=scroller.element_handle(),
+    )
+    scroller.evaluate(
+        """el => {
+            const event = new KeyboardEvent("keydown", {
+                key: "ArrowUp", metaKey: true, cancelable: true
+            });
+            el.dispatchEvent(event);
+            el.dataset.testCommandUpPrevented = String(
+                event.defaultPrevented
+            );
+        }""",
+    )
+    expect(scroller).to_have_attribute(
+        "data-test-command-up-prevented", "false",
+    )
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.test_id("CHAT-SCROLL-004")
+def test_loading_older_history_keeps_keyboard_focus(page: Page) -> None:
+    """Home transfers focus to history so PageUp can continue reading."""
+    page.set_viewport_size({"width": 1366, "height": 705})
+    _register_api_mocks(page)
+    _register_chat_routes(page, status="running", with_older_history=True)
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'scroll-smoke-token');"
+    )
+    ChatPage(page).goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    live = page.locator(
+        '[class*="chat-anywhere-message-list-bubble-scroll"]',
+    )
+    live.get_by_text("history message 1", exact=True).click()
+    expect(live).to_be_focused()
+
+    page.keyboard.press("Home")
+    history = page.locator('[data-history-message-window="true"]')
+    expect(history).to_be_visible()
+    expect(history).to_be_focused()
+    assert history.evaluate("el => el.scrollHeight > el.clientHeight")
+
+    element = history.element_handle()
+    top = history.evaluate("el => el.scrollTop")
+    page.keyboard.press("PageUp")
+    page.wait_for_function(
+        "([el, top]) => el.scrollTop < top - 1", arg=[element, top],
+    )
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.test_id("CHAT-SCROLL-005")
+def test_history_load_does_not_steal_composer_focus(page: Page) -> None:
+    """Typing in the composer remains uninterrupted during history loading."""
+    page.set_viewport_size({"width": 1366, "height": 705})
+    _register_api_mocks(page)
+    _register_chat_routes(page, status="running", with_older_history=True)
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'scroll-smoke-token');"
+    )
+    page.add_init_script(
+        """
+        (() => {
+          const originalFetch = window.fetch.bind(window);
+          window.releaseOlderHistory = null;
+          window.fetch = (input, init) => {
+            const url = typeof input === "string" ? input : input.url;
+            if (url.includes("/messages?") && url.includes("before=")) {
+              return new Promise((resolve, reject) => {
+                window.releaseOlderHistory = () => {
+                  window.releaseOlderHistory = null;
+                  originalFetch(input, init).then(resolve, reject);
+                };
+              });
+            }
+            return originalFetch(input, init);
+          };
+        })();
+        """
+    )
+    ChatPage(page).goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    live = page.locator(
+        '[class*="chat-anywhere-message-list-bubble-scroll"]',
+    )
+    live.get_by_text("history message 1", exact=True).click()
+    page.keyboard.press("Home")
+    page.wait_for_function(
+        "window.releaseOlderHistory !== null",
+    )
+
+    composer = page.locator(ChatPage.CHAT_INPUT).first
+    composer.fill("still typing")
+    page.evaluate("window.releaseOlderHistory()")
+    expect(
+        page.locator('[data-history-message-window="true"]')
+    ).to_be_visible()
+    expect(composer).to_be_focused()
+    expect(composer).to_have_value("still typing")
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.test_id("CHAT-SCROLL-006")
+def test_end_from_copy_button_restores_live_follow(page: Page) -> None:
+    """End on copy reaches live bottom and resumes streaming follow."""
+    page.set_viewport_size({"width": 1366, "height": 705})
+    _register_api_mocks(page)
+    _register_chat_routes(page, status="running")
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'scroll-smoke-token');"
+    )
+    ChatPage(page).goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    scroller = page.locator(
+        '[class*="chat-anywhere-message-list-bubble-scroll"]',
+    )
+    scroller.get_by_text("history message 1", exact=True).wait_for()
+    scroller.hover()
+    element = scroller.element_handle()
+    page.mouse.wheel(0, -300)
+    page.wait_for_function("el => el.scrollTop < -24", arg=element)
+
+    copy = scroller.locator("#history-24").get_by_role("button", name="Copy")
+    copy.hover()
+    copy.click()
+    expect(copy).to_be_focused()
+    page.wait_for_timeout(300)
+    page.keyboard.press("End")
+    # Model the browser's native End scroll for headless Chromium. The key
+    # must remain unhandled by the custom controller for this to take effect.
+    scroller.evaluate(
+        "el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); }",
+    )
+    expect(scroller).to_have_js_property("scrollTop", 0)
+
+    scroller.evaluate(
+        """el => {
+            const content = el.querySelector(
+                "#history-1 .qwenpaw-bubble-content"
+            );
+            content.appendChild(document.createTextNode(" streamed reply"));
+        }""",
+    )
+    page.wait_for_function("el => Math.abs(el.scrollTop) < 1", arg=element)

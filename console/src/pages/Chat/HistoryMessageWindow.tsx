@@ -496,6 +496,17 @@ export function HistoryMessageWindowCard() {
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
+    if (
+      !scroll ||
+      !current?.focusOnMount ||
+      !historyMessageWindow.consumeFocusOnMount(current.sessionId)
+    )
+      return;
+    scroll.focus({ preventScroll: true });
+  }, [current?.focusOnMount, current?.sessionId, portalTarget]);
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
     if (!scroll) return;
     // Window measurements can change the bottom distance without scrolling.
     const update = () =>

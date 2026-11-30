@@ -153,6 +153,68 @@ describe("Chat bottom following", () => {
     expect(distanceFromBottom(s.scroll)).toBe(0);
     s.control.dispose();
   });
+  it("recognizes End from a message control as user scrolling", () => {
+    const s = setup();
+    s.flush();
+    s.manual(100);
+    s.tick();
+
+    const copy = s.scroll.appendChild(document.createElement("button"));
+    copy.focus();
+    const end = new KeyboardEvent("keydown", {
+      key: "End",
+      bubbles: true,
+      cancelable: true,
+    });
+    copy.dispatchEvent(end);
+    expect(end.defaultPrevented).toBe(false);
+
+    s.scroll.scrollTop = 600;
+    s.scroll.dispatchEvent(new Event("scroll"));
+    expect(s.scroll.scrollTop).toBe(600);
+    s.flush();
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(900);
+    s.control.dispose();
+  });
+  it("leaves modified navigation keys to the browser", () => {
+    const s = setup(true);
+    s.flush();
+    s.scroll.focus();
+
+    const commandUp = new KeyboardEvent("keydown", {
+      key: "ArrowUp",
+      metaKey: true,
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(commandUp);
+    expect(commandUp.defaultPrevented).toBe(false);
+    expect(s.scroll.scrollTop).toBe(0);
+
+    s.scroll.scrollTop = -400;
+    s.scroll.dispatchEvent(new Event("scroll"));
+    s.tick();
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(-400);
+    s.control.dispose();
+  });
+  it("keeps Shift+Space as a manual page-up gesture", () => {
+    const s = setup(true);
+    s.flush();
+    s.scroll.focus();
+
+    const pageUp = new KeyboardEvent("keydown", {
+      key: " ",
+      shiftKey: true,
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(pageUp);
+    expect(pageUp.defaultPrevented).toBe(true);
+    expect(s.scroll.scrollTop).toBe(-350);
+    s.control.dispose();
+  });
   it("rejects SDK insertion scroll while detached, including after completion", () => {
     const s = setup(true);
     s.flush();
