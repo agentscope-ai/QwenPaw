@@ -157,7 +157,11 @@ def write_checksums(root: Path) -> None:
         for relative, path in files.items()
         if relative != "SHA256SUMS"
     ]
-    (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (root / "SHA256SUMS").write_text(
+        "\n".join(lines) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
 
 def validate_provenance(

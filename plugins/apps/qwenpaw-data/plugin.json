@@ -38,8 +38,8 @@
   ],
   "dependencies": [],
   "qwenpaw_version": {
-    "min": "2.2.2",
-    "max": "2.2.3"
+    "min": "2.3.1b2",
+    "max": "2.3.2"
   },
   "meta": {
     "pawapp": {
@@ -68,7 +68,7 @@
         "external_url_env": "QWENPAW_DATA_CONTEXT_URL",
         "external_token_env": "QWENPAW_DATA_CONTEXT_TOKEN"
       },
-      "minimum_version": "0.4.1"
+      "minimum_version": "2.0.0"
     },
     "features": [
       "chat-analysis",

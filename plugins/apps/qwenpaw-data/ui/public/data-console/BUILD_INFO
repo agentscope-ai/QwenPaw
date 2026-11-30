@@ -1,8 +1,8 @@
 format_version=2
 source_project=qwenpaw-data-console
-package_version=0.4.1
-wheel_filename=qwenpaw_data_console-0.4.1-py3-none-any.whl
-wheel_sha256=db8297a94460821bba4a557b7b44ca409ed41ad767b4f29f5ce021fa4996813e
-bridge_sha256=ccb3cc1280c45482088e03e32af3468f69c093c677139a652f1ef1352b979486
+package_version=2.0.0
+wheel_filename=qwenpaw_data_console-2.0.0-py3-none-any.whl
+wheel_sha256=f40169af3bc2ca073e653a0bd2859d145955707c54f3b16419063e2be315da6c
+bridge_sha256=15458c23606f904b66592ebd7f789a79ce6408e696b181c981530b2d7630a077
 gateway_base=/api/qwenpaw-data/engine
 context_console_url=/api/frontend_plugin/qwenpaw-data/files/ui/dist/context-console/index.html#

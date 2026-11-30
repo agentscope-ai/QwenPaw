@@ -19,6 +19,16 @@ artifact-rich answers backed by real enterprise data.
 
 ## Session workspace
 
+### Upgrading an existing installation
+
+QwenPaw-Data 2.0.0 uses a new control-plane database layout. It does not
+automatically import sessions from the earlier `engine/host/host.db` SQLite
+store. Before upgrading, stop QwenPaw and preserve the complete previous Data
+home, including SQLite sidecar files and workspace files. The app logs a
+warning when it finds that legacy database. Keep the previous compatible
+runtime available to access its sessions; the 2.0.0 migration CLI can discover
+the legacy file but does not import this SQLite layout.
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/agentscope-ai/QwenPaw-Data/main/assets/qwenpaw-app/session-workspace.png" alt="QwenPaw-Data session workspace showing an analysis result, a CSV artifact, and chat turns" width="900" />
   <br/>
@@ -86,7 +96,7 @@ that do not opt in receive no additional chat, storage, toast, or notify routes.
 
 ## Quick start: installed app and Python runtime
 
-This branch uses QwenPaw-Data **0.4.1** for the managed services and the
+This branch uses QwenPaw-Data **2.0.0** for the managed services and the
 embedded Console. Install the app ZIP and the Python runtime separately.
 
 1. Install or update the QwenPaw-Data app in QwenPaw's app manager.
@@ -94,7 +104,7 @@ embedded Console. Install the app ZIP and the Python runtime separately.
    validated runtime versions:
 
    ```bash
-   python -m pip install "qwenpaw-data-context==0.4.1" "qwenpaw-data-host-core[service]==0.4.1" "qwenpaw-data-cli==0.4.1" "qwenpaw-data-skills==0.4.1"
+   python -m pip install "qwenpaw-data-context==2.0.0" "qwenpaw-data-host-core[service]==2.0.0" "qwenpaw-data-cli==2.0.0" "qwenpaw-data-skills==2.0.0"
    ```
 
    Alternatively, from a QwenPaw source checkout run
@@ -118,8 +128,9 @@ metadata are separate setup steps.
 
 ## Local infrastructure with Docker Compose
 
-From a QwenPaw source checkout, the bundled Compose file can start just Neo4j
-and PostgreSQL while the app manages the **0.4.1** Context and Engine services:
+From a QwenPaw source checkout, the default Compose profile starts the demo
+infrastructure and seed services. The app can manage its **2.0.0** Context and
+Engine services when QwenPaw runs locally:
 
 ```bash
 cd plugins/apps/qwenpaw-data
@@ -127,6 +138,14 @@ cd plugins/apps/qwenpaw-data
 cp -n .env.example .env
 docker compose up -d neo4j postgres
 ```
+
+The optional Compose `app` profile expects an already deployed external Engine
+and Auth service that share the Context identity plane. Set
+`QWENPAW_DATA_ENGINE_URL`, `QWENPAW_DATA_ENGINE_TOKEN`,
+`QWENPAW_DATA_AUTH_URL`, and `QWENPAW_DATA_SERVICE_SECRET` in `.env` before
+starting it with `docker compose --profile app up -d`. The profile does not
+create an Engine/Auth deployment; startup reports incomplete identity-plane
+settings rather than accepting a Context-only configuration.
 
 With the example defaults, configure Neo4j at `bolt://127.0.0.1:7687` with
 user `neo4j` and password `qwenpaw-data-demo`. Register PostgreSQL at
@@ -137,10 +156,10 @@ apply when QwenPaw runs on the same host as the published Docker ports.
 This starts infrastructure only; it does **not** seed GAAP rows or import
 semantic definitions. Existing databases can be registered directly. For
 sample assets and semantic import/weave instructions, see the
-[QwenPaw-Data examples](https://github.com/agentscope-ai/QwenPaw-Data/tree/v0.4.1/examples)
-and [CLI guide](https://github.com/agentscope-ai/QwenPaw-Data/blob/v0.4.1/packages/qwenpaw-data-cli/README.md).
+[QwenPaw-Data examples](https://github.com/agentscope-ai/QwenPaw-Data/tree/v2.0.0/examples)
+and [CLI guide](https://github.com/agentscope-ai/QwenPaw-Data/blob/v2.0.0/packages/qwenpaw-data-cli/README.md).
 
-The bundled `context` and `seed` images pin Context and CLI to **0.4.1**.
+The bundled `context` and `seed` images pin Context and CLI to **2.0.0**.
 
 For external services, configure both Engine and Context to use the same
 control plane and provision the delegated workspace identities. Set both service modes to `external` and set `QWENPAW_DATA_ENGINE_URL` and `QWENPAW_DATA_CONTEXT_URL`. Set `QWENPAW_DATA_AUTH_URL` to the Auth base URL and `QWENPAW_DATA_SERVICE_SECRET` to its server-side exchange secret. See the [integration guide](../../../docs/qwenpaw-data-040-integration.md).
@@ -148,7 +167,7 @@ control plane and provision the delegated workspace identities. Set both service
 ## Development from source
 
 Run these commands from the QwenPaw repository root, with a compatible
-QwenPaw-Data checkout available. For release reproduction, use its `v0.4.1`
+QwenPaw-Data checkout available. For release reproduction, use its `v2.0.0`
 tag. The scripts require Bash, Python, uv, Node.js, and npm.
 
 ```bash

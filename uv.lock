@@ -5077,10 +5077,10 @@ requires-dist = [
     { name = "qwenpaw", extras = ["channels"], marker = "extra == 'full'" },
     { name = "qwenpaw", extras = ["hub", "qwenpaw-data"], marker = "extra == 'full'" },
     { name = "qwenpaw", extras = ["sip"], marker = "extra == 'sip-livekit'" },
-    { name = "qwenpaw-data-cli", marker = "extra == 'qwenpaw-data'", specifier = "==0.4.1" },
-    { name = "qwenpaw-data-context", marker = "extra == 'qwenpaw-data'", specifier = "==0.4.1" },
-    { name = "qwenpaw-data-host-core", extras = ["service"], marker = "extra == 'qwenpaw-data'", specifier = "==0.4.1" },
-    { name = "qwenpaw-data-skills", marker = "extra == 'qwenpaw-data'", specifier = "==0.4.1" },
+    { name = "qwenpaw-data-cli", marker = "extra == 'qwenpaw-data'", specifier = "==2.0.0" },
+    { name = "qwenpaw-data-context", marker = "extra == 'qwenpaw-data'", specifier = "==2.0.0" },
+    { name = "qwenpaw-data-host-core", extras = ["service"], marker = "extra == 'qwenpaw-data'", specifier = "==2.0.0" },
+    { name = "qwenpaw-data-skills", marker = "extra == 'qwenpaw-data'", specifier = "==2.0.0" },
     { name = "referencing", specifier = ">=0.28.4" },
     { name = "reme-ai", specifier = "==0.4.2.0" },
     { name = "reme-auto-fin", specifier = "==0.1.3" },
@@ -5108,7 +5108,7 @@ provides-extras = ["test", "dev", "local", "hub", "whisper", "codex", "qoder", "
 
 [[package]]
 name = "qwenpaw-data-auth"
-version = "0.4.1"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bcrypt" },
@@ -5119,27 +5119,27 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "uvicorn", extra = ["standard"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/31/e5/340a5374af6040c18b4b662b5b8e9745e6ca19e20308d6e9f0eed1880118/qwenpaw_data_auth-0.4.1.tar.gz", hash = "sha256:a4435beeb37a58bd8aa1aa665389d66d01a796548b24bd1ca9c22db72290f419", size = 90040, upload-time = "2026-11-24T20:46:55.459Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/a1/830382d33635b7bab89ee974413af7a2cdec75bec04ee7b5ec06845e9e69/qwenpaw_data_auth-2.0.0.tar.gz", hash = "sha256:4fcd5675ef93887a4457eedd58f97632d045966ad94e208fae6f68c587f33976", size = 90032, upload-time = "2026-11-30T18:41:00.648Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/d0/846466c92b3f2a2ca15c7dc5dba06616d1cb47367f5ad70d8d57cc174fb5/qwenpaw_data_auth-0.4.1-py3-none-any.whl", hash = "sha256:56accecdf28c6ded179b2ef47bb554555ba129f84b0932edfeca511a2fa77576", size = 78221, upload-time = "2026-11-24T20:46:54.134Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/6e/84948218c12247dfd519487884bf320b718a8f21b433903e1e7ba12b512e/qwenpaw_data_auth-2.0.0-py3-none-any.whl", hash = "sha256:e7809493c7c8d744975219029a453ac5f9266e39d31dee7c195a569a39d77c96", size = 78216, upload-time = "2026-11-30T18:40:59.456Z" },
 ]
 
 [[package]]
 name = "qwenpaw-data-cli"
-version = "0.4.1"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "python-dotenv" },
     { name = "qwenpaw-data-host-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/34/6f/90d0841fe6ae3e19c62fa6392111757f7865eb8dcb9bd443a1e15c3594af/qwenpaw_data_cli-0.4.1.tar.gz", hash = "sha256:abb1d108984c9e565efc4c6380c71994384fa3392e684114bc3d47c49d85c546", size = 55970, upload-time = "2026-11-24T20:46:51.92Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/62/8c/c4a5b947746162bb1ca84a3245b9b73adc09539a1d547898133a1db41594/qwenpaw_data_cli-2.0.0.tar.gz", hash = "sha256:72cc94ea720db7f48dfde83cf083c1b179b4f951b1379c18061adf1749232856", size = 55972, upload-time = "2026-11-30T18:40:57.189Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/40/9f7339d87c748732391fecd68f35d2c77e4f2aaee03638f94650e6ac701a/qwenpaw_data_cli-0.4.1-py3-none-any.whl", hash = "sha256:6687ffe6bc38f5863ef15fe417dc3ada05cb07e7cb5e8e693bdf0590321acd25", size = 51913, upload-time = "2026-11-24T20:46:50.817Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/c5/aa18b3911c428f6cd86138eb1fe9506c95099ddea95fd28138723c41b28c/qwenpaw_data_cli-2.0.0-py3-none-any.whl", hash = "sha256:89c2c2b8e8ca36caaebe589647f43e79e795bab009320cb354de33d80b681f1a", size = 51906, upload-time = "2026-11-30T18:40:55.989Z" },
 ]
 
 [[package]]
 name = "qwenpaw-data-context"
-version = "0.4.1"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -5182,14 +5182,14 @@ dependencies = [
     { name = "tqdm" },
     { name = "uvicorn", extra = ["standard"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/db/76/5bf1cde5f74a82ef8840768eacf133715d167f9eeb37e93ddaf282af24bd/qwenpaw_data_context-0.4.1.tar.gz", hash = "sha256:34a5c0b237617509b694d404dcec1e429a3ff8021df34230cdc62e39b583628b", size = 4921539, upload-time = "2026-11-24T20:46:52.107Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/68/09153f291439cd5f35ec1bbd686440328928da16cb3a407a1b9051cf3a15/qwenpaw_data_context-2.0.0.tar.gz", hash = "sha256:a849772a6a2f86fab9ecaecb1b76265670e05bbaa268e8797bf1718b549b62ff", size = 4921491, upload-time = "2026-11-30T18:40:58.168Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/60/85/235922f945fb802eba9ed110f082ed11fa9c80a0a34ce0743cd4493d1202/qwenpaw_data_context-0.4.1-py3-none-any.whl", hash = "sha256:0ca68ce726824c20c646b80f2fa847834973601daf85833eebe45444c0331e54", size = 1681441, upload-time = "2026-11-24T20:46:50.436Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/c1/c52577833609062ae93d25c27aac63e122cc0df5d36ecdfc61a9bbd65013/qwenpaw_data_context-2.0.0-py3-none-any.whl", hash = "sha256:3ed1b451611a5b6abebbf865d9cd0962c9fc90b3680e3b3b79e877119b9e8f25", size = 1681430, upload-time = "2026-11-30T18:40:56.616Z" },
 ]
 
 [[package]]
 name = "qwenpaw-data-host-core"
-version = "0.4.1"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "agentscope" },
@@ -5212,9 +5212,9 @@ dependencies = [
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "tenacity" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d9/14/f140eb2ad4865c462a8a5c0ef50cff0d23f7f51ffc69c9420117e53c00a6/qwenpaw_data_host_core-0.4.1.tar.gz", hash = "sha256:a682f975afd2b8feb4575f063c755eb82fcb7a270faac41d496ea3e3559bd863", size = 1066992, upload-time = "2026-11-24T20:46:57.961Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dc/04/178bda4427b68848e34dffa48ff3bcbeeafbb9e63c84f01148c71accb778/qwenpaw_data_host_core-2.0.0.tar.gz", hash = "sha256:f6060991433b1b760a8ce76b32675179916da459d715d8f20a6481704872b2b5", size = 1066919, upload-time = "2026-11-30T18:40:55.139Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/94/2327bc1e9dbb4c1036e47d011e2b51d4ebdaa92afe63145441b77fb06d23/qwenpaw_data_host_core-0.4.1-py3-none-any.whl", hash = "sha256:74e3cd883dc04a7afe45e2d1d5d1ee94f267a7e5684dc2985980bc8883977608", size = 892148, upload-time = "2026-11-24T20:46:56.013Z" },
+    { url = "https://files.pythonhosted.org/packages/80/90/e04e7d2660e5415b2dda501b0f0a018e61ebdb9be901a57a81c79bd5fbe0/qwenpaw_data_host_core-2.0.0-py3-none-any.whl", hash = "sha256:fb4e97b6b6c4f132f93f4d95f1458c516945341e5f0464e8ddb00199d92e8cf9", size = 892140, upload-time = "2026-11-30T18:40:53.628Z" },
 ]
 
 [package.optional-dependencies]
@@ -5224,19 +5224,19 @@ service = [
 
 [[package]]
 name = "qwenpaw-data-skills"
-version = "0.4.1"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jinja2" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ca/ee/9a10a71179c6af3894d787331009fa4c31e33f9914de3e533a21cc711c35/qwenpaw_data_skills-0.4.1.tar.gz", hash = "sha256:a2bd8a51269f85e064fd43fcdc7b900b245f5f979d9889e5f534121aa9a18046", size = 825781, upload-time = "2026-11-24T20:46:54.068Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c2/34/79e5389e9cc14a09fb4d51adbc602919f857855a89d6ca77491ca162ca27/qwenpaw_data_skills-2.0.0.tar.gz", hash = "sha256:b9837aa7a5d2c71915de6a6e5b472db7fd2edf944e4ff093599d32dcfab6b9ce", size = 825784, upload-time = "2026-11-30T18:40:55.3Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/f6/591f62309b597d83482d1c823391d55df8135a8f02be4ac15f3d98e067c9/qwenpaw_data_skills-0.4.1-py3-none-any.whl", hash = "sha256:934224874a82b9e35187393ff1430c29a7fdad57d579a0d6581fd1e15d134aaa", size = 879894, upload-time = "2026-11-24T20:46:52.821Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/fa/a147e7e99f6920ad49d618c12265e77622bf97d1a007a14ad89a11c66c04/qwenpaw_data_skills-2.0.0-py3-none-any.whl", hash = "sha256:3f9e73a077ef64073efcce719953dacedaff9cabc103cfd0069bc800d11de5d6", size = 879890, upload-time = "2026-11-30T18:40:53.944Z" },
 ]
 
 [[package]]
 name = "qwenpaw-data-tracing"
-version = "0.4.1"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -5245,9 +5245,9 @@ dependencies = [
     { name = "opentelemetry-sdk" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2a/d9/1441d09b1bbc003aad0dca788d063bf9cc3fabec2e35810bd159362c6a65/qwenpaw_data_tracing-0.4.1.tar.gz", hash = "sha256:aa6816da3b9bd5aaf09a2bfe9d265501aa496df1070231de0b36fe31c1152b7e", size = 58747, upload-time = "2026-11-24T20:46:58.611Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fd/2d/457ea02976a565b7ca12ddada58f233121422b509c2a7cd37b1a7e996606/qwenpaw_data_tracing-2.0.0.tar.gz", hash = "sha256:6ca572708c8e67913c4a97ed197fd0da3445adaaa84f20c2c59b9ea8215905f2", size = 58737, upload-time = "2026-11-30T18:40:56.112Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/04/8f5b191d7e527c1511a6fc270d315d90ec445015f28bcb9e0c6fdecdf52c/qwenpaw_data_tracing-0.4.1-py3-none-any.whl", hash = "sha256:5d13cc911b063597f60e04243bfe720b2af9367025dcc895eabc99046fd2d006", size = 62244, upload-time = "2026-11-24T20:46:57.472Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/58/86fda78cf1bd033f6f66cda4539b268fe794b4946f3a7b86ff102bc0423b/qwenpaw_data_tracing-2.0.0-py3-none-any.whl", hash = "sha256:95122dc3e5c9dbed5d3fa9a80a940fe4dfbf369eabb05194283c4b1f075b2054", size = 62244, upload-time = "2026-11-30T18:40:55.022Z" },
 ]
 
 [[package]]

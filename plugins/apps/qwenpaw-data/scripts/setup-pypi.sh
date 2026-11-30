@@ -15,10 +15,10 @@ fi
 
 echo "==> Installing qwenpaw-data runtime packages with $PYTHON_BIN"
 "$PYTHON_BIN" -m pip install --upgrade \
-  "qwenpaw-data-context==0.4.1" \
-  "qwenpaw-data-host-core[service]==0.4.1" \
-  "qwenpaw-data-cli==0.4.1" \
-  "qwenpaw-data-skills==0.4.1"
+  "qwenpaw-data-context==2.0.0" \
+  "qwenpaw-data-host-core[service]==2.0.0" \
+  "qwenpaw-data-cli==2.0.0" \
+  "qwenpaw-data-skills==2.0.0"
 
 echo ""
 echo "==> Installed versions:"

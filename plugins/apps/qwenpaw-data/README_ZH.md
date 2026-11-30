@@ -14,6 +14,14 @@ QwenPaw-Data 是一个原生 QwenPaw 应用。其前端挂载在 `/apps/qwenpaw-
 
 ## 会话工作区
 
+### 从旧版升级
+
+QwenPaw-Data 2.0.0 使用新的控制面数据库布局，不会自动导入旧版
+`engine/host/host.db` SQLite 会话库。升级前请停止 QwenPaw，并完整备份旧版
+Data home，包括 SQLite sidecar 和 workspace 文件。发现旧数据库时，应用会在日志中
+给出提示。请保留旧版兼容运行时以访问历史会话；2.0.0 迁移 CLI 可以发现旧库，
+但目前不会导入此 SQLite 布局。
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/agentscope-ai/QwenPaw-Data/main/assets/qwenpaw-app/session-workspace.png" alt="QwenPaw-Data 会话工作区，展示分析结果、CSV 工件和对话轮次" width="900" />
   <br/>
@@ -62,18 +70,18 @@ PawApp 后端代理服务请求并注入服务 token。托管服务使用动态�
 
 ## 快速开始：安装应用与 Python 运行时
 
-本分支的托管服务和内嵌控制台均使用 QwenPaw-Data **0.4.1**。
+本分支的托管服务和内嵌控制台均使用 QwenPaw-Data **2.0.0**。
 应用 ZIP 和 Python 运行时需要分别安装。
 
 1. 在 QwenPaw 的应用管理中安装或更新 QwenPaw-Data。
 2. 在 QwenPaw 使用的 Python 环境中安装运行时。锁定已验证版本的命令为：
 
    ```bash
-   python -m pip install "qwenpaw-data-context==0.4.1" "qwenpaw-data-host-core[service]==0.4.1" "qwenpaw-data-cli==0.4.1" "qwenpaw-data-skills==0.4.1"
+   python -m pip install "qwenpaw-data-context==2.0.0" "qwenpaw-data-host-core[service]==2.0.0" "qwenpaw-data-cli==2.0.0" "qwenpaw-data-skills==2.0.0"
    ```
 
    也可以在 QwenPaw 源码仓库运行 `./plugins/apps/qwenpaw-data/scripts/setup-pypi.sh`。
-   该脚本安装上面列出的 0.4.1 版本。
+   该脚本安装上面列出的 2.0.0 版本。
    如果运行时使用独立环境，在启动 QwenPaw 前将 `QWENPAW_DATA_CONTEXT_PYTHON`
    设置为该环境的 Python 可执行文件；QwenPaw 进程必须能够访问它。
 3. 启动或重启 QwenPaw，并启用应用。Python 安装方式可以运行：
@@ -90,7 +98,8 @@ PawApp 后端代理服务请求并注入服务 token。托管服务使用动态�
 
 ## 使用 Docker Compose 启动本地基础设施
 
-在 QwenPaw 源码仓库中，可以只启动 Neo4j 和 PostgreSQL，让应用管理 **0.4.1** 的 Context 和 Engine 服务：
+在 QwenPaw 源码仓库中，默认 Compose profile 启动演示基础设施和 seed 服务；
+本机运行 QwenPaw 时，应用可以管理 **2.0.0** 的 Context 和 Engine 服务：
 
 ```bash
 cd plugins/apps/qwenpaw-data
@@ -99,22 +108,29 @@ cp -n .env.example .env
 docker compose up -d neo4j postgres
 ```
 
+可选的 Compose `app` profile 需要已部署、且与 Context 共用身份平面的外部 Engine
+和 Auth 服务。在 `.env` 中设置 `QWENPAW_DATA_ENGINE_URL`、
+`QWENPAW_DATA_ENGINE_TOKEN`、`QWENPAW_DATA_AUTH_URL` 和
+`QWENPAW_DATA_SERVICE_SECRET` 后，再运行
+`docker compose --profile app up -d`。此 profile 不会创建 Engine/Auth 服务；
+配置不完整时，应用会报告身份平面设置缺失。
+
 按示例默认值，Neo4j 地址是 `bolt://127.0.0.1:7687`，用户名 `neo4j`，密码 `qwenpaw-data-demo`。
 PostgreSQL 登记为 `127.0.0.1:55432`，数据库 `qwenpaw_data_demo`，用户名 `qwenpaw_data`，密码 `qwenpaw-data-demo`。
 如果修改过 `.env`，使用修改后的值。这些地址适用于 QwenPaw 与 Docker 发布端口位于同一宿主机的情况。
 
 以上只启动基础设施，**不会**填充 GAAP 数据或导入语义定义。已有数据库可以直接登记。
 演示资产和语义导入、织网说明见
-[QwenPaw-Data 示例](https://github.com/agentscope-ai/QwenPaw-Data/tree/v0.4.1/examples)及
-[CLI 指南](https://github.com/agentscope-ai/QwenPaw-Data/blob/v0.4.1/packages/qwenpaw-data-cli/README.md)。
+[QwenPaw-Data 示例](https://github.com/agentscope-ai/QwenPaw-Data/tree/v2.0.0/examples)及
+[CLI 指南](https://github.com/agentscope-ai/QwenPaw-Data/blob/v2.0.0/packages/qwenpaw-data-cli/README.md)。
 
-仓库中的 `context` 和 `seed` 镜像将 Context 与 CLI 锁定为 **0.4.1**。
+仓库中的 `context` 和 `seed` 镜像将 Context 与 CLI 锁定为 **2.0.0**。
 
 独立部署时，Engine 和 Context 共用控制面，并预先配置委托身份。两个服务的模式均设为 `external`，分别设置 `QWENPAW_DATA_ENGINE_URL` 和 `QWENPAW_DATA_CONTEXT_URL`。使用 `QWENPAW_DATA_AUTH_URL` 设置 Auth 地址，使用 `QWENPAW_DATA_SERVICE_SECRET` 设置服务端换取令牌的密钥。详见[集成说明](../../../docs/qwenpaw-data-040-integration.md)。
 
 ## 源码开发
 
-从 QwenPaw 仓库根目录开始，准备 `v0.4.1` 标签的 QwenPaw-Data 源码。
+从 QwenPaw 仓库根目录开始，准备 `v2.0.0` 标签的 QwenPaw-Data 源码。
 这些脚本需要 Bash、Python、uv、Node.js 和 npm。
 
 ```bash

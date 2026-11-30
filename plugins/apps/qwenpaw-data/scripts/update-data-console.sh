@@ -119,7 +119,7 @@ if '<script src="./paw-bridge.js"></script>' not in html:
 html = re.sub(
     r'\s*<script src="(?:/|\./)console-config\.js"></script>', "", html
 )
-index.write_text(html, encoding="utf-8")
+index.write_text(html, encoding="utf-8", newline="\n")
 PY
 
 PACKAGE_VERSION="$("$PYTHON" - "$WHEEL" <<'PY'

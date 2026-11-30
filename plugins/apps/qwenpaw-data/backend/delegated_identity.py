@@ -14,8 +14,8 @@ import sys
 from pathlib import Path
 
 
-def provision(home: Path, identity: str) -> dict:
-    from sqlalchemy import insert, select
+def provision(home: Path, identity: str, *, graph_ready: bool = False) -> dict:
+    from sqlalchemy import insert, select, update
     from qwenpaw_data_auth import AuthConfig, bootstrap_local
     from qwenpaw_data_auth.database import (
         get_db,
@@ -68,7 +68,13 @@ def provision(home: Path, identity: str) -> dict:
                     id=workspace_id,
                     tenant_id=tenant_id,
                     name="PawApp workspace",
-                    instance_status="pending",
+                    instance_status="ready" if graph_ready else "pending",
+                    endpoint_ref="env:NEO4J_URI" if graph_ready else None,
+                    secret_ref=(
+                        "env:QWENPAW_DATA_LOCAL_GRAPH_CREDENTIALS"
+                        if graph_ready
+                        else None
+                    ),
                 ),
             )
             conn.execute(
@@ -91,6 +97,21 @@ def provision(home: Path, identity: str) -> dict:
             )
         elif user["tenant_id"] != tenant_id:
             raise ValueError("PawApp identity belongs to another tenant")
+        elif graph_ready:
+            # Repair identities provisioned before graph routing was attached.
+            conn.execute(
+                update(workspaces)
+                .where(
+                    workspaces.c.id == workspace_id,
+                    workspaces.c.tenant_id == tenant_id,
+                    workspaces.c.instance_status.in_(("pending", "failed")),
+                )
+                .values(
+                    instance_status="ready",
+                    endpoint_ref="env:NEO4J_URI",
+                    secret_ref="env:QWENPAW_DATA_LOCAL_GRAPH_CREDENTIALS",
+                ),
+            )
         conn.commit()
     workspace_ids, role, _ = resolve_current_authorization(
         cfg.control_plane_dsn,
@@ -109,4 +130,8 @@ def provision(home: Path, identity: str) -> dict:
 
 if __name__ == "__main__":
     data = json.load(sys.stdin)
-    provision(Path(data["home"]), data["identity"])
+    provision(
+        Path(data["home"]),
+        data["identity"],
+        graph_ready=bool(data.get("graph_ready")),
+    )

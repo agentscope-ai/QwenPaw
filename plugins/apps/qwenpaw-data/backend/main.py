@@ -170,6 +170,7 @@ _data_service_secret = secrets.token_urlsafe(48)
 # in Context. Only the server-side managed children receive it.
 _data_auth_secret = secrets.token_urlsafe(48)
 _identity_lock = asyncio.Lock()
+_data_auth_client: httpx.AsyncClient | None = None
 
 
 async def _workspace_access_token(identity: str | None) -> str:
@@ -203,29 +204,31 @@ async def _workspace_access_token(identity: str | None) -> str:
             "workspace_id": "default",
         }
     )
-    async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+    client = _data_auth_client
+    if client is None:
+        raise HTTPException(503, "Data Auth client is not ready")
 
-        async def exchange():
-            return await client.post(
-                f"{auth_url}/api/auth/temporary-access",
-                headers={"X-QwenPaw-Data-Service-Secret": secret},
-                json=scope,
-            )
+    async def exchange():
+        return await client.post(
+            f"{auth_url}/api/auth/temporary-access",
+            headers={"X-QwenPaw-Data-Service-Secret": secret},
+            json=scope,
+        )
 
-        try:
+    try:
+        response = await exchange()
+        if (
+            response.status_code == 404
+            and identity is not None
+            and not _context_service.is_external
+        ):
+            await _provision_workspace(identity)
             response = await exchange()
-            if (
-                response.status_code == 404
-                and identity is not None
-                and not _context_service.is_external
-            ):
-                await _provision_workspace(identity)
-                response = await exchange()
-        except httpx.RequestError as exc:
-            raise HTTPException(
-                503,
-                "Data Auth service is unavailable",
-            ) from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            503,
+            "Data Auth service is unavailable",
+        ) from exc
     if response.status_code in (401, 403, 404):
         raise HTTPException(403, "Data workspace access denied")
     if response.status_code != 200:
@@ -238,33 +241,69 @@ async def _workspace_access_token(identity: str | None) -> str:
 
 async def _provision_workspace(identity: str) -> None:
     async with _identity_lock:
+        config = load_config()
+        graph_ready = bool(
+            config.neo4j.uri.strip()
+            and config.neo4j.user.strip()
+            and config.neo4j.password
+        )
+        child_env_keys = {
+            "path",
+            "home",
+            "userprofile",
+            "systemroot",
+            "windir",
+            "comspec",
+            "pathext",
+            "temp",
+            "tmp",
+            "tmpdir",
+            "ssl_cert_file",
+            "ssl_cert_dir",
+            "requests_ca_bundle",
+            "curl_ca_bundle",
+        }
+        child_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.casefold() in child_env_keys
+        }
         process = await asyncio.create_subprocess_exec(
             str(context_python()),
             str(Path(__file__).with_name("delegated_identity.py")),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
+            env=child_env,
         )
         try:
-            await asyncio.wait_for(
+            _, stderr = await asyncio.wait_for(
                 process.communicate(
                     json.dumps(
                         {
                             "home": str(_DATA_AUTH_HOME),
                             "identity": identity,
+                            "graph_ready": graph_ready,
                         },
                     ).encode(),
                 ),
                 timeout=30,
             )
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            raise HTTPException(
-                503,
-                "Data workspace identity initialization timed out",
-            )
+        except BaseException as exc:
+            if process.returncode is None:
+                process.kill()
+            await asyncio.shield(process.wait())
+            if isinstance(exc, TimeoutError):
+                raise HTTPException(
+                    503,
+                    "Data workspace identity initialization timed out",
+                ) from exc
+            raise
         if process.returncode:
+            logger.error(
+                "Data workspace identity initialization failed: %s",
+                (stderr or b"").decode("utf-8", errors="replace")[-2000:],
+            )
             raise HTTPException(403, "Data workspace identity is unavailable")
 
 
@@ -355,6 +394,15 @@ def _engine_context_connection() -> tuple[str, str]:
 async def _engine_before_start() -> None:
     """Prepare the Engine workspace without modifying the Host environment."""
     ENGINE_HOME.mkdir(parents=True, exist_ok=True)
+    legacy_sessions = ENGINE_HOME / "host" / "host.db"
+    if legacy_sessions.is_file():
+        logger.warning(
+            "Found a pre-2.0.0 QwenPaw-Data session store at %s. "
+            "QwenPaw-Data 2.0.0 does not import this SQLite layout; preserve "
+            "the complete old Data home and use the previous compatible "
+            "runtime to access its sessions. See the app upgrade notes.",
+            legacy_sessions,
+        )
     cm_url, cm_token = _engine_context_connection()
     if cm_url:
         provision_engine_mcp(ENGINE_HOME, cm_url, cm_token)
@@ -369,8 +417,13 @@ def _engine_env() -> dict[str, str]:
     cm_url, cm_token = _engine_context_connection()
     if cm_url:
         environment["QWENPAW_DATA_CM_BASE_URL"] = cm_url
-        environment["QWENPAW_DATA_AUTH_URL"] = cm_url
         environment["QWENPAW_DATA_CLIENT_API_TOKEN"] = cm_token
+    auth_url = os.getenv("QWENPAW_DATA_AUTH_URL", "").strip()
+    service_secret = os.getenv("QWENPAW_DATA_SERVICE_SECRET", "").strip()
+    if auth_url:
+        environment["QWENPAW_DATA_AUTH_URL"] = auth_url
+    if service_secret:
+        environment["QWENPAW_DATA_SERVICE_SECRET"] = service_secret
     config = load_config()
     if config.llm.model and config.llm.api_key:
         environment["QWENPAW_DATA_MODEL_PROVIDER"] = (
@@ -515,12 +568,34 @@ def _context_runtime_issue() -> dict[str, str] | None:
     """
     mode = os.getenv("QWENPAW_DATA_CONTEXT_MODE", "").strip().lower()
     external_url = os.getenv("QWENPAW_DATA_CONTEXT_URL", "").strip()
-    if mode == "external" or external_url:
+    context_external = mode == "external" or bool(external_url)
+    engine_mode = os.getenv("QWENPAW_DATA_ENGINE_MODE", "").strip().lower()
+    engine_external = engine_mode == "external" or bool(
+        os.getenv("QWENPAW_DATA_ENGINE_URL", "").strip()
+    )
+    if context_external != engine_external:
+        return {
+            "code": "IDENTITY_PLANE_MISMATCH",
+            "message": (
+                "Engine and Context must use the same external identity plane"
+            ),
+            "remediation": (
+                "Set both QWENPAW_DATA_ENGINE_MODE and "
+                "QWENPAW_DATA_CONTEXT_MODE to external and configure both "
+                "service URLs, tokens, QWENPAW_DATA_AUTH_URL, and "
+                "QWENPAW_DATA_SERVICE_SECRET; or unset external mode for both."
+            ),
+        }
+    if context_external:
         missing = [
             name
             for name in (
                 "QWENPAW_DATA_CONTEXT_URL",
                 "QWENPAW_DATA_CONTEXT_TOKEN",
+                "QWENPAW_DATA_ENGINE_URL",
+                "QWENPAW_DATA_ENGINE_TOKEN",
+                "QWENPAW_DATA_AUTH_URL",
+                "QWENPAW_DATA_SERVICE_SECRET",
             )
             if not os.getenv(name, "").strip()
         ]
@@ -535,9 +610,10 @@ def _context_runtime_issue() -> dict[str, str] | None:
                 ),
                 "remediation": (
                     "Set QWENPAW_DATA_CONTEXT_URL and "
-                    "QWENPAW_DATA_CONTEXT_TOKEN to "
-                    "the operated Context service, or unset "
-                    "QWENPAW_DATA_CONTEXT_MODE to run the managed sidecar"
+                    "QWENPAW_DATA_CONTEXT_TOKEN, QWENPAW_DATA_ENGINE_URL, "
+                    "QWENPAW_DATA_ENGINE_TOKEN, QWENPAW_DATA_AUTH_URL, and "
+                    "QWENPAW_DATA_SERVICE_SECRET for one shared identity "
+                    "plane, or unset both external modes to run managed services"
                 ),
             }
         return None
@@ -669,6 +745,8 @@ async def _initialize_config() -> None:
 
 @app.hook("startup", priority=90)
 async def _start_gateway() -> None:
+    global _data_auth_client
+    _data_auth_client = httpx.AsyncClient(timeout=10, follow_redirects=False)
     await _gateway.start()
     await _engine_gateway.start()
     # Native chat can run without a Context-console poll. Both the sidecar
@@ -678,6 +756,7 @@ async def _start_gateway() -> None:
 
 @app.hook("shutdown", priority=120)
 async def _stop_gateway() -> None:
+    global _data_auth_client
     try:
         await _gateway.stop()
     finally:
@@ -685,6 +764,9 @@ async def _stop_gateway() -> None:
             await _engine_gateway.stop()
         finally:
             await _bridge_client.aclose()
+            if _data_auth_client is not None:
+                await _data_auth_client.aclose()
+                _data_auth_client = None
 
 
 _known_source_dependencies: dict[str, str] = {}
@@ -896,6 +978,12 @@ async def get_model_settings(request: Request):
 @router.put("/model-settings")
 async def put_model_settings(request: Request, settings: ModelSettings):
     scope = await console_scope(request)
+    if settings.databridge.source != "local":
+        raise HTTPException(
+            422,
+            "DataBridge requires databridge.source='local'. "
+            "Choose the workspace's DataBridge model in the Data Console.",
+        )
     # Validate explicit references without making provider calls.
     _, effective = _model_settings.resolve(scope, settings)
     for role, (_, error) in effective.items():
@@ -977,48 +1065,24 @@ async def _proxy_set_active_datasource(
     path: str,
     request: Request,
 ) -> Response:
-    """Forward an active-datasource switch and persist the selection.
-
-    The context service keeps the active selection in memory only; the
-    plugin mirrors successful switches into config.json so the choice
-    survives restarts. Starlette caches the request body, so parsing it
-    here leaves the forwarded request intact.
-    """
-    try:
-        payload = json.loads(await request.body() or b"{}")
-    except ValueError:
-        payload = None
-    response = await _gateway.proxy(
+    """Forward the selection; Data persists it by user and workspace."""
+    return await _gateway.proxy(
         path,
         request,
         user_id=identity_namespace(await console_scope(request)),
     )
-    if response.status_code < 400 and isinstance(payload, dict):
-        config = load_config()
-        config.datasources.active_id = str(
-            payload.get("datasource_id") or "",
-        ).strip()
-        save_config(config)
-    return response
 
 
 async def _proxy_delete_datasource(
     path: str,
     request: Request,
 ) -> Response:
-    """Forward a datasource deletion and drop a stale active selection."""
-    response = await _gateway.proxy(
+    """Forward deletion; scoped active-selection cleanup belongs to Data."""
+    return await _gateway.proxy(
         path,
         request,
         user_id=identity_namespace(await console_scope(request)),
     )
-    if response.status_code < 400:
-        deleted_id = path.rstrip("/").rsplit("/", 1)[-1]
-        config = load_config()
-        if config.datasources.active_id == deleted_id:
-            config.datasources.active_id = ""
-            save_config(config)
-    return response
 
 
 @router.api_route(
@@ -1285,7 +1349,10 @@ async def test_config_target(
             }
 
     if target == "neo4j":
-        return _test_neo4j(payload.get("neo4j", {}))
+        return await asyncio.to_thread(
+            _test_neo4j,
+            payload.get("neo4j", {}),
+        )
 
     draft = payload.get(target, {})
     if draft.get("api_key"):

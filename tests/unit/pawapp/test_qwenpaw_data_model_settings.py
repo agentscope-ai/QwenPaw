@@ -154,6 +154,7 @@ async def test_model_configuration_errors_are_actionable_http_conflicts(
         provider.api_key = ""
         expected = "Configure this provider in main chat settings."
     gateway = SimpleNamespace(
+        user_headers=AsyncMock(return_value={"Authorization": "Bearer scoped"}),
         json=AsyncMock(
             return_value={
                 "console_protocol": 1,

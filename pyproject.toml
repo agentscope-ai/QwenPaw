@@ -164,10 +164,10 @@ qoder = [
     "qoder-agent-sdk==1.0.9",
 ]
 qwenpaw-data = [
-    "qwenpaw-data-context==0.4.1",
-    "qwenpaw-data-host-core[service]==0.4.1",
-    "qwenpaw-data-cli==0.4.1",
-    "qwenpaw-data-skills==0.4.1",
+    "qwenpaw-data-context==2.0.0",
+    "qwenpaw-data-host-core[service]==2.0.0",
+    "qwenpaw-data-cli==2.0.0",
+    "qwenpaw-data-skills==2.0.0",
 ]
 channels = [
     "aiofiles>=24.1.0",
