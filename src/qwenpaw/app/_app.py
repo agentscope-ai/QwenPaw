@@ -13,7 +13,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -30,14 +29,12 @@ from ..constant import (
     DOCS_ENABLED,
     LOG_LEVEL_ENV,
     PROJECT_NAME,
-    SECRET_DIR,
     WORKING_DIR,
 )
 from ..envs import load_envs_into_environ
 from ..providers.provider_manager import ProviderManager
 from ..process_ownership import backend_instance
 from ..remote_access.run_state import RelayRuns
-from ..remote_access.runtime import PlatformRuntimeConnection
 from ..shutdown import WORKSPACE_SHUTDOWN_SECONDS
 from ..utils.daily_telemetry import start_daily_telemetry
 from ..utils.io_utils import run_sync_io
@@ -59,7 +56,6 @@ from .auth import (
     TrustedProxySchemeMiddleware,
     auto_register_from_env,
     check_proxy_config_sanity,
-    platform_runtime_headers,
 )
 from .exception_handlers import register_exception_handlers
 from .response_compression import ResponseCompressionMiddleware
@@ -82,6 +78,7 @@ from .routers.tool_calls import router as tool_calls_router
 from .routers.voice import voice_router
 from .routers.remote_access import (
     callback_router as platform_callback_router,
+    create_local_platform_connection,
     runtime_router as platform_runtime_router,
 )
 from .routers.console_frontend import create_console_frontend_router
@@ -838,12 +835,10 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     app.state.platform_connection = None
     if api_address is not None:
         host, port = api_address
-        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-        base_url = str(httpx.URL(scheme="http", host=host, port=port))
-        app.state.platform_connection = PlatformRuntimeConnection(
-            SECRET_DIR,
-            lambda: (base_url, platform_runtime_headers()),
-            runs=app.state.relay_runs,
+        app.state.platform_connection = create_local_platform_connection(
+            host,
+            port,
+            app.state.relay_runs,
         )
         await app.state.platform_connection.start()
 
