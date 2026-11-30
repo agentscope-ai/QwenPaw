@@ -11,6 +11,7 @@ from qwenpaw_data.host.core.db.engine import init_db, reset_engine
 from qwenpaw_data_auth import bootstrap_local
 from qwenpaw_data_auth.auth_api import auth_temporary_access
 from qwenpaw_data_auth.database import get_db, workspaces
+from fastapi import Request
 from sqlalchemy import or_, update
 from qwenpaw_data_auth.models import TemporaryAccessRequest
 
@@ -20,7 +21,10 @@ def _issue_temporary_access_in_worker(request, body):
     return asyncio.run(auth_temporary_access(request, body))
 
 
-async def issue_temporary_access(request, body: TemporaryAccessRequest):
+async def issue_temporary_access(
+    request: Request,
+    body: TemporaryAccessRequest,
+):
     # The Data Auth handler is async for FastAPI compatibility, but currently
     # performs only synchronous SQLAlchemy transactions. Keep that I/O off the
     # Context event loop until Auth exposes a native async implementation.

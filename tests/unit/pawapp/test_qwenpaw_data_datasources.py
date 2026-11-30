@@ -434,7 +434,7 @@ async def test_on_before_start_resets_restore_flag(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_proxy_set_active_persists_selection(monkeypatch) -> None:
+async def test_proxy_set_active_leaves_scoped_persistence_to_data(monkeypatch) -> None:
     module = _load_backend()
     proxy = AsyncMock(
         return_value=Response(status_code=200, content=b'{"success": true}'),
@@ -456,7 +456,7 @@ async def test_proxy_set_active_persists_selection(monkeypatch) -> None:
     )
 
     assert response.status_code == 200
-    assert saved and saved[-1].datasources.active_id == "pg-demo"
+    assert not saved
     scope = await module.console_scope(request)
     proxy.assert_awaited_once_with(
         "datasources/active",
@@ -466,7 +466,7 @@ async def test_proxy_set_active_persists_selection(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_proxy_set_active_skips_persist_on_upstream_error(
+async def test_proxy_set_active_has_no_local_side_effect_on_upstream_error(
     monkeypatch,
 ) -> None:
     module = _load_backend()
@@ -486,13 +486,13 @@ async def test_proxy_set_active_skips_persist_on_upstream_error(
         request,
     )
 
-    # A rejected switch keeps the previous persisted selection.
+    # A rejected switch leaves the app config untouched.
     assert response.status_code == 404
     assert not saved
 
 
 @pytest.mark.asyncio
-async def test_proxy_delete_clears_matching_active_selection(
+async def test_proxy_delete_leaves_scoped_selection_cleanup_to_data(
     monkeypatch,
 ) -> None:
     module = _load_backend()
@@ -508,7 +508,7 @@ async def test_proxy_delete_clears_matching_active_selection(
         "semantic-config/datasource/pg-demo",
         _make_request("DELETE"),
     )
-    assert saved and saved[-1].datasources.active_id == ""
+    assert not saved
 
     # Deleting an unrelated source leaves the selection alone.
     saved.clear()

@@ -40,6 +40,11 @@ def _clean_context_env(monkeypatch):
         "QWENPAW_DATA_CONTEXT_MODE",
         "QWENPAW_DATA_CONTEXT_URL",
         "QWENPAW_DATA_CONTEXT_TOKEN",
+        "QWENPAW_DATA_ENGINE_MODE",
+        "QWENPAW_DATA_ENGINE_URL",
+        "QWENPAW_DATA_ENGINE_TOKEN",
+        "QWENPAW_DATA_AUTH_URL",
+        "QWENPAW_DATA_SERVICE_SECRET",
         "QWENPAW_DATA_MODEL_PROVIDER",
         "QWENPAW_DATA_MODEL_NAME",
         "QWENPAW_DATA_MODEL_API_KEY",
@@ -55,6 +60,11 @@ def test_external_mode_with_url_and_token_is_valid(
     monkeypatch.setenv("QWENPAW_DATA_CONTEXT_MODE", "external")
     monkeypatch.setenv("QWENPAW_DATA_CONTEXT_URL", "http://127.0.0.1:8300")
     monkeypatch.setenv("QWENPAW_DATA_CONTEXT_TOKEN", "secret")
+    monkeypatch.setenv("QWENPAW_DATA_ENGINE_MODE", "external")
+    monkeypatch.setenv("QWENPAW_DATA_ENGINE_URL", "http://127.0.0.1:8400")
+    monkeypatch.setenv("QWENPAW_DATA_ENGINE_TOKEN", "engine-secret")
+    monkeypatch.setenv("QWENPAW_DATA_AUTH_URL", "http://127.0.0.1:8300")
+    monkeypatch.setenv("QWENPAW_DATA_SERVICE_SECRET", "service-secret")
 
     assert backend._context_runtime_issue() is None
 

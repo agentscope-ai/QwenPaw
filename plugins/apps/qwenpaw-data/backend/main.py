@@ -573,20 +573,7 @@ def _context_runtime_issue() -> dict[str, str] | None:
     engine_external = engine_mode == "external" or bool(
         os.getenv("QWENPAW_DATA_ENGINE_URL", "").strip()
     )
-    if context_external != engine_external:
-        return {
-            "code": "IDENTITY_PLANE_MISMATCH",
-            "message": (
-                "Engine and Context must use the same external identity plane"
-            ),
-            "remediation": (
-                "Set both QWENPAW_DATA_ENGINE_MODE and "
-                "QWENPAW_DATA_CONTEXT_MODE to external and configure both "
-                "service URLs, tokens, QWENPAW_DATA_AUTH_URL, and "
-                "QWENPAW_DATA_SERVICE_SECRET; or unset external mode for both."
-            ),
-        }
-    if context_external:
+    if context_external or engine_external:
         missing = [
             name
             for name in (
@@ -614,6 +601,18 @@ def _context_runtime_issue() -> dict[str, str] | None:
                     "QWENPAW_DATA_ENGINE_TOKEN, QWENPAW_DATA_AUTH_URL, and "
                     "QWENPAW_DATA_SERVICE_SECRET for one shared identity "
                     "plane, or unset both external modes to run managed services"
+                ),
+            }
+        if context_external != engine_external:
+            return {
+                "code": "IDENTITY_PLANE_MISMATCH",
+                "message": (
+                    "Engine and Context must use the same external identity plane"
+                ),
+                "remediation": (
+                    "Set both QWENPAW_DATA_ENGINE_MODE and "
+                    "QWENPAW_DATA_CONTEXT_MODE to external for the shared "
+                    "Auth plane, or unset external mode for both."
                 ),
             }
         return None
