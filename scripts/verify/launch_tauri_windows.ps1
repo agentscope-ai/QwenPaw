@@ -1,4 +1,4 @@
-# Install Tauri via NSIS, launch the shell, and wait for the backend.
+﻿# Install Tauri via NSIS, launch the shell, and wait for the backend.
 # Outputs BASE_URL to $env:GITHUB_ENV for subsequent steps.
 $ErrorActionPreference = "Stop"
 
@@ -84,7 +84,12 @@ if ($wv2Files) {
 # 3. Launch the full Tauri shell with CDP debugging enabled.
 #    This makes WebView2 expose a Chrome DevTools Protocol port so
 #    Playwright can connect_over_cdp() to the real embedded webview.
+#    Chromium 136+ / WebView2 136+ ignores --remote-debugging-port on the
+#    default user data directory, so point WebView2 at a dedicated folder.
 $cdpPort = 9222
+$wv2UserDataDir = Join-Path $env:RUNNER_TEMP "qwenpaw-webview2-cdp"
+New-Item -ItemType Directory -Force -Path $wv2UserDataDir | Out-Null
+$env:WEBVIEW2_USER_DATA_FOLDER = $wv2UserDataDir
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$cdpPort"
 $stdoutLog = Join-Path $env:RUNNER_TEMP "qwenpaw-desktop-stdout.log"
 $stderrLog = Join-Path $env:RUNNER_TEMP "qwenpaw-desktop-stderr.log"
@@ -162,19 +167,28 @@ if (Test-Path $bootstrapMd) { Remove-Item -Force $bootstrapMd }
 # 6. Wait for CDP endpoint to become available.
 $cdpUrl = "http://127.0.0.1:$cdpPort"
 $cdpReady = $false
-for ($i = 1; $i -le 30; $i++) {
+$cdpLastError = ""
+for ($i = 1; $i -le 15; $i++) {
   try {
     $r = Invoke-WebRequest -Uri "$cdpUrl/json/version" `
-      -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+      -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
     if ($r.StatusCode -eq 200) {
       Write-Host "CDP ready at $cdpUrl"
       $cdpReady = $true
       break
     }
-  } catch { Start-Sleep -Seconds 2 }
+  } catch {
+    $cdpLastError = $_.Exception.Message
+    Start-Sleep -Seconds 1
+  }
 }
 if (-not $cdpReady) {
-  Write-Host "::warning::CDP not available, falling back to standalone browser"
+  Write-Host "::warning::CDP not available ($cdpLastError), falling back to standalone browser"
+  Write-Host "=== WebView2 process snapshot ==="
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -eq "msedgewebview2.exe" } |
+    Select-Object -Property @("ProcessId", "ParentProcessId", "CommandLine") |
+    Format-List | Out-String | Write-Host
   $cdpUrl = ""
 }
 
