@@ -95,6 +95,64 @@ describe("Chat bottom following", () => {
     expect(distanceFromBottom(s.scroll)).toBe(0);
     s.control.dispose();
   });
+  it("lets keyboard scrolling leave the bottom while content grows", () => {
+    const s = setup(true);
+    s.scroll.tabIndex = 0;
+    s.scroll.focus();
+    s.flush();
+
+    const up = new KeyboardEvent("keydown", {
+      key: "ArrowUp",
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(up);
+    expect(up.defaultPrevented).toBe(true);
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(-40);
+
+    const nextUp = new KeyboardEvent("keydown", {
+      key: "ArrowUp",
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(nextUp);
+    expect(nextUp.defaultPrevented).toBe(false);
+    s.tick();
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(-40);
+
+    s.scroll.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+    s.scroll.scrollTop = 0;
+    s.scroll.dispatchEvent(new Event("scroll"));
+    s.flush();
+    expect(s.report).toHaveBeenLastCalledWith(false);
+    s.tick();
+    s.scroll.scrollTop = -4;
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(0);
+    s.control.dispose();
+  });
+  it("keeps following if an upward key does not move the viewport", () => {
+    const s = setup();
+    s.flush();
+    const button = s.scroll.appendChild(document.createElement("button"));
+    button.focus();
+    const home = new KeyboardEvent("keydown", {
+      key: "Home",
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(home);
+    expect(home.defaultPrevented).toBe(false);
+    s.flush();
+    s.tick();
+    s.grow();
+    s.flush();
+    expect(distanceFromBottom(s.scroll)).toBe(0);
+    s.control.dispose();
+  });
   it("rejects SDK insertion scroll while detached, including after completion", () => {
     const s = setup(true);
     s.flush();

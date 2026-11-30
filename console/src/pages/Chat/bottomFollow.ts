@@ -1,4 +1,5 @@
 export const BOTTOM_THRESHOLD_PX = 24;
+const KEY_SCROLL_LINE_PX = 40;
 
 export function distanceFromBottom(scroll: HTMLElement): number {
   return scroll.className.includes("bubble-list-order-desc")
@@ -43,6 +44,27 @@ export function attachBottomFollow(
       frame = 0;
       onScroll();
     });
+  };
+  const keydown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.target !== scroll) return;
+    const { key } = event;
+    const pageUp = key === "PageUp" || (key === " " && event.shiftKey);
+    const away = key === "ArrowUp" || key === "Home" || pageUp;
+    if (!away && !["ArrowDown", "PageDown", "End", " "].includes(key)) return;
+    input();
+    if (!away || distanceFromBottom(scroll) > BOTTOM_THRESHOLD_PX) return;
+
+    // Leave the follow zone before a streamed update can interrupt native
+    // smooth scrolling. Outside this zone the browser handles the keys.
+    const top = scroll.className.includes("bubble-list-order-desc")
+      ? Math.min(0, scroll.clientHeight - scroll.scrollHeight)
+      : 0;
+    const step = pageUp ? scroll.clientHeight * 0.875 : KEY_SCROLL_LINE_PX;
+    const next = key === "Home" ? top : Math.max(top, scroll.scrollTop - step);
+    if (next >= scroll.scrollTop) return;
+    event.preventDefault();
+    scroll.scrollTop = next;
+    onScroll();
   };
   const onScroll = () => {
     const distance = distanceFromBottom(scroll);
@@ -99,7 +121,7 @@ export function attachBottomFollow(
   scroll.addEventListener("pointerdown", pointerStart);
   document.addEventListener("pointerup", pointerEnd);
   document.addEventListener("pointercancel", pointerEnd);
-  scroll.addEventListener("keydown", input);
+  scroll.addEventListener("keydown", keydown);
   scroll.addEventListener("chat-history-navigated", navigate);
   observeChildren();
   bottom();
@@ -121,7 +143,7 @@ export function attachBottomFollow(
       scroll.removeEventListener("pointerdown", pointerStart);
       document.removeEventListener("pointerup", pointerEnd);
       document.removeEventListener("pointercancel", pointerEnd);
-      scroll.removeEventListener("keydown", input);
+      scroll.removeEventListener("keydown", keydown);
       scroll.removeEventListener("chat-history-navigated", navigate);
     },
   };

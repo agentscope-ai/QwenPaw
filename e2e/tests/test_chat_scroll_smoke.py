@@ -283,3 +283,45 @@ def test_message_list_scrolls_with_the_keyboard(
     composer.click()
     page.keyboard.press("ArrowUp")
     expect(composer).to_be_focused()
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.test_id("CHAT-SCROLL-003")
+def test_arrow_up_leaves_live_list_bottom_during_updates(page: Page) -> None:
+    """Streaming content must not cancel native keyboard scrolling."""
+    page.set_viewport_size({"width": 1366, "height": 705})
+    _register_api_mocks(page)
+    _register_chat_routes(page, status="running")
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'scroll-smoke-token');"
+    )
+    ChatPage(page).goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    scroller = page.locator(
+        '[class*="chat-anywhere-message-list-bubble-scroll"]',
+    )
+    scroller.get_by_text("history message 1", exact=True).click()
+    expect(scroller).to_be_focused()
+    assert scroller.evaluate("el => el.scrollTop") == 0
+
+    # Simulate streamed content updates starting with the keyboard gesture.
+    scroller.evaluate(
+        """el => {
+            el.addEventListener("keydown", () => {
+                const bubble = el.querySelector(
+                    "#history-1 .qwenpaw-bubble-content"
+                );
+                const text = bubble.appendChild(document.createTextNode(""));
+                const until = performance.now() + 350;
+                function appendChunk(now) {
+                    text.appendData(" chunk");
+                    if (now < until) requestAnimationFrame(appendChunk);
+                    else el.dataset.testStreamDone = "true";
+                }
+                requestAnimationFrame(appendChunk);
+            }, { once: true });
+        }""",
+    )
+    page.keyboard.press("ArrowUp")
+    expect(scroller).to_have_attribute("data-test-stream-done", "true")
+    assert scroller.evaluate("el => el.scrollTop") < -24
