@@ -378,7 +378,7 @@ _LINE_ENDING = re.compile(rf"(\r\n?|\n)")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _LIST_ITEM_RE = re.compile(rf"^ {{0,3}}(?:[-+*]|\d{{1,9}}[.)]) {{1,4}}")
 _INLINE_FENCE_RE = re.compile(
-    rf"(?<![\\`])(`{{3,}})(?!`)[ \t]*[\w.+#-]*[ \t]*$",
+    rf"(?<![\\`~])(`{{3,}}|~{{3,}})(?![`~])[ \t]*[\w.+#-]*[ \t]*$",
 )
 _CODE_SPAN_RE = re.compile(rf"(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)")
 _TABLE_ROW_RE = re.compile(r"^\s*\|")
@@ -404,7 +404,7 @@ def _next_fence(line: str, fence: str) -> str:
 
 
 def _attached_fence(line: str) -> re.Match[str] | None:
-    """Find a backtick fence appended to a label or bot prefix."""
+    """Find a code fence appended to a label or bot prefix."""
     match = _INLINE_FENCE_RE.search(line)
     if match is None:
         return None
@@ -416,6 +416,20 @@ def _attached_fence(line: str) -> re.Match[str] | None:
     if any(span.end() == match.end(1) for span in spans):
         return None
     return match
+
+
+def _has_attached_closer(lines: list[str], marker: str, indent: int) -> bool:
+    """Find a closer before leaving the list or starting another block."""
+    margin = f" " * indent
+    for line in lines:
+        if indent and line.strip() and not line.startswith(margin):
+            break
+        content = line[indent:]
+        if not _next_fence(content, marker):
+            return True
+        if _next_fence(content, f"").startswith(marker):
+            break
+    return False
 
 
 def _scan_markdown(text: str) -> list[_MarkdownLine]:
@@ -435,21 +449,22 @@ def _scan_markdown(text: str) -> list[_MarkdownLine]:
             continue
 
         item = _LIST_ITEM_RE.match(syntax) if not fence else None
-        content = syntax[item.end() :] if item else syntax
+        item_indent = item.end() if item else 0
+        content = syntax[item_indent:]
         next_fence = _next_fence(content, fence)
+        if not (fence or next_fence):
+            attached = _attached_fence(content)
+            if attached and _has_attached_closer(
+                lines[index + 1 :],
+                attached[1],
+                item_indent,
+            ):
+                offset = item_indent + attached.start()
+                result.append((line[:offset], ending, False))
+                line = f" " * item_indent + line[offset:]
+                next_fence = attached[1]
         if next_fence and item:
-            indent = item.end()
-        if not (fence or next_fence or item):
-            attached = _attached_fence(syntax)
-            if attached:
-                marker = attached[1]
-                if any(
-                    not _next_fence(rest, marker)
-                    for rest in lines[index + 1 :]
-                ):
-                    offset = attached.start()
-                    line = f"{line[:offset]}{ending}{line[offset:]}"
-                    next_fence = marker
+            indent = item_indent
         result.append((line, ending, bool(fence or next_fence)))
         fence = next_fence
         if not fence:
@@ -552,6 +567,18 @@ def build_interactive_content(text: str) -> str:
     return json.dumps(card, ensure_ascii=False)
 
 
+def _card_chunks(elements: List[Dict[str, Any]]) -> list[str]:
+    return [
+        json.dumps({f"elements": chunk}, ensure_ascii=False)
+        for chunk in _split_elements(elements)
+    ]
+
+
+def build_interactive_content_chunks(text: str) -> list[str]:
+    """Build card JSON chunks from Markdown, with or without tables."""
+    return _card_chunks(_build_elements(text))
+
+
 def prepare_feishu_text(
     text: str,
     *,
@@ -562,8 +589,5 @@ def prepare_feishu_text(
     if allow_table_card and any(_is_table_row(line) for line in lines):
         elements = _card_elements(lines)
         if any(element[f"tag"] == f"table" for element in elements):
-            return f"", [
-                json.dumps({f"elements": chunk}, ensure_ascii=False)
-                for chunk in _split_elements(elements)
-            ]
+            return f"", _card_chunks(elements)
     return _render_markdown(lines), []

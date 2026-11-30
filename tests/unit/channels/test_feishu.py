@@ -793,6 +793,10 @@ async def test_normalize_feishu_md_leaves_fenced_code_unchanged():
         (f"\n\n  hello  \n\n", f"hello"),
         (f"| xxx", f"| xxx"),
         (
+            f"  Run:{FENCE}bash\n  x = 1\n  {FENCE}",
+            f"Run:\n{FENCE}bash\n  x = 1\n  {FENCE}",
+        ),
+        (
             f"Start:\\{FENCE}bash\ntext\n{FENCE}",
             f"Start:\\{FENCE}bash\ntext\n{FENCE}",
         ),
@@ -841,7 +845,7 @@ async def test_send_post_prepares_markdown(native, source, expected):
 async def test_send_card_formats_crlf_heading_and_preserves_code(native):
     block = f"{FENCE}bash\r\n# keep\r\n| command\r\n{FENCE}"
     table = f"| a | b |\r\n| --- | --- |\r\n| 1 | 2 |"
-    text = f"## Run\r\n\r\n{table}\r\n\r\nRun:{block}"
+    text = f"## Run:{block}\r\n\r\n{table}"
     event = await ingress(native, message(f"crlf-table"))
     result = await send(
         native,
@@ -852,7 +856,61 @@ async def test_send_card_formats_crlf_heading_and_preserves_code(native):
     row = next(row for row in native.rows if row[f"kind"] == f"create")
     assert row[f"msg_type"] == f"interactive"
     payload = json.loads(row[f"content"])
-    heading, native_table, fenced_code = payload[f"elements"]
-    assert heading[f"content"] == f"**Run**"
+    markdown, native_table = payload[f"elements"]
+    assert markdown[f"content"] == f"**Run:**\r\n{block}"
     assert native_table[f"rows"] == [{f"col0": f"1", f"col1": f"2"}]
-    assert fenced_code[f"content"] == f"Run:\r\n{block}"
+
+
+@pytest.mark.parametrize(
+    (f"source", f"expected"),
+    [
+        (
+            f"- Run:{FENCE}bash\n  # keep\n  | pipe\n  {FENCE}",
+            f"- Run:\n  {FENCE}bash\n  # keep\n  | pipe\n  {FENCE}",
+        ),
+        (
+            f"[Bot]  ~~~markdown\n| a | b |\n| --- | --- |\n| x | y |\n~~~",
+            f"[Bot]  \n~~~markdown\n| a | b |\n| --- | --- |\n| x | y |\n~~~",
+        ),
+        (
+            f"Long:{FENCE}`markdown\n{FENCE}python\nx = 1\n{FENCE}\n{FENCE}`",
+            f"Long:\n{FENCE}`markdown\n"
+            f"{FENCE}python\nx = 1\n{FENCE}\n{FENCE}`",
+        ),
+    ],
+)
+async def test_attached_fence_preserves_following_table(source, expected):
+    utils = module(f"feishu", f"utils")
+    table = f"| a | b |\n| --- | --- |\n| 1 | 2 |"
+    _, cards = utils.prepare_feishu_text(
+        f"{source}\n\n{table}",
+        allow_table_card=True,
+    )
+    [card] = cards
+    markdown, native_table = json.loads(card)[f"elements"]
+    assert markdown[f"content"] == expected
+    assert native_table[f"rows"] == [{f"col0": f"1", f"col1": f"2"}]
+
+
+async def test_attached_fence_does_not_borrow_closer_from_later_block():
+    utils = module(f"feishu", f"utils")
+    introduction = f"Start a block with: {FENCE}"
+    table = f"| a | b |\n| --- | --- |\n| 1 | 2 |"
+    block = f"{FENCE}python\nx = 1\n{FENCE}"
+    source = f"{introduction}\n\n{table}\n\n{block}"
+
+    assert utils.normalize_feishu_md(source) == source
+    _, cards = utils.prepare_feishu_text(source, allow_table_card=True)
+    [card] = cards
+    first, native_table, last = json.loads(card)[f"elements"]
+    assert first[f"content"] == introduction
+    assert native_table[f"tag"] == f"table"
+    assert last[f"content"] == block
+
+
+async def test_build_interactive_content_chunks_accepts_plain_markdown():
+    utils = module(f"feishu", f"utils")
+    text = f"Plain Markdown"
+    assert utils.build_interactive_content_chunks(text) == [
+        utils.build_interactive_content(text),
+    ]
