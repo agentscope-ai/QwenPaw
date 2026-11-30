@@ -2,6 +2,8 @@
   "confirmation": {
     "acknowledgeCheckpointReset": "Tôi hiểu rằng không thể khôi phục các điểm kiểm tra này.",
     "deleteConversationHint": "Cuộc trò chuyện “{{name}}” sẽ bị xóa khỏi lịch sử cùng với các điểm kiểm tra của nó.",
+    "addSecurityRule": "Thêm quy tắc",
+    "saveSecurityRule": "Lưu thay đổi",
     "deleteSecurityRule": "Xóa quy tắc bảo mật",
     "deleteSecurityRuleHint": "Quy tắc tùy chỉnh “{{name}}” sẽ không còn áp dụng cho các lần gọi công cụ.",
     "deleteUntrackedItem": "Xóa mục chưa được theo dõi",
@@ -27,7 +29,7 @@
     "trustRestore": "Tin cậy và khôi phục",
     "backupFirst": "Sao lưu rồi tiếp tục",
     "skipBackup": "Bỏ qua sao lưu",
-    "backupChoiceHint": "Bạn sẽ chọn dữ liệu cần khôi phục ở bước sau. Hãy sao lưu dữ liệu hiện tại nếu có thể cần khôi phục sau này.",
+    "backupChoiceHint": "Quá trình khôi phục sẽ ghi đè dữ liệu hiện tại trong phạm vi đã chọn và không thể hoàn tác. Nếu bỏ qua sao lưu, sẽ không có bản chụp nhanh trước khi khôi phục.",
     "cancelBackup": "Hủy sao lưu",
     "deleteEnv": "Xóa biến",
     "resetEnv": "Khôi phục giá trị kế thừa",
@@ -3960,6 +3962,7 @@
   "backup": {
     "title": "Sao lưu",
     "description": "Sao lưu và khôi phục workspace và cấu hình agent.",
+    "preRestoreBackupTitle": "Sao lưu trước khi khôi phục?",
     "preRestoreBackupFailed": "Không thể tạo bản sao lưu trước khi khôi phục",
     "preRestoreBackupFailedHint": "Quá trình khôi phục chưa bắt đầu. Hãy đóng hộp thoại này để chọn cách tiếp tục.",
     "create": "Tạo bản sao lưu",

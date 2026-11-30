@@ -295,6 +295,12 @@ const SETTINGS_CONFIRMATION_KEYS = [
   "backup.deleteTitle",
   "backup.deleteWarning",
   "backup.deleteSuccess",
+  "backup.preRestoreBackupTitle",
+  "confirmation.backupChoiceHint",
+  "confirmation.backupFirst",
+  "confirmation.skipBackup",
+  "confirmation.addSecurityRule",
+  "confirmation.saveSecurityRule",
   "models.localDeleteModel",
   "models.localDeleteConfirm",
   "models.localModelDeleted",
@@ -305,7 +311,7 @@ describe("settings confirmation translations", () => {
   afterEach(() => vi.resetModules());
 
   it.each(["en", "zh", "ja", "ru", "pt-BR", "id", "vi"])(
-    "localizes skill updates and deletion flows in %s without English fallback",
+    "localizes settings confirmations in %s without English fallback",
     async (language) => {
       const { loadLocale } = await freshI18nModule();
       const [resource, english] = await Promise.all([
@@ -326,6 +332,47 @@ describe("settings confirmation translations", () => {
           String(source).match(placeholders)?.sort(),
         );
       }
+    },
+  );
+
+  it.each([
+    {
+      language: "en",
+      title: "Back up before restoring?",
+      overwrite: "overwrite current data in the selected scope",
+      irreversible: "cannot be undone",
+      skip: "If you skip the backup, no pre-restore snapshot will be created.",
+      addRule: "Add rule",
+      saveRule: "Save changes",
+    },
+    {
+      language: "zh",
+      title: "恢复前是否备份？",
+      overwrite: "覆盖所选范围内的当前数据",
+      irreversible: "无法撤销",
+      skip: "跳过备份，本次恢复前将不会创建快照。",
+      addRule: "添加规则",
+      saveRule: "保存修改",
+    },
+  ])(
+    "communicates restore risks and rule actions in $language",
+    async (copy) => {
+      const { loadLocale } = await freshI18nModule();
+      const resource = await loadLocale(copy.language);
+      const hint = readLocaleValue(resource, "confirmation.backupChoiceHint");
+
+      expect(readLocaleValue(resource, "backup.preRestoreBackupTitle")).toBe(
+        copy.title,
+      );
+      expect(hint).toContain(copy.overwrite);
+      expect(hint).toContain(copy.irreversible);
+      expect(hint).toContain(copy.skip);
+      expect(readLocaleValue(resource, "confirmation.addSecurityRule")).toBe(
+        copy.addRule,
+      );
+      expect(readLocaleValue(resource, "confirmation.saveSecurityRule")).toBe(
+        copy.saveRule,
+      );
     },
   );
 });
