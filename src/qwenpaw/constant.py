@@ -79,19 +79,42 @@ CUSTOM_AGENT_STARTUP_CONCURRENCY = EnvVarLoader.get_int(
 )
 
 
+def _normalize_resolved_path(path: Path) -> Path:
+    """Strip Windows verbatim prefixes so resolved paths stay standard."""
+    if os.name != "nt":
+        return path
+    raw = str(path)
+    if raw[:8].casefold() == "\\\\?\\unc\\":
+        return Path(f"\\\\{raw[8:]}")
+    if raw.startswith("\\\\?\\"):
+        rest = raw[4:]
+        if (
+            len(rest) >= 3
+            and rest[0].isalpha()
+            and rest[1] == ":"
+            and rest[2] in ("\\", "/")
+        ):
+            return Path(rest)
+    return path
+
+
 # WORKING_DIR priority:
 # 1. QWENPAW_WORKING_DIR env var is set → use it
 # 2. ~/.copaw exists (legacy installation) → use it as-is
 # 3. Default → ~/.qwenpaw
 _explicit_working_dir = EnvVarLoader.get_str("QWENPAW_WORKING_DIR")
 if _explicit_working_dir:
-    WORKING_DIR = Path(_explicit_working_dir).expanduser().resolve()
+    WORKING_DIR = _normalize_resolved_path(
+        Path(_explicit_working_dir).expanduser().resolve(),
+    )
 else:
     _legacy_copaw_dir = Path("~/.copaw").expanduser()
     if _legacy_copaw_dir.exists():
-        WORKING_DIR = _legacy_copaw_dir.resolve()
+        WORKING_DIR = _normalize_resolved_path(_legacy_copaw_dir.resolve())
     else:
-        WORKING_DIR = Path("~/.qwenpaw").expanduser().resolve()
+        WORKING_DIR = _normalize_resolved_path(
+            Path("~/.qwenpaw").expanduser().resolve(),
+        )
 # Load user-level .env (e.g. ~/.qwenpaw/.env) after WORKING_DIR is resolved.
 # Repo root .env was loaded at the top of this module; it takes precedence
 # over the user-level file because load_dotenv(..., override=False) keeps
@@ -100,7 +123,7 @@ _user_env_path = WORKING_DIR / ".env"
 if not os.environ.get("QWENPAW_RUNTIME_ID") and _user_env_path.exists():
     load_dotenv(_user_env_path)
 
-SECRET_DIR = (
+SECRET_DIR = _normalize_resolved_path(
     Path(
         EnvVarLoader.get_str(
             "QWENPAW_SECRET_DIR",
@@ -108,7 +131,7 @@ SECRET_DIR = (
         ),
     )
     .expanduser()
-    .resolve()
+    .resolve(),
 )
 
 # Env key for overriding the OS keychain account used for the master key.

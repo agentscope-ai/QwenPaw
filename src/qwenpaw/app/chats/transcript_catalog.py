@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Iterator
 from uuid import uuid4
 
+from ...utils.sqlite_uri import sqlite_uri
 from .repo.json_repo import JsonChatRepository
 from .models import ChatSpec, session_storage_identity
 from .transcript import (
@@ -64,7 +65,7 @@ def resolve_session_database_path(
     catalog_path = workspace / "transcript_catalog.db"
     if not catalog_path.is_file():
         return None
-    uri = f"{catalog_path.resolve().as_uri()}?mode=ro"
+    uri = sqlite_uri(catalog_path.resolve(), "ro")
     connection = sqlite3.connect(uri, uri=True)
     connection.row_factory = sqlite3.Row
     try:
