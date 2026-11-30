@@ -270,7 +270,7 @@ def _review_history(count: int) -> list[dict]:
                 "source": "run_review_feedback",
                 "messageSeq": 10 + index,
                 "content": [
-                    {"type": "text", "text": f"review-{index} " + "x" * 4096}
+                    {"type": "text", "text": f"review-{index} " + "x" * 4096},
                 ],
             }
             for index in range(count)
@@ -279,12 +279,16 @@ def _review_history(count: int) -> list[dict]:
 
 
 @pytest.mark.parametrize(
-    "standalone", [False, True], ids=["host", "standalone"]
+    "standalone",
+    [False, True],
+    ids=["host", "standalone"],
 )
 def test_elided_turns_stay_recallable_by_seq(monkeypatch, standalone):
     if standalone:
         monkeypatch.setattr(
-            model_context, "_HOST_EVICTION_INDEX_AVAILABLE", False
+            model_context,
+            "_HOST_EVICTION_INDEX_AVAILABLE",
+            False,
         )
 
     elision = compact_conversation_history(_review_history(6), max_bytes=4096)[
@@ -464,7 +468,8 @@ def test_render_archived_evidence_bounds_covered_range_past_truncation():
     assert "[seq:10]" in evidence
     # And the planner exposes the same archived slice for it.
     _compacted, planned = plan_history_compaction(
-        _review_history(12), max_bytes=4096
+        _review_history(12),
+        max_bytes=4096,
     )
     assert planned and all(isinstance(item["seq"], int) for item in planned)
 
@@ -1951,7 +1956,8 @@ def test_input_token_budget_resolves_from_host_catalog(monkeypatch):
 
 
 def test_vlm_budget_is_priced_against_the_vlm_catalog_entry(
-    monkeypatch, patch_attributes
+    monkeypatch,
+    patch_attributes,
 ):
     """The VLM client has to resolve its own model name when computing
     the token window.
@@ -2631,7 +2637,10 @@ def _request_text(native_messages) -> str:
 
 
 def _complete_overflow(
-    messages, failures: int, *, budget: int = _OVERFLOW_BUDGET
+    messages,
+    failures: int,
+    *,
+    budget: int = _OVERFLOW_BUDGET,
 ):
     client, provider, asked, forced = _overflow_client(failures)
     notices: list[RateLimitRetryNotice] = []
@@ -2697,38 +2706,47 @@ def test_the_gentle_retry_overflowing_too_forces_the_whole_ladder():
     assert [n.reason for n in notices] == ["context_recovery"]
 
 
-def test_a_refusal_that_survived_both_recovery_steps_says_what_it_gave_up():
-    """A provider that keeps saying no must not hide the degraded input.
-
-    "It just keeps erroring" was unlocatable because the refusal described a
-    request nobody assembled: the recovery had already moved media out of it.
-    The final error carries that record, and stops after the two steps.
-    """
+@pytest.mark.parametrize("failures", [3, 99])
+def test_host_recovery_budget_bounds_forced_attempts(failures):
     messages, derived, human = _overflow_payload()
 
     async def scenario():
-        client, provider, asked, forced = _overflow_client(failures=99)
-        with pytest.raises(AgentModelError) as caught:
-            await client.complete(
+        client, provider, asked, forced = _overflow_client(failures=failures)
+        try:
+            result = await client.complete(
                 messages=messages,
                 tools=[],
                 _context_budget_bytes=_OVERFLOW_BUDGET,
             )
-        return provider, asked, forced, caught
+        except AgentModelError as exc:
+            result = exc
+        return provider, asked, forced, result
 
-    provider, asked, forced, caught = asyncio.run(scenario())
+    provider, asked, forced, result = asyncio.run(scenario())
 
-    # The recovery is bounded: original attempt, gentle retry, forced retry.
-    assert provider.calls == 3
-    assert asked == [derived, human]
-    assert forced == [_OVERFLOW_BUDGET // 2]
-    text = str(caught.value)
-    assert "maximum context length" in text
-    assert "媒体降级记录" in text
-    assert "真人附件媒体 1 块（已存档 1 块）" in text
-    # One frame left, so one frame is reported: rebuilding the record from the
-    # refused request used to count the same block in both steps.
-    assert text.count("派生观察媒体") == 1
+    assert provider.calls == 4
+    assert asked == [derived, human, human]
+    assert forced == [_OVERFLOW_BUDGET // 2] * 2
+    assert _request_media(provider.requests[0]) == [
+        _media_id(derived),
+        _media_id(human),
+    ]
+    assert _request_media(provider.requests[1]) == [_media_id(human)]
+    for request in provider.requests[2:]:
+        assert _request_media(request) == []
+        assert "user attachment moved out of this request" in _request_text(
+            request,
+        )
+    if failures == 3:
+        assert isinstance(result, AgentModelTurn)
+        assert result.content == "降级后的输入仍可用"
+    else:
+        assert isinstance(result, AgentModelError)
+        text = str(result)
+        assert "maximum context length" in text
+        assert "媒体降级记录" in text
+        assert "真人附件媒体 1 块（已存档 1 块）" in text
+        assert text.count("派生观察媒体") == 1
 
 
 def test_a_provider_failure_that_is_not_about_length_leaves_the_input_alone():
@@ -2910,7 +2928,7 @@ def test_group_only_length_refusal_is_understood_with_or_without_http_status(
         "tokens allowed by the model"
     )
     error = RuntimeError(
-        f"Error code: {status}: {message}" if status else message
+        f"Error code: {status}: {message}" if status else message,
     )
     if status is not None:
         error.status_code = status
@@ -2953,7 +2971,7 @@ def test_local_classifier_keeps_non_overflow_400s_out_of_recovery():
 )
 def test_classifier_accepts_known_provider_refusals(message):
     assert model_client.is_context_overflow_error(
-        RuntimeError(message)
+        RuntimeError(message),
     ), message
 
 
@@ -2967,11 +2985,12 @@ def test_classifier_accepts_known_provider_refusals(message):
     ],
 )
 def test_local_status_reader_handles_wrapped_provider_errors(
-    attributes, expected
+    attributes,
+    expected,
 ):
     refusal = RuntimeError(
         "Streaming response failed: [400] - the input token count (290000) "
-        "exceeds the maximum number of tokens allowed by the model"
+        "exceeds the maximum number of tokens allowed by the model",
     )
     if attributes:
         refusal = RuntimeError("provider refused input")
@@ -3019,7 +3038,8 @@ _TEXT_ROW_REPEATS = 420
 
 
 def _text_only_history(
-    exchanges=_TEXT_EXCHANGES, row_repeats=_TEXT_ROW_REPEATS
+    exchanges=_TEXT_EXCHANGES,
+    row_repeats=_TEXT_ROW_REPEATS,
 ) -> list[dict]:
     """A long session of finished reads: no media anywhere in it."""
     messages = [
@@ -3408,15 +3428,14 @@ def test_the_forced_step_is_handed_the_request_the_provider_just_refused():
 
     provider, forced, handed = asyncio.run(scenario())
 
-    # A text-only request has nothing left for the second step to trade, so the
-    # recovery stops there; what it was about to rebuild from is the point.
     assert provider.calls == 2
-    assert forced == [_TEXT_BUDGET // 2]
-    assert len(handed) == 1
+    assert forced == [_TEXT_BUDGET // 2] * 2
+    assert len(handed) == 2
     refused = _request_read_rows(provider.requests[1])
     assert 0 < refused < _TEXT_EXCHANGES
-    handed_rows = [m for m in handed[0] if m.get("role") == "tool"]
-    assert len(handed_rows) == refused
+    for request in handed:
+        handed_rows = [m for m in request if m.get("role") == "tool"]
+        assert len(handed_rows) == refused
 
 
 def _string_media_wire() -> tuple[list[dict], str]:
