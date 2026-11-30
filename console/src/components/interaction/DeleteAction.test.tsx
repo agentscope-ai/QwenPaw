@@ -29,6 +29,11 @@ describe("DeleteAction", () => {
     expect(trigger).toHaveFocus();
     expect(onConfirm).not.toHaveBeenCalled();
     await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+    expect(onConfirm).not.toHaveBeenCalled();
+    await user.click(trigger);
     await user.click(screen.getByRole("button", { name: "Delete backup" }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });

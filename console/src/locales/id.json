@@ -2794,6 +2794,8 @@
     "delete": "Hapus",
     "batchDelete": "Hapus yang Dipilih",
     "deleteConfirm": "Hapus cadangan “{{name}}” ({{id}})? Tindakan ini tidak dapat dibatalkan.",
+    "deleteTitle": "Hapus cadangan?",
+    "deleteWarning": "Tindakan ini tidak dapat dibatalkan.",
     "name": "Nama",
     "createdAt": "Dibuat",
     "scopeSummary": "Cakupan",

@@ -588,6 +588,8 @@
     "batchDelete": "Excluir Selecionado",
     "batchDeleteConfirm": "Are you sure you want to delete {{count}} backup(s)? This action cannot be undone.",
     "deleteConfirm": "Excluir o backup “{{name}}” ({{id}})? Esta ação não pode ser desfeita.",
+    "deleteTitle": "Excluir backup?",
+    "deleteWarning": "Esta ação não pode ser desfeita.",
     "name": "Nome",
     "createdAt": "Criado",
     "scopeSummary": "Escopo",

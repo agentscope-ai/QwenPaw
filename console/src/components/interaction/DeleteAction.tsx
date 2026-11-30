@@ -1,17 +1,23 @@
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { Popover } from "antd";
-import { LoaderCircle, Trash2, X } from "lucide-react";
+import { LoaderCircle, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import styles from "./DeleteAction.module.less";
 
 /** Inline confirmation that closes only after the operation resolves. */
 export function DeleteAction({
   label,
+  title = label,
+  description,
+  warning,
   confirmText,
   onConfirm,
 }: {
   label: string;
+  title?: string;
+  description?: ReactNode;
+  warning?: string;
   confirmText: string;
   onConfirm: () => void | Promise<void>;
 }) {
@@ -60,7 +66,9 @@ export function DeleteAction({
         placement="top"
         arrow={false}
         destroyOnHidden
-        classNames={{ root: styles.popover }}
+        styles={{
+          body: { padding: 0, background: "transparent", boxShadow: "none" },
+        }}
         onOpenChange={(next) => {
           if (submitting.current) return;
           setOpen(next);
@@ -91,41 +99,49 @@ export function DeleteAction({
               }
             }}
           >
-            <span className={styles.label}>{label}</span>
-            <button
-              ref={cancelButton}
-              type="button"
-              data-press
-              aria-disabled={pending}
-              onClick={() => {
-                if (!submitting.current) close();
-              }}
-              aria-label={t("common.cancel", "Cancel")}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              data-press
-              aria-disabled={pending}
-              onClick={() => void confirm()}
-              aria-busy={pending}
-              className={styles.confirm}
-            >
-              {pending && (
-                <LoaderCircle
-                  size={14}
-                  className={styles.loading}
-                  aria-hidden="true"
-                />
+            <div className={styles.message}>
+              <div className={styles.title}>{title}</div>
+              {description && (
+                <div className={styles.description}>{description}</div>
               )}
-              {confirmText}
-            </button>
+              {warning && <div className={styles.warning}>{warning}</div>}
+            </div>
             {failed && (
               <span className={styles.error} role="alert">
                 {t("confirmation.deleteFailed")}
               </span>
             )}
+            <div className={styles.actions}>
+              <button
+                ref={cancelButton}
+                type="button"
+                data-press
+                aria-disabled={pending}
+                className={styles.cancel}
+                onClick={() => {
+                  if (!submitting.current) close();
+                }}
+              >
+                {t("common.cancel", "Cancel")}
+              </button>
+              <button
+                type="button"
+                data-press
+                aria-disabled={pending}
+                onClick={() => void confirm()}
+                aria-busy={pending}
+                className={styles.confirm}
+              >
+                {pending && (
+                  <LoaderCircle
+                    size={14}
+                    className={styles.loading}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{confirmText}</span>
+              </button>
+            </div>
           </div>
         }
       >

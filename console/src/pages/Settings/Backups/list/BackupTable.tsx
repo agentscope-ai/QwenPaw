@@ -92,6 +92,22 @@ export default function BackupTable({
     onRefresh();
   };
 
+  const renderDeleteAction = (backup: BackupMeta) => (
+    <DeleteAction
+      label={t("backup.deleteConfirm", { name: backup.name, id: backup.id })}
+      title={t("backup.deleteTitle")}
+      description={
+        <div className={styles.deleteSubject}>
+          <strong>{backup.name}</strong>{" "}
+          <span className={styles.deleteId}>({backup.id})</span>
+        </div>
+      }
+      warning={t("backup.deleteWarning")}
+      confirmText={t("confirmation.deleteBackup")}
+      onConfirm={() => handleDelete(backup.id)}
+    />
+  );
+
   /**
    * Shows a danger-confirmation modal warning the user about sensitive data
    * before triggering the zip download via the API.
@@ -168,14 +184,7 @@ export default function BackupTable({
           <Button type="link" size="small" onClick={() => handleExport(record)}>
             {t("backup.export")}
           </Button>
-          <DeleteAction
-            label={t("backup.deleteConfirm", {
-              name: record.name,
-              id: record.id,
-            })}
-            confirmText={t("confirmation.deleteBackup")}
-            onConfirm={() => handleDelete(record.id)}
-          />
+          {renderDeleteAction(record)}
         </span>
       ),
     },
@@ -242,14 +251,7 @@ export default function BackupTable({
         <Button size="small" onClick={() => handleExport(backup)}>
           {t("backup.export")}
         </Button>
-        <DeleteAction
-          label={t("backup.deleteConfirm", {
-            name: backup.name,
-            id: backup.id,
-          })}
-          confirmText={t("confirmation.deleteBackup")}
-          onConfirm={() => handleDelete(backup.id)}
-        />
+        {renderDeleteAction(backup)}
       </div>
     </Card>
   );

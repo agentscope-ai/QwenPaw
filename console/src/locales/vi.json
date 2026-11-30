@@ -3970,6 +3970,8 @@
     "batchDelete": "Xóa đã chọn",
     "batchDeleteConfirm": "Bạn có chắc muốn xóa {{count}} bản sao lưu? Không thể hoàn tác.",
     "deleteConfirm": "Xóa bản sao lưu “{{name}}” ({{id}})? Không thể hoàn tác.",
+    "deleteTitle": "Xóa bản sao lưu?",
+    "deleteWarning": "Không thể hoàn tác.",
     "deleteSuccess": "Đã xóa bản sao lưu thành công",
     "name": "Tên",
     "createdAt": "Ngày tạo",

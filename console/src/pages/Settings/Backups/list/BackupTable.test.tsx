@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ConfigProvider } from "antd";
 import { expect, it, vi } from "vitest";
@@ -59,12 +59,18 @@ it("does not report success when the backup API returns a failed deletion", asyn
     name: "backup.deleteConfirm Test backup (backup-1)",
   });
   await user.click(trigger);
-  expect(
+  const panel = within(
     screen.getByRole("group", {
       name: "backup.deleteConfirm Test backup (backup-1)",
     }),
-  ).toHaveTextContent("Test backup (backup-1)");
-  const confirm = await screen.findByRole("button", {
+  );
+  await waitFor(() =>
+    expect(panel.getByText("backup.deleteTitle")).toBeVisible(),
+  );
+  expect(panel.getByText("Test backup")).toBeVisible();
+  expect(panel.getByText("(backup-1)")).toBeVisible();
+  expect(panel.getByText("backup.deleteWarning")).toBeVisible();
+  const confirm = panel.getByRole("button", {
     name: "confirmation.deleteBackup",
   });
   await user.click(confirm);

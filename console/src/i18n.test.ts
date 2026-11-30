@@ -292,6 +292,8 @@ const SETTINGS_CONFIRMATION_KEYS = [
   "skillPool.langEn",
   "skillPool.langZh",
   "backup.deleteConfirm",
+  "backup.deleteTitle",
+  "backup.deleteWarning",
   "backup.deleteSuccess",
   "models.localDeleteModel",
   "models.localDeleteConfirm",

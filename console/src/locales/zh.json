@@ -5486,6 +5486,8 @@
     "batchDelete": "批量删除",
     "batchDeleteConfirm": "确定要删除 {{count}} 个备份吗？此操作不可恢复。",
     "deleteConfirm": "删除备份「{{name}}」（{{id}}）？删除后无法恢复。",
+    "deleteTitle": "删除备份？",
+    "deleteWarning": "删除后无法恢复。",
     "name": "名称",
     "createdAt": "创建时间",
     "scopeSummary": "备份范围",

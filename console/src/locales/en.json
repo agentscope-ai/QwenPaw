@@ -1059,6 +1059,8 @@
     "batchDelete": "Delete Selected",
     "batchDeleteConfirm": "Are you sure you want to delete {{count}} backup(s)? This action cannot be undone.",
     "deleteConfirm": "Delete backup “{{name}}” ({{id}})? This cannot be undone.",
+    "deleteTitle": "Delete backup?",
+    "deleteWarning": "This cannot be undone.",
     "name": "Name",
     "createdAt": "Created",
     "scopeSummary": "Scope",

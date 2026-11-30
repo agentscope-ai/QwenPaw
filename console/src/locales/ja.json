@@ -4604,6 +4604,8 @@
     "batchDelete": "一括削除",
     "batchDeleteConfirm": "{{count}}件のバックアップを削除しますか？この操作は元に戻せません。",
     "deleteConfirm": "バックアップ「{{name}}」（{{id}}）を削除しますか？この操作は元に戻せません。",
+    "deleteTitle": "バックアップを削除しますか？",
+    "deleteWarning": "この操作は元に戻せません。",
     "name": "名前",
     "createdAt": "作成日時",
     "scopeSummary": "バックアップ範囲",
