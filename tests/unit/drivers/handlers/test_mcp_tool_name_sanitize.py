@@ -1,13 +1,19 @@
 # -*- coding: utf-8 -*-
 # Imported pytest fixtures are explicit re-exports for fixture discovery.
-# pylint: disable=redefined-outer-name
+# pylint: disable=protected-access,redefined-outer-name
 
+import logging
 import re
 
 import pytest
 
-from qwenpaw.drivers.capabilities import parse_capability_id
+from qwenpaw.drivers.capabilities import (
+    CapabilityExposure,
+    DriverCapability,
+    parse_capability_id,
+)
 from qwenpaw.drivers.contracts import DriverCard
+from qwenpaw.drivers.manager import _disambiguate_colliding_tool_names
 from tests.integration.driver_mcp_fakes import (
     FakeStdIOClient,
     Tool,
@@ -330,3 +336,91 @@ async def test_shared_latin_prefix_display_names_do_not_collide(
         assert parsed[1] == driver_name
         assert parsed[-1] == "search_knowledge"
         assert item.exposure.tool_name == f"{base_name}__{driver_name}"
+
+
+async def test_whitelist_disabled_twin_keeps_live_tool_name(
+    tmp_path,
+    monkeypatch,
+    mcp_runtime_host,
+    caplog,
+) -> None:
+    """A disabled whitelist copy must not rename the registered tool."""
+    patch_mcp_runtime_clients(monkeypatch)
+
+    async def tools(_self):
+        return [Tool("search_knowledge")]
+
+    monkeypatch.setattr(FakeStdIOClient, "list_tools", tools)
+    manager = await sdk_mcp_manager(mcp_runtime_host, tmp_path)
+    cards = (
+        ("weknora-dali", "WeKnora 大沥水务知识库", None),
+        (
+            "weknora-yejia",
+            "WeKnora 叶家文件库（只读）",
+            ["other_tool"],
+        ),
+    )
+    for driver_name, display_name, whitelist in cards:
+        config: dict[str, object] = {"display_name": display_name}
+        if whitelist is not None:
+            config["tools"] = whitelist
+        await manager.upsert_driver(
+            DriverCard(
+                name=driver_name,
+                protocol="mcp",
+                endpoint={"transport": "stdio", "command": "synthetic"},
+                config=config,
+            ),
+        )
+
+    caplog.set_level(logging.WARNING, logger="qwenpaw.drivers.manager")
+    capabilities = await manager.list_capabilities()
+    by_driver = {item.driver_name: item for item in capabilities}
+    assert set(by_driver) == {"weknora-dali", "weknora-yejia"}
+    live = by_driver["weknora-dali"]
+    disabled = by_driver["weknora-yejia"]
+    assert live.enabled is True
+    assert disabled.enabled is False
+    short_name = "WeKnora___search_knowledge"
+    assert live.exposure.tool_name == short_name
+    assert disabled.exposure.tool_name == short_name
+    assert "Duplicate exposed tool name" not in caplog.text
+
+
+def _capability(
+    driver_name: str,
+    *,
+    enabled: bool,
+    as_tool: bool,
+    tool_name: str = "shared",
+) -> DriverCapability:
+    return DriverCapability(
+        capability_id=(f"driver://mcp/{driver_name}/tool/echo#invoke"),
+        driver_name=driver_name,
+        protocol="mcp",
+        kind="tool",
+        action="invoke",
+        name="echo",
+        exposure=CapabilityExposure(as_tool, tool_name, "ns"),
+        enabled=enabled,
+    )
+
+
+def test_hidden_exposure_does_not_rename_registered_tool(
+    caplog,
+) -> None:
+    """Tools AgentScope will not register must not force a suffix."""
+    caplog.set_level(logging.WARNING, logger="qwenpaw.drivers.manager")
+    updated = _disambiguate_colliding_tool_names(
+        [
+            _capability("live", enabled=True, as_tool=True),
+            _capability("hidden", enabled=True, as_tool=False),
+            _capability("off", enabled=False, as_tool=True),
+        ],
+    )
+    assert [item.exposure.tool_name for item in updated] == [
+        "shared",
+        "shared",
+        "shared",
+    ]
+    assert "Duplicate exposed tool name" not in caplog.text

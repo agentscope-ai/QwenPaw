@@ -59,20 +59,25 @@ def _driver_name_suffix(driver_name: str) -> str:
     return suffix
 
 
+def _registers_as_agent_tool(capability: DriverCapability) -> bool:
+    """Return whether AgentScope will register this capability."""
+    return bool(capability.enabled) and bool(capability.exposure.as_tool)
+
+
 def _disambiguate_colliding_tool_names(
     capabilities: list[DriverCapability],
 ) -> list[DriverCapability]:
-    """Give colliding exposed tool names a stable driver-key suffix.
+    """Suffix exposed names that AgentScope would otherwise overwrite.
 
-    Display names that differ only by characters outside ``[A-Za-z0-9_-]``
-    sanitize to the same namespace. AgentScope overwrites the earlier tool
-    when those exposed names match. Names that are already unique stay as
-    they are.
+    Only capabilities that will be registered (``enabled`` and
+    ``exposure.as_tool``) are grouped. A whitelist-disabled or hidden
+    twin keeps its short name and does not raise a collision. Names that
+    are already unique among registered tools stay as they are.
     """
     grouped: dict[str, list[int]] = {}
     for index, capability in enumerate(capabilities):
         tool_name = capability.exposure.tool_name
-        if tool_name:
+        if tool_name and _registers_as_agent_tool(capability):
             grouped.setdefault(tool_name, []).append(index)
     collisions = {
         tool_name: indexes
@@ -85,7 +90,9 @@ def _disambiguate_colliding_tool_names(
     reserved = {
         capability.exposure.tool_name
         for capability in capabilities
-        if capability.exposure.tool_name not in collisions
+        if capability.exposure.tool_name
+        and capability.exposure.tool_name not in collisions
+        and _registers_as_agent_tool(capability)
     }
     updated = list(capabilities)
     for tool_name in sorted(collisions):
