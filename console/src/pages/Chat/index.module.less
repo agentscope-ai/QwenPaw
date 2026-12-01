@@ -818,6 +818,12 @@
     word-break: normal;
   }
 
+  /* Collapse renderer-added whitespace inside inline math only. */
+  [class*="bubble-start"] .x-markdown .inline-katex,
+  [class*="bubble-assistant"] .x-markdown .inline-katex {
+    white-space: normal;
+  }
+
   /* Keep Markdown list structure compact while preserving paragraph breaks. */
   [class*="bubble-start"] .x-markdown li,
   [class*="bubble-assistant"] .x-markdown li {
