@@ -522,7 +522,7 @@ class FeishuDriver(SharedResponseDriver):
                         texts.append(text)
                 elif part["type"] in {"image", "file", "audio", "video"}:
                     media.append(part)
-            body = "\n".join(texts).strip()
+            body = f"\n".join(texts)
             logger.debug(
                 f"Feishu outbound message: text_parts={len(texts)} "
                 f"media_parts={len(media)}",
@@ -531,7 +531,7 @@ class FeishuDriver(SharedResponseDriver):
                 message_id = await platform.send_approval(
                     *target,
                     params.approval.to_mapping(),
-                    body,
+                    body.strip(),
                     session_ctx=json.loads(attrs["session_ctx"]),
                 )
             else:
