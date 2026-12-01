@@ -23,6 +23,7 @@ from .._utils.history_sqlite import (
     history_agent_config_bytes,
 )
 from ...constant import CONFIG_FILE, SECRET_DIR, WORKING_DIR
+from ...utils.sqlite_uri import sqlite_uri
 from ...agents.context.scroll.history import (
     backup_history_database,
     validate_history_database,
@@ -46,7 +47,7 @@ def _session_manifest(workspace: Path) -> tuple:
     rows: tuple[tuple[str, str, str, str], ...] = ()
     if catalog.exists():
         connection = sqlite3.connect(
-            catalog.resolve().as_uri() + "?mode=ro",
+            sqlite_uri(catalog.resolve(), "ro"),
             uri=True,
         )
         try:
