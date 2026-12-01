@@ -127,7 +127,11 @@ def local_qq_gateway(monkeypatch):
         return httpx.Response(200, json={f"url": f"ws://qq.test"})
 
     monkeypatch.setattr(platform, f"_bridge", lambda *_args: None)
-    monkeypatch.setattr(platform._stop_event, f"wait", lambda _delay: False)
+    monkeypatch.setattr(
+        platform._stop_event,
+        f"wait",
+        lambda _delay: platform._stop_event.is_set(),
+    )
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         platform._sync_http = client
         yield platform, states
@@ -273,6 +277,76 @@ async def test_stop_retries_retained_socket_off_loop(
     assert ws.shutdown.call_count == 2
     assert len(shutdown_threads) == 1
     assert shutdown_threads[0] is not loop_thread
+
+
+async def test_stop_finishes_cleanup_when_heartbeat_join_fails():
+    platform = module(f"qq", f"platform").QQPlatform({}, None, None)
+    error = RuntimeError(f"QQ_HEARTBEAT_STOP_INCOMPLETE")
+    join = Mock(side_effect=[error, None, None])
+    platform._heartbeats.update((Mock(join=join), Mock(join=join)))
+
+    async with httpx.AsyncClient() as client:
+        platform._http = client
+        with pytest.raises(
+            RuntimeError,
+            match=f"QQ_HEARTBEAT_STOP_INCOMPLETE",
+        ):
+            await platform.stop()
+        assert join.call_count == 2
+        assert client.is_closed
+        assert len(platform._heartbeats) == 1
+        assert not platform._close_errors
+
+        await platform.stop()
+        assert join.call_count == 3
+        assert not platform._heartbeats
+
+
+@pytest.mark.parametrize(f"socket_released", [True, False])
+def test_stop_during_retained_socket_cleanup_skips_reconnect(
+    local_qq_gateway,
+    monkeypatch,
+    caplog,
+    socket_released,
+):
+    platform, _ = local_qq_gateway
+    ws = gateway_websocket()
+    platform._ws = ws
+    release = ws.shutdown.side_effect
+
+    def shutdown():
+        platform._stop_event.set()
+        if not socket_released:
+            raise OSError(f"socket shutdown failed")
+        release()
+
+    ws.shutdown.side_effect = shutdown
+    connect = Mock(return_value=gateway_websocket())
+    monkeypatch.setattr(websocket, f"create_connection", connect)
+
+    assert not platform._ws_connect_once(platform._state, websocket)
+    assert platform._state.reconnect_attempts == 0
+    assert f"retrying cleanup" not in caplog.text
+    connect.assert_not_called()
+
+
+def test_stop_during_dial_failure_skips_backoff(
+    local_qq_gateway,
+    monkeypatch,
+    caplog,
+):
+    platform, _ = local_qq_gateway
+    platform.config[f"max_reconnect_attempts"] = 1
+
+    def connect(*_args, **_kwargs):
+        platform._stop_event.set()
+        raise OSError(f"gateway connection failed")
+
+    monkeypatch.setattr(websocket, f"create_connection", connect)
+
+    assert not platform._ws_connect_once(platform._state, websocket)
+    assert platform._state.reconnect_attempts == 0
+    assert f"max reconnect attempts reached" not in caplog.text
 
 
 def test_reconnect_retries_unreleased_socket(local_qq_gateway, monkeypatch):

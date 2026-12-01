@@ -1358,6 +1358,8 @@ class QQPlatform:
         ]
 
     def _wait_and_check_reconnect(self, state, delay=None):
+        if self._stop_event.is_set():
+            return False
         if delay is None:
             delay = RECONNECT_DELAYS[
                 min(state.reconnect_attempts, len(RECONNECT_DELAYS) - 1)
@@ -1413,11 +1415,15 @@ class QQPlatform:
             try:
                 self._release_ws()
             except Exception:
+                if self._stop_event.is_set():
+                    return False
                 logger.warning(
                     f"QQ previous socket is still open; retrying cleanup",
                     exc_info=True,
                 )
                 return self._wait_and_check_reconnect(state)
+            if self._stop_event.is_set():
+                return False
         if state.should_refresh_token:
             self._clear_token_cache()
             state.should_refresh_token = False
@@ -1612,8 +1618,17 @@ class QQPlatform:
                 self._close_errors.append(exc)
         with self._heartbeat_lock:
             heartbeats = tuple(self._heartbeats)
+        # Keep heartbeat failures retryable on the next stop().
+        heartbeat_error = None
         for heartbeat in heartbeats:
-            await self._file_io(heartbeat.join)
+            try:
+                await self._file_io(heartbeat.join)
+            except Exception as exc:
+                if heartbeat_error is None:
+                    heartbeat_error = exc
+            else:
+                with self._heartbeat_lock:
+                    self._heartbeats.discard(heartbeat)
         if (
             self._http is not None
             and not self._http_closed
@@ -1626,6 +1641,8 @@ class QQPlatform:
                 self._close_errors.append(exc)
             else:
                 self._http_closed = True
+        if heartbeat_error is not None:
+            raise heartbeat_error
         if self._close_errors:
             raise RuntimeError("QQ_NATIVE_CLOSE_FAILED")
         if self._sync_http is not None and not self._sync_http.is_closed:
@@ -1634,4 +1651,3 @@ class QQPlatform:
             if any(not future.done() for future in self._bridges):
                 raise RuntimeError("QQ_CALLBACK_STOP_INCOMPLETE")
         self._http = self._sync_http = self._ws_thread = None
-        self._heartbeats.clear()
