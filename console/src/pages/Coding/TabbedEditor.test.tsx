@@ -25,15 +25,27 @@ vi.mock("@monaco-editor/react", () => ({
   default: ({
     value,
     onMount,
+    language,
+    options,
   }: {
     value: string;
+    language?: string;
+    options?: { readOnly?: boolean };
     onMount?: (editor: unknown) => void;
   }) => {
     onMount?.({
       getValue: () => "",
       onDidChangeCursorSelection: () => ({ dispose: vi.fn() }),
     });
-    return <div data-testid="editor-value">{value}</div>;
+    return (
+      <div
+        data-testid="editor-value"
+        data-language={language}
+        data-readonly={options?.readOnly}
+      >
+        {value}
+      </div>
+    );
   },
   DiffEditor: () => <div data-testid="diff-editor" />,
 }));
@@ -101,6 +113,34 @@ function Harness({
     />
   );
 }
+
+describe("TabbedEditor code preview", () => {
+  it.each([
+    ["hello.py", "print(42)", true],
+    ["notes.txt", "ordinary text", false],
+    ["large.py", "x".repeat(1024 * 1024 + 1), false],
+  ] as const)(
+    "previews %s without enabling edits",
+    async (path, content, highlighted) => {
+      useCodingTabsStore.setState({
+        tabsByAgent: { [SCOPE_KEY]: [{ path, content, dirty: false }] },
+        activeTabByAgent: { [SCOPE_KEY]: path },
+        diffsByAgent: {},
+      });
+      const { container } = render(<Harness onSaveFile={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: /preview/i }));
+      if (highlighted) {
+        const editor = await screen.findByTestId("editor-value");
+        expect(editor).toHaveAttribute("data-readonly", "true");
+        expect(editor).toHaveAttribute("data-language", "python");
+        expect(editor.textContent).toBe(content);
+      } else {
+        expect(container.querySelector("pre")?.textContent).toBe(content);
+        expect(screen.queryByTestId("editor-value")).toBeNull();
+      }
+    },
+  );
+});
 
 describe("TabbedEditor Markdown navigation (#8528)", () => {
   it.each([

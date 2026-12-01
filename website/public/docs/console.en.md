@@ -316,7 +316,7 @@ Edit files that define QwenPaw's persona and behavior — `SOUL.md`, `AGENTS.md`
 **Edit files:**
 
 1. Click a file in the list (e.g. `SOUL.md`).
-2. The editor shows file content. Turn off preview if needed, then edit.
+2. Preview shows recognized code files with read-only syntax highlighting in the current theme. Plain text and very large files use a plain-text preview. Switch to **Edit** to change the file.
 3. Click **Save** to apply, or **Reset** to discard and reload.
 
 **View daily memory:**

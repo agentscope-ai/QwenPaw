@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { Dropdown, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
+import TextFilePreview from "./TextFilePreview";
 import FilePreview, { isPreviewable } from "./FilePreview";
 import { workspaceApi } from "../../api/modules/workspace";
 import { useWorkspaceWatch } from "../../hooks/useWorkspaceWatch";
@@ -1416,7 +1417,11 @@ export default function TabbedEditor({
               }
             />
           ) : (
-            <pre className={styles.textPreview}>{activeRenderedContent}</pre>
+            <TextFilePreview
+              path={activeDisplayPath}
+              content={activeRenderedContent}
+              className={styles.textPreview}
+            />
           )
         ) : (
           activeTab &&
