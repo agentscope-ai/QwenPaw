@@ -2806,9 +2806,24 @@ export default function ChatPage() {
   //    enqueue, so we don't slip into a direct SDK send during the brief
   //    idle window between two queued items.
   useEffect(() => {
-    if (!MESSAGE_QUEUE_ENABLED) return;
     const handleEnterEnqueue = (e: KeyboardEvent) => {
       if (!isChatActive() || e.key !== "Enter" || e.shiftKey) return;
+      // Let Android insert a native newline before the SDK's capture-phase
+      // submit/queue handlers see Enter. The send button still submits.
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.target instanceof HTMLTextAreaElement &&
+        e.target.matches(
+          'textarea[data-quote-composer][enterkeyhint="enter"]',
+        ) &&
+        chatMessagesAreaRef.current?.contains(e.target)
+      ) {
+        e.stopPropagation();
+        return;
+      }
+      if (!MESSAGE_QUEUE_ENABLED) return;
       if (!sdkSessionAdapter.isReady(chatIdRef.current) || isSessionTransition)
         return;
       const hasCtrl = e.ctrlKey || e.metaKey;

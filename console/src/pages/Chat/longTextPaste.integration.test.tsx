@@ -168,6 +168,25 @@ describe("long-text paste with the installed SDK", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("asks the Android keyboard for a newline and sends a multiline draft from the button", async () => {
+    const agent = vi
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (Linux; Android 14)");
+    try {
+      const { textarea, submit, container } = await setup("one\ntwo");
+      expect(textarea).toHaveAttribute("enterkeyhint", "enter");
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[class*="send"]',
+      );
+      expect(button).toBeTruthy();
+      fireEvent.click(button!);
+      await waitFor(() => expect(submit).toHaveBeenCalled());
+      expect(submit.mock.calls[0][0].query).toBe("one\ntwo");
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
   it("keeps a 6000-character draft when a 5000-character paste crosses the old limit", async () => {
     const draft = "a".repeat(6000);
     const pasted = "b".repeat(5000);

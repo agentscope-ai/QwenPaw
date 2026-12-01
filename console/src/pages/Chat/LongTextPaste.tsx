@@ -117,6 +117,9 @@ export const LongTextPasteInput = forwardRef<
   return (
     <Input.TextArea
       {...props}
+      enterKeyHint={
+        /Android/i.test(navigator.userAgent) ? "enter" : props.enterKeyHint
+      }
       data-quote-composer
       ref={ref}
       onSelect={(event) => {

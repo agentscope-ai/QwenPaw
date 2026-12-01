@@ -106,7 +106,7 @@ configured fallback model when one is used.
 
 **Send a message:**
 Type in the input box at the bottom, then press **Enter** or click the send
-button (↑). QwenPaw replies in real time.
+button (↑). On Android, **Enter** inserts a new line. Tap the send button when your message is ready. QwenPaw replies in real time.
 
 **Quote a response:**
 Select text in an assistant reply (including code), then click **Quote to follow-up**.

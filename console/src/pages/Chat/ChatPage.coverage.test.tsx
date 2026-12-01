@@ -3260,6 +3260,35 @@ describe("ChatPage coverage", () => {
     expect(true).toBe(true);
   });
 
+  it.each([false, true])(
+    "lets the Android composer handle Enter natively (queue enabled: %s)",
+    async (queueEnabled) => {
+      queueFeature.MESSAGE_QUEUE_ENABLED = queueEnabled;
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      const root = await screen.findByTestId("chat-ui");
+      const input = document.createElement("textarea");
+      input.setAttribute("enterkeyhint", "enter");
+      input.setAttribute("data-quote-composer", "");
+      root.append(input);
+      const sdkEnter = vi.fn();
+      input.addEventListener("keydown", sdkEnter);
+      const key = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(key);
+      expect(key.defaultPrevented).toBe(false);
+      expect(sdkEnter).not.toHaveBeenCalled();
+
+      input.removeAttribute("enterkeyhint");
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(sdkEnter).toHaveBeenCalledOnce();
+    },
+  );
+
   it("preserves IME keys without querying input history", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
