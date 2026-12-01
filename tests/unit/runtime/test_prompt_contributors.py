@@ -27,6 +27,26 @@ def _ctx(tmp_path, system_prompt_files):
     )
 
 
+@pytest.mark.parametrize(
+    ("language", "heading"),
+    [
+        ("zh", "# 受保护的执行约定"),
+        ("en", "# Protected execution contract"),
+        ("unknown", "# Protected execution contract"),
+    ],
+)
+def test_execution_contract_uses_agent_language(tmp_path, language, heading):
+    ctx = _ctx(tmp_path, [])
+    ctx.extras["agent_config"].language = language
+    ctx.extras["language"] = language
+
+    prompt = build_default_prompt_manager().build_sync(ctx)
+
+    assert heading in prompt
+    assert "AGENTS.md" in prompt
+    assert "`write_file`" in prompt
+
+
 def test_workspace_prompt_files_respects_disabled_files(tmp_path):
     """Configured prompt file list gates SOUL.md and PROFILE.md."""
     (tmp_path / "AGENTS.md").write_text("agents body", encoding="utf-8")
