@@ -32,7 +32,7 @@
     "waitingLogin": "请在新窗口中完成 Platform 登录和授权。",
     "popupBlocked": "请允许弹出窗口后重新登录。",
     "qrDetails": "扫码授权范围",
-    "qrConsent": "扫码将登录 Platform 账号，可访问该账号的云端工作区和已绑定节点。",
+    "mobileHelp": "在手机上使用 QwenPaw。扫码会登录同一个 Platform 账号，可访问本机 QwenPaw、云端工作区和其他已绑定节点。",
     "verifyPhone": "核对手机上的数字，再确认登录。",
     "confirmPhone": "确认这台手机登录",
     "phoneConnected": "手机已登录",

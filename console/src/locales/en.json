@@ -32,7 +32,7 @@
     "waitingLogin": "Complete Platform sign-in and authorization in the new window.",
     "popupBlocked": "Allow pop-up windows, then sign in again.",
     "qrDetails": "QR sign-in access",
-    "qrConsent": "Scanning signs you in to your Platform account, with access to its cloud workspaces and connected nodes.",
+    "mobileHelp": "Use QwenPaw on your phone. Scanning signs you in to the same Platform account and gives you access to this QwenPaw, your cloud workspaces, and other connected nodes.",
     "verifyPhone": "Match the digits on your phone, then confirm sign-in.",
     "confirmPhone": "Confirm this phone",
     "phoneConnected": "Phone signed in",

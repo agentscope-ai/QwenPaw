@@ -3,6 +3,7 @@ import { Alert, Button, Popconfirm, QRCode, Tooltip } from "antd";
 import {
   Check,
   CircleAlert,
+  CircleHelp,
   LogIn,
   RefreshCw,
   Smartphone,
@@ -225,6 +226,7 @@ function PlatformAccessDialog() {
     <SharedModal
       open={panel !== null}
       onCancel={() => open(null)}
+      className={panel === "mobile" ? styles.mobileModal : undefined}
       footer={null}
       title={t(
         panel === "account"
@@ -234,6 +236,20 @@ function PlatformAccessDialog() {
       width={400}
     >
       <div className={styles.content}>
+        {panel === "mobile" && (
+          <Tooltip
+            title={t("platformAccess.mobileHelp")}
+            placement="bottom"
+            trigger={["hover", "focus", "click"]}
+          >
+            <Button
+              type="text"
+              className={styles.helpButton}
+              icon={<CircleHelp size={18} aria-hidden />}
+              aria-label={t("platformAccess.qrDetails")}
+            />
+          </Tooltip>
+        )}
         {error && <Alert type="error" message={error} />}
         {(recoveryRequired ||
           connection?.transport_status === "authorization_required") && (
@@ -378,19 +394,10 @@ function PlatformAccessDialog() {
                     description={t("platformAccess.offlineHint")}
                   />
                 )}
-                {status?.verification_code ? (
+                {status?.verification_code && (
                   <p className={styles.hint}>
                     {t("platformAccess.verifyPhone")}
                   </p>
-                ) : (
-                  ticket && (
-                    <details className={styles.qrDetails}>
-                      <summary>{t("platformAccess.qrDetails")}</summary>
-                      <p className={styles.hint}>
-                        {t("platformAccess.qrConsent")}
-                      </p>
-                    </details>
-                  )
                 )}
               </>
             )}
