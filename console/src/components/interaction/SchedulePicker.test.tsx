@@ -7,6 +7,32 @@ vi.mock("react-i18next", () => ({
 }));
 
 describe("SchedulePicker", () => {
+  it("keeps the current minute when switching a schedule to hourly", () => {
+    const onChange = vi.fn();
+    render(<SchedulePicker value="30 18 * * *" onChange={onChange} />);
+
+    fireEvent.click(screen.getByText("cronJobs.cronTypeHourly"));
+
+    expect(onChange).toHaveBeenCalledWith("30 * * * *");
+  });
+
+  it("loads and edits an existing hourly schedule", () => {
+    const onChange = vi.fn();
+    render(<SchedulePicker value="59 * * * *" onChange={onChange} />);
+
+    expect(
+      screen.getByRole("radio", { name: "cronJobs.cronTypeHourly" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("spinbutton", { name: "cronJobs.cronMinuteOfHour" }),
+    ).toHaveValue("59");
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "common.decrease" }));
+
+    expect(onChange).toHaveBeenCalledWith("58 * * * *");
+  });
+
   it("preserves advanced expressions until the user explicitly changes the schedule", () => {
     const onChange = vi.fn();
     render(<SchedulePicker value="0 9 * * 0" onChange={onChange} />);

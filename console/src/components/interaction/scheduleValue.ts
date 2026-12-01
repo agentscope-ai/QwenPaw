@@ -1,11 +1,32 @@
 const days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
-export function readSchedule(value: string) {
-  const match = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[a-z,]+)$/.exec(value.trim());
-  if (!match || Number(match[1]) > 59 || Number(match[2]) > 23) return null;
-  const selected = match[3] === "*" ? [] : match[3].split(",");
+type PresetSchedule =
+  | { mode: "hourly"; minute: number }
+  | { mode: "daily" | "weekly"; minutes: number; days: string[] };
+
+export function readSchedule(value: string): PresetSchedule | null {
+  const match = /^(\d{1,2})\s+(\d{1,2}|\*)\s+\*\s+\*\s+(\*|[a-z,]+)$/.exec(
+    value.trim(),
+  );
+  if (!match) return null;
+  const [, minuteField, hour, weekday] = match;
+  const minute = Number(minuteField);
+  if (minute > 59) return null;
+  if (hour === "*") {
+    return weekday === "*" ? { mode: "hourly", minute } : null;
+  }
+  if (Number(hour) > 23) return null;
+  const selected = weekday === "*" ? [] : weekday.split(",");
   if (selected.some((day) => !days.includes(day))) return null;
-  return { minutes: Number(match[2]) * 60 + Number(match[1]), days: selected };
+  return {
+    mode: selected.length ? "weekly" : "daily",
+    minutes: Number(hour) * 60 + minute,
+    days: selected,
+  };
+}
+
+export function writeHourlySchedule(minute: number) {
+  return `${minute} * * * *`;
 }
 
 export function writeSchedule(minutes: number, selected: string[]) {

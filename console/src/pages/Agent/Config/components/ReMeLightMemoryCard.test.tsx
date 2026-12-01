@@ -1758,6 +1758,35 @@ describe("reranker validation", () => {
   });
 });
 
+describe("Auto-Dream scheduling", () => {
+  it("writes the hourly preset and its minute to the Dream cron field", () => {
+    const onValuesChange = vi.fn();
+    renderWithProviders(<MemoryForm onValuesChange={onValuesChange} />);
+
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: "agentConfig.memoryScheduledOrganizeTitle",
+      }),
+    );
+    const panel = within(
+      screen
+        .getByRole("heading", {
+          name: "agentConfig.memoryOrganizeSectionTitle",
+        })
+        .closest("section")!,
+    );
+    fireEvent.click(
+      panel.getByRole("radio", { name: "cronJobs.cronTypeHourly" }),
+    );
+    fireEvent.click(panel.getByRole("button", { name: "common.increase" }));
+
+    expect(onValuesChange).toHaveBeenLastCalledWith(
+      { reme_light_memory_config: { dream_cron: "1 * * * *" } },
+      expect.anything(),
+    );
+  });
+});
+
 describe("isValidDreamCronShape", () => {
   it("accepts a five-field cron expression", () => {
     expect(isValidDreamCronShape("0 23 * * *")).toBe(true);

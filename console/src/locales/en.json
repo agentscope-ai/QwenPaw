@@ -1902,6 +1902,7 @@
     "scheduleTimezone": "Timezone",
     "cronType": "Frequency",
     "cronTypeHourly": "Hourly",
+    "cronMinuteOfHour": "Minute of each hour",
     "cronTypeDaily": "Daily",
     "cronTypeWeekly": "Weekly",
     "cronTypeCustom": "Custom",

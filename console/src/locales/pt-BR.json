@@ -1411,6 +1411,7 @@
     "scheduleTimezone": "Fuso horário",
     "cronType": "Frequência",
     "cronTypeHourly": "A cada hora",
+    "cronMinuteOfHour": "Minuto de cada hora",
     "cronTypeDaily": "Diário",
     "cronTypeWeekly": "Semanal",
     "cronTypeCustom": "Personalizado",

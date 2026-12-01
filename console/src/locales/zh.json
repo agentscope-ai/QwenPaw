@@ -1714,6 +1714,7 @@
     "scheduleTimezone": "时区",
     "cronType": "频率类型",
     "cronTypeHourly": "每小时",
+    "cronMinuteOfHour": "每小时的第几分钟",
     "cronTypeDaily": "每天",
     "cronTypeWeekly": "每周",
     "cronTypeCustom": "自定义",

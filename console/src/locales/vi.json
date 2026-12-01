@@ -3705,6 +3705,7 @@
     "scheduleTimezone": "Múi giờ",
     "cronType": "Tần suất",
     "cronTypeHourly": "Hằng giờ",
+    "cronMinuteOfHour": "Phút chạy trong mỗi giờ",
     "cronTypeDaily": "Hằng ngày",
     "cronTypeWeekly": "Hằng tuần",
     "cronTypeCustom": "Tùy chỉnh",

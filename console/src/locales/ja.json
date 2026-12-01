@@ -1149,6 +1149,7 @@
     "scheduleTimezone": "タイムゾーン",
     "cronType": "頻度",
     "cronTypeHourly": "毎時",
+    "cronMinuteOfHour": "毎時の実行分",
     "cronTypeDaily": "毎日",
     "cronTypeWeekly": "毎週",
     "cronTypeCustom": "カスタム",

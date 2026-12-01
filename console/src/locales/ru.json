@@ -1151,6 +1151,7 @@
     "scheduleTimezone": "Часовой пояс",
     "cronType": "Частота",
     "cronTypeHourly": "Каждый час",
+    "cronMinuteOfHour": "Минута каждого часа",
     "cronTypeDaily": "Ежедневно",
     "cronTypeWeekly": "Еженедельно",
     "cronTypeCustom": "Пользовательский",

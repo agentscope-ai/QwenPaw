@@ -2461,6 +2461,7 @@
     "scheduleTimezone": "Zona Waktu",
     "cronType": "Frekuensi",
     "cronTypeHourly": "Per jam",
+    "cronMinuteOfHour": "Menit pada setiap jam",
     "cronTypeDaily": "Harian",
     "cronTypeWeekly": "Mingguan",
     "cronTypeCustom": "Kustom",
