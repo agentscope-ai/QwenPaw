@@ -26,6 +26,7 @@ describe("SchedulePicker", () => {
     expect(
       screen.getByRole("spinbutton", { name: "cronJobs.cronMinuteOfHour" }),
     ).toHaveValue("59");
+    expect(screen.getByText("59 * * * *", { selector: "code" })).toBeVisible();
     expect(onChange).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "common.decrease" }));

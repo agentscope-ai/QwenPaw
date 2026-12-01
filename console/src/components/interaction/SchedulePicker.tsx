@@ -163,6 +163,11 @@ export function SchedulePicker({
             )}
           </>
         )}
+        {mode !== "custom" && (
+          <span className={styles.expression}>
+            {t("cronJobs.cronExpression")} <code>{value}</code>
+          </span>
+        )}
       </div>
       <SharedModal
         open={open && !disabled}
