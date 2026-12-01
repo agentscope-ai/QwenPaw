@@ -615,6 +615,7 @@
     "videoModeT2v": "t2v text-to-video",
     "videoModeI2v": "i2v image-to-video",
     "videoModeEdit": "video_edit editing",
+    "videoModeExtend": "Video extension (previous clip)",
     "ttsFamilyNoteQwen": "Qwen-TTS family: system voices synthesize directly; cloning/design binds to family companion models and created voices are picked up automatically. Voices never cross families.",
     "ttsFamilyNoteCosy": "CosyVoice family: no system voices — clone or design a voice before synthesis; voices cannot be shared with the Qwen-TTS family.",
     "leaveBlankKeep": "Leave blank to keep current key",
@@ -1125,7 +1126,20 @@
     "shotsLabel": "Shots",
     "refsLabel": "Related assets",
     "advancedSettings": "More settings",
-    "refsPill": "{{count}} refs"
+    "refsPill": "{{count}} refs",
+    "intentPlaceholder": "Creative intent not set — one sentence on what this segment must achieve; type here",
+    "wirePreview": "Actually sent (this render)",
+    "wireMode": {
+      "r2v": "plain r2v reference generation",
+      "video_extend": "video extension (predecessor as material)",
+      "i2v": "image-to-video (first-frame continuation)",
+      "video_edit": "video edit",
+      "t2v": "text-to-video"
+    },
+    "wireAnchorNote": "Image 1 is the predecessor's last frame (extracted at runtime)",
+    "wireAnchorPruned": "anchor pruned",
+    "wireBgmOn": "shared BGM attached",
+    "wireBgmOff": "no BGM (native audio)"
   },
   "agent": {
     "assistant": "Creative Assistant",
@@ -1337,6 +1351,8 @@
   "executionAuth": {
     "title": "High-cost Media Execution",
     "duration": "Duration {{duration}}s",
+    "extensionDuration": "Extend video · Add {{timelineDuration}}s · Submit {{duration}}s (including the preceding clip)",
+    "extensionAspectRatio": "Match the preceding clip’s aspect ratio",
     "resolutionLabel": "Resolution {{resolution}}",
     "ratio": "Ratio {{ratio}}",
     "frameSize": "Frame size {{size}}",
@@ -1420,6 +1436,7 @@
     "keptCount": "Kept {{count}} items",
     "undoneCount": "Undone {{count}} items, Agent will redo based on feedback",
     "undoneCountSimple": "Undone {{count}} items",
+    "followupDeferred": "Decision saved, but the follow-up (regenerate/publish) could not start immediately and will be retried after recovery. If nothing changes for a while, retry or check whether the project is busy.",
     "reviewOrViewChanges": "Review / View changes",
     "firstTimeDesc": "First time notice: Every change Agent makes to the project will be here for your review: 'Keep' to accept, 'Undo' to revert; you can also handle them one by one.",
     "review": "Review",
@@ -2349,7 +2366,8 @@
       "final": "Final",
       "storyboard": "Storyboard",
       "design": "Design",
-      "none": "Pending"
+      "none": "Pending",
+      "anchor": "Anchored"
     },
     "columns": {
       "understanding": "Understanding",
@@ -2393,6 +2411,9 @@
     "scriptVersion": "{{count}} versions",
     "scriptStaleChip": "Stale",
     "staleScriptAction": "Re-confirm script",
+    "staleScriptRedraftAction": "Update script",
+    "staleScriptRedraftDraft": "Creative inputs changed — please redraft the script of “{{title}}” against the latest inputs:",
+    "staleScriptNotBlocking": "Update request drafted in the assistant composer — send it to start the redraft. “Needs syncing” does not block dispatch of ready tasks.",
     "staleScriptConfirmFocused": "Located “Confirm script and continue”; confirm it to resume production",
     "staleScriptConfirmMissing": "Confirm button not found: the script may already be confirmed, or this is not the blueprint page",
     "requestChanges": "Request changes",

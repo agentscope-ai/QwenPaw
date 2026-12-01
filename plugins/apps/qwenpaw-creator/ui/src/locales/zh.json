@@ -615,6 +615,7 @@
     "videoModeT2v": "t2v 文生视频",
     "videoModeI2v": "i2v 图生视频",
     "videoModeEdit": "video_edit 视频编辑",
+    "videoModeExtend": "视频延长（前段视频）",
     "ttsFamilyNoteQwen": "Qwen-TTS 家族：系统音色可直接合成；声音复刻/设计绑定同家族伴随模型，创建后自动选用。两家族音色互不通用。",
     "ttsFamilyNoteCosy": "CosyVoice 家族：无系统音色，需先复刻或设计音色后才能合成；音色不能与 Qwen-TTS 家族混用。",
     "leaveBlankKeep": "留空以保持当前密钥",
@@ -1125,7 +1126,20 @@
     "shotsLabel": "镜头Shots",
     "refsLabel": "关联素材",
     "advancedSettings": "更多设置",
-    "refsPill": "引用{{count}}项素材"
+    "refsPill": "引用{{count}}项素材",
+    "intentPlaceholder": "未填写创作意图：一句话说明本片段要达成什么，可直接输入",
+    "wirePreview": "实际发送内容（本次生成）",
+    "wireMode": {
+      "r2v": "普通参考生成 r2v",
+      "video_extend": "视频延长（前段整片为素材）",
+      "i2v": "图生视频（首帧续写）",
+      "video_edit": "视频编辑",
+      "t2v": "文生视频"
+    },
+    "wireAnchorNote": "图1 为上一片段末帧（运行时抽取）",
+    "wireAnchorPruned": "锚帧已回收",
+    "wireBgmOn": "已注入共享配乐",
+    "wireBgmOff": "未注入配乐（原生音频）"
   },
   "agent": {
     "assistant": "创作助手",
@@ -1337,6 +1351,8 @@
   "executionAuth": {
     "title": "高成本媒体执行",
     "duration": "时长 {{duration}}秒",
+    "extensionDuration": "视频续写 · 新增 {{timelineDuration}} 秒 · 提交 {{duration}} 秒（含前段）",
+    "extensionAspectRatio": "画幅跟随前段",
     "resolutionLabel": "分辨率 {{resolution}}",
     "ratio": "比例 {{ratio}}",
     "frameSize": "画幅 {{size}}",
@@ -1420,6 +1436,7 @@
     "keptCount": "已保留 {{count}} 项内容",
     "undoneCount": "已撤销 {{count}} 项内容，Agent 将按反馈重做",
     "undoneCountSimple": "已撤销 {{count}} 项内容",
+    "followupDeferred": "决定已保存，但后续动作（重做/发布）未能立即启动，系统会在恢复后自动重试；若长时间无变化，请重试或检查项目是否被占用。",
     "reviewOrViewChanges": "审阅 / 查看修改",
     "firstTimeDesc": "首次说明：Agent 对项目的每处修改都会在这里待你审阅：「保留」采纳修改，「撤销」回退到修改前；也可逐条处理。",
     "review": "审阅",
@@ -2349,7 +2366,8 @@
       "final": "成片帧",
       "storyboard": "分镜",
       "design": "设计图",
-      "none": "待分镜"
+      "none": "待分镜",
+      "anchor": "锚定衔接"
     },
     "columns": {
       "understanding": "输入理解",
@@ -2393,6 +2411,9 @@
     "scriptVersion": "共 {{count}} 版",
     "scriptStaleChip": "已过期",
     "staleScriptAction": "重新确认剧本",
+    "staleScriptRedraftAction": "更新剧本",
+    "staleScriptRedraftDraft": "创作依据已更新，请基于最新创作依据重新起草《{{title}}》的剧本：",
+    "staleScriptNotBlocking": "更新请求已写入创作助手输入框，发送后即开始重新起草；「待同步」不阻塞已就绪任务的派发。",
     "staleScriptConfirmFocused": "已定位到「确认剧本并继续」，确认后即可继续制作",
     "staleScriptConfirmMissing": "未找到确认按钮：剧本可能已确认，或当前不在蓝图页",
     "requestChanges": "提出修改",
