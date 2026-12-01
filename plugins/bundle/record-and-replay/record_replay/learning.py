@@ -35,8 +35,10 @@ from .learn_models import (
     LearnIntentContext,
     LearnModelTarget,
     ApprovedSkill,
+    ProposedDraft,
     RecordingReview,
     ReviewedSkillDraft,
+    SkillDraftStep,
     StructuredSkillDraft,
 )
 from .models import RecordingEvent, RecordingState, utc_now
@@ -423,12 +425,11 @@ async def generate_structured_skill_draft(
         "Create a reusable Skill draft from the supplied Record & Replay "
         "evidence. Return only the requested structured object. The name "
         "must be an ASCII lowercase slug of at most 64 characters matching "
-        "^[a-z0-9]+(?:-[a-z0-9]+)*$, not a localized display title. Copy goal "
-        "verbatim. Every evidence_id must appear exactly once, either as one "
+        "^[a-z0-9]+(?:-[a-z0-9]+)*$. Every evidence_id must appear exactly "
+        "once, either as one "
         "step's source_event_id or in ignored_event_ids. Preserve evidence "
-        "order. Copy the locator exactly from each used event and use its "
-        "event type as the action, except that redacted_input maps to "
-        "request-input. Do not invent UI state, typed content, coordinates, "
+        "order. Write the instruction and verification for each step. "
+        "Do not invent UI state, typed content, coordinates, "
         "outcomes, or controls. Make redacted input a Skill "
         "input. Ignore navigation noise unrelated to the user's goal. Prefer "
         "semantic outcomes over replaying incidental UI actions. List every "
@@ -449,21 +450,38 @@ async def generate_structured_skill_draft(
                     "type": "function",
                     "function": {
                         "name": name,
-                        "parameters": StructuredSkillDraft.model_json_schema(),
+                        "parameters": ProposedDraft.model_json_schema(),
                     },
                 },
             ),
             tool_choice=ModelToolChoice(name),
-            options={
-                "max_tokens": _MODEL_MAX_TOKENS,
-                "enable_thinking": False,
-            },
+            options={"max_tokens": _MODEL_MAX_TOKENS},
             timeout=_MODEL_TIMEOUT_SECONDS,
         )
         calls = [part for part in response.content if part.type == "tool_call"]
         if len(calls) != 1 or calls[0].name != name:
             raise RecordingLearnError("learn_model_failed")
-        return StructuredSkillDraft.model_validate_json(calls[0].arguments)
+        proposed = ProposedDraft.model_validate_json(calls[0].arguments)
+        events = {event.evidence_id: event for event in envelope.events}
+        steps = []
+        for step in proposed.steps:
+            event = events.get(step.source_event_id)
+            if event is None:
+                raise RecordingDraftError("draft_references_unknown_evidence")
+            steps.append(
+                SkillDraftStep(
+                    **step.model_dump(),
+                    action="request-input"
+                    if event.type == "redacted_input"
+                    else event.type,
+                    locator=event.locator,
+                )
+            )
+        return StructuredSkillDraft(
+            **proposed.model_dump(exclude={"steps"}),
+            goal=envelope.intent.goal,
+            steps=steps,
+        )
     except TimeoutError as exc:
         raise RecordingLearnError("learn_model_timeout") from exc
     except RecordingLearnError:

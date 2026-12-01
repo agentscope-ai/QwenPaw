@@ -260,12 +260,9 @@ class DraftProvider:
         data = {
             "name": "repeat-scroll",
             "description": "Repeat a reviewed scroll.",
-            "goal": envelope["intent"]["goal"],
             "steps": [
                 {
                     "source_event_id": event["evidence_id"],
-                    "locator": event["locator"],
-                    "action": event["type"],
                     "instruction": "Scroll the reviewed view.",
                     "verification": "Verify the intended result.",
                 }

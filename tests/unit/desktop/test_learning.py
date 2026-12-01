@@ -16,6 +16,7 @@ from record_replay.errors import (
 from record_replay.learn_models import (
     LearnEvidenceEnvelope,
     LearnModelTarget,
+    ProposedDraft,
     SkillDraftInput,
     SkillDraftStep,
     StructuredSkillDraft,
@@ -188,7 +189,10 @@ async def test_generation_requests_slug_and_still_rejects_display_title() -> Non
             )
         )
 
-    generate = AsyncMock(return_value=response(draft.model_dump_json()))
+    wire_fields = {"goal": True, "steps": {"__all__": {"locator", "action"}}}
+    generate = AsyncMock(
+        return_value=response(draft.model_dump_json(exclude=wire_fields))
+    )
     models = SimpleNamespace(complete=generate)
     target = LearnModelTarget(
         provider_id="local",
@@ -205,15 +209,18 @@ async def test_generation_requests_slug_and_still_rejects_display_title() -> Non
     (messages,) = generate.call_args.args
     assert "^[a-z0-9]+(?:-[a-z0-9]+)*$" in messages[0].content[0].text
     options = generate.call_args.kwargs
+    assert set(options["options"]) == {"max_tokens"}
     assert options["provider_id"] == target.provider_id
     assert options["model_id"] == target.model
     assert (
         options["tools"][0]["function"]["parameters"]
-        == StructuredSkillDraft.model_json_schema()
+        == ProposedDraft.model_json_schema()
     )
 
     invalid = draft.model_copy(update={"name": "计算器：2 + 3 = 5"})
-    generate.return_value = response(invalid.model_dump_json())
+    generate.return_value = response(
+        invalid.model_dump_json(exclude=wire_fields)
+    )
     with pytest.raises(RecordingLearnError, match="learn_model_failed"):
         await generate_structured_skill_draft(models, target, envelope)
 

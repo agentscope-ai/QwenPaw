@@ -63,13 +63,36 @@ async def test_uploaded_recorder_is_available_through_reload(tmp_path):
                 and response.json()["state"] == "idle"
             )
 
+        executable = (
+            host._loader.get_loaded_plugin(plugin).source_path
+            / "macos/QwenPaw Recorder.app/Contents/MacOS/qwenpaw-recorder"
+        ).resolve()
+
+        def recorder_pids():
+            listing = subprocess.check_output(
+                ["ps", "-axo", "pid=,command="], text=True
+            )
+            result = set()
+            for line in listing.splitlines():
+                pid, _, command = line.lstrip().partition(" ")
+                if command.lstrip().startswith(f"{executable} "):
+                    result.add(pid)
+            return result
+
         await idle()
+        initial = recorder_pids()
+        assert len(initial) == 1
         assert (await host.update_config(plugin, {"revision": 1})).ok
         await idle()
+        configured = recorder_pids()
+        assert len(configured) == 1 and initial.isdisjoint(configured)
         assert (await host.reload(plugin)).ok
         await idle()
+        reloaded = recorder_pids()
+        assert len(reloaded) == 1 and configured.isdisjoint(reloaded)
         report = await host.uninstall(plugin)
         assert report.clean and report.quiescent
+        assert not recorder_pids()
         assert (
             await host.request("GET", f"/api/{plugin}/status")
         ).status == 404

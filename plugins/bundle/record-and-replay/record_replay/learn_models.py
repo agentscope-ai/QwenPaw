@@ -147,31 +147,41 @@ class SkillDraftInput(BaseModel):
     required: bool = True
 
 
-class SkillDraftStep(BaseModel):
-    """One model-proposed step grounded to a compact evidence event."""
+class ProposedStep(BaseModel):
+    """Model-authored instructions referencing one reviewed event."""
 
     model_config = ConfigDict(extra="forbid")
 
     source_event_id: str = Field(pattern=r"^event-[0-9]{4}$")
-    action: Literal["activate", "drag", "scroll", "request-input"]
-    locator: LearnEvidenceLocator
     instruction: str = Field(min_length=1, max_length=500)
     verification: str = Field(min_length=1, max_length=500)
 
 
-class StructuredSkillDraft(BaseModel):
-    """Strict model response before local grounding and Markdown rendering."""
+class SkillDraftStep(ProposedStep):
+    action: Literal["activate", "drag", "scroll", "request-input"]
+    locator: LearnEvidenceLocator
 
+
+class _DraftFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=64)
     description: str = Field(min_length=1, max_length=240)
-    goal: str = Field(min_length=1, max_length=500)
     inputs: list[SkillDraftInput] = Field(default_factory=list, max_length=16)
-    steps: list[SkillDraftStep] = Field(min_length=1, max_length=64)
     ignored_event_ids: list[str] = Field(default_factory=list, max_length=256)
     ambiguities: list[str] = Field(default_factory=list, max_length=16)
     assumptions: list[str] = Field(default_factory=list, max_length=16)
+
+
+class ProposedDraft(_DraftFields):
+    steps: list[ProposedStep] = Field(min_length=1, max_length=64)
+
+
+class StructuredSkillDraft(_DraftFields):
+    """A draft with its goal and controls bound to the reviewed evidence."""
+
+    goal: str = Field(min_length=1, max_length=500)
+    steps: list[SkillDraftStep] = Field(min_length=1, max_length=64)
 
 
 class ReviewedSkillDraft(BaseModel):
@@ -211,6 +221,7 @@ __all__ = [
     "LearnIntentContext",
     "LearnModelTarget",
     "ApprovedSkill",
+    "ProposedDraft",
     "RecordingReview",
     "ReviewedSkillDraft",
     "SkillDraftInput",
