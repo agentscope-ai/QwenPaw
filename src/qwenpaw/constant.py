@@ -123,7 +123,7 @@ _user_env_path = WORKING_DIR / ".env"
 if not os.environ.get("QWENPAW_RUNTIME_ID") and _user_env_path.exists():
     load_dotenv(_user_env_path)
 
-SECRET_DIR = _normalize_resolved_path(
+SECRET_DIR = (
     Path(
         EnvVarLoader.get_str(
             "QWENPAW_SECRET_DIR",
@@ -131,7 +131,7 @@ SECRET_DIR = _normalize_resolved_path(
         ),
     )
     .expanduser()
-    .resolve(),
+    .resolve()
 )
 
 # Env key for overriding the OS keychain account used for the master key.
