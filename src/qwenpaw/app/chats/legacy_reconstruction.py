@@ -13,13 +13,14 @@ from typing import Any
 from agentscope.message import Msg
 
 from ...schemas import Message
+from ...utils.sqlite_uri import sqlite_uri
 from .utils import agentscope_msg_to_message
 
 
 def _rows(path: Path, session_id: str) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
-    uri = f"{path.resolve().as_uri()}?mode=ro"
+    uri = sqlite_uri(path.resolve(), "ro")
     connection = sqlite3.connect(uri, uri=True)
     connection.row_factory = sqlite3.Row
     try:
