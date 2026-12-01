@@ -119,6 +119,7 @@ describe("TabbedEditor code preview", () => {
     ["hello.py", "print(42)", true],
     ["notes.txt", "ordinary text", false],
     ["large.py", "x".repeat(1024 * 1024 + 1), false],
+    ["unicode.py", "字".repeat(400_000), false],
   ] as const)(
     "previews %s without enabling edits",
     async (path, content, highlighted) => {

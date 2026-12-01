@@ -607,6 +607,7 @@ export default function FilesDrawer({
                   <TextFilePreview
                     path={target.path}
                     content={content}
+                    size={metadata.size}
                     className={styles.textPreview}
                   />
                 ) : (
