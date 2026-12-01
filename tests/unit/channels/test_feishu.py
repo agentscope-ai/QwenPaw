@@ -500,6 +500,32 @@ async def test_stop_joins_sdk_thread_and_closes_http(native):
     assert native.driver._platform is None
 
 
+async def test_normal_thread_exit_finishes_socket_close_before_notification(
+    native,
+    monkeypatch,
+):
+    platform = native.driver._platform
+    runner_loop = asyncio.get_running_loop()
+    sdk_loop = platform._ws_loop
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    close_socket = platform._ws_client._disconnect
+
+    async def slow_close():
+        runner_loop.call_soon_threadsafe(closing.set)
+        await release.wait()
+        await close_socket()
+
+    monkeypatch.setattr(platform._ws_client, "_disconnect", slow_close)
+    sdk_loop.call_soon_threadsafe(sdk_loop.stop)
+    try:
+        await asyncio.wait_for(closing.wait(), timeout=3)
+        assert not platform._disconnected.is_set()
+    finally:
+        sdk_loop.call_soon_threadsafe(release.set)
+    await asyncio.wait_for(platform.wait_disconnected(), timeout=3)
+
+
 async def test_reconnects_after_socket_cleanup_fails_on_thread_exit(
     native,
     monkeypatch,

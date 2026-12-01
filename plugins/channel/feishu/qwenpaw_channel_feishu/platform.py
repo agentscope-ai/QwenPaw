@@ -615,10 +615,6 @@ class LarkOapiPlatform:
                 )
         finally:
             self._closed = True
-            # Cleanup can wait for the supervisor to retry disconnect(). Wake
-            # it now so a failed socket close cannot strand the SDK thread.
-            with suppress(RuntimeError):
-                runner_loop.call_soon_threadsafe(self._disconnected.set)
             while True:
                 try:
                     loop.run_until_complete(self._disconnect_ws_client())
@@ -628,7 +624,11 @@ class LarkOapiPlatform:
                         f"Feishu socket cleanup needs retry "
                         f"({type(exc).__name__})",
                     )
-                    # Retain a running loop/thread so a later stop can retry.
+                    # Wake the supervisor before parking for a cleanup retry.
+                    with suppress(RuntimeError):
+                        runner_loop.call_soon_threadsafe(
+                            self._disconnected.set,
+                        )
                     loop.run_forever()
             pending = [
                 task for task in asyncio.all_tasks(loop) if not task.done()
@@ -662,6 +662,8 @@ class LarkOapiPlatform:
                     f"({type(exc).__name__})",
                 )
                 raise
+            with suppress(RuntimeError):
+                runner_loop.call_soon_threadsafe(self._disconnected.set)
 
     async def _receive_ws_messages(
         self,
