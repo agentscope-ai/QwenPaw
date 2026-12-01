@@ -49,6 +49,7 @@ class HubUser:
     last_login_at: str | None
     created_at: str
     updated_at: str
+    admin_note: str = ""
 
     @property
     def is_admin(self) -> bool:
@@ -68,6 +69,10 @@ class HubUser:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+
+    def to_admin_dict(self) -> dict[str, object]:
+        """Include the private account note for administrator endpoints."""
+        return {**self.to_dict(), "admin_note": self.admin_note}
 
 
 @dataclass(frozen=True)
@@ -217,6 +222,7 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         username: str,
         password: str,
         role: str = "user",
+        admin_note: str = "",
     ) -> HubUser:
         """Create an account with a stable ID and PBKDF2 password hash."""
         prepared = self.prepare_user(username, password)
@@ -224,7 +230,12 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
             raise ValueError(f"Invalid role: {role}")
         try:
             with self._connect() as connection:
-                return self._insert_user(connection, prepared, role)
+                return self._insert_user(
+                    connection,
+                    prepared,
+                    role,
+                    admin_note,
+                )
         except sqlite3.IntegrityError as exc:
             raise ValueError(
                 f"Username already exists: {prepared.username}",
@@ -256,6 +267,7 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         connection: sqlite3.Connection,
         prepared: _PreparedUser,
         role: str,
+        admin_note: str = "",
     ) -> HubUser:
         """Insert one prepared user through the caller-owned transaction."""
         ensure_tenant(
@@ -281,7 +293,9 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                 role,
                 HubUserProfile().model_dump_json(),
                 '{"schema_version":1}',
-                '{"schema_version":1}',
+                json.dumps(
+                    {"schema_version": 1, "admin_note": admin_note.strip()},
+                ),
                 prepared.created_at,
                 prepared.created_at,
             ),
@@ -500,8 +514,9 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
         disabled: bool | None = None,
         actor_user_id: str | None = None,
         profile: dict[str, object] | None = None,
+        admin_note: str | None = None,
     ) -> HubUser:
-        """Update authorization state and invalidate all existing tokens."""
+        """Update the account. A note-only edit preserves existing sessions."""
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -540,10 +555,21 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                         "The last active administrator cannot be disabled "
                         "or demoted.",
                     )
+            note_only = (
+                admin_note is not None
+                and role is None
+                and disabled is None
+                and profile is None
+            )
+            metadata_json = row["metadata_json"]
+            if admin_note is not None:
+                metadata_json = json.dumps(
+                    {**current.metadata, "admin_note": admin_note.strip()},
+                )
             connection.execute(
                 """
                 UPDATE hub_users SET role = ?, disabled = ?, profile_json = ?,
-                    token_version = token_version + 1,
+                    metadata_json = ?, token_version = token_version + ?,
                     revision = revision + 1, updated_at = ?
                 WHERE user_id = ?
                 """,
@@ -551,6 +577,8 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                     next_role,
                     int(next_disabled),
                     next_profile,
+                    metadata_json,
+                    int(not note_only),
                     utc_now(),
                     user_id,
                 ),
@@ -613,6 +641,8 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
 
     @staticmethod
     def _user_from_row(row: sqlite3.Row) -> HubUser:
+        metadata = json.loads(str(row["metadata_json"]))
+        admin_note = metadata.pop("admin_note", "")
         return HubUser(
             user_id=str(row["user_id"]),
             username=str(row["username"]),
@@ -623,7 +653,8 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                 str(row["profile_json"]),
             ).model_dump(),
             preferences=json.loads(str(row["preferences_json"])),
-            metadata=json.loads(str(row["metadata_json"])),
+            metadata=metadata,
+            admin_note=admin_note,
             revision=int(row["revision"]),
             last_login_at=(
                 str(row["last_login_at"])

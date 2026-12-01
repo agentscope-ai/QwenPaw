@@ -5399,6 +5399,7 @@
         "disabled": "Disabled",
         "noModels": "No models configured",
         "account": "Account",
+        "adminNote": "Administrator note",
         "accountSettings": "Account settings",
         "enabled": "Account enabled",
         "instances": "Instances",
