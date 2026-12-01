@@ -544,7 +544,11 @@ class HubAuthService:  # pylint: disable=too-many-public-methods
                     "Administrators cannot change their own role or "
                     "account status.",
                 )
-            if current.is_admin and (next_role != "admin" or next_disabled):
+            if (
+                current.is_admin
+                and not current.disabled
+                and authorization_changed
+            ):
                 count_row = connection.execute(
                     "SELECT COUNT(*) AS count FROM hub_users "
                     "WHERE role = 'admin' AND disabled = 0 "

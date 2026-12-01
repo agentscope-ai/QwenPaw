@@ -412,6 +412,7 @@ See [Security](https://qwenpaw.agentscope.io/docs/security) for details.
 | [Multi-Agent](https://qwenpaw.agentscope.io/docs/multi-agent)           | Create multiple agents and enable collaboration  |
 | [Security](https://qwenpaw.agentscope.io/docs/security)                 | Sandbox, tool guard, file guard, skill scanner, access policy |
 | [Backup & Restore](https://qwenpaw.agentscope.io/docs/backup)           | Data backup and recovery                         |
+| [QwenPaw Hub](https://qwenpaw.agentscope.io/docs/hub) | Manage accounts, private administrator notes, and personal runtimes |
 | [Config & working dir](https://qwenpaw.agentscope.io/docs/config) | Working directory and config file                |
 | [REST API](https://qwenpaw.agentscope.io/docs/api-tutorial)             | HTTP API for integration and automation          |
 | [ACP Integration](https://qwenpaw.agentscope.io/docs/acp-integration)   | Agent Communication Protocol integration         |
