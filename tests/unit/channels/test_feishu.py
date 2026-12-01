@@ -500,6 +500,49 @@ async def test_stop_joins_sdk_thread_and_closes_http(native):
     assert native.driver._platform is None
 
 
+async def test_reconnects_after_socket_cleanup_fails_on_thread_exit(
+    native,
+    monkeypatch,
+):
+    driver = native.driver
+    platform = driver._platform
+    old_thread = platform._ws_thread
+    old_loop = platform._ws_loop
+    socket_client = platform._ws_client
+    original_disconnect = socket_client._disconnect
+    disconnect_attempts = 0
+
+    async def disconnect():
+        nonlocal disconnect_attempts
+        disconnect_attempts += 1
+        if disconnect_attempts == 1:
+            raise OSError("temporary socket close failure")
+        await original_disconnect()
+
+    reconnected = asyncio.Event()
+    states = []
+    original_set_state = driver._context.set_platform_state
+
+    async def set_state(state):
+        await original_set_state(state)
+        states.append(state)
+        if state == "connected":
+            reconnected.set()
+
+    monkeypatch.setattr(socket_client, "_disconnect", disconnect)
+    monkeypatch.setattr(driver._context, "set_platform_state", set_state)
+
+    # Stop the SDK loop without going through the receive loop's notification.
+    old_loop.call_soon_threadsafe(old_loop.stop)
+    await asyncio.wait_for(reconnected.wait(), timeout=8)
+
+    assert disconnect_attempts >= 2
+    assert old_loop.is_closed()
+    assert not old_thread.is_alive()
+    assert platform._ws_thread is not old_thread
+    assert states == ["disconnected", "connecting", "connected"]
+
+
 @pytest_asyncio.fixture
 async def reconnect(monkeypatch):
     """Drive real supervisor/connect code through explicitly gated attempts."""

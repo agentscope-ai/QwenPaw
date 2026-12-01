@@ -318,7 +318,7 @@ class LarkOapiPlatform:
             raise RuntimeError("Feishu WebSocket connection failed") from error
 
     async def wait_disconnected(self) -> None:
-        """Wait until the SDK connection terminates."""
+        """Wait until the SDK connection is no longer usable."""
         await self._disconnected.wait()
 
     async def health_snapshot(self) -> dict[str, Any]:
@@ -615,6 +615,10 @@ class LarkOapiPlatform:
                 )
         finally:
             self._closed = True
+            # Cleanup can wait for the supervisor to retry disconnect(). Wake
+            # it now so a failed socket close cannot strand the SDK thread.
+            with suppress(RuntimeError):
+                runner_loop.call_soon_threadsafe(self._disconnected.set)
             while True:
                 try:
                     loop.run_until_complete(self._disconnect_ws_client())
@@ -658,8 +662,6 @@ class LarkOapiPlatform:
                     f"({type(exc).__name__})",
                 )
                 raise
-            with suppress(RuntimeError):
-                runner_loop.call_soon_threadsafe(self._disconnected.set)
 
     async def _receive_ws_messages(
         self,
