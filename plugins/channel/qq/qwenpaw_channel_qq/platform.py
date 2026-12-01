@@ -1514,14 +1514,13 @@ class QQPlatform:
         finally:
             try:
                 hb.join()
-            except Exception as exc:
-                if self._stop_event.is_set():
-                    self._close_errors.append(exc)
-                else:
-                    logger.warning(
-                        f"QQ heartbeat cleanup failed; continuing reconnect",
-                        exc_info=True,
-                    )
+            except Exception:
+                # _stop_owned() retains and retries this controller; caching
+                # its error here would make later stop() calls reuse failure.
+                logger.warning(
+                    f"QQ heartbeat cleanup failed; continuing reconnect",
+                    exc_info=True,
+                )
             else:
                 with self._heartbeat_lock:
                     self._heartbeats.discard(hb)

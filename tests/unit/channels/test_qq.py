@@ -302,6 +302,41 @@ async def test_stop_finishes_cleanup_when_heartbeat_join_fails():
         assert not platform._heartbeats
 
 
+async def test_stop_retries_heartbeat_after_gateway_join_timeout(
+    local_qq_gateway,
+    monkeypatch,
+):
+    platform, _ = local_qq_gateway
+    ws = gateway_websocket()
+    monkeypatch.setattr(
+        websocket,
+        f"create_connection",
+        Mock(return_value=ws),
+    )
+
+    def recv():
+        platform._stop_event.set()
+        raise websocket.WebSocketConnectionClosedException()
+
+    ws.recv.side_effect = recv
+    error = RuntimeError(f"QQ_HEARTBEAT_STOP_INCOMPLETE")
+    join = Mock(side_effect=[error, error, None])
+    controller = module(f"qq", f"platform")._HeartbeatController
+    monkeypatch.setattr(controller, f"join", join)
+
+    assert not platform._ws_connect_once(platform._state, websocket)
+    platform._sync_http.close()  # _run_ws_forever normally closes this client.
+    with pytest.raises(RuntimeError, match=f"QQ_HEARTBEAT_STOP_INCOMPLETE"):
+        await platform.stop()
+    assert join.call_count == 2
+    assert len(platform._heartbeats) == 1
+
+    await platform.stop()
+    assert join.call_count == 3
+    assert not platform._heartbeats
+    assert not platform._close_errors
+
+
 @pytest.mark.parametrize(f"socket_released", [True, False])
 def test_stop_during_retained_socket_cleanup_skips_reconnect(
     local_qq_gateway,
