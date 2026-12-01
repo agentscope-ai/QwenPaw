@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Popconfirm, QRCode, Tooltip } from "antd";
-import { Check, LogIn, RefreshCw, Smartphone, UserRound } from "lucide-react";
+import {
+  Check,
+  CircleAlert,
+  LogIn,
+  RefreshCw,
+  Smartphone,
+  UserRound,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { SharedModal } from "../../components/interaction/SharedModal";
@@ -241,7 +248,7 @@ function PlatformAccessDialog() {
               </div>
             )}
             <div className={styles.identity}>
-              <span>{t("platformAccess.cloudIdentity")}</span>
+              <span>{t("platformAccess.account")}</span>
               <strong>
                 {connection?.account_name || t("platformAccess.notSignedIn")}
               </strong>
@@ -260,7 +267,11 @@ function PlatformAccessDialog() {
             )}
             {recoveryRequired ? null : !connection?.logged_in ? (
               <Button type="primary" loading={busy} onClick={login} block>
-                {t("platformAccess.signIn")}
+                {t(
+                  connection?.account_name
+                    ? "platformAccess.signInAgain"
+                    : "platformAccess.signIn",
+                )}
               </Button>
             ) : connection.node_id ? (
               <Button type="primary" onClick={() => open("mobile")} block>
@@ -340,19 +351,50 @@ function PlatformAccessDialog() {
             <strong className={styles.accountName}>
               {connection?.account_name}
             </strong>
-            <p className={styles.hint}>
-              {t(
-                expired
-                  ? "platformAccess.expired"
-                  : status?.verification_code
-                  ? "platformAccess.verifyPhone"
-                  : "platformAccess.qrConsent",
-              )}
-            </p>
-            {connection?.transport_status !== "online" && (
-              <p className={styles.hint}>{t("platformAccess.offlineHint")}</p>
+            {expired ? (
+              <Alert
+                type="error"
+                showIcon
+                icon={<CircleAlert size={16} aria-hidden />}
+                message={t("platformAccess.expired")}
+                action={
+                  <Button
+                    type="text"
+                    loading={busy}
+                    onClick={() => action(generate)}
+                  >
+                    {t("platformAccess.refreshQr")}
+                  </Button>
+                }
+              />
+            ) : (
+              <>
+                {connection?.transport_status !== "online" && (
+                  <Alert
+                    type="error"
+                    showIcon
+                    icon={<CircleAlert size={16} aria-hidden />}
+                    message={t("platformAccess.nodeOffline")}
+                    description={t("platformAccess.offlineHint")}
+                  />
+                )}
+                {status?.verification_code ? (
+                  <p className={styles.hint}>
+                    {t("platformAccess.verifyPhone")}
+                  </p>
+                ) : (
+                  ticket && (
+                    <details className={styles.qrDetails}>
+                      <summary>{t("platformAccess.qrDetails")}</summary>
+                      <p className={styles.hint}>
+                        {t("platformAccess.qrConsent")}
+                      </p>
+                    </details>
+                  )
+                )}
+              </>
             )}
-            {status?.status === "claimed" && ticket && (
+            {!expired && status?.status === "claimed" && ticket && (
               <Button
                 type="primary"
                 loading={busy}
@@ -369,7 +411,7 @@ function PlatformAccessDialog() {
                 {t("platformAccess.confirmPhone")}
               </Button>
             )}
-            {(expired || error || !ticket) && (
+            {!expired && (error || !ticket) && (
               <Button
                 icon={<RefreshCw size={16} />}
                 loading={busy}
