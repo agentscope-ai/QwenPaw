@@ -142,9 +142,12 @@ class ProtectedExecutionContractContributor(SyncPromptContributor):
     priority = 5
 
     def contribute_sync(self, ctx: "HookContext") -> str | None:
-        return build_protected_execution_contract(
+        language = getattr(
+            ctx.extras.get("agent_config"),
+            "language",
             ctx.extras.get("language", "en"),
         )
+        return build_protected_execution_contract(language)
 
 
 class AgentsMdContributor(SyncPromptContributor):

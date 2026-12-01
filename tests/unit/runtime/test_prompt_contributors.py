@@ -38,11 +38,11 @@ def _ctx(tmp_path, system_prompt_files):
 def test_execution_contract_uses_agent_language(tmp_path, language, heading):
     ctx = _ctx(tmp_path, [])
     ctx.extras["agent_config"].language = language
-    ctx.extras["language"] = language
+    del ctx.extras["language"]
 
     prompt = build_default_prompt_manager().build_sync(ctx)
 
-    assert heading in prompt
+    assert prompt.startswith(heading)
     assert "AGENTS.md" in prompt
     assert "`write_file`" in prompt
 
