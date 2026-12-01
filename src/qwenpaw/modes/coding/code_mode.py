@@ -130,6 +130,18 @@ def build_code_mode_toolkit(
     return CodeModeToolkit(code)
 
 
+def _holds_tool(toolkit: Toolkit, name: str) -> bool:
+    """这个 toolkit 里是否**真的**装着名为 ``name`` 的工具。
+
+    只看已注册的组，不触发加载或任何副作用 —— 派发路由的判断必须便宜且只读。
+    """
+    for group in getattr(toolkit, "tool_groups", None) or ():
+        for tool in getattr(group, "tools", None) or ():
+            if getattr(tool, "name", None) == name:
+                return True
+    return False
+
+
 class CodeModeToolkit(Toolkit):
     """A single code tool with the catalog's native skill instructions."""
 
@@ -148,9 +160,28 @@ class CodeModeToolkit(Toolkit):
     async def add_tool(self, tool, group_name="basic") -> None:
         await self.catalog.add_tool(tool, group_name)
 
+    def _route_target(self, tool_call, invocation):
+        """选派发目标：invocation 必须**真的装着**要调用的这个工具。
+
+        为什么不能只看「invocation 非空」（见 #8954）：
+        ``_execution_toolkit`` 是模块级 ContextVar，作用是提示「脚本里正在执行的
+        那个原生工具」。一旦它因为取消、插件重载或子会话继承而残留（``finally``
+        没跑到，或子任务继承了父任务的值），**外层的 ``run_code`` 调用**就会被
+        派发进那个「只装了一个原生工具」的 invocation toolkit —— 那里根本没有
+        ``run_code``，于是整个 turn 的工具层全废::
+
+            ToolNotFoundError: The tool named 'run_code' doesn't exist.
+
+        改成「invocation 里确实有这个工具才用它路由」之后，残留最多只影响那一个
+        工具，而不是整轮瘫痪。
+        """
+        if invocation is None or not _holds_tool(invocation, tool_call.name):
+            return self
+        return invocation
+
     async def call_tool(self, tool_call, state):
         invocation = _execution_toolkit.get()
-        target = invocation if invocation is not None else self
+        target = self._route_target(tool_call, invocation)
         if target is self:
             async for chunk in super().call_tool(tool_call, state):
                 yield chunk
