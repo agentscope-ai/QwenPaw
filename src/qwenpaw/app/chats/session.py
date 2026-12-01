@@ -31,6 +31,7 @@ from ...utils.io_utils import (
     write_json_atomic_async,
 )
 from ...utils.json_utils import safe_json_loads as _safe_json_loads
+from ...utils.sqlite_uri import sqlite_uri
 from .models import session_storage_identity
 from .legacy_reconstruction import read_legacy_timeline
 from .provider_migration import (
@@ -1047,7 +1048,7 @@ class DatabaseSession:
         )
         if target is None:
             return False
-        uri = f"{target.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(target.resolve(), "ro")
         with closing(sqlite3.connect(uri, uri=True)) as connection:
             row = connection.execute(
                 "SELECT 1 FROM event_log WHERE idempotency_key = ?",

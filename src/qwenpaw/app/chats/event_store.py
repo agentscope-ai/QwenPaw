@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 from uuid import uuid4
 
+from ...utils.sqlite_uri import sqlite_uri
 from .event_schema import initialize_database
 
 _BUSY_TIMEOUT_MS = 5_000
@@ -253,7 +254,7 @@ class ConversationEventStore:
         """Read committed events in append order using a read-only handle."""
         if after_seq < 0:
             raise ValueError("after_seq must not be negative")
-        uri = f"{self._path.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(self._path.resolve(), "ro")
         connection = sqlite3.connect(uri, uri=True)
         connection.row_factory = sqlite3.Row
         try:
@@ -267,7 +268,7 @@ class ConversationEventStore:
 
     def read_object(self, content_hash: str) -> tuple[str, bytes] | None:
         """Read one immutable object by hash."""
-        uri = f"{self._path.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(self._path.resolve(), "ro")
         connection = sqlite3.connect(uri, uri=True)
         connection.row_factory = sqlite3.Row
         try:
