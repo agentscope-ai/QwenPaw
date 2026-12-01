@@ -26,7 +26,7 @@
     "confirmPhone": "Confirmar este celular",
     "phoneConnected": "Login concluído no celular",
     "installOnPhone": "Continue no celular para adicionar o aplicativo à tela inicial.",
-    "expired": "Código QR expirado",
+    "expired": "Código QR inválido",
     "refreshQr": "Atualizar código QR"
   },
   "accessibility": {

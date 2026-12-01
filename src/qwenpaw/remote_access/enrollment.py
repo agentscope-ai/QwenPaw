@@ -298,6 +298,15 @@ class RelayEnrollmentService:
                                 await self.store.save_async(
                                     replace(current, session=None),
                                 )
+                else:
+                    if method == "GET" and path.startswith(
+                        "/api/v1/qwenpaw-web/login-requests/",
+                    ):
+                        raise RelayPlatformError(
+                            "qr_gone",
+                            str(exc),
+                            status_code=410,
+                        ) from exc
             raise
 
     async def revoke_binding(self, state: RelayNodeState | None) -> bool:

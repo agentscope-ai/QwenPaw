@@ -37,7 +37,7 @@
     "confirmPhone": "Confirm this phone",
     "phoneConnected": "Phone signed in",
     "installOnPhone": "Continue on your phone to add the app to your home screen.",
-    "expired": "QR code expired",
+    "expired": "QR code no longer valid",
     "refreshQr": "Refresh QR code"
   },
   "mcpFeature": {

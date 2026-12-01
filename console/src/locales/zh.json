@@ -37,7 +37,7 @@
     "confirmPhone": "确认这台手机登录",
     "phoneConnected": "手机已登录",
     "installOnPhone": "继续在手机上添加到桌面，即可开始使用。",
-    "expired": "二维码已过期",
+    "expired": "二维码已失效",
     "refreshQr": "刷新二维码"
   },
   "mcpFeature": {

@@ -26,7 +26,7 @@
     "confirmPhone": "Konfirmasi ponsel ini",
     "phoneConnected": "Ponsel berhasil masuk",
     "installOnPhone": "Lanjutkan di ponsel untuk menambahkan aplikasi ke layar utama.",
-    "expired": "Kode QR kedaluwarsa",
+    "expired": "Kode QR tidak lagi berlaku",
     "refreshQr": "Perbarui kode QR"
   },
   "accessibility": {

@@ -26,7 +26,7 @@
     "confirmPhone": "このスマートフォンを承認",
     "phoneConnected": "スマートフォンでログインしました",
     "installOnPhone": "スマートフォンで操作を続け、アプリをホーム画面に追加してください。",
-    "expired": "QR コードの有効期限が切れました",
+    "expired": "この QR コードは無効です",
     "refreshQr": "QR コードを更新"
   },
   "accessibility": {

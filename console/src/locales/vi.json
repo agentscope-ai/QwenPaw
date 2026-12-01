@@ -26,7 +26,7 @@
     "confirmPhone": "Xác nhận điện thoại này",
     "phoneConnected": "Đã đăng nhập trên điện thoại",
     "installOnPhone": "Tiếp tục trên điện thoại để thêm ứng dụng vào màn hình chính.",
-    "expired": "Mã QR đã hết hạn",
+    "expired": "Mã QR không còn hiệu lực",
     "refreshQr": "Làm mới mã QR"
   },
   "accessibility": {

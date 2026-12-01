@@ -10,6 +10,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { ApiError } from "../../api/request";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { SharedModal } from "../../components/interaction/SharedModal";
 import {
@@ -156,35 +157,40 @@ function PlatformAccessDialog() {
     let finished = false;
     let exchanged = false;
     let polling = false;
+    const expire = () => {
+      if (!active || exchanged) return;
+      finished = true;
+      setError("");
+      setExpired(true);
+    };
     const timer = window.setInterval(() => {
       if (polling || finished) return;
       polling = true;
       void platformAccessApi
         .mobileStatus(ticket.request_id)
         .then((value) => {
-          if (!active) return;
+          if (!active || (finished && value.status !== "exchanged")) return;
           setStatus(value);
           exchanged = value.status === "exchanged";
           finished = exchanged;
         })
         .catch((error) => {
-          if (active) {
-            setError(failure(error));
-            void refresh().catch(() => {});
-            finished = true;
+          if (!active || finished) return;
+          if (error instanceof ApiError && error.status === 410) {
+            window.clearTimeout(expiry);
+            expire();
+            return;
           }
+          setError(failure(error));
+          void refresh().catch(() => {});
+          finished = true;
         })
         .finally(() => {
           polling = false;
         });
     }, 1500);
     const expiry = window.setTimeout(
-      () => {
-        if (!finished && active) {
-          finished = true;
-          setExpired(true);
-        }
-      },
+      expire,
       Math.max(0, ticket.expires_at * 1000 - Date.now()),
     );
     return () => {
