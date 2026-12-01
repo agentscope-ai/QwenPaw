@@ -113,13 +113,23 @@ export const LongTextPasteInput = forwardRef<
   ref,
 ) {
   const choosePaste = useContext(LongTextPasteContext);
+  const isAndroid = /Android/i.test(navigator.userAgent);
 
   return (
     <Input.TextArea
       {...props}
-      enterKeyHint={
-        /Android/i.test(navigator.userAgent) ? "enter" : props.enterKeyHint
-      }
+      enterKeyHint={isAndroid ? "enter" : props.enterKeyHint}
+      onPressEnter={(event) => {
+        if (
+          isAndroid &&
+          !event.shiftKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey
+        )
+          return;
+        props.onPressEnter?.(event);
+      }}
       data-quote-composer
       ref={ref}
       onSelect={(event) => {

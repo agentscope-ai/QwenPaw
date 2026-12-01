@@ -2808,8 +2808,8 @@ export default function ChatPage() {
   useEffect(() => {
     const handleEnterEnqueue = (e: KeyboardEvent) => {
       if (!isChatActive() || e.key !== "Enter" || e.shiftKey) return;
-      // Let Android insert a native newline before the SDK's capture-phase
-      // submit/queue handlers see Enter. The send button still submits.
+      // Plain Enter in the Android composer belongs to the keyboard or its
+      // completion menu. Bypass both keyboard enqueue paths.
       if (
         !e.ctrlKey &&
         !e.metaKey &&
@@ -2820,7 +2820,24 @@ export default function ChatPage() {
         ) &&
         chatMessagesAreaRef.current?.contains(e.target)
       ) {
-        e.stopPropagation();
+        if (
+          !MESSAGE_QUEUE_ENABLED &&
+          usesQwenPawBackend &&
+          chatLoadingRef.current &&
+          !e.isComposing
+        ) {
+          // The SDK captures Enter for steering before the textarea receives it.
+          // Its mention popup handles Enter itself while its listbox is open.
+          const popup = e.target
+            .closest("[aria-describedby]")
+            ?.getAttribute("aria-describedby");
+          if (
+            !popup ||
+            !document.getElementById(popup)?.querySelector('[role="listbox"]')
+          ) {
+            e.stopPropagation();
+          }
+        }
         return;
       }
       if (!MESSAGE_QUEUE_ENABLED) return;
@@ -2886,6 +2903,7 @@ export default function ChatPage() {
     queueKey,
     sdkSessionAdapter,
     isSessionTransition,
+    usesQwenPawBackend,
   ]);
 
   const handleQueueRemove = useCallback(

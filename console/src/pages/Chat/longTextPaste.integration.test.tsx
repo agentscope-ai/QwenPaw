@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import ComposedProvider from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/ChatAnywhere/ComposedProvider";
 import SdkInput from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/Input";
 import type { IAgentScopeRuntimeWebUIOptions } from "@agentscope-ai/chat";
@@ -70,9 +71,13 @@ function Composer({
   scopeKey = "session-a",
   beforeSubmit,
   queue,
+  suggestions,
 }: {
   upload: UploadRequest;
   queue?: ComponentProps<typeof SdkInput>["queue"];
+  suggestions?: NonNullable<
+    IAgentScopeRuntimeWebUIOptions["sender"]
+  >["suggestions"];
   submit?: ComponentProps<typeof SdkInput>["onSubmit"];
   attachments?: boolean;
   scopeKey?: string;
@@ -91,6 +96,7 @@ function Composer({
             sender: {
               ...defaultConfig.sender,
               beforeSubmit,
+              suggestions,
               attachments: attachments ? { customRequest: upload } : undefined,
               components: {
                 input: LongTextPasteInput,
@@ -173,8 +179,11 @@ describe("long-text paste with the installed SDK", () => {
       .spyOn(window.navigator, "userAgent", "get")
       .mockReturnValue("Mozilla/5.0 (Linux; Android 14)");
     try {
-      const { textarea, submit, container } = await setup("one\ntwo");
+      const { textarea, submit, container } = await setup("one");
       expect(textarea).toHaveAttribute("enterkeyhint", "enter");
+      await userEvent.type(textarea, "{End}{Enter}two");
+      expect(textarea).toHaveValue("one\ntwo");
+      expect(submit).not.toHaveBeenCalled();
       const button = container.querySelector<HTMLButtonElement>(
         'button[class*="send"]',
       );
@@ -182,6 +191,30 @@ describe("long-text paste with the installed SDK", () => {
       fireEvent.click(button!);
       await waitFor(() => expect(submit).toHaveBeenCalled());
       expect(submit.mock.calls[0][0].query).toBe("one\ntwo");
+    } finally {
+      agent.mockRestore();
+    }
+  });
+
+  it("keeps Enter available to select Android slash commands", async () => {
+    const agent = vi
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Android");
+    try {
+      const submit = vi.fn();
+      render(
+        <Composer
+          upload={vi.fn()}
+          submit={submit}
+          suggestions={[{ label: "Help", value: "help" }]}
+        />,
+      );
+      const textarea = screen.getByRole("textbox");
+      await userEvent.type(textarea, "/hel");
+      await screen.findByText("Help");
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => expect(textarea).toHaveValue("/help "));
+      expect(submit).not.toHaveBeenCalled();
     } finally {
       agent.mockRestore();
     }
