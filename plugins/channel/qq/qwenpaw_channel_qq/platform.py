@@ -277,7 +277,6 @@ class QQPlatform:
         self._loop = asyncio.get_running_loop()
         self._http = httpx.AsyncClient(timeout=30)
         self._stop_event.clear()
-        self._close_errors.clear()
         self._ws_thread = threading.Thread(
             target=self._run_ws_forever,
             name="qq-gateway",
@@ -1358,10 +1357,11 @@ class QQPlatform:
             min(state.reconnect_attempts, len(RECONNECT_DELAYS) - 1)
         ]
 
-    def _wait_and_check_reconnect(self, state):
-        delay = RECONNECT_DELAYS[
-            min(state.reconnect_attempts, len(RECONNECT_DELAYS) - 1)
-        ]
+    def _wait_and_check_reconnect(self, state, delay=None):
+        if delay is None:
+            delay = RECONNECT_DELAYS[
+                min(state.reconnect_attempts, len(RECONNECT_DELAYS) - 1)
+            ]
         state.reconnect_attempts += 1
         maximum = self.config.get("max_reconnect_attempts", 100)
         if maximum != -1 and state.reconnect_attempts >= maximum:
@@ -1377,10 +1377,47 @@ class QQPlatform:
         with self._heartbeat_lock:
             self._heartbeats = {hb for hb in self._heartbeats if hb.is_alive()}
 
+    def _release_ws(self, graceful=False):
+        """Keep ownership until the WebSocket has released its socket."""
+        ws = self._ws
+        if ws is None:
+            return
+        try:
+            if graceful:
+                ws.close()
+        finally:
+            # A peer CLOSE can clear connected before closing the socket.
+            if ws.sock is not None:
+                ws.shutdown()
+            if ws.sock is not None:
+                raise RuntimeError(f"QQ_SOCKET_STOP_INCOMPLETE")
+            self._ws = None
+
+    def _cleanup_ws(self, graceful=False):
+        try:
+            self._release_ws(graceful)
+        except Exception as exc:
+            if self._stop_event.is_set():
+                self._close_errors.append(exc)
+            else:
+                logger.warning(
+                    f"QQ socket cleanup failed; continuing reconnect",
+                    exc_info=True,
+                )
+
     def _ws_connect_once(self, state, websocket):
         if self._stop_event.is_set():
             return False
         self._reap_heartbeats()
+        if self._ws is not None:
+            try:
+                self._release_ws()
+            except Exception:
+                logger.warning(
+                    f"QQ previous socket is still open; retrying cleanup",
+                    exc_info=True,
+                )
+                return self._wait_and_check_reconnect(state)
         if state.should_refresh_token:
             self._clear_token_cache()
             state.should_refresh_token = False
@@ -1412,6 +1449,7 @@ class QQPlatform:
                 timeout=15,
                 enable_multithread=True,
             )
+            self._ws = ws
             ws.settimeout(1)
         except QQApiError as exc:
             operation = (
@@ -1425,10 +1463,10 @@ class QQPlatform:
             logger.warning(
                 f"QQ gateway connection failed ({type(exc).__name__})",
             )
+            self._cleanup_ws()
             return self._wait_and_check_reconnect(state)
         self._epoch += 1
         epoch = self._epoch
-        self._ws = ws
         hb = _HeartbeatController(ws, self._stop_event, state)
         with self._heartbeat_lock:
             self._heartbeats.add(hb)
@@ -1481,45 +1519,20 @@ class QQPlatform:
             else:
                 with self._heartbeat_lock:
                     self._heartbeats.discard(hb)
-            try:
-                ws.close()
-                if ws.connected:
-                    raise RuntimeError("QQ_SOCKET_STOP_INCOMPLETE")
-            except Exception as exc:
-                if self._stop_event.is_set():
-                    # Explicit-stop callers need the failure and the still-owned
-                    # handle to remain visible for QQ_NATIVE_CLOSE_FAILED.
-                    self._close_errors.append(exc)
-                else:
-                    logger.warning(
-                        f"QQ socket cleanup failed; continuing reconnect",
-                        exc_info=True,
-                    )
-            else:
-                self._ws = None
-            finally:
-                if not self._stop_event.is_set():
-                    self._ws = None
+            self._cleanup_ws(graceful=True)
             if not self._stop_event.is_set():
                 self._bridge(self.on_state("disconnected"), epoch)
         if self._stop_event.is_set():
             return False
-        delay = self._compute_reconnect_delay(state)
-        state.reconnect_attempts += 1
-        maximum = self.config.get("max_reconnect_attempts", 100)
-        if maximum != -1 and state.reconnect_attempts >= maximum:
-            logger.error(f"QQ max reconnect attempts reached ({maximum})")
-            return False
-        logger.info(
-            f"QQ reconnecting in {delay}s, attempt {state.reconnect_attempts}",
+        return self._wait_and_check_reconnect(
+            state,
+            self._compute_reconnect_delay(state),
         )
-        return not self._stop_event.wait(delay)
 
     def _run_ws_forever(self):
         try:
             import websocket
 
-            self._close_errors.clear()
             self._sync_http = httpx.Client(timeout=15)
             while self._ws_connect_once(self._state, websocket):
                 pass
@@ -1573,10 +1586,11 @@ class QQPlatform:
             if not task.done() and task not in self._cancelled_tasks:
                 self._cancelled_tasks.add(task)
                 task.cancel()
-        if self._ws is not None:
+        ws = self._ws
+        if ws is not None:
             try:
                 # Public abort interrupts native recv; close completes handshake.
-                self._ws.abort()
+                ws.abort()
             except Exception as exc:
                 self._close_errors.append(exc)
         if pending or self._io_tasks:
@@ -1591,21 +1605,15 @@ class QQPlatform:
             await self._file_io(thread.join, 16)
             if thread.is_alive():
                 raise RuntimeError("QQ_THREAD_STOP_INCOMPLETE")
+        if self._ws is not None:
+            try:
+                await self._file_io(self._release_ws)
+            except Exception as exc:
+                self._close_errors.append(exc)
         with self._heartbeat_lock:
             heartbeats = tuple(self._heartbeats)
         for heartbeat in heartbeats:
             await self._file_io(heartbeat.join)
-        if self._ws is not None:
-            # A peer-disconnect cleanup may race with stop(). Recheck a handle
-            # retained by that race after the gateway thread has exited.
-            try:
-                self._ws.close()
-                if self._ws.connected:
-                    raise RuntimeError("QQ_SOCKET_STOP_INCOMPLETE")
-            except Exception as exc:
-                self._close_errors.append(exc)
-            else:
-                self._ws = None
         if (
             self._http is not None
             and not self._http_closed
