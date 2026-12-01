@@ -34,6 +34,12 @@ export function attachBottomFollow(
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(reconcile);
   };
+  const resume = () => {
+    following = true;
+    manualUntil = 0;
+    bottom();
+    schedule();
+  };
   const input = () => {
     manualUntil = performance.now() + 250;
     // Pause before the browser applies the gesture. Its scroll event decides
@@ -46,33 +52,39 @@ export function attachBottomFollow(
     });
   };
   const keydown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || !(event.target instanceof HTMLElement))
+    const { key, target, shiftKey } = event;
+    if (
+      event.defaultPrevented ||
+      !(target instanceof HTMLElement) ||
+      !scroll.contains(target)
+    )
       return;
-    const { key } = event;
-    const pageUp = key === "PageUp" || (key === " " && event.shiftKey);
+    const pageUp = key === "PageUp" || (key === " " && shiftKey);
     const away = key === "ArrowUp" || key === "Home" || pageUp;
     if (!away && !["ArrowDown", "PageDown", "End", " "].includes(key)) return;
-    if (!scroll.contains(event.target)) return;
-    if (event.target !== scroll) {
-      if (
-        event.target.isContentEditable ||
-        event.target.closest(
-          "input, textarea, select, [contenteditable='true']",
-        )
-      )
-        return;
-      input();
+    if (
+      target !== scroll &&
+      (target.isContentEditable ||
+        target.closest("input, textarea, select, [contenteditable='true']"))
+    )
+      return;
+
+    const modified = event.altKey || event.ctrlKey || event.metaKey;
+    if (key === "End" && !modified && !shiftKey) {
+      // Layout changes can interrupt a native jump before it reaches bottom.
+      event.preventDefault();
+      resume();
       return;
     }
     input();
     if (
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      (event.shiftKey && key !== " ")
+      target !== scroll ||
+      modified ||
+      (shiftKey && key !== " ") ||
+      !away ||
+      distanceFromBottom(scroll) > BOTTOM_THRESHOLD_PX
     )
       return;
-    if (!away || distanceFromBottom(scroll) > BOTTOM_THRESHOLD_PX) return;
 
     // Leave the follow zone before a streamed update can interrupt native
     // smooth scrolling. Outside this zone the browser handles the keys.
@@ -146,12 +158,7 @@ export function attachBottomFollow(
   observeChildren();
   bottom();
   return {
-    resume() {
-      following = true;
-      manualUntil = 0;
-      bottom();
-      schedule();
-    },
+    resume,
     dispose() {
       disposed = true;
       cancelAnimationFrame(frame);

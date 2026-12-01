@@ -465,20 +465,28 @@ def test_end_from_copy_button_restores_live_follow(page: Page) -> None:
     copy.click()
     expect(copy).to_be_focused()
     page.wait_for_timeout(300)
-    page.keyboard.press("End")
-    # Model the browser's native End scroll for headless Chromium. The key
-    # must remain unhandled by the custom controller for this to take effect.
-    scroller.evaluate(
-        "el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); }",
-    )
-    expect(scroller).to_have_js_property("scrollTop", 0)
+    expect(scroller).not_to_have_js_property("scrollTop", 0)
 
-    scroller.evaluate(
+    return_to_latest = page.get_by_role("button", name="Scroll to bottom")
+    expect(return_to_latest).to_be_visible()
+    page.keyboard.press("End")
+    expect(scroller).to_have_js_property("scrollTop", 0)
+    expect(return_to_latest).to_be_hidden()
+
+    latest_content = scroller.locator("#history-1 .qwenpaw-bubble-content")
+    height = scroller.evaluate("el => el.scrollHeight")
+    latest_content.evaluate(
         """el => {
-            const content = el.querySelector(
-                "#history-1 .qwenpaw-bubble-content"
-            );
-            content.appendChild(document.createTextNode(" streamed reply"));
+            for (let i = 0; i < 30; i++) {
+                const paragraph = document.createElement("p");
+                paragraph.textContent = "Additional streamed reply content.";
+                el.append(paragraph);
+            }
         }""",
     )
-    page.wait_for_function("el => Math.abs(el.scrollTop) < 1", arg=element)
+    page.wait_for_function(
+        "([el, height]) => el.scrollHeight > height + 100",
+        arg=[element, height],
+    )
+    expect(scroller).to_have_js_property("scrollTop", 0)
+    expect(return_to_latest).to_be_hidden()

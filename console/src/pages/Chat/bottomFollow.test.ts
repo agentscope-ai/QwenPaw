@@ -122,10 +122,10 @@ describe("Chat bottom following", () => {
     s.flush();
     expect(s.scroll.scrollTop).toBe(-40);
 
-    s.scroll.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
-    s.scroll.scrollTop = 0;
-    s.scroll.dispatchEvent(new Event("scroll"));
-    s.flush();
+    const end = new KeyboardEvent("keydown", { key: "End", cancelable: true });
+    s.scroll.dispatchEvent(end);
+    expect(end.defaultPrevented).toBe(true);
+    expect(s.scroll.scrollTop).toBe(0);
     expect(s.report).toHaveBeenLastCalledWith(false);
     s.tick();
     s.scroll.scrollTop = -4;
@@ -153,7 +153,7 @@ describe("Chat bottom following", () => {
     expect(distanceFromBottom(s.scroll)).toBe(0);
     s.control.dispose();
   });
-  it("recognizes End from a message control as user scrolling", () => {
+  it("jumps to the latest and follows growth on End from a message button", () => {
     const s = setup();
     s.flush();
     s.manual(100);
@@ -167,15 +167,40 @@ describe("Chat bottom following", () => {
       cancelable: true,
     });
     copy.dispatchEvent(end);
-    expect(end.defaultPrevented).toBe(false);
-
-    s.scroll.scrollTop = 600;
-    s.scroll.dispatchEvent(new Event("scroll"));
+    expect(end.defaultPrevented).toBe(true);
     expect(s.scroll.scrollTop).toBe(600);
-    s.flush();
+    expect(s.report).toHaveBeenLastCalledWith(false);
+
     s.grow();
     s.flush();
     expect(s.scroll.scrollTop).toBe(900);
+    s.control.dispose();
+  });
+  it("leaves modified End and End in an editor to the browser", () => {
+    const s = setup();
+    s.flush();
+    s.manual(100);
+
+    const shiftEnd = new KeyboardEvent("keydown", {
+      key: "End",
+      shiftKey: true,
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(shiftEnd);
+    expect(shiftEnd.defaultPrevented).toBe(false);
+
+    const editor = s.scroll.appendChild(document.createElement("textarea"));
+    editor.focus();
+    const end = new KeyboardEvent("keydown", {
+      key: "End",
+      bubbles: true,
+      cancelable: true,
+    });
+    editor.dispatchEvent(end);
+    expect(end.defaultPrevented).toBe(false);
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(100);
     s.control.dispose();
   });
   it("leaves modified navigation keys to the browser", () => {
