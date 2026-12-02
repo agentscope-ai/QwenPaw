@@ -176,6 +176,35 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
         status="completed",
     )
     assert store.can_fork_turn(session_id="s", turn_id=recorder.turn_id)
+    if attachment:
+        child = TranscriptStore(tmp_path / "fork.db")
+        try:
+            child.fork_completed_turn_from(
+                source_path=store.path,
+                source_session_id="s",
+                source_chat_id="chat",
+                turn_id=recorder.turn_id,
+                target_session_id="fork",
+                target_user_id="u",
+                target_channel="console",
+            )
+            identity = dict(session_id="fork", user_id="u", channel="console")
+            correction_id = result.output[1].id
+            page = child.get_page(**identity)
+            corrections = [
+                message
+                for message in page.messages
+                if message.id == correction_id
+            ]
+            assert len(corrections) == 1
+            assert corrections[0].content[1].file_url == str(file)
+            snapshot = child.read_runtime_state(**identity)
+            context = snapshot.state["agent"]["state"]["context"]
+            assert [message["id"] for message in context].count(
+                correction_id,
+            ) == 1
+        finally:
+            child.close()
     store.close()
 
 
