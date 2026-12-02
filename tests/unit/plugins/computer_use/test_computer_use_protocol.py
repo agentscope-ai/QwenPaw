@@ -249,6 +249,50 @@ def test_run_steps_rejects_inputs_outside_its_contract(steps: Any) -> None:
         _native_request("run_steps", steps=steps)
 
 
+@pytest.mark.parametrize(
+    ("action", "values", "step"),
+    [
+        ("fill", {"text": "Alex"}, {"text": "Alex"}),
+        ("fill", {}, {"text": ""}),
+        ("choose", {"option": " Other "}, {"option": "Other"}),
+        ("check", {}, {}),
+        ("uncheck", {}, {}),
+    ],
+)
+def test_a_step_kind_alone_is_a_one_step_batch(
+    action: str,
+    values: dict[str, str],
+    step: dict[str, str],
+) -> None:
+    method, params, include_images = _native_request(
+        action,
+        element_id=" atspi-7 ",
+        **values,
+    )
+
+    assert method == "run_steps"
+    assert params == {
+        "steps": [{"do": action, "element_id": "atspi-7", **step}],
+    }
+    assert include_images is True
+
+
+@pytest.mark.parametrize(
+    ("action", "values"),
+    [
+        ("fill", {"text": "x"}),
+        ("check", {}),
+        ("choose", {"element_id": "atspi-7", "option": " "}),
+    ],
+)
+def test_a_step_kind_alone_needs_its_element_and_option(
+    action: str,
+    values: dict[str, str],
+) -> None:
+    with pytest.raises(ValueError):
+        _native_request(action, **values)
+
+
 def test_checked_state_is_rendered_only_when_reported() -> None:
     base = {"id": "atspi-1", "role": "check box", "name": "Blink"}
 

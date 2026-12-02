@@ -232,7 +232,14 @@ window or popup appeared, so continue from it without observing again.
 A step can only reference an element of the current observation, never one
 that appears after an earlier step. When the user asked to confirm, save,
 apply, or close once the changes are made, end the batch with that step; it
-runs only if every earlier step succeeded.
+runs only if every earlier step succeeded. A dialog that asks for a value and
+then a confirming button, such as a file name and Save, a new name and Rename
+or Create, or a search term and Find, takes one batch: `fill` the field, then
+`click` the button.
+
+`fill`, `choose`, `check`, and `uncheck` are also actions on their own, for a
+single change: pass `element_id`, plus `text` for `fill` or `option` for
+`choose`. They are verified like a batch step.
 
 Use single actions instead to explore, when the next action depends on the
 result of an earlier one, for coordinate input, and for deleting, sending,

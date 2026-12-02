@@ -54,6 +54,10 @@ ComputerUseAction = Literal[
     "begin_text_edit",
     "set_value",
     "run_steps",
+    "fill",
+    "choose",
+    "check",
+    "uncheck",
     "wait",
     "stop",
 ]
@@ -68,6 +72,9 @@ _BATCH_FIELDS = {
     "uncheck": ("element_id",),
     "press_key": ("key",),
 }
+# Batch step kinds that also work as a single action: a one-step batch, so
+# the model gets the same verified result whichever form it reaches for.
+_STEP_ACTIONS = ("fill", "choose", "check", "uncheck")
 # Each step waits for the window to settle and is then checked, so a batch
 # needs more time than one action; the helper bounds every step itself.
 _BATCH_STEP_DEADLINE_MS = 4000
@@ -392,6 +399,7 @@ async def computer_use(
     text: str = "",
     value: str = "",
     key: str = "",
+    option: str = "",
     steps: list[dict[str, Any]] | str | None = None,
     wait_ms: int = 500,
     timeout_ms: int = 10000,
@@ -413,6 +421,8 @@ async def computer_use(
     observation in order, each an object with ``do`` (``click``, ``fill``,
     ``choose``, ``check``, ``uncheck`` or ``press_key``) plus ``element_id``,
     and ``text`` for fill, ``option`` for choose or ``key`` for press_key.
+    ``fill``, ``choose``, ``check`` and ``uncheck`` also work alone, with
+    ``element_id`` and ``text`` or ``option``.
     """
     # Each early return maps to one refusal reason the model must be able to
     # tell apart, so they are reported individually rather than merged.
@@ -460,6 +470,7 @@ async def computer_use(
             text=text,
             value=value,
             key=key,
+            option=option,
             steps=steps,
         )
         deadline_ms = max(100, min(timeout_ms, 30_000))
@@ -491,7 +502,7 @@ async def computer_use(
                 Mapping,
             )
         ) or (
-            action == "run_steps"
+            method == "run_steps"
             and isinstance(stopped, Mapping)
             and stopped.get("reason") == "step_failed"
         )
@@ -636,11 +647,27 @@ def _native_request(
         # A batch that stops at a new window or popup returns its observation
         # with screenshots, saving the separate observe call.
         return action, {"steps": _batch_steps(values.get("steps"))}, True
+    if action in _STEP_ACTIONS:
+        element_id = str(values.get("element_id") or "").strip()
+        if not element_id:
+            raise ValueError(
+                f"{action} requires element_id from observe_window.",
+            )
+        step = {"do": action, "element_id": element_id}
+        if action == "fill":
+            step["text"] = str(values.get("text") or "")
+        if action == "choose":
+            option = str(values.get("option") or "").strip()
+            if not option:
+                raise ValueError("choose requires option, the label to pick.")
+            step["option"] = option
+        return "run_steps", {"steps": _batch_steps([step])}, True
     raise ValueError(
         "Unknown action. Valid actions: list_apps, list_windows, "
         "observe_window, launch_app, close_window, click, "
         "double_click, right_click, scroll, drag, type, press_key, invoke, "
-        "begin_text_edit, set_value, sequence, run_steps, wait, stop.",
+        "begin_text_edit, set_value, sequence, run_steps, fill, choose, "
+        "check, uncheck, wait, stop.",
     )
 
 
