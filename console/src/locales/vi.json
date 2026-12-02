@@ -3518,6 +3518,8 @@
     "remarkPlaceholder": "Nhập ghi chú (tùy chọn)",
     "requireMention": "Yêu cầu nhắc @bot",
     "requireMentionTooltip": "Chỉ trả lời tin nhắn nhóm khi được nhắc tên trực tiếp",
+    "ignoreMentionAll": "Bỏ qua @mọi người",
+    "ignoreMentionAllTooltip": "Khi bật, tin nhắn nhóm nhắc đến tất cả thành viên sẽ bị bỏ qua.",
     "selectToOperate": "Chọn mục để thao tác",
     "selectedCount": "Đã chọn {{count}}",
     "settings": "Cài đặt",

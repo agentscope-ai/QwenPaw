@@ -1710,6 +1710,8 @@
     "groupPolicyTooltip": "Control who can interact with the bot in group chats. Open: everyone; Allowlist: authorized users only",
     "requireMention": "Require @Mention",
     "requireMentionTooltip": "When enabled, bot only responds in group chats when explicitly @mentioned",
+    "ignoreMentionAll": "Ignorar @todos",
+    "ignoreMentionAllTooltip": "Quando ativado, ignora mensagens de grupo que mencionam todos os participantes.",
     "policyOpen": "Abrir",
     "policyAllowlist": "Allowlist",
     "allowFrom": "Allowlist Users",
