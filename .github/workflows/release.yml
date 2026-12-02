@@ -538,10 +538,26 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  preflight-plugin-versions:
+    needs: [resolve, build-wheel, build-plugins]
+    uses: ./.github/workflows/plugin-release-guard.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+      host-artifact: qwenpaw-dist
+      plugins-artifact: qwenpaw-plugins-dist
+      check-source: false
+      check-only: true
+      dry-run: ${{ inputs.dry_run }}
+    secrets:
+      OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+      OSS_ACCESS_KEY_ID: ${{ secrets.OSS_PREFLIGHT_ACCESS_KEY_ID }}
+      OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_PREFLIGHT_ACCESS_KEY_SECRET }}
+
   # ── Gate: publish jobs below run only if every prepare job above is green ──
 
   verify-plugin-versions:
-    needs: [resolve, build-wheel, verify-web, build-desktop, build-plugins, build-docker, full-test-gate]
+    name: Reserve plugin versions
+    needs: [resolve, build-wheel, verify-web, build-desktop, build-plugins, build-docker, full-test-gate, preflight-plugin-versions]
     uses: ./.github/workflows/plugin-release-guard.yml
     with:
       ref: ${{ needs.resolve.outputs.sha }}

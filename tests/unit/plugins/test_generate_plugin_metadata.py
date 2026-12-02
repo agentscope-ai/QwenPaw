@@ -533,6 +533,72 @@ def test_immutable_release_keeps_original_artifact_and_identity(
 
 
 @pytest.mark.parametrize(
+    ("scenario", "error"),
+    [
+        ("new", ""),
+        ("conflict", "immutable version has different content"),
+        ("missing_credentials", "OSS credentials are required"),
+    ],
+)
+def test_immutable_release_check_only(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    scenario,
+    error,
+):
+    import check_plugin_versions
+
+    class ReadOnlyStore:
+        def read(self, key):
+            if scenario == "conflict" and key.endswith(
+                "/demo-plugin/1.0.0.json",
+            ):
+                return b"{}"
+            return None
+
+    source = _make_plugin_tree(tmp_path)
+    manifest = _demo_manifest()
+    (source / "plugin.json").write_text(json.dumps(manifest))
+    dist = tmp_path / "dist"
+    archive = dist / "tool/demo-plugin/demo-plugin-1.0.0.zip"
+    _zip_plugin(source, archive, manifest)
+    monkeypatch.setenv("OSS_ENDPOINT", "oss.example.test")
+    for name in ("OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET"):
+        if scenario == "missing_credentials":
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, "test")
+    monkeypatch.setattr(
+        check_plugin_versions,
+        "OSSStore",
+        lambda bucket: ReadOnlyStore(),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_plugin_versions.py",
+            "release",
+            "--artifacts-root",
+            str(dist),
+            "--check-only",
+        ],
+    )
+
+    if scenario == "missing_credentials":
+        with pytest.raises(SystemExit, match="2"):
+            check_plugin_versions.main()
+    else:
+        assert check_plugin_versions.main() == (1 if error else 0)
+    stderr = capsys.readouterr().err
+    if error:
+        assert error in stderr
+    else:
+        assert not stderr
+
+
+@pytest.mark.parametrize(
     "version,catalog_present",
     [("2.2.2", False), ("2.3.0", False), ("2.2.2", True)],
 )

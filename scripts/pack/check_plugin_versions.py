@@ -230,7 +230,10 @@ def check_release(
         payload = json.dumps(
             record, sort_keys=True, separators=(",", ":")
         ).encode()
-        actual = store.create(key, payload)
+        try:
+            actual = store.create(key, payload)
+        except Exception as exc:
+            raise RuntimeError(f"Could not reserve {key}: {exc}") from exc
         if json.loads(actual) != record:
             raise ValueError(
                 f"{record['plugin_id']}: concurrent version content conflict"
@@ -340,22 +343,36 @@ def main():
     release.add_argument(
         "--bucket", default=os.environ.get("OSS_BUCKET", "qwenpaw-download")
     )
-    release.add_argument("--publish", action="store_true")
+    mode = release.add_mutually_exclusive_group()
+    mode.add_argument("--publish", action="store_true")
+    mode.add_argument("--check-only", action="store_true")
     release.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    access_key_id = os.environ.get("OSS_ACCESS_KEY_ID")
+    offline = args.dry_run and not access_key_id
+    if args.check_only:
+        access_key_secret = os.environ.get("OSS_ACCESS_KEY_SECRET")
+        offline = offline and not access_key_secret
+        if not offline and not (
+            access_key_id
+            and access_key_secret
+            and os.environ.get("OSS_ENDPOINT")
+        ):
+            release.error("OSS credentials are required for preflight")
+        if offline:
+            print(
+                "Read-only plugin preflight (offline; OSS history not checked)"
+            )
+        else:
+            print("Read-only plugin preflight against OSS")
     try:
-        store = (
-            None
-            if args.dry_run and not os.environ.get("OSS_ACCESS_KEY_ID")
-            else lambda: OSSStore(args.bucket)
-        )
         check_release(
             args.artifacts_root,
-            store,
+            None if offline else lambda: OSSStore(args.bucket),
             project_root=args.project_root,
             identity_prefix=args.identity_prefix,
             publish=args.publish,
-            dry_run=args.dry_run,
+            dry_run=args.dry_run or args.check_only,
             baseline=json.loads(
                 Path(__file__)
                 .with_name("channel_release_baseline.json")
