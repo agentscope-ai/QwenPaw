@@ -11,6 +11,17 @@ kill_on_display() {
   done
 }
 
+# Succeed while a process called $1 is still running on this test desktop.
+running_on_display() {
+  local pid
+  for pid in $(pgrep -u "$(id -u)" -x "$1"); do
+    if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "DISPLAY=$DISPLAY"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Refuse to touch application settings unless the session has its own home
 # (desktop.sh started with CU_HOME), so a reset never edits the real profile.
 require_session_home() {

@@ -27,6 +27,21 @@ def load_calls(path, start, end):
     return calls
 
 
+def first_user_text(entry):
+    """The opening user message of a request: the task a session started with."""
+    for message in (entry["request"] or {}).get("messages") or []:
+        if message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, list):
+                content = "".join(
+                    part.get("text", "")
+                    for part in content
+                    if isinstance(part, dict)
+                )
+            return (content or "").strip()
+    return ""
+
+
 def requested_tools(call, following):
     """The tool calls a model turn produced.
 
@@ -99,6 +114,12 @@ def main():
     args = parser.parse_args()
     run = json.load(open(args.run))
     calls = load_calls(args.calls, run["started"], run["finished"])
+    # Other sessions can call the model in the same time window (an agent the
+    # run delegated to, or an earlier run that outlived its client); only the
+    # requests that carry this run's task belong to it.
+    task = (run.get("task") or "").strip()
+    other_sessions = [c for c in calls if task and first_user_text(c) != task]
+    calls = [c for c in calls if c not in other_sessions]
     # A rejected request (rate limit, server error) is retried by the client
     # with the same messages; it is not a separate model turn.
     rejected = [c for c in calls if c["status"] != 200]
@@ -137,6 +158,7 @@ def main():
         "completion_tokens": sum(r["completion_tokens"] or 0 for r in rows),
         "tool_calls_by_kind": dict(kinds),
         "rejected_requests": [c["status"] for c in rejected],
+        "other_session_requests": len(other_sessions),
     }
     events_path = args.run.replace(".run.json", ".events.jsonl")
     try:

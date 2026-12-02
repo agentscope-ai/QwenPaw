@@ -19,9 +19,17 @@ mkdir -p "$STATE"
 chmod 700 "$STATE"
 
 stop() {
+  local name pid
   for name in openbox atspi dbus xvnc; do
     if [[ -f "$STATE/$name.pid" ]]; then
-      kill "$(cat "$STATE/$name.pid")" 2>/dev/null || true
+      pid="$(cat "$STATE/$name.pid")"
+      kill "$pid" 2>/dev/null || true
+      # Wait for the exit: a restart that finds the old X socket still in
+      # place would hand the new window manager to the dying server.
+      for _ in $(seq 50); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
       rm -f "$STATE/$name.pid"
     fi
   done
