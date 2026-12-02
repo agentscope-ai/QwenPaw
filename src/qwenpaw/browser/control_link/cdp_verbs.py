@@ -26,6 +26,13 @@ _READY_ACCEPT = {
     "networkidle": {"complete"},
 }
 
+
+def wait_timeout_ms(params: Mapping[str, Any]) -> float:
+    """Return the requested wait timeout without replacing an explicit zero."""
+    value = params.get("timeout")
+    return 30_000.0 if value is None else float(value)
+
+
 _NAMED_KEYS = {
     "Enter": ("Enter", 13, "\r"),
     "Tab": ("Tab", 9, None),
@@ -576,8 +583,9 @@ class CdpVerbsMixin:
                 ),
                 reason=f"unknown load state {state!r}",
             )
-        deadline = time.monotonic() + (
-            float(params.get("timeout") or 30_000.0) / 1000.0
+        timeout_ms = wait_timeout_ms(params)
+        deadline = (
+            None if timeout_ms == 0 else time.monotonic() + timeout_ms / 1000.0
         )
         while True:
             output = await self._cdp(
@@ -593,7 +601,7 @@ class CdpVerbsMixin:
             ready = str(output.get("result", {}).get("value", ""))
             if ready in accepted:
                 break
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise BrowserError(
                     category=ErrorCategory.RETRYABLE,
                     cause=ErrorCause.TIMING,
@@ -738,7 +746,7 @@ class CdpVerbsMixin:
                 ),
                 reason=f"unknown locator wait state {state!r}",
             )
-        timeout_ms = float(params.get("timeout", 30_000))
+        timeout_ms = wait_timeout_ms(params)
         if timeout_ms < 0:
             raise BrowserError(
                 category=ErrorCategory.FATAL,
