@@ -29,7 +29,7 @@ from ..constant import (
     CUSTOM_AGENT_STARTUP_CONCURRENCY,
 )
 from ..config.utils import load_config
-from ..utils.io_utils import run_async_to_completion, run_sync_io
+from ..utils.io_utils import run_async_to_completion
 from ..utils.logging import sanitize_log_value
 from ..utils.startup_display import AgentStartupDisplay
 
