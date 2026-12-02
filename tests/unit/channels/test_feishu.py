@@ -274,6 +274,26 @@ async def test_dm_and_group_mention_keep_sender_and_reply_target(
     assert "answer" in row["content"]
 
 
+async def test_location_message_is_parsed(native):
+    rt = native
+    event = await ingress(
+        rt,
+        message(
+            "location",
+            kind="location",
+            content={
+                "locationName": "\u793a\u4f8b\u516c\u56ed",
+                "latitude": 31.2304,
+                "longitude": 121.4737,
+            },
+        ),
+    )
+    texts = [p["text"] for p in event["content_parts"] if p.get("type") == "text"]
+    assert any(
+        "\u793a\u4f8b\u516c\u56ed" in t and "31.2304" in t for t in texts
+    )
+
+
 async def test_image_download_and_upload_preserve_bytes(native, tmp_path):
     rt = native
     event = await ingress(
