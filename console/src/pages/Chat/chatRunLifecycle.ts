@@ -230,9 +230,41 @@ export async function resumeChatQueue(
 ) {
   const store = useMessageQueueStore.getState();
   store.loadFromStorage(queueKey);
-  const items = store.getDispatchQueue(queueKey);
+  let items = store.getDispatchQueue(queueKey);
+  let unconfirmed: QueueItem[] = [];
+  if (
+    chatId &&
+    items.length &&
+    items.every((item) => item.hostInput && item.hostInput !== "paused")
+  ) {
+    // Stop parks host inputs immediately. Resume can precede the receipt poll.
+    const receipts = await Promise.all(
+      items.map((item) =>
+        refreshHostInput(
+          chatId,
+          undefined,
+          agentId,
+          queueKey,
+          item,
+          errorMessage,
+        ),
+      ),
+    );
+    unconfirmed = items.filter((_, index) => !receipts[index]);
+    items = store.getDispatchQueue(queueKey);
+  }
   if (!items.length) return;
   const paused = items.filter((item) => item.hostInput === "paused");
+  if (
+    !paused.length &&
+    unconfirmed.some((old) =>
+      items.some(
+        (item) => item.id === old.id && item.hostInput === old.hostInput,
+      ),
+    )
+  ) {
+    throw new Error(errorMessage);
+  }
   if (!chatId || !paused.length || items.some((item) => !item.hostInput)) {
     if (items[0].status === "failed")
       store.setItemStatus(queueKey, items[0].id, "pending");
