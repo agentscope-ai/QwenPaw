@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from contextlib import aclosing
 
 import pytest
 
@@ -74,6 +76,27 @@ class TestConsoleChannelContract(ChannelContractTest):
         assert channel._no_text_debounce is False
         assert channel._display_config.show_tool_calls is True
         assert channel._display_config.show_tool_results is True
+
+    async def test_close_stream_finalizes_its_process_in_the_same_task(
+        self,
+        instance,
+        monkeypatch,
+    ):
+        tasks = []
+
+        async def process(request):
+            try:
+                yield Event(object="response", status=RunStatus.InProgress)
+            finally:
+                tasks.append(asyncio.current_task())
+
+        monkeypatch.setattr(instance, "_process", process)
+        request = instance.build_agent_request_from_native(
+            {"sender_id": "u1", "content_parts": [TextContent(text="hi")]},
+        )
+        async with aclosing(instance.stream_one(request)) as stream:
+            await anext(stream)
+        assert tasks == [asyncio.current_task()]
 
     async def test_start_send_and_stop(self, instance, capsys):
         await instance.stop()

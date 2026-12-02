@@ -3942,12 +3942,12 @@
       "edit": "Editar",
       "retry": "Tentar novamente",
       "skip": "Pular",
-      "interruptAndSend": "Interromper e enviar",
+      "sendNow": "Enviar agora",
+      "interruptAndSend": "Enviar agora e interromper a resposta em andamento",
       "delete": "Excluir",
       "file": "Arquivo",
       "noChatWarning": "Envie uma mensagem primeiro para criar uma conversa antes de usar a fila",
-      "queueFull": "Fila cheia (máx. {{max}} itens). Envie ou remova algumas mensagens primeiro",
-      "otherTabOwner": "This tab queues only; sending is handled by another tab"
+      "queueFull": "Fila cheia (máx. {{max}} itens). Envie ou remova algumas mensagens primeiro"
     },
     "group": {
       "pinned": "Fixados",

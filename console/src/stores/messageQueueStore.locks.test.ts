@@ -5,8 +5,11 @@ import {
   getStorageKey,
   holdOwnershipLock,
   recoverLegacyDraftQueue,
+  syncQueueHandoff,
+  trackQueueHandoff,
   useMessageQueueStore,
   withAvailableOwnershipLock,
+  withQueueControlLock,
   withSendLock,
   type QueueItem,
 } from "./messageQueueStore";
@@ -88,6 +91,25 @@ describe("messageQueueStore Web Locks send path", () => {
     clearStorage();
   });
 
+  it("orders queue controls after a failed command in a tab without Web Locks", async () => {
+    removeLocks();
+    let fail!: () => void;
+    const pending = withQueueControlLock(
+      "chat",
+      () =>
+        new Promise<void>((_, reject) => {
+          fail = () => reject(new Error("host unavailable"));
+        }),
+    );
+    const park = vi.fn(async () => "paused");
+    const pause = withQueueControlLock("chat", park);
+    expect(park).not.toHaveBeenCalled();
+    fail();
+    await expect(pending).rejects.toThrow("host unavailable");
+    await expect(pause).resolves.toBe("paused");
+    expect(park).toHaveBeenCalledOnce();
+  });
+
   it("returns null from withSendLock when the lock is unavailable", async () => {
     // A falsy lock means another tab holds it, so the sender must back off
     // rather than run the callback.
@@ -100,6 +122,35 @@ describe("messageQueueStore Web Locks send path", () => {
 
     expect(result).toBeNull();
     expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a new tab from sending during another tab's handoff", async () => {
+    let release!: () => void;
+    const peer = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const locks = installLocks(async (_name, _options, callback) => {
+      await peer;
+      return (callback as (lock: object) => unknown)({});
+    });
+    Object.assign(locks, {
+      query: async () => ({
+        held: [{ name: "qwenpaw:queue-send:handoff:chat" }],
+      }),
+    });
+
+    const observing = syncQueueHandoff("chat");
+    await vi.waitFor(() =>
+      expect(useMessageQueueStore.getState().handoffs.has("chat")).toBe(true),
+    );
+    const send = vi.fn(async () => {});
+    const earlyClick = trackQueueHandoff("chat", send);
+    release();
+    await Promise.all([earlyClick, observing]);
+    expect(send).not.toHaveBeenCalled();
+    expect(useMessageQueueStore.getState().handoffs.has("chat")).toBe(false);
+    await trackQueueHandoff("chat", send);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("runs the callback and returns its value when the send lock is granted", async () => {
@@ -211,16 +262,45 @@ describe("messageQueueStore holdOwnershipLock with Web Locks present", () => {
     clearStorage();
   });
 
-  it("does nothing when the granted lock is falsy", async () => {
+  it("reports contention only after an unavailable ownership lock is granted", async () => {
     const onAcquired = vi.fn();
     const controller = new AbortController();
-    installLocks((_n, _o, callback) =>
-      (callback as (l: unknown) => Promise<void>)(null),
-    );
+    let announceWaiting!: (grant: () => void) => void;
+    const waiting = new Promise<() => void>((resolve) => {
+      announceWaiting = resolve;
+    });
+    const locks = installLocks((_name, options, callback) => {
+      const grant = callback as (lock: unknown) => Promise<boolean>;
+      if ((options as LockOptions).ifAvailable) return grant(null);
+      return new Promise((resolve) => {
+        announceWaiting(() => resolve(grant({ held: true })));
+      });
+    });
 
-    await holdOwnershipLock("sess-hold-null", onAcquired, controller.signal);
+    const ownership = holdOwnershipLock(
+      "sess-hold",
+      onAcquired,
+      controller.signal,
+    );
+    const grant = await waiting;
+    expect(
+      locks.request.mock.calls.map(([name, options]) => [name, options]),
+    ).toEqual([
+      [
+        "qwenpaw:queue-owner:sess-hold",
+        { mode: "exclusive", ifAvailable: true },
+      ],
+      [
+        "qwenpaw:queue-owner:sess-hold",
+        { mode: "exclusive", signal: controller.signal },
+      ],
+    ]);
 
     expect(onAcquired).not.toHaveBeenCalled();
+    grant();
+    expect(onAcquired).toHaveBeenCalledExactlyOnceWith(true);
+    controller.abort();
+    await ownership;
   });
 
   it("releases without acquiring when the signal is already aborted", async () => {
@@ -249,7 +329,7 @@ describe("messageQueueStore holdOwnershipLock with Web Locks present", () => {
       controller.signal,
     );
     // Ownership is announced synchronously once the lock is granted.
-    expect(onAcquired).toHaveBeenCalledTimes(1);
+    expect(onAcquired).toHaveBeenCalledExactlyOnceWith(false);
     controller.abort();
     await expect(holding).resolves.toBeUndefined();
   });
@@ -270,18 +350,18 @@ describe("messageQueueStore holdOwnershipLock with Web Locks present", () => {
     expect(onAcquired).toHaveBeenCalledTimes(1);
   });
 
-  it("requests the ownership lock exclusively with the abort signal", async () => {
+  it("does not wait for ownership when the first request is aborted", async () => {
     const controller = new AbortController();
     const stub = installLocks((_n, _o, callback) => {
       controller.abort();
-      return (callback as (l: unknown) => Promise<void>)({ held: true });
+      return (callback as (l: unknown) => Promise<boolean>)(null);
     });
 
-    await holdOwnershipLock("sess-hold-opts", vi.fn(), controller.signal);
+    const onAcquired = vi.fn();
+    await holdOwnershipLock("sess-hold-opts", onAcquired, controller.signal);
 
-    const [name, options] = stub.request.mock.calls[0] as [string, object];
-    expect(name).toBe("qwenpaw:queue-owner:sess-hold-opts");
-    expect(options).toEqual({ mode: "exclusive", signal: controller.signal });
+    expect(stub.request).toHaveBeenCalledTimes(1);
+    expect(onAcquired).not.toHaveBeenCalled();
   });
 
   it("resolves undefined when the lock request rejects", async () => {

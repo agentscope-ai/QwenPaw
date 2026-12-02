@@ -10,7 +10,7 @@ event types.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union, TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import (
@@ -22,6 +22,9 @@ from pydantic import (
     model_validator,
 )
 from ._control_state import ControlCommandState
+
+if TYPE_CHECKING:
+    from .runtime.steer import SteerControl
 
 # ---------------------------------------------------------------------------
 # Enums.
@@ -272,9 +275,8 @@ class AgentRequest(BaseModel):
         default=None,
     )
     _channel_actor_unknown: bool = PrivateAttr(default=False)
-    # In-process only: the message tag the runtime stamps on request input.
-    # Never read from JSON — the validator below strips it from any body.
-    _trusted_tag: Optional[str] = PrivateAttr(default=None)
+    _channel_control: bool = PrivateAttr(default=False)
+    _run_inbox: SteerControl | None = PrivateAttr(default=None)
 
     @model_validator(mode="before")
     @classmethod
@@ -282,12 +284,14 @@ class AgentRequest(BaseModel):
         if isinstance(value, dict) and (
             "_channel_control_state" in value
             or "_channel_actor_unknown" in value
-            or "_trusted_tag" in value
+            or "_channel_control" in value
+            or "_run_inbox" in value
         ):
             value = dict(value)
             value.pop("_channel_control_state", None)
             value.pop("_channel_actor_unknown", None)
-            value.pop("_trusted_tag", None)
+            value.pop("_run_inbox", None)
+            value.pop("_channel_control", None)
         return value
 
 

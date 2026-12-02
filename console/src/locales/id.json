@@ -1467,12 +1467,12 @@
       "edit": "Edit",
       "retry": "Coba lagi",
       "skip": "Lewati",
-      "interruptAndSend": "Hentikan & kirim",
+      "sendNow": "Kirim sekarang",
+      "interruptAndSend": "Kirim sekarang dan hentikan balasan yang sedang berlangsung",
       "delete": "Hapus",
       "file": "File",
       "noChatWarning": "Kirim pesan terlebih dahulu untuk membuat percakapan sebelum menggunakan antrean",
-      "queueFull": "Antrean penuh (maks. {{max}} item). Kirim atau hapus beberapa pesan terlebih dahulu",
-      "otherTabOwner": "This tab queues only; sending is handled by another tab"
+      "queueFull": "Antrean penuh (maks. {{max}} item). Kirim atau hapus beberapa pesan terlebih dahulu"
     },
     "group": {
       "pinned": "Disematkan",

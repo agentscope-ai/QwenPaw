@@ -285,10 +285,10 @@ async def test_workflow_retains_thread_and_clears_ambient_request(
             guard = WorkspaceMutationGuard(workspace, timeout=0.03)
             with pytest.raises(CheckpointError, match="did not become idle"):
                 await guard.quiesce()
-            assert await workspace.task_tracker.has_active_tasks()
-            active = await workspace.task_tracker.snapshot_active_tasks()
+            assert await workspace.sessions.has_active_tasks()
+            active = await workspace.sessions.snapshot_active_tasks()
             stopping = asyncio.create_task(
-                workspace.task_tracker.request_stop(next(iter(active))),
+                workspace.sessions.request_stop(next(iter(active))),
             )
             await asyncio.sleep(0)
             with pytest.raises(CheckpointError, match="did not become idle"):
@@ -311,7 +311,7 @@ async def test_workflow_retains_thread_and_clears_ambient_request(
                 assert await stopping
             callbacks = await guard.quiesce()
             guard.resume(callbacks)
-            assert await workspace.task_tracker.snapshot_active_tasks() == {}
+            assert await workspace.sessions.snapshot_active_tasks() == {}
             for manager in managers:
                 await manager.stop()
 
@@ -333,7 +333,7 @@ async def test_workflow_rejected_by_shared_tracker_does_not_start(
     async with sdk_component(declare) as (host, ctx):
         manager = await cron(host, "one")
         workspace = host._workspaces["one"]
-        tracker = workspace.task_tracker
+        tracker = workspace.sessions
         owner = replace(ctx.resources.owner, workspace_id=workspace.agent_id)
         key = f"workflow:{owner}:resource-contract:report"
         release = asyncio.Event()

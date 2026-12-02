@@ -13,6 +13,7 @@ Request processing is handled by ``Runtime`` (see ``stream_query``).
 
 import asyncio
 import logging
+from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -26,9 +27,9 @@ from typing import (
 from ..._session_request import is_ephemeral_request
 from ...config.timezone import normalize_tz
 from ..._session_signals import TURN_COMMIT_KEY
-from ...schemas import AgentResponse, RunStatus
+from ...schemas import AgentRequest, AgentResponse, RunStatus
 from ...runtime import Runtime
-from ...runtime.steer import current_steer, SteerControl
+from ...runtime.steer import current_steer
 from ..chats.models import session_storage_identity
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...config.utils import load_config
@@ -49,7 +50,8 @@ from .service_factories import (
     create_mail_monitor_service,
 )
 from .local_workspace import QwenPawLocalWorkspace
-from ..task_tracker import TaskTracker
+from ..sessions import SessionRegistry
+from ..sessions.runtime import current_run
 from ..chats.session import DatabaseSession
 from ..chats.transcript_catalog import TranscriptCatalog
 from ..chats.history_store import TranscriptHistoryStore
@@ -212,8 +214,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         self._mcp_feature_lock = asyncio.Lock()
         self._start_attempted = False
         self._manager = None  # Reference to MultiAgentManager
-        self._task_tracker = TaskTracker()
-        self.steer_runs: dict[tuple, Any] = {}
+        self._sessions = SessionRegistry()
         self._app_services: Any = None
         self._backend_runtime = None
 
@@ -276,18 +277,24 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
     # Non-service state
     @property
-    def task_tracker(self) -> TaskTracker:
-        """Get task tracker for background chat and reconnect."""
-        return self._task_tracker
+    def sessions(self) -> SessionRegistry:
+        """Get the execution owners and output streams for this agent."""
+        return self._sessions
 
-    def set_task_tracker(self, task_tracker: TaskTracker) -> None:
-        """Reuse an agent task tracker before this workspace starts."""
+    async def deliver(self, envelope, native_request=None):
+        """Deliver authenticated input to an existing session address."""
+        from ..sessions.delivery import deliver
+
+        return await deliver(self, envelope, native_request=native_request)
+
+    def set_sessions(self, sessions: SessionRegistry) -> None:
+        """Retain existing sessions across a workspace replacement."""
         if self._started:
             raise RuntimeError(
-                f"Cannot replace task tracker for started workspace "
+                f"Cannot replace sessions for started workspace "
                 f"'{self.agent_id}'",
             )
-        self._task_tracker = task_tracker
+        self._sessions = sessions
 
     @property
     def config(self):
@@ -459,16 +466,44 @@ class Workspace:  # pylint: disable=too-many-public-methods
         """Inject the cross-workspace AppServiceManager reference."""
         self._app_services = app_services
 
-    @_sdk_observe_stream
-    async def stream_query(self, request: Any) -> AsyncGenerator[Any, None]:
-        """Lease the session for the entire request, including final writes."""
-        available = getattr(self._manager, "assert_agent_available", None)
+    async def _wait_execution_ready(self) -> None:
+        manager = getattr(self, "_manager", None)
+        available = getattr(manager, "assert_agent_available", None)
         if available is not None:
             available(self.agent_id)
-        wait_ready = getattr(self._manager, "wait_workspace_ready", None)
+        wait_ready = getattr(manager, "wait_workspace_ready", None)
         if wait_ready is not None:
             await wait_ready(self)
+
+    async def stream_query(
+        self,
+        request: Any,
+    ) -> AsyncGenerator[Any, None]:
+        """Process a request through the Runtime pipeline.
+
+        Drop-in replacement for the old ``Runner.stream_query()``.
+        """
+        await self._wait_execution_ready()
+
         request = Runtime.normalize_request(request)
+        if (
+            isinstance(request, AgentRequest)
+            and not request._channel_control
+            and current_run.get() is None
+        ):
+            stream = self.sessions.stream_direct(
+                self,
+                request,
+                self._stream_as_writer,
+                self._wait_execution_ready,
+            )
+        else:
+            stream = self._stream_as_writer(request)
+        async with aclosing(stream):
+            async for event in stream:
+                yield event
+
+    async def _stream_as_writer(self, request):
         session_id = str(getattr(request, "session_id", "") or "")
         identity = (
             session_id,
@@ -485,26 +520,29 @@ class Workspace:  # pylint: disable=too-many-public-methods
             manager = self.chat_manager
             return manager is None or await manager.can_start_session(identity)
 
-        async with self.task_tracker.session_execution(
+        guard = self.sessions.session_execution(
             identity,
             can_start,
             owner=self,
-        ):
-            stream = self._stream_query(request)
-            try:
-                async for item in stream:
-                    yield item
-            finally:
-                await stream.aclose()
+        )
+        token = current_run.set(None)
+        try:
+            writer = (
+                self.sessions.state_writer(identity)
+                if isinstance(request, AgentRequest)
+                and not request._channel_control
+                else nullcontext()
+            )
+            async with guard, writer, aclosing(
+                self._stream_query(request),
+            ) as stream:
+                async for event in stream:
+                    yield event
+        finally:
+            current_run.reset(token)
 
-    async def _stream_query(
-        self,
-        request: Any,
-    ) -> AsyncGenerator[Any, None]:
-        """Process a request through the Runtime pipeline.
-
-        Drop-in replacement for the old ``Runner.stream_query()``.
-        """
+    @_sdk_observe_stream
+    async def _stream_query(self, request: Any) -> AsyncGenerator[Any, None]:
         config = await load_agent_config_async(self.agent_id)
         backend = config.backend
         if backend != "qwenpaw":
@@ -532,6 +570,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
         else:
             rt = Runtime(workspace=self, app_services=self._app_services)
             stream = rt.run(request)
+        # ACP uses the empty channel to keep its existing storage partition.
+        request_channel = str(getattr(request, "channel", "") or "")
         transcript_store = (
             None if is_ephemeral_request(request) else self.transcript_store
         )
@@ -546,9 +586,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 "user_id": str(
                     getattr(request, "user_id", "") or request.session_id,
                 ),
-                "channel": str(
-                    getattr(request, "channel", "") or "",
-                ),
+                "channel": request_channel,
             }
             try:
                 if await asyncio.to_thread(
@@ -594,10 +632,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
         failure = None
         lease = None
         lease_entered = False
-        # Channel-less entries (e.g. ACP) keep an empty identity so legacy
-        # session files stay at the sessions/ root; do not substitute a
-        # default like console/acp, which would rewrite past partitions.
-        request_channel = str(getattr(request, "channel", "") or "")
         identity_key = session_storage_identity(
             request.session_id,
             request.user_id,
@@ -683,14 +717,11 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 )
                 await run_sync_io(acquire_lease)
             await recorder.start()
-            if (
-                backend == "qwenpaw"
-                and request_channel == "console"
-                and recorder.ready
-            ):
-                control = SteerControl(recorder)
+            if backend == "qwenpaw" and recorder.ready:
+                control = getattr(request, "_run_inbox", None)
+            if control is not None:
+                control.recorder = recorder
                 control.scope = f"{self.agent_id}:{identity_key}"
-                self.steer_runs[identity_key] = control
                 token = current_steer.set(control)
             async for item in stream:
                 terminal = isinstance(item, AgentResponse) and item.status in (
@@ -749,8 +780,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     failure = exc
             finally:
                 if control is not None:
-                    if self.steer_runs.get(identity_key) is control:
-                        self.steer_runs.pop(identity_key, None)
                     if token is not None and current_steer.get() is control:
                         try:
                             current_steer.reset(token)
@@ -1316,25 +1345,11 @@ class Workspace:  # pylint: disable=too-many-public-methods
             )
 
     async def cancel_active_requests(self) -> None:
-        """Cancel this workspace's requests and finish their cleanup."""
-        tasks = list(
-            (
-                await self.task_tracker.snapshot_active_tasks(owner=self)
-            ).values(),
-        )
-        if asyncio.current_task() in tasks:
-            raise RuntimeError("A workspace request cannot await its own stop")
-
-        async def cancel_and_drain() -> None:
-            for task in tasks:
-                if not task.done() and (
-                    not isinstance(task, asyncio.Task) or not task.cancelling()
-                ):
-                    task.cancel("workspace shutdown")
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-        # Repeated cancellation of the caller must not interrupt final writes.
-        await run_async_to_completion(cancel_and_drain())
+        """Cancel this workspace's runs and close any queue it still owns."""
+        await self.sessions.stop_owned_runs(self, "workspace shutdown")
+        manager = self._manager
+        if manager is None or manager.get_loaded_agent(self.agent_id) is self:
+            self.sessions.discard_paused()
 
     async def stop(
         self,

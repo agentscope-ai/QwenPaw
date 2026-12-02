@@ -24,21 +24,27 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from qwenpaw.app.base_path import BasePathMiddleware
+from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.routers.console import (
     _extract_session_and_payload,
     post_console_chat,
 )
 from qwenpaw.app.routers.remote_access import runtime_router
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.remote_access.operation_dispatcher import RelayLocalApi
 from qwenpaw.remote_access.run_state import RelayRuns
-from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.schemas import AgentRequest, Message, Role, TextContent
 
 
 @pytest.fixture
 def console_workspace(workspace_mock):
     """Workspace with a console channel, chat manager, and empty tracker."""
-    console_channel = MagicMock(name="ConsoleChannel")
+    console_channel = ConsoleChannel(
+        process=MagicMock(),
+        enabled=True,
+        bot_prefix="",
+    )
     console_channel.resolve_session_id = MagicMock(
         return_value="console:default",
     )
@@ -66,8 +72,11 @@ def console_workspace(workspace_mock):
         return_value=chat,
     )
 
+    workspace_mock.chat_manager.get_chat = AsyncMock(return_value=chat)
+
     # Real tracker with no active run: attach() returns None.
-    workspace_mock.task_tracker = TaskTracker()
+    workspace_mock.sessions = SessionRegistry()
+    workspace_mock._wait_execution_ready = AsyncMock()
     return workspace_mock
 
 
@@ -110,6 +119,47 @@ def test_reconnect_without_active_run_returns_empty_sse(
     assert console_workspace.console_channel.stream_calls == []
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["/api/console/chat", "/api/console/chat/task"],
+)
+def test_start_failure_reports_server_error(
+    client,
+    console_workspace,
+    monkeypatch,
+    path,
+):
+    from qwenpaw.app.routers import console
+    from qwenpaw.app.sessions import registry
+
+    def fail_to_start(_coroutine):
+        raise RuntimeError("Could not create task")
+
+    monkeypatch.setattr(registry, "_create_task", fail_to_start)
+    monkeypatch.setattr(
+        console,
+        "_persist_pending_project_dirs",
+        AsyncMock(side_effect=lambda _ws, chat, _payload: chat),
+    )
+    response = client.post(
+        path,
+        json={
+            "session_id": "console:default",
+            "user_id": "default",
+            "channel": "console",
+            "input": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "hello"}],
+                },
+            ],
+        },
+    )
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Could not start chat execution"
+    assert console_workspace.sessions.active_run("chat-1") is None
+
+
 def test_extract_payload_preserves_user_message_metadata():
     payload = _extract_session_and_payload(
         AgentRequest(
@@ -138,7 +188,7 @@ async def test_reconnect_with_active_run_replays_buffer_and_marker(
     monkeypatch,
     mount,
 ):
-    tracker = console_workspace.task_tracker
+    tracker = console_workspace.sessions
     app.state.relay_runs = RelayRuns()
     app.include_router(runtime_router)
     if mount:
@@ -160,7 +210,10 @@ async def test_reconnect_with_active_run_replays_buffer_and_marker(
         yield "data: first\n\n"
         await release.wait()
 
-    await tracker.attach_or_start("chat-1", None, slow_stream)
+    assert tracker.start_if_idle(
+        "chat-1",
+        RunRequest(None, slow_stream),
+    )
     # Let the producer buffer the first event before reconnecting.
     for _ in range(10):
         await asyncio.sleep(0)
@@ -237,7 +290,9 @@ async def test_reconnect_can_request_one_materialized_replay_snapshot(
     from starlette.requests import Request
     from qwenpaw.app.routers.console import post_console_chat
 
-    tracker = console_workspace.task_tracker
+    tracker = console_workspace.sessions
+    from qwenpaw.app.sessions.runtime import RunRequest
+
     release = asyncio.Event()
     response_sse = (
         'data: {"id":"response-1","object":"response",'
@@ -259,7 +314,8 @@ async def test_reconnect_can_request_one_materialized_replay_snapshot(
         yield content_sse
         await release.wait()
 
-    await tracker.attach_or_start("chat-1", None, slow_stream)
+    run = tracker.start_if_idle("chat-1", RunRequest(None, slow_stream))
+    assert run is not None
     for _ in range(10):
         await asyncio.sleep(0)
 
@@ -313,14 +369,17 @@ async def test_new_message_rejects_active_run(
     from starlette.requests import Request
     from qwenpaw.app.routers import console
 
-    tracker = console_workspace.task_tracker
+    tracker = console_workspace.sessions
     release = asyncio.Event()
 
     async def slow_stream(_payload):
         await release.wait()
         yield "data: existing\n\n"
 
-    await tracker.attach_or_start("chat-1", None, slow_stream)
+    assert tracker.start_if_idle(
+        "chat-1",
+        RunRequest(None, slow_stream),
+    )
     monkeypatch.setattr(
         console,
         "_persist_pending_project_dirs",

@@ -110,7 +110,10 @@ describe("plugin queue admission", () => {
   it("reports a full queue without silently losing or duplicating the action", () => {
     for (let i = 0; i < MAX_QUEUE_SIZE; i++)
       enqueuePluginSubmission(input, context);
+    // Another tab filled the shared queue before this tab got its notification.
+    useMessageQueueStore.setState({ queues: {} });
     expect(() => enqueuePluginSubmission(input, context)).toThrow("Queue full");
+    useMessageQueueStore.getState().loadFromStorage(context.queueKey);
     expect(useMessageQueueStore.getState().getQueue("chat-a")).toHaveLength(
       MAX_QUEUE_SIZE,
     );

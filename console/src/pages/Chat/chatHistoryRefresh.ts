@@ -16,23 +16,7 @@ export function historyPagingId(bubble?: Bubble): string | undefined {
   return typeof input?.id === "string" && input.id ? input.id : undefined;
 }
 
-// The server indexes both primary questions and applied follow-ups. A
-// follow-up lives inside a response, never at the top-level paging boundary.
-export function hasHistoryQuestion(messages: Bubble[], target: string) {
-  return messages.some((item) =>
-    item.role === "user"
-      ? historyPagingId(item) === target
-      : item.cards?.some(
-          (card) =>
-            card.data?.output?.some(
-              (part: { role?: string; id?: string }) =>
-                part.role === "user" && part.id === target,
-            ),
-        ),
-  );
-}
-
-function userReceipt(bubble: Bubble): string | undefined {
+export function userReceipt(bubble: Bubble): string | undefined {
   if (bubble.role !== "user") return;
   const card = bubble.cards?.find(
     ({ code }) => code === "AgentScopeRuntimeRequestCard",

@@ -4661,15 +4661,19 @@
       "pause": "Pause queue",
       "clear": "Clear queue",
       "dragSort": "Drag to reorder",
+      "clearLocal": "Clear local queue",
       "edit": "Edit",
       "retry": "Retry",
       "skip": "Skip",
-      "interruptAndSend": "Interrupt & send",
+      "sendNow": "Send now",
+      "interruptAndSend": "Send now and stop any current reply",
+      "withdraw": "Return to draft",
+      "withdrawFailed": "Could not return the message to draft",
+      "unsentDraft": "Draft",
       "delete": "Delete",
       "file": "File",
       "noChatWarning": "Please send a message first to create a conversation before using the queue",
-      "queueFull": "Queue is full (max {{max}} items), please send or remove some messages first",
-      "otherTabOwner": "This tab queues only; sending is handled by another tab"
+      "queueFull": "Queue is full (max {{max}} items), please send or remove some messages first"
     },
     "group": {
       "noGroups": "No groups yet",

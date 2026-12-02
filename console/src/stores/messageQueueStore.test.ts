@@ -4,7 +4,6 @@ import {
   STORAGE_PREFIX,
   getStorageKey,
   removeQueueFromStorage,
-  nextQueueId,
   MAX_QUEUE_SIZE,
   findQueueItemSessionId,
   getLatestQueuedSessionIdForAgent,
@@ -128,13 +127,13 @@ describe("messageQueueStore", () => {
     expect(store.getQueue("new")).toEqual([]);
   });
 
-  it("nextQueueId returns unique monotonically increasing ids", () => {
-    const a = nextQueueId();
-    const b = nextQueueId();
-    const c = nextQueueId();
-    expect(a).not.toBe(b);
-    expect(b).not.toBe(c);
-    expect(a.startsWith("mq-")).toBe(true);
+  it("uses each input's unique client identity for its queue row", () => {
+    const store = useMessageQueueStore.getState();
+    const a = store.enqueue(SESSION_ID, { text: "First" })!;
+    const b = store.enqueue(SESSION_ID, { text: "Second" })!;
+    expect(a.clientMessageId).not.toBe(b.clientMessageId);
+    expect(a.id).toBe(`mq-${a.clientMessageId}`);
+    expect(b.id).toBe(`mq-${b.clientMessageId}`);
   });
 
   it("removeQueueFromStorage removes the entry from localStorage", () => {
@@ -409,14 +408,17 @@ describe("messageQueueStore", () => {
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "b" });
     const idA = useMessageQueueStore.getState().getQueue(SESSION_ID)[0].id;
 
-    useMessageQueueStore.getState().edit(SESSION_ID, idA, "edited");
+    useMessageQueueStore.getState().setItemStatus(SESSION_ID, idA, "draft");
+    useMessageQueueStore
+      .getState()
+      .editDraft(SESSION_ID, idA, () => ({ text: "edited" }));
 
     const queue = useMessageQueueStore.getState().getQueue(SESSION_ID);
     expect(queue[0].text).toBe("edited");
     expect(queue[1].text).toBe("b");
   });
 
-  it("reorder replaces the entire item list for the session", () => {
+  it("reorder updates the order of persisted items", () => {
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "a" });
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "b" });
     const reordered = [
@@ -519,6 +521,7 @@ describe("messageQueueStore", () => {
 
   it("migrateQueue carries source runState to destination when destination has none", () => {
     useMessageQueueStore.getState().setRunState("src", "paused");
+    useMessageQueueStore.getState().enqueue("dst", { text: "Existing input" });
 
     useMessageQueueStore.getState().migrateQueue("src", "dst");
 
@@ -537,6 +540,27 @@ describe("messageQueueStore", () => {
   // ---------------------------------------------------------------------------
   // setItemStatus
   // ---------------------------------------------------------------------------
+
+  it("keeps a withdrawn draft out of dispatch when an earlier send or status check finishes late", () => {
+    const store = useMessageQueueStore.getState();
+    const draft = store.enqueue(SESSION_ID, { text: "original" })!;
+    store.setItemStatus(SESSION_ID, draft.id, "draft");
+    store.setItemStatus(SESSION_ID, draft.id, "sending");
+    store.setItemStatus(SESSION_ID, draft.id, "failed", "status unavailable");
+    expect(store.getDispatchQueue(SESSION_ID)).toEqual([]);
+    expect(store.getRunState(SESSION_ID)).toBe("idle");
+    store.editDraft(SESSION_ID, draft.id, () => ({ text: "updated" }));
+    expect(
+      store.enqueue(SESSION_ID, { text: "original" }, draft),
+    ).toBeUndefined();
+    const fresh = store.enqueue(
+      SESSION_ID,
+      { text: "updated" },
+      store.getQueue(SESSION_ID)[0],
+    )!;
+    expect(fresh.clientMessageId).not.toBe(draft.clientMessageId);
+    expect(store.getQueue(SESSION_ID)).toEqual([fresh]);
+  });
 
   it("setItemStatus updates the status of the matching item", () => {
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "x" });
@@ -582,6 +606,8 @@ describe("messageQueueStore", () => {
       store.loadFromStorage(SESSION_ID);
       expect(store.getRunState(SESSION_ID)).toBe("error");
       expect(store.getQueue(SESSION_ID)[0].status).toBe("failed");
+      store.enqueue(SESSION_ID, { text: "After reload" });
+      expect(store.getRunState(SESSION_ID)).toBe("error");
 
       store.setItemStatus(SESSION_ID, first.id, "pending");
       store.setRunState(SESSION_ID, "running");
@@ -710,6 +736,51 @@ describe("messageQueueStore", () => {
     useMessageQueueStore.getState().loadFromStorage(SESSION_ID);
 
     expect(useMessageQueueStore.getState().getQueue(SESSION_ID)).toEqual([]);
+  });
+
+  it("keeps the in-memory queue on reload after a storage write fails", () => {
+    const store = useMessageQueueStore.getState();
+    store.enqueue(SESSION_ID, { text: "Saved" });
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException("No storage space", "QuotaExceededError");
+      });
+    const waiting = store.enqueue(SESSION_ID, { text: "In memory" })!;
+    write.mockRestore();
+
+    store.loadFromStorage(SESSION_ID);
+    expect(store.getQueue(SESSION_ID).map(({ text }) => text)).toEqual([
+      "Saved",
+      "In memory",
+    ]);
+
+    store.setItemStatus(SESSION_ID, waiting.id, "draft");
+    store.editDraft(SESSION_ID, waiting.id, () => ({
+      text: "Saved after retry",
+    }));
+    store.loadFromStorage(SESSION_ID);
+    expect(store.getQueue(SESSION_ID).map(({ text }) => text)).toEqual([
+      "Saved",
+      "Saved after retry",
+    ]);
+    expect(
+      JSON.parse(localStorage.getItem(getStorageKey(SESSION_ID))!).items,
+    ).toMatchObject([{ text: "Saved" }, { text: "Saved after retry" }]);
+  });
+
+  it("keeps the queue when storage cannot be read", () => {
+    const store = useMessageQueueStore.getState();
+    const waiting = store.enqueue(SESSION_ID, { text: "Waiting" });
+    const read = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException("Storage unavailable", "SecurityError");
+      });
+
+    store.loadFromStorage(SESSION_ID);
+    read.mockRestore();
+    expect(store.getQueue(SESSION_ID)).toEqual([waiting]);
   });
 
   // ---------------------------------------------------------------------------
@@ -858,7 +929,7 @@ describe("messageQueueStore", () => {
 
     await holdOwnershipLock(SESSION_ID, onAcquired, controller.signal);
 
-    expect(onAcquired).toHaveBeenCalled();
+    expect(onAcquired).toHaveBeenCalledExactlyOnceWith(false);
     controller.abort();
   });
 });

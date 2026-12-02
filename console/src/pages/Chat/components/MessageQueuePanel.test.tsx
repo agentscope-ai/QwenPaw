@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { cloneElement } from "react";
+import userEvent from "@testing-library/user-event";
 import type {
   ButtonHTMLAttributes,
-  InputHTMLAttributes,
+  TextareaHTMLAttributes,
   ReactElement,
   ReactNode,
 } from "react";
@@ -20,12 +21,14 @@ vi.mock("@agentscope-ai/design", () => ({
     iconSize,
     size,
     onClick,
+    disabled,
+    "aria-label": label,
   }: ButtonHTMLAttributes<HTMLButtonElement> & {
     icon?: ReactElement<{ size?: string | number }>;
     iconSize?: number;
     size?: string;
   }) => (
-    <button onClick={onClick}>
+    <button onClick={onClick} aria-label={label} disabled={disabled}>
       {/* Spark forwards iconSize or the button size to its icon. */}
       {icon && cloneElement(icon, { size: iconSize ?? size })}
     </button>
@@ -33,7 +36,19 @@ vi.mock("@agentscope-ai/design", () => ({
 }));
 
 vi.mock("antd", () => ({
-  Input: (props: InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
+  Input: {
+    TextArea: ({
+      defaultValue,
+      onBlur,
+      onKeyDown,
+    }: TextareaHTMLAttributes<HTMLTextAreaElement>) => (
+      <textarea
+        defaultValue={defaultValue}
+        onBlur={onBlur}
+        onKeyDown={onKeyDown}
+      />
+    ),
+  },
   Tooltip: ({ children, title }: { children: ReactNode; title: string }) => (
     <span title={title}>{children}</span>
   ),
@@ -48,18 +63,169 @@ const item = (status: QueueItem["status"]): QueueItem => ({
 });
 
 const handlers = {
-  onRemove: vi.fn(),
+  onFinishEdit: vi.fn(),
+  onRemoveDraftFile: vi.fn(),
+  uploadingDraftIds: new Set<string>(),
+  onWithdraw: vi.fn(),
+  onDelete: vi.fn(),
   onEdit: vi.fn(),
   onReorder: vi.fn(),
-  onInterruptAndSend: vi.fn(),
+  handoffPending: false,
   onClear: vi.fn(),
   onPauseResume: vi.fn(),
-  onRetry: vi.fn(),
-  onSkip: vi.fn(),
+  onSendInput: vi.fn(),
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe("MessageQueuePanel actions", () => {
+  it("moves a local waiting row without making a host-owned row draggable", () => {
+    const first = item("pending");
+    const second = { ...first, id: "second", text: "second local" };
+    const host = { ...item("sending"), hostInput: "paused" as const };
+    render(
+      <MessageQueuePanel
+        {...handlers}
+        items={[first, second, host]}
+        runState="paused"
+      />,
+    );
+    const row = (text: string) =>
+      screen.getByText(text).closest("[draggable]")!;
+    expect(row(host.text)).toHaveAttribute("draggable", "false");
+    fireEvent.dragStart(row(second.text));
+    fireEvent.drop(row(first.text));
+    expect(handlers.onReorder).toHaveBeenCalledExactlyOnceWith([
+      second,
+      first,
+      host,
+    ]);
+    expect(handlers.onSendInput).not.toHaveBeenCalled();
+  });
+
+  it("can change files in an editing or saved draft and preserves empty drafts", async () => {
+    const user = userEvent.setup();
+    const image = { url: "/first.png", type: "image/png", name: "first.png" };
+    const draft = { ...item("draft"), text: "", attachments: [image] };
+    const onUploadDraftFiles = vi.fn();
+    const props = {
+      ...handlers,
+      onUploadDraftFiles,
+      items: [draft],
+      runState: "idle" as const,
+    };
+    const view = render(<MessageQueuePanel {...props} editingId={draft.id} />);
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "unsaved changes");
+    await user.click(
+      screen.getByRole("button", { name: "common.delete first.png" }),
+    );
+    expect(editor).toHaveFocus();
+    expect(handlers.onRemoveDraftFile).toHaveBeenCalledWith(draft.id, image);
+    const file = new File(["replacement"], "second.png", { type: "image/png" });
+    const picker =
+      view.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const openPicker = vi.spyOn(picker, "click");
+    await user.click(
+      screen.getByRole("button", { name: "chat.composer.attach" }),
+    );
+    expect(openPicker).toHaveBeenCalledOnce();
+    expect(editor).toHaveFocus();
+    expect(handlers.onFinishEdit).not.toHaveBeenCalled();
+    const extra = new File(["document"], "terms.pdf", {
+      type: "application/pdf",
+    });
+    await user.upload(picker, [file, extra]);
+    expect(onUploadDraftFiles).toHaveBeenCalledWith(draft.id, [file, extra]);
+
+    view.rerender(
+      <MessageQueuePanel {...props} uploadingDraftIds={new Set([draft.id])} />,
+    );
+    expect(
+      screen.getByRole("button", { name: "chat.composer.send" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "chat.queue.delete" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "chat.composer.attach" }),
+    ).toBeDisabled();
+
+    view.rerender(<MessageQueuePanel {...props} />);
+    expect(
+      screen.getByRole("button", { name: "chat.composer.send" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "chat.composer.attach" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "common.delete first.png" }),
+    ).toBeEnabled();
+
+    view.rerender(
+      <MessageQueuePanel {...props} items={[{ ...draft, attachments: [] }]} />,
+    );
+    expect(
+      screen.getByRole("button", { name: "chat.composer.send" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "chat.queue.edit" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "chat.composer.attach" }),
+    ).toBeEnabled();
+    view.rerender(
+      <MessageQueuePanel {...props} onUploadDraftFiles={undefined} />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "chat.composer.attach" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "common.delete first.png" }),
+    ).toBeEnabled();
+  });
+
+  it.each(["pending", "paused"] as const)(
+    "offers three pending actions while %s, then locks them after claim",
+    (hostInput) => {
+      const queued = item("sending");
+      const { rerender } = render(
+        <MessageQueuePanel
+          {...handlers}
+          items={[{ ...queued, hostInput }]}
+          runState="running"
+        />,
+      );
+      expect(
+        screen.getByRole("button", { name: "chat.queue.withdraw" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "chat.queue.delete" }),
+      ).toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", { name: "chat.queue.sendNow" }),
+      );
+      expect(handlers.onSendInput).toHaveBeenCalledWith({
+        ...queued,
+        hostInput,
+      });
+      rerender(
+        <MessageQueuePanel
+          {...handlers}
+          items={[{ ...queued, hostInput: "claimed" }]}
+          runState="running"
+        />,
+      );
+      expect(
+        screen.queryByRole("button", { name: "chat.queue.withdraw" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "chat.queue.delete" }),
+      ).not.toBeInTheDocument();
+    },
+  );
 });
 
 describe("MessageQueuePanel icons", () => {
@@ -75,7 +241,7 @@ describe("MessageQueuePanel icons", () => {
       );
 
       const icons = container.querySelectorAll("button svg");
-      expect(icons).toHaveLength(10);
+      expect(icons).toHaveLength(8);
       for (const icon of icons) {
         expect(Number(icon.getAttribute("width"))).toBeGreaterThan(0);
         expect(Number(icon.getAttribute("height"))).toBeGreaterThan(0);
@@ -104,30 +270,25 @@ describe("MessageQueuePanel icons", () => {
     fireEvent.click(
       within(screen.getByTitle("chat.queue.interruptAndSend")).getByRole(
         "button",
+        { name: "chat.queue.sendNow" },
       ),
     );
-    expect(handlers.onInterruptAndSend).toHaveBeenCalledWith(queuedItem);
+    expect(handlers.onSendInput).toHaveBeenCalledWith(queuedItem);
 
     fireEvent.click(
       within(screen.getByTitle("chat.queue.delete")).getByRole("button"),
     );
-    expect(handlers.onRemove).toHaveBeenCalledWith(queuedItem.id);
+    expect(handlers.onDelete).toHaveBeenCalledWith(queuedItem.id);
 
     fireEvent.click(
-      within(screen.getByTitle("chat.queue.edit")).getByRole("button"),
+      screen.getByRole("button", { name: "chat.queue.withdraw" }),
     );
-    const input = screen.getByRole("textbox");
-    fireEvent.change(input, { target: { value: "Updated queued message" } });
-    fireEvent.blur(input);
-    expect(handlers.onEdit).toHaveBeenCalledWith(
-      queuedItem.id,
-      "Updated queued message",
-    );
+    expect(handlers.onWithdraw).toHaveBeenCalledWith(queuedItem.id);
   });
 
-  it("keeps failed item retry and skip actions working", () => {
-    const failedItem = item("failed");
-    render(
+  it("keeps just Send now, Delete and Edit on a failed item", async () => {
+    const failedItem = { ...item("failed"), retryCount: 1 };
+    const { container } = render(
       <MessageQueuePanel
         {...handlers}
         embedded
@@ -135,16 +296,13 @@ describe("MessageQueuePanel icons", () => {
         runState="error"
       />,
     );
-
-    fireEvent.click(
-      within(screen.getByTitle("chat.queue.retry")).getByRole("button"),
-    );
-    expect(handlers.onRetry).toHaveBeenCalledWith(failedItem.id);
-
-    fireEvent.click(
-      within(screen.getByTitle("chat.queue.skip")).getByRole("button"),
-    );
-    expect(handlers.onSkip).toHaveBeenCalledWith(failedItem.id);
+    expect(container.querySelectorAll("button")).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "chat.queue.sendNow" }));
+    expect(handlers.onSendInput).toHaveBeenCalledWith(failedItem);
+    fireEvent.click(screen.getByRole("button", { name: "chat.queue.delete" }));
+    expect(handlers.onDelete).toHaveBeenCalledWith(failedItem.id);
+    fireEvent.click(screen.getByRole("button", { name: "chat.queue.edit" }));
+    expect(handlers.onWithdraw).toHaveBeenCalledWith(failedItem.id);
   });
 });
 

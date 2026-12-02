@@ -91,6 +91,8 @@ class GoalTurnGate(LoopGate):
                 action=StopAction.TERMINATE,
                 reason="Max iterations reached",
             )
+        # TODO: Let queued user requests run before automatic goal continuation.
+        # Resume the active goal when its session is idle again.
         return StopHandlerResult(
             action=StopAction.INTERRUPT_AND_CONTINUE,
         )

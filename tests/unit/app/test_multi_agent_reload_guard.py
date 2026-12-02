@@ -39,12 +39,12 @@ def _fake_workspace(agent_id: str = "agent") -> MagicMock:
     ws.stop = AsyncMock()
     ws.cancel_active_requests = AsyncMock()
     ws.set_manager = MagicMock()
-    ws.set_task_tracker = MagicMock()
+    ws.set_sessions = MagicMock()
     ws.set_reusable_components = AsyncMock()
     ws.channel_manager = None
     ws._service_manager.services.get.return_value = None
     ws._service_manager.get_reusable_services.return_value = {}
-    ws.task_tracker.snapshot_active_tasks = AsyncMock(return_value=[])
+    ws.sessions.snapshot_active_tasks = AsyncMock(return_value=[])
     ws.driver_manager = None
     return ws
 
@@ -339,7 +339,7 @@ async def test_retired_workspace_stop_failure_retries(monkeypatch, delayed):
         await release_retry.wait()
 
     old.stop.side_effect = stop
-    old.task_tracker.wait_tasks_done = AsyncMock(return_value=True)
+    old.sessions.wait_tasks_done = AsyncMock(return_value=True)
     monkeypatch.setattr(
         "qwenpaw.app.multi_agent_manager._OLD_WORKSPACE_CLEANUP_RETRY_SECONDS",
         0,

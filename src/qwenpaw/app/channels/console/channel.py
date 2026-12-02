@@ -462,6 +462,7 @@ class ConsoleChannel(BaseChannel):
                     f"({type(exc).__name__})",
                 )
 
+        process_iterator = None
         try:
             send_meta = getattr(request, "channel_meta", None) or {}
             send_meta.setdefault("bot_prefix", self.bot_prefix)
@@ -471,7 +472,8 @@ class ConsoleChannel(BaseChannel):
             headline_stream_states: dict[str, Any] = {}
             completed_response: Any | None = None
 
-            async for event in self._process(request):
+            process_iterator = self._process(request)
+            async for event in process_iterator:
                 usage = TokenRecordingModelWrapper.peek_usage_for_session(
                     session_id,
                 )
@@ -656,12 +658,17 @@ class ConsoleChannel(BaseChannel):
                 yield f"data: {self._serialize_event_for_sse(response)}\n\n"
         finally:
             try:
-                await self._on_response_cycle_end(session_id)
-            except Exception as exc:  # pylint: disable=broad-except
-                logger.warning(
-                    f"Console response-cycle cleanup failed "
-                    f"({type(exc).__name__})",
-                )
+                close_process = getattr(process_iterator, "aclose", None)
+                if close_process is not None:
+                    await close_process()
+            finally:
+                try:
+                    await self._on_response_cycle_end(session_id)
+                except Exception as exc:  # pylint: disable=broad-except
+                    logger.warning(
+                        f"Console response-cycle cleanup failed "
+                        f"({type(exc).__name__})",
+                    )
 
     async def _on_response_cycle_end(self, session_id: str) -> None:
         """Delegate console streaming cleanup to the shared channel path."""

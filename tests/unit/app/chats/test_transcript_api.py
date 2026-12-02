@@ -30,8 +30,8 @@ from qwenpaw.app.chats.api import (
     get_chat_user_message_text,
     recover_pending_forks,
 )
-from qwenpaw.app.task_tracker import TaskTracker
-from qwenpaw.app.task_tracker import RunUnavailableError
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.registry import RunUnavailableError
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.manager import ChatManager
@@ -295,13 +295,13 @@ def _chat() -> ChatSpec:
 
 
 def _workspace(store) -> SimpleNamespace:
-    tracker = TaskTracker()
+    tracker = SessionRegistry()
     tracker.get_status = AsyncMock(return_value="running")
     return SimpleNamespace(
         agent_id="test-transcript-api",
         transcript_store=store,
         config=SimpleNamespace(backend="qwenpaw"),
-        task_tracker=tracker,
+        sessions=tracker,
     )
 
 
@@ -1141,14 +1141,21 @@ async def test_delete_retry_finishes_original_storage(
         user_id=chat.user_id,
         channel=chat.channel,
     )
-    workspace = SimpleNamespace(
+
+    class WorkspaceHarness(SimpleNamespace):
+        stream_query = Workspace.stream_query
+        _stream_as_writer = Workspace._stream_as_writer
+        _wait_execution_ready = Workspace._wait_execution_ready
+
+    workspace = WorkspaceHarness(
+        config=SimpleNamespace(backend="qwenpaw"),
         transcript_store=store,
         chat_manager=manager,
         session=DatabaseSession(
             catalog=store,
             legacy_save_dir=str(tmp_path / "sessions"),
         ),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
     unlink = Path.unlink
     failed = False
@@ -1198,8 +1205,7 @@ async def test_delete_retry_finishes_original_storage(
         assert replacement.id != chat.id
         workspace._manager = None
         workspace._stream_query = Mock()
-        stream = Workspace.stream_query.__wrapped__(
-            workspace,
+        stream = workspace.stream_query(
             AgentRequest(**identity, input=[]),
         )
         with pytest.raises(RunUnavailableError, match="deletion is pending"):
@@ -1212,7 +1218,7 @@ async def test_delete_retry_finishes_original_storage(
         retry.cancel()
         try:
             with pytest.raises(RunUnavailableError):
-                async with workspace.task_tracker.session_execution(
+                async with workspace.sessions.session_execution(
                     tuple(identity.values()),
                     owner="probe",
                     can_start=AsyncMock(return_value=True),
@@ -1272,7 +1278,7 @@ async def test_fork_cancellation_waits_for_consistent_finish(
         transcript_store=store,
         session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
         config=SimpleNamespace(backend="qwenpaw"),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
 
     task = asyncio.create_task(
@@ -1319,10 +1325,9 @@ async def test_delete_keeps_shared_session_data(anonymous: bool) -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
-            request_stop=AsyncMock(return_value=False),
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1334,7 +1339,7 @@ async def test_delete_keeps_shared_session_data(anonymous: bool) -> None:
 
     assert result == {"deleted": True}
     store.delete_session.assert_not_called()
-    workspace.task_tracker.request_stop.assert_awaited_once_with(first.id)
+    workspace.sessions.close_chats.assert_called_once_with([first.id])
     manager.delete_chats.assert_awaited_once_with(chat_ids=[first.id])
 
 
@@ -1352,10 +1357,9 @@ async def test_delete_cleanup_failure_keeps_durable_retry_owner() -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            request_stop=AsyncMock(),
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
     checkpoint_delete = AsyncMock(side_effect=OSError("disk error"))
@@ -1416,7 +1420,7 @@ async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
         session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
         config=SimpleNamespace(backend="codex", backend_settings={}),
         backend_runtime=SimpleNamespace(call=backend_call),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
 
     with patch(
@@ -1479,7 +1483,7 @@ async def test_concurrent_native_forks_keep_live_local_copy(
         session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
         config=SimpleNamespace(backend="codex", backend_settings={}),
         backend_runtime=SimpleNamespace(call=call),
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
     tasks = []
     try:
@@ -1517,7 +1521,7 @@ async def test_concurrent_native_forks_keep_live_local_copy(
                 ),
             )
             await asyncio.wait({tasks[1]}, timeout=0.2)
-            assert workspace.task_tracker.native_fork_lock.locked()
+            assert workspace.sessions.native_fork_lock.locked()
             assert not tasks[1].done()
             live_copy = (
                 tmp_path / "transcripts" / (children[0].storage_id + ".db")
@@ -1681,7 +1685,7 @@ async def test_pending_native_fork_recovers_from_recorded_binding(
     workspace = SimpleNamespace(
         transcript_store=store,
         chat_manager=manager,
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
     try:
         await recover_pending_forks(workspace)
@@ -1709,10 +1713,9 @@ async def test_delete_restores_transcript_when_mapping_commit_fails() -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            request_stop=AsyncMock(),
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1748,10 +1751,9 @@ async def test_delete_catalog_commit_failure_keeps_durable_owner() -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            request_stop=AsyncMock(),
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1785,10 +1787,9 @@ async def test_delete_recovers_cleanup_after_mapping_was_committed() -> None:
     workspace = SimpleNamespace(
         transcript_store=store,
         session=None,
-        task_tracker=SimpleNamespace(
-            request_stop=AsyncMock(),
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1818,10 +1819,9 @@ async def test_delete_stops_running_chat(batch: bool) -> None:
         mark_deleting=AsyncMock(),
     )
     workspace = SimpleNamespace(
-        task_tracker=SimpleNamespace(
-            prevent_new_runs=TaskTracker().prevent_new_runs,
-            stop_session_writers=TaskTracker().stop_session_writers,
-            request_stop=AsyncMock(return_value=True),
+        sessions=SimpleNamespace(
+            close_chats=Mock(wraps=SessionRegistry().close_chats),
+            stop_session_writers=SessionRegistry().stop_session_writers,
         ),
     )
 
@@ -1839,7 +1839,7 @@ async def test_delete_stops_running_chat(batch: bool) -> None:
         )
 
     assert result == {"deleted": True}
-    workspace.task_tracker.request_stop.assert_awaited_once_with(chat.id)
+    workspace.sessions.close_chats.assert_called_once_with([chat.id])
     if not batch:
         manager.list_chats.assert_awaited_once_with(archived=None)
     manager.delete_chats.assert_awaited_once_with(chat_ids=[chat.id])

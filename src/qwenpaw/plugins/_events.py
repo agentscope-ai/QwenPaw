@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from contextlib import aclosing
 from types import MappingProxyType
 
-from ..app.task_tracker import response_outcome
+from ..app.sessions import response_outcome
 from .errors import SDKError
 from .events import (
     ApprovalDisplay,

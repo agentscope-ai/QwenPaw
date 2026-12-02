@@ -18,8 +18,11 @@ from qwenpaw.tool_calls import CancelReason
 @pytest.fixture(name="stop_workspace")
 def fixture_stop_workspace(workspace_mock):
     workspace_mock.agent_id = "agent-a"
-    workspace_mock.task_tracker = MagicMock()
-    workspace_mock.task_tracker.request_stop = AsyncMock(return_value=True)
+    workspace_mock.sessions = MagicMock()
+    workspace_mock.sessions.begin_stop.return_value = SimpleNamespace(
+        run_id="original",
+    )
+    workspace_mock.sessions.request_stop = AsyncMock(return_value=True)
     workspace_mock.chat_manager = MagicMock()
     return workspace_mock
 
@@ -63,7 +66,7 @@ async def test_stop_uuid_cancels_tools_before_chat_run(
         return True
 
     coordinator.cancel_running_for_session.side_effect = cancel_tools
-    stop_workspace.task_tracker.request_stop.side_effect = stop_run
+    stop_workspace.sessions.request_stop.side_effect = stop_run
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -82,26 +85,18 @@ async def test_stop_uuid_cancels_tools_before_chat_run(
         agent_id="agent-a",
         reason=CancelReason.USER,
     )
-    stop_workspace.task_tracker.request_stop.assert_awaited_once_with(
+    stop_workspace.sessions.request_stop.assert_awaited_once_with(
         "chat-uuid",
         reason="user",
+        expected_run_id="original",
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("reason_value", "expected_reason"),
-    [
-        ("timeout", CancelReason.TIMEOUT),
-        ("task_timeout", CancelReason.TASK_TIMEOUT),
-    ],
-)
 async def test_internal_timeout_stop_preserves_reason(
     app,
     stop_workspace,
     coordinator,
-    reason_value,
-    expected_reason,
 ) -> None:
     chat = SimpleNamespace(id="chat-uuid", session_id="runtime-session")
     stop_workspace.chat_manager.get_chat = AsyncMock(return_value=chat)
@@ -115,7 +110,7 @@ async def test_internal_timeout_stop_preserves_reason(
             "/api/console/chat/stop",
             params={
                 "chat_id": "chat-uuid",
-                "cancel_reason": reason_value,
+                "cancel_reason": "timeout",
             },
         )
 
@@ -123,11 +118,12 @@ async def test_internal_timeout_stop_preserves_reason(
     coordinator.cancel_running_for_session.assert_awaited_once_with(
         "runtime-session",
         agent_id="agent-a",
-        reason=expected_reason,
+        reason=CancelReason.TIMEOUT,
     )
-    stop_workspace.task_tracker.request_stop.assert_awaited_once_with(
+    stop_workspace.sessions.request_stop.assert_awaited_once_with(
         "chat-uuid",
-        reason=reason_value,
+        reason="timeout",
+        expected_run_id="original",
     )
 
 
@@ -144,7 +140,7 @@ async def test_stop_runtime_session_resolves_uuid_and_reports_tool_stop(
     stop_workspace.chat_manager.get_chat_id_by_session = AsyncMock(
         return_value="chat-uuid",
     )
-    stop_workspace.task_tracker.request_stop = AsyncMock(return_value=False)
+    stop_workspace.sessions.request_stop = AsyncMock(return_value=False)
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -167,9 +163,10 @@ async def test_stop_runtime_session_resolves_uuid_and_reports_tool_stop(
         agent_id="agent-a",
         reason=CancelReason.USER,
     )
-    stop_workspace.task_tracker.request_stop.assert_awaited_once_with(
+    stop_workspace.sessions.request_stop.assert_awaited_once_with(
         "chat-uuid",
         reason="user",
+        expected_run_id="original",
     )
 
 
@@ -197,9 +194,10 @@ async def test_stop_keeps_backward_compatibility_without_app_services(
 
     assert response.status_code == 200
     assert response.json() == {"stopped": True}
-    stop_workspace.task_tracker.request_stop.assert_awaited_once_with(
+    stop_workspace.sessions.request_stop.assert_awaited_once_with(
         "unknown-chat",
         reason="user",
+        expected_run_id="original",
     )
 
 

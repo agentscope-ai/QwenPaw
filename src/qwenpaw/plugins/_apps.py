@@ -477,7 +477,7 @@ class Services:  # pylint: disable=protected-access
             self.legacy.app_id,
             "running",
         )
-        # The accepted run is owned by TaskTracker and the plugin generation,
+        # The accepted run is owned by SessionRegistry and the plugin generation,
         # independently of the HTTP call that requested it.
         worker = Services(self.plugin, self.legacy, self.admitted)
         ready = asyncio.Event()
@@ -489,7 +489,7 @@ class Services:  # pylint: disable=protected-access
         # Keep related adapter declarations and lifecycle ordering together.
         # pylint: disable-next=too-many-branches,too-many-statements
         async def run(_payload):
-            from ..app.task_tracker import response_outcome
+            from ..app.sessions import response_outcome
 
             # Do not execute author/model code until status persistence and
             # custody registration have both completed.
@@ -603,6 +603,7 @@ class Services:  # pylint: disable=protected-access
             yield event
 
         from .custody import stop_task
+        from ..app.sessions.runtime import RunRequest
 
         created, task = False, None
 
@@ -610,7 +611,7 @@ class Services:  # pylint: disable=protected-access
             nonlocal task
             if created:
                 if task is None:
-                    tasks = await workspace.task_tracker.snapshot_active_tasks(
+                    tasks = await workspace.sessions.snapshot_active_tasks(
                         owner=self.plugin._instance,
                     )
                     task = tasks.get(run_id)
@@ -626,33 +627,22 @@ class Services:  # pylint: disable=protected-access
 
         try:
             async with self._task_lock(run_id):
-                if (
-                    await workspace.task_tracker.get_status(run_id)
-                    != "running"
-                ):
+                if await workspace.sessions.get_status(run_id) != "running":
                     await self.plugin.storage.awrite_json(
                         self._task_file(run_id),
                         plain(status),
                     )
-                queue, created = await workspace.task_tracker.attach_or_start(
+                execution = workspace.sessions.start_if_idle(
                     run_id,
-                    None,
-                    produce,
-                    owner=self.plugin._instance,
+                    RunRequest(None, produce, owner=self.plugin._instance),
                 )
+                created = execution is not None
                 if created:
                     records[key] = status
-                    tasks = await workspace.task_tracker.snapshot_active_tasks(
-                        owner=self.plugin._instance,
-                    )
-                    task = tasks.get(run_id)
-                    if task is not None:
-                        task.add_done_callback(finished)
-                    else:
-                        finished()
+                    task = execution.task
+                    task.add_done_callback(finished)
                 else:
                     finished()
-                await workspace.task_tracker.detach_subscriber(run_id, queue)
                 ready.set()
         except BaseException:
             # Failed stops retain the registered handle and block replacement.
@@ -717,9 +707,7 @@ class Services:  # pylint: disable=protected-access
         workspace, chat = await self._owned_chat(run_id)
         async with self._task_lock(run_id):
             key = self._task_key(run_id)
-            running = (
-                await workspace.task_tracker.get_status(run_id) == "running"
-            )
+            running = await workspace.sessions.get_status(run_id) == "running"
             saved = self.plugin._app_tasks.get(key)
             if saved is None:
                 value = await self.plugin.storage.aread_json(
@@ -782,7 +770,7 @@ class Services:  # pylint: disable=protected-access
                     agent_id=self.legacy.agent_id,
                     reason=CancelReason.USER,
                 )
-            return await workspace.task_tracker.request_stop(
+            return await workspace.sessions.request_stop(
                 run_id,
                 reason="user",
             )
@@ -793,7 +781,7 @@ class Services:  # pylint: disable=protected-access
             return CancelResult(True, False, True)
         return CancelResult(
             bool(task.result()),
-            await workspace.task_tracker.get_status(run_id) != "running",
+            await workspace.sessions.get_status(run_id) != "running",
         )
 
     def _owns_approval(self, pending):

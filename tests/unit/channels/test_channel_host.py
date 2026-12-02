@@ -29,6 +29,7 @@ from tests.channel_support.host import (
     saved_texts,
 )
 from tests.channel_support.process import alive, eventually
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.utils.logging import add_project_file_handler
 
 
@@ -52,10 +53,10 @@ def _runtime_identity():
 async def test_drain_timeout_retains_tracked_work_and_reports_stage(caplog):
     from types import SimpleNamespace
     from qwenpaw.app.channels.manager import ChannelManager
-    from qwenpaw.app.task_tracker import TaskTracker
+    from qwenpaw.app.sessions import SessionRegistry
 
-    tracker, release = TaskTracker(), asyncio.Event()
-    workspace = SimpleNamespace(task_tracker=tracker)
+    sessions, release = SessionRegistry(), asyncio.Event()
+    workspace = SimpleNamespace(sessions=sessions)
     channel = SimpleNamespace(channel="wechat", set_enqueue=lambda _: None)
     manager = ChannelManager([channel])
     manager._workspace = workspace
@@ -64,27 +65,30 @@ async def test_drain_timeout_retains_tracked_work_and_reports_stage(caplog):
         await release.wait()
         yield "data: done\n\n"
 
-    await tracker.attach_or_start(
+    assert sessions.start_if_idle(
         "cron",
-        None,
-        stream,
-        owner=workspace,
-        channel_id="wechat",
-        channel_handoff_safe=True,
+        RunRequest(
+            None,
+            stream,
+            owner=workspace,
+            channel_id="wechat",
+            handoff_safe=True,
+        ),
     )
     try:
         # Transferability applies only to reload. An ordinary drain still
         # waits without cancelling the producer or discarding its owner.
         assert not await manager.quiesce(timeout=0.01)
-        assert await tracker.get_status("cron") == "running"
+        assert await sessions.get_status("cron") == "running"
         assert manager.channels == [channel]
         assert any(
-            "stage=tracker" in r.getMessage() and "pending=1" in r.getMessage()
+            "stage=sessions" in r.getMessage()
+            and "pending=1" in r.getMessage()
             for r in caplog.records
         )
     finally:
         release.set()
-        await tracker.wait_all_done(1)
+        await sessions.wait_all_done(1)
     assert await manager.quiesce(timeout=0.01)
 
 

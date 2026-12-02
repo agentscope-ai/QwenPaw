@@ -17,7 +17,6 @@ import { assembleHistory, stored } from "./historyAssembly";
 import { useSteerStore } from "../../../stores/steerStore";
 import type { HistorySteer } from "../../../api/types/chat";
 import type { SteerReceipt } from "../steerTimeline";
-import { MESSAGE_QUEUE_ENABLED } from "../chatFeatures";
 import type {
   IAgentScopeRuntimeWebUICreateSessionResult,
   IAgentScopeRuntimeWebUISession,
@@ -284,7 +283,7 @@ function historyMessageId(msg: Message): string | undefined {
 }
 
 /** Build a user card (AgentScopeRuntimeRequestCard) from a user message. */
-function buildUserCard(
+export function buildUserCard(
   msg: Message,
   id = historyMessageId(msg) ?? generateId(),
 ): IAgentScopeRuntimeWebUIMessage {
@@ -316,6 +315,21 @@ function buildUserCard(
       },
     ],
   };
+}
+
+/** Use one identity while a user submission waits for persisted history. */
+export function buildPendingUserCard(
+  content: unknown,
+  clientMessageId: string,
+) {
+  return buildUserCard(
+    {
+      role: ROLE_USER,
+      content,
+      metadata: { qwenpaw_client_message_id: clientMessageId },
+    },
+    `pending-${clientMessageId}`,
+  );
 }
 
 /**
@@ -2251,10 +2265,9 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         this.prepareForkTurns(backendId, chatHistory.messages || [], owner);
       }
       for (const id of new Set([displayId, backendId])) {
-        if (MESSAGE_QUEUE_ENABLED)
-          useMessageQueueStore
-            .getState()
-            .reconcileHistory(id, owner.agentId, chatHistory.messages || []);
+        useMessageQueueStore
+          .getState()
+          .reconcileHistory(id, owner.agentId, chatHistory.messages || []);
       }
     }
     const generating = isGenerating(chatHistory);

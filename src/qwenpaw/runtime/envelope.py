@@ -235,21 +235,21 @@ class Envelope:
             async for item in self._finalize_text_message():
                 yield item
 
-    def prepare_steer(self, receipt: dict) -> schemas.Message:
-        """Reserve the normal stream identity before durable application."""
+    def prepare_steer(self, message, client_id, sequence):
+        """Reserve the normal stream position for the original authored input."""
         return self._tag_seq(
-            schemas.Message(
-                id=receipt["user_message_id"],
-                object="message",
-                name="user",
-                role=schemas.Role.USER,
-                type=schemas.MessageType.MESSAGE,
-                content=receipt["content"],
-                status=schemas.RunStatus.Completed,
-                metadata={
-                    "input_kind": "steer",
-                    "client_message_id": receipt["client_message_id"],
-                    "append_seq": receipt["append_seq"],
+            message.model_copy(
+                deep=True,
+                update={
+                    "object": "message",
+                    "name": "user",
+                    "status": schemas.RunStatus.Completed,
+                    "metadata": {
+                        **(message.metadata or {}),
+                        "input_kind": "steer",
+                        "client_message_id": client_id,
+                        "append_seq": sequence,
+                    },
                 },
             ),
         )
@@ -983,7 +983,7 @@ class Envelope:
 
         # Heartbeats only keep the transport alive. Re-emitting the mutable
         # response would serialize every completed tool result and media block
-        # again, and TaskTracker retains each SSE event for reconnect replay.
+        # again, and SessionRegistry retains each SSE event for reconnect replay.
         # A long idle period after several screenshots could therefore retain
         # gigabytes of duplicate response snapshots.
         heartbeat = Event(object="message", type="heartbeat")

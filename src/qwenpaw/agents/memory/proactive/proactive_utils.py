@@ -22,8 +22,8 @@ async def is_agent_busy(
 ) -> bool:
     """Check if the agent is currently busy processing tasks."""
     try:
-        if hasattr(workspace, "task_tracker") and workspace.task_tracker:
-            active_tasks = await workspace.task_tracker.has_active_tasks()
+        if hasattr(workspace, "sessions") and workspace.sessions:
+            active_tasks = await workspace.sessions.has_active_tasks()
             return active_tasks
         return False
     except Exception as e:

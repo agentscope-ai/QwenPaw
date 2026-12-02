@@ -1188,8 +1188,8 @@ class TranscriptCatalog:
     def apply_steers(self, **kwargs: Any) -> None:
         self._write_existing("apply_steers", **kwargs)
 
-    def fail_steers(self, **kwargs: Any) -> None:
-        self._write_existing("fail_steers", **kwargs)
+    def fail_steers(self, **kwargs: Any) -> dict | None:
+        return self._write_existing("fail_steers", **kwargs)
 
     def list_steers(self, **kwargs: Any) -> list[dict]:
         return self._write_existing("list_steers", **kwargs)

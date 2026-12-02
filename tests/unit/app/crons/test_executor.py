@@ -10,7 +10,7 @@ import pytest
 
 from qwenpaw.app.crons.executor import CronExecutor
 from qwenpaw.app.crons.models import DispatchSpec, DispatchTarget
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.schemas import Event, RunStatus
 from tests.unit.app.conftest import make_cron_job_spec
 
@@ -258,7 +258,7 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(monkeypatch):
             await asyncio.Event().wait()
 
     workspace = SlowWorkspace()
-    workspace.task_tracker = TaskTracker()
+    workspace.sessions = SessionRegistry()
     workspace.chat_manager = AsyncMock()
     workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
         id="cron-chat",
@@ -273,18 +273,18 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(monkeypatch):
     )
 
     await asyncio.wait_for(started.wait(), timeout=1)
-    assert await workspace.task_tracker.get_status("cron-chat") == "running"
-    queue = await workspace.task_tracker.attach("cron-chat")
+    assert await workspace.sessions.get_status("cron-chat") == "running"
+    queue = await workspace.sessions.attach("cron-chat")
     assert queue is not None
     sse = await asyncio.wait_for(queue.get(), timeout=1)
     assert sse.startswith("data: ")
     assert '"object":"message"' in sse
-    await workspace.task_tracker.detach_subscriber("cron-chat", queue)
-    assert await workspace.task_tracker.request_stop("cron-chat") is True
+    await workspace.sessions.detach_subscriber("cron-chat", queue)
+    assert await workspace.sessions.request_stop("cron-chat") is True
 
     with pytest.raises(asyncio.CancelledError):
         await execution
-    assert await workspace.task_tracker.get_status("cron-chat") == "idle"
+    assert await workspace.sessions.get_status("cron-chat") == "idle"
     workspace.chat_manager.mark_chat_finished.assert_not_awaited()
     finalize.assert_awaited_once()
 
@@ -297,7 +297,7 @@ async def test_tracked_agent_run_preserves_execution_error(monkeypatch):
             yield
 
     workspace = FailingWorkspace()
-    workspace.task_tracker = TaskTracker()
+    workspace.sessions = SessionRegistry()
     workspace.chat_manager = AsyncMock()
     workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
         id="cron-chat",

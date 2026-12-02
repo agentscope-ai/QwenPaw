@@ -204,7 +204,7 @@ def register(plugin, spec):
                         retain_until_idle(task),
                     )
 
-                cleanup_task = workspace.task_tracker.start_background_task(
+                cleanup_task = workspace.sessions.start_background_task(
                     f"workflow:{scope.owner}:{name}",
                     start,
                 )
