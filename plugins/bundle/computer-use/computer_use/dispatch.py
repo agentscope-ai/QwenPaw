@@ -28,11 +28,21 @@ from qwenpaw.runtime.tool_registry import tool_descriptor
 from .client import get_computer_use_client
 from .feature_state import get_computer_use_feature_state
 from .protocol import ComputerUseProtocolError
+from .carry import carry_items, run_carry
+from .then import (
+    match_window,
+    retry_option,
+    run_then,
+    then_steps as _then_steps,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_ACTIONS_PER_MINUTE = 60
 _action_times: list[float] = []
 _rate_limit_lock = threading.Lock()
+# The elements of the last observation returned per window: a batch is
+# written against them, and a retried batch needs them to renumber.
+_LAST_ELEMENTS: dict[str, list] = {}
 _SCREENSHOT_URL_PLACEHOLDER = "<image delivered as a separate attachment>"
 _MAX_ACCESSIBILITY_DEPTH = 40
 
@@ -60,6 +70,7 @@ ComputerUseAction = Literal[
     "uncheck",
     "wait",
     "stop",
+    "carry_out",
 ]
 _MAX_BATCH_STEPS = 10
 _MAX_BATCH_TEXT = 2000
@@ -79,6 +90,18 @@ _STEP_ACTIONS = ("fill", "choose", "check", "uncheck")
 # needs more time than one action; the helper bounds every step itself.
 _BATCH_STEP_DEADLINE_MS = 4000
 _BATCH_DEADLINE_MS = 60_000
+# Actions that can open the surface ``then`` continues on.
+_THEN_ACTIONS = {
+    "click",
+    "double_click",
+    "press_key",
+    "invoke",
+    "run_steps",
+    "fill",
+    "choose",
+    "check",
+    "uncheck",
+}
 
 
 def _check_rate_limit(cost: int = 1) -> None:
@@ -151,7 +174,9 @@ def _batch_steps(steps: Any) -> list[dict[str, str]]:
         try:
             steps = json.loads(steps)
         except json.JSONDecodeError as error:
-            raise ValueError("run_steps steps must be a JSON array.") from error
+            raise ValueError(
+                "run_steps steps must be a JSON array.",
+            ) from error
     if not isinstance(steps, list) or not 1 <= len(steps) <= _MAX_BATCH_STEPS:
         raise ValueError(
             f"run_steps requires 1 to {_MAX_BATCH_STEPS} steps.",
@@ -188,7 +213,9 @@ def _batch_steps(steps: Any) -> list[dict[str, str]]:
                 raise ValueError(
                     f"run_steps step {index} ({kind}) requires {field}.",
                 )
-            normalized_step[field] = value if field == "text" else value.strip()
+            normalized_step[field] = (
+                value if field == "text" else value.strip()
+            )
         text_length += len(normalized_step.get("text", ""))
         if text_length > _MAX_BATCH_TEXT:
             raise ValueError(
@@ -401,32 +428,55 @@ async def computer_use(
     key: str = "",
     option: str = "",
     steps: list[dict[str, Any]] | str | None = None,
+    then: list[dict[str, Any]] | str | None = None,
+    target: str = "",
+    items: list[dict[str, Any]] | str | None = None,
     wait_ms: int = 500,
     timeout_ms: int = 10000,
 ) -> ToolChunk:
     """Control one observed window at a time.
 
-    Use ``list_apps`` or ``list_windows`` first. Observe a target with
-    ``observe_window`` before acting. The client advances the native
-    observation after every successful action; native rejects stale state.
+    Your first call can be ``observe_window`` with ``target`` set to the
+    user's own words for the window (for example "my to-do list") instead of
+    ``window_id``, sent in the same turn as loading the computer_use skill:
+    observing needs nothing from the skill and changes nothing on the
+    desktop. The runtime finds the window and returns its observation, or
+    ``candidates`` when it cannot tell. Use ``list_apps`` or ``list_windows``
+    when the user named no window.
+    ``observe_window`` returns screenshots and accessibility text, and every
+    later action returns the observation that replaces the one it used: act
+    on the newest one (native rejects stale state) and observe again only
+    when you need an image or a response asks for it.
     ``launch_app`` accepts an App ID returned by ``list_apps`` or an absolute
     platform-native application path.
-    ``observe_window`` returns screenshots and accessibility text.
     Coordinate actions require the ``id`` of an attached screenshot as
-    ``screenshot_id``; coordinates are local to that image.
-    Inspect the replacement observation after an action changes selection,
-    focus, menus, editors, dialogs, or windows. Confirm editable focus before
-    typing, and observe again after committing an edit.
+    ``screenshot_id``; coordinates are local to that image. Confirm editable
+    focus before typing.
     ``run_steps`` performs up to 10 ``steps`` on elements of the current
-    observation in order, each an object with ``do`` (``click``, ``fill``,
-    ``choose``, ``check``, ``uncheck`` or ``press_key``) plus ``element_id``,
-    and ``text`` for fill, ``option`` for choose or ``key`` for press_key.
-    ``fill``, ``choose``, ``check`` and ``uncheck`` also work alone, with
-    ``element_id`` and ``text`` or ``option``.
+    observation in order and verifies what it can, each an object with
+    ``do`` (``click``, ``fill``, ``choose``, ``check``, ``uncheck`` or
+    ``press_key``) plus ``element_id``, and ``text`` for fill, ``option`` for
+    choose or ``key`` for press_key. ``fill``, ``choose``, ``check`` and
+    ``uncheck`` also work alone, with ``element_id`` and ``text`` or
+    ``option``.
+    ``then``, added to an action, lists steps for the menu, dialog or window
+    it opens, each with ``do`` and ``target`` (the label you know) instead of
+    ``element_id``.
+    ``carry_out`` hands a flow that spans several pages, tabs or dialogs (a
+    wizard, a settings dialog, a form that ends in a save dialog) to the
+    runtime: pass ``window_id`` and ``items``, what the user asked for, each
+    an object with ``do`` (``fill``, ``choose``, ``check``, ``uncheck`` or
+    ``click``) and ``what`` (the user's words for the setting or button; you
+    need not know its label or page), plus ``text`` or ``option``. The
+    runtime finds each item on whichever page shows it, sets and verifies
+    it, turns the pages itself, and returns what it did, what is left and
+    the observation where it stopped.
+    The skill explains when to use each of these.
     """
     # Each early return maps to one refusal reason the model must be able to
     # tell apart, so they are reported individually rather than merged.
     # pylint: disable=too-many-return-statements
+    # pylint: disable=too-many-branches, too-many-statements
     try:
         action = str(action or "").strip().lower()
         if not action:
@@ -449,7 +499,46 @@ async def computer_use(
             _check_rate_limit()
             await client.stop_turn()
             return _response({"ok": True, "action": action})
+        if action == "carry_out":
+            return await _carry_out(client, window_id, items)
 
+        plan = None
+        if then not in (None, "", []):
+            if action not in _THEN_ACTIONS:
+                raise ValueError(
+                    "then works with click, double_click, press_key, "
+                    "invoke, run_steps, fill, choose, check and uncheck.",
+                )
+            plan = _then_steps(then)
+        target_match = None
+        if (
+            action == "observe_window"
+            and not str(window_id or "").strip()
+            and str(target or "").strip()
+        ):
+            _check_rate_limit()
+            listing = await client.execute("list_apps", {}, deadline_ms=10_000)
+            picked, windows = await match_window(str(target), listing)
+            if picked is None:
+                return _response(
+                    {
+                        "ok": True,
+                        "action": action,
+                        "target": target,
+                        "matched": False,
+                        "candidates": windows,
+                        "message": (
+                            "Could not tell which window is meant. Choose "
+                            "one from candidates and observe it by "
+                            "window_id; if the application is not running, "
+                            "use list_apps and launch_app."
+                        ),
+                    },
+                )
+            window_id = picked["window_id"]
+            target_match = {
+                key: picked[key] for key in ("window_id", "app", "title")
+            }
         method, params, include_images = _native_request(
             action,
             app=app,
@@ -491,6 +580,20 @@ async def computer_use(
             params,
             deadline_ms=deadline_ms,
         )
+        if method == "run_steps":
+            window = (
+                result.get("window")
+                if isinstance(result.get("window"), Mapping)
+                else {}
+            )
+            retried = await retry_option(
+                lambda rest: _execute_batch(client, rest),
+                params["steps"],
+                result,
+                _LAST_ELEMENTS.get(str(window.get("id") or "")),
+            )
+            if retried is not None:
+                result = retried
         # A single action that brings forward another window of the same
         # application returns that window's observation, screenshots included.
         include_images = include_images or bool(result.get("screenshots"))
@@ -506,7 +609,49 @@ async def computer_use(
             and isinstance(stopped, Mapping)
             and stopped.get("reason") == "step_failed"
         )
+        report = None
+        if plan is not None and (failed or result.get("stopped")):
+            # The action itself did not finish (a batch that failed or ended
+            # early at a new surface); its own steps come first.
+            report = {
+                "done": [],
+                "not_done": plan,
+                "stopped": {
+                    "reason": "action_failed"
+                    if failed
+                    else "batch_incomplete",
+                },
+            }
+        elif plan is not None:
+            window = (
+                result.get("window")
+                if isinstance(result.get("window"), Mapping)
+                else {}
+            )
+            result, report, include_images = await _continue_with_then(
+                client,
+                result,
+                plan,
+                deadline_ms,
+                # The window as the model last saw it: a new page in the
+                # same window is a new surface too.
+                before=_LAST_ELEMENTS.get(
+                    str(window_id or window.get("id") or ""),
+                ),
+            )
+        if method == "run_steps":
+            # A retried batch may have succeeded after all.
+            stopped = result.get("stopped")
+            failed = (
+                isinstance(stopped, Mapping)
+                and stopped.get("reason") == "step_failed"
+            )
         payload = {"ok": not failed, "action": action, **result}
+        if report is not None:
+            payload["then"] = report
+        if target_match is not None:
+            payload["target_match"] = target_match
+        _remember(payload)
         return _response(
             payload,
             include_images=include_images,
@@ -526,6 +671,177 @@ async def computer_use(
         # them diagnosable rather than lost behind "Computer Use failed".
         _LOGGER.exception("Computer Use tool call failed unexpectedly")
         return _error("tool_failed", f"Computer Use failed: {error}")
+
+
+async def _execute_batch(client, batch):
+    _check_rate_limit(len(batch))
+    return await client.execute(
+        "run_steps",
+        {"steps": batch},
+        deadline_ms=min(
+            _BATCH_DEADLINE_MS,
+            _BATCH_STEP_DEADLINE_MS * (len(batch) + 1),
+        ),
+    )
+
+
+async def _carry_out(client, window_id, items):
+    """Hand the user's settings for a multi-page flow to the runtime."""
+    plan = carry_items(items)
+    window_id = str(window_id or "").strip()
+    if not window_id:
+        raise ValueError("carry_out requires window_id of the flow's window.")
+    _check_rate_limit()
+    observed = await client.execute(
+        "observe_window",
+        {"window_id": window_id},
+        deadline_ms=10_000,
+    )
+
+    async def execute_batch(batch, current):
+        accessibility = current.get("accessibility")
+        elements = (
+            accessibility.get("elements")
+            if isinstance(accessibility, Mapping)
+            else None
+        )
+        result = await _execute_batch(client, batch)
+        retried = await retry_option(
+            lambda rest: _execute_batch(client, rest),
+            batch,
+            result,
+            elements,
+        )
+        return retried if retried is not None else result
+
+    final, report = await run_carry(
+        observed,
+        plan,
+        execute_batch=execute_batch,
+    )
+    final = {
+        key: value
+        for key, value in final.items()
+        if key
+        not in (
+            "steps",
+            "completed_steps",
+            "stopped",
+            "window_changed",
+            "surface_changed",
+            "accessibility_changed",
+        )
+    }
+    window = (
+        final.get("window") if isinstance(final.get("window"), Mapping) else {}
+    )
+    if not final.get("screenshots") and window.get("id"):
+        # Show the model where the runtime stopped.
+        try:
+            final = await client.execute(
+                "observe_window",
+                {"window_id": str(window["id"])},
+                deadline_ms=10_000,
+            )
+        except ComputerUseProtocolError:
+            pass
+    payload = {"ok": True, "action": "carry_out", **final, "carry_out": report}
+    _remember(payload)
+    return _response(payload, include_images=bool(payload.get("screenshots")))
+
+
+def _remember(payload):
+    window = payload.get("window")
+    accessibility = payload.get("accessibility")
+    if (
+        isinstance(window, Mapping)
+        and window.get("id")
+        and isinstance(accessibility, Mapping)
+        and isinstance(accessibility.get("elements"), list)
+    ):
+        _LAST_ELEMENTS[str(window["id"])] = accessibility["elements"]
+
+
+async def _continue_with_then(client, result, plan, deadline_ms, before=None):
+    """Run ``then`` after a successful action; merge what it reports."""
+    original = {
+        key: result[key]
+        for key in ("steps", "completed_steps", "stopped")
+        if key in result
+    }
+
+    async def execute_batch(batch, observed):
+        accessibility = observed.get("accessibility")
+        elements = (
+            accessibility.get("elements")
+            if isinstance(accessibility, Mapping)
+            else None
+        )
+        result = await _execute_batch(client, batch)
+        retried = await retry_option(
+            lambda rest: _execute_batch(client, rest),
+            batch,
+            result,
+            elements,
+        )
+        return retried if retried is not None else result
+
+    try:
+        final, report, moved = await run_then(
+            result,
+            plan,
+            execute_batch=execute_batch,
+            before=before,
+        )
+    except ComputerUseProtocolError as error:
+        # A batch the runtime refused or abandoned leaves no current
+        # observation; the model must look again before acting.
+        return (
+            {
+                **original,
+                "window": result.get("window"),
+                "requires_observe": True,
+                "next_action": "observe_window",
+            },
+            {
+                "done": [],
+                "not_done": plan,
+                "stopped": {"reason": error.code, "message": str(error)},
+            },
+            False,
+        )
+    if final is result:
+        return result, report, bool(result.get("screenshots"))
+    final = {
+        key: value
+        for key, value in final.items()
+        if key
+        not in (
+            "steps",
+            "completed_steps",
+            "stopped",
+            "window_changed",
+            "surface_changed",
+            "accessibility_changed",
+        )
+    }
+    window = (
+        final.get("window") if isinstance(final.get("window"), Mapping) else {}
+    )
+    if moved and not final.get("screenshots") and window.get("id"):
+        # The model has not seen the window the steps ended in.
+        try:
+            final = await client.execute(
+                "observe_window",
+                {"window_id": str(window["id"])},
+                deadline_ms=deadline_ms,
+            )
+        except ComputerUseProtocolError:
+            pass
+    merged = {**final, **original}
+    if moved:
+        merged["window_changed"] = True
+    return merged, report, bool(merged.get("screenshots"))
 
 
 def _native_request(
