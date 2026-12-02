@@ -29,9 +29,30 @@ describe("SchedulePicker", () => {
     expect(screen.getByText("59 * * * *", { selector: "code" })).toBeVisible();
     expect(onChange).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "common.decrease" }));
+    fireEvent.change(
+      screen.getByRole("spinbutton", { name: "cronJobs.cronMinuteOfHour" }),
+      { target: { value: "58" } },
+    );
 
     expect(onChange).toHaveBeenCalledWith("58 * * * *");
+  });
+
+  it("edits the interval and minute of a stepped hourly expression", () => {
+    const onChange = vi.fn();
+    render(<SchedulePicker value="17 */6 * * *" onChange={onChange} />);
+    const interval = screen.getByRole("spinbutton", {
+      name: "cronJobs.cronHourInterval",
+    });
+    expect(interval).toHaveValue("6");
+    fireEvent.change(interval, { target: { value: "3" } });
+    expect(onChange).toHaveBeenCalledWith("17 */3 * * *");
+    fireEvent.change(
+      screen.getByRole("spinbutton", { name: "cronJobs.cronMinuteOfHour" }),
+      {
+        target: { value: "18" },
+      },
+    );
+    expect(onChange).toHaveBeenLastCalledWith("18 */6 * * *");
   });
 
   it("preserves advanced expressions until the user explicitly changes the schedule", () => {

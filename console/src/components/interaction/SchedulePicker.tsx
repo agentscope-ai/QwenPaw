@@ -41,6 +41,8 @@ export function SchedulePicker({
       : parsed?.minutes ?? DEFAULT_TIME;
   const days = parsed && parsed.mode !== "hourly" ? parsed.days : [];
   const mode = editingCustom ? "custom" : parsed?.mode ?? "custom";
+  const hours = parsed?.mode === "hourly" ? parsed.hours : 1;
+  const hourlyIntervalId = `${surfaceId}-hourly-interval`;
   const hourlyMinuteId = `${surfaceId}-hourly-minute`;
   const weekday = new Intl.DateTimeFormat(
     i18n.resolvedLanguage || i18n.language,
@@ -86,6 +88,27 @@ export function SchedulePicker({
           />
         ) : mode === "hourly" ? (
           <div className={styles.hourly}>
+            <label htmlFor={hourlyIntervalId}>
+              {t("cronJobs.cronHourInterval")}
+            </label>
+            <NumberStepper
+              id={hourlyIntervalId}
+              value={hours}
+              min={1}
+              max={23}
+              precision={0}
+              disabled={disabled}
+              onChange={(next) => {
+                if (
+                  next != null &&
+                  Number.isInteger(next) &&
+                  next >= 1 &&
+                  next <= 23
+                ) {
+                  onChange?.(writeHourlySchedule(minutes % 60, next));
+                }
+              }}
+            />
             <label htmlFor={hourlyMinuteId}>
               {t("cronJobs.cronMinuteOfHour")}
             </label>
@@ -103,7 +126,7 @@ export function SchedulePicker({
                   minute >= 0 &&
                   minute <= 59
                 ) {
-                  onChange?.(writeHourlySchedule(minute));
+                  onChange?.(writeHourlySchedule(minute, hours));
                 }
               }}
             />

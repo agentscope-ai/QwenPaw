@@ -14,7 +14,13 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi import Path as PathParam
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from qwenpaw.exceptions import (
     AppBaseException,
@@ -296,6 +302,7 @@ class RecentMemoryRuntimeStatus(BaseModel):
 class MemoryRuntimeStatus(BaseModel):
     """Operational state surfaced to the Console."""
 
+    last_dream_success_at: AwareDatetime | None = None
     worker: MemoryWorkerRuntimeStatus
     auto_memory: AutoMemoryRuntimeStatus
     tasks: list[AutoMemoryTaskStatus] = Field(default_factory=list)

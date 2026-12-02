@@ -135,7 +135,9 @@ async def test_run_action_honors_nested_json_schema_constraints() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_action_marks_llm_jobs_and_rejects_hidden_jobs() -> None:
+async def test_run_action_marks_llm_jobs_and_rejects_hidden_jobs(
+    tmp_path,
+) -> None:
     manager = _manager_with_jobs(
         {
             "auto_dream": _job(
@@ -148,6 +150,7 @@ async def test_run_action_marks_llm_jobs_and_rejects_hidden_jobs() -> None:
         },
     )
 
+    manager.working_dir = str(tmp_path)
     await manager.run_action("auto_dream", hint="recent topics")
 
     manager._run_reme_job.assert_awaited_once_with(

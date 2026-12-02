@@ -811,6 +811,7 @@ def test_get_memory_runtime_status_does_not_run_a_reme_job(
         memory_config.embedding_model_config.model_copy(deep=True)
     )
     runtime_status = {
+        "last_dream_success_at": "2026-07-11T09:30:00Z",
         "worker": {
             "status": "busy",
             "queue_pending": 0,
@@ -914,7 +915,7 @@ def test_get_memory_status_returns_structured_reme_metrics(
     assert response.status_code == 200
     assert response.json() == {
         **status_response.metadata["status"]["memory"],
-        "runtime": runtime_status,
+        "runtime": {**runtime_status, "last_dream_success_at": None},
     }
     memory_manager.run_action.assert_awaited_once_with("status")
     memory_manager.get_runtime_status.assert_called_once_with(

@@ -629,18 +629,22 @@ class TestRegisterServiceJobs:
             assert str(registered.trigger.timezone) == "Asia/Shanghai"
             assert registered.trigger.jitter == 10
 
-    def test_memory_manager_without_jobs_registers_nothing(self, manager):
+    @pytest.mark.asyncio
+    async def test_memory_manager_without_jobs_registers_nothing(
+        self, manager
+    ):
         manager._workspace.memory_manager = None
-        manager._register_memory_jobs()
+        await manager._register_memory_jobs()
         # Nothing scheduled and no exception raised.
         assert manager._scheduler.get_jobs() == []
 
-    def test_memory_manager_listing_failure_is_tolerated(self, manager):
+    @pytest.mark.asyncio
+    async def test_memory_manager_listing_failure_is_tolerated(self, manager):
         manager._workspace.memory_manager.list_cron_jobs.side_effect = (
             RuntimeError("db down")
         )
         # Must not raise.
-        manager._register_memory_jobs()
+        await manager._register_memory_jobs()
         assert manager._scheduler.get_jobs() == []
 
 

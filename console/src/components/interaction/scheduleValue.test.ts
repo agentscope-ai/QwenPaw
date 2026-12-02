@@ -25,14 +25,20 @@ describe("memory schedule representation", () => {
     (minute) => {
       const cron = writeHourlySchedule(minute);
       expect(cron).toBe(`${minute} * * * *`);
-      expect(readSchedule(cron)).toEqual({ mode: "hourly", minute });
+      expect(readSchedule(cron)).toEqual({ mode: "hourly", minute, hours: 1 });
     },
   );
+  it.each([2, 6, 23])("round trips a stepped hour field (%i)", (hours) => {
+    const cron = writeHourlySchedule(37, hours);
+    expect(cron).toBe(`37 */${hours} * * *`);
+    expect(readSchedule(cron)).toEqual({ mode: "hourly", minute: 37, hours });
+  });
   it("leaves complex and numeric-weekday schedules in advanced mode without reinterpreting them", () => {
     for (const value of [
       "0 9 * * 0",
       "*/15 * * * *",
-      "0 */6 * * *",
+      "0 */0 * * *",
+      "0 */24 * * *",
       "0 * * * mon",
       "60 * * * *",
       "0 9 * * mon-fri",
