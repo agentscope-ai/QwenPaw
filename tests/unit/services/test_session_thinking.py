@@ -27,6 +27,7 @@ from qwenpaw.providers.thinking import ThinkingControl, ThinkingPreference
 from qwenpaw.schemas import AgentRequest
 from qwenpaw.services.session_thinking import (
     apply_session_thinking,
+    decision_model_configured,
     session_preference,
     thinking_view,
 )
@@ -357,6 +358,14 @@ async def test_console_decision_approval_requires_configured_model(
     config = AgentProfileConfig(id="agent", name="Agent")
     provider_manager = SimpleNamespace(
         get_active_model=lambda: None,
+        get_provider=lambda _provider_id: SimpleNamespace(
+            decision_model_protocol="systemone",
+            enabled=True,
+            require_api_key=True,
+            api_key="test-key",
+            evaluate=lambda **_kwargs: None,
+            validate_model_selection=lambda _model, _model_type: None,
+        ),
         default_models={
             "decision": (
                 ModelSlotConfig(provider_id="typesafe", model="jev-latest")
@@ -385,6 +394,56 @@ async def test_console_decision_approval_requires_configured_model(
     assert body["meta"]["request_context"]["approval_level"] == (
         "JEV" if configured else "STRICT"
     )
+
+
+def test_decision_model_configured_rejects_unsupported_provider():
+    config = AgentProfileConfig(id="agent", name="Agent")
+    provider = SimpleNamespace(
+        decision_model_protocol=None,
+        enabled=True,
+        evaluate=lambda **_kwargs: None,
+        validate_model_selection=lambda _model, _model_type: None,
+    )
+    manager = SimpleNamespace(
+        default_models={
+            "decision": ModelSlotConfig(
+                provider_id="openai",
+                model="decision-tagged-model",
+            ),
+        },
+        get_provider=lambda _provider_id: provider,
+    )
+    with patch(
+        "qwenpaw.services.session_thinking.ProviderManager.get_instance",
+        return_value=manager,
+    ):
+        assert not decision_model_configured(config)
+
+
+def test_decision_model_configured_requires_api_key_when_needed():
+    config = AgentProfileConfig(id="agent", name="Agent")
+    provider = SimpleNamespace(
+        decision_model_protocol="systemone",
+        enabled=True,
+        require_api_key=True,
+        api_key="",
+        evaluate=lambda **_kwargs: None,
+        validate_model_selection=lambda _model, _model_type: None,
+    )
+    manager = SimpleNamespace(
+        default_models={
+            "decision": ModelSlotConfig(
+                provider_id="aliyun-tokenplan",
+                model="decision-model-preview",
+            ),
+        },
+        get_provider=lambda _provider_id: provider,
+    )
+    with patch(
+        "qwenpaw.services.session_thinking.ProviderManager.get_instance",
+        return_value=manager,
+    ):
+        assert not decision_model_configured(config)
 
 
 @pytest.mark.asyncio
@@ -641,6 +700,7 @@ async def test_hub_personal_session_selection_and_reasoning(
         ) as factory,
         patch(f"qwenpaw.services.session_thinking.managed_slot") as hub,
     ):
+        factory.return_value.default_models = {"decision": None}
         provider = factory.return_value.get_provider.return_value
         provider.get_model_info.return_value = SimpleNamespace(name=f"Qwen")
         provider.thinking_control.return_value = ThinkingControl()

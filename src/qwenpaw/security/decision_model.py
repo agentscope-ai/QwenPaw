@@ -30,9 +30,9 @@ from agentscope.classifier import (
     ClassifierResponse,
 )
 
+from ..providers.provider import Provider
 from ..providers.typesafe_provider import (
     TypeSafeEvaluationError,
-    TypeSafeProvider,
     resolve_decision_model,
 )
 
@@ -133,7 +133,7 @@ _QUESTIONS: dict[str, ClassifierQuestion] = {
 }
 
 
-def _decision_provider(agent_id: str = "") -> tuple[TypeSafeProvider, str]:
+def _decision_provider(agent_id: str = "") -> tuple[Provider, str]:
     """Resolve the Agent's decision model, then the global default."""
     slot = None
     if agent_id:
@@ -144,6 +144,7 @@ def _decision_provider(agent_id: str = "") -> tuple[TypeSafeProvider, str]:
         except Exception as exc:
             raise TypeSafeEvaluationError(
                 "Agent decision model configuration is unavailable",
+                category="configuration_unavailable",
             ) from exc
     try:
         return resolve_decision_model(slot, default_model="jev-latest")
@@ -152,6 +153,7 @@ def _decision_provider(agent_id: str = "") -> tuple[TypeSafeProvider, str]:
     except Exception as exc:
         raise TypeSafeEvaluationError(
             "TypeSafe provider is unavailable",
+            category="provider_unavailable",
         ) from exc
 
 
@@ -563,14 +565,13 @@ async def assess_tool_call(
             type(exc).__name__,
         )
         error_type = (
-            "not_configured"
+            exc.category
             if isinstance(exc, TypeSafeEvaluationError)
-            and "not configured" in str(exc)
-            else type(exc).__name__
+            else "invalid_response"
         )
         return DecisionModelAssessment(
             True,
-            "Decision model service/response unavailable; approval required",
+            f"Decision model unavailable ({error_type}); approval required",
             error_type,
             int((time.monotonic() - started) * 1000),
         )

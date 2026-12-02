@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, List, Mapping
+from typing import Any, AsyncIterator, ClassVar, List, Mapping
 
 from agentscope.classifier import (
     BinaryQuestion,
@@ -23,24 +23,52 @@ from ..utils.io_utils import run_async_to_completion, run_sync_io
 class TypeSafeEvaluationError(RuntimeError):
     """Configuration, transport, or response-shape failure."""
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        *,
+        category: str = "request_failed",
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.category = category
+
+    @staticmethod
+    def category_for_status(status_code: int | None) -> str:
+        """Map an upstream status to a safe user-facing error category."""
+        if status_code == 401:
+            return "authentication_failed"
+        if status_code == 403:
+            return "access_denied"
+        if status_code == 404:
+            return "upstream_not_found"
+        if status_code == 429:
+            return "rate_limited"
+        if status_code is not None and status_code >= 500:
+            return "upstream_unavailable"
+        return "request_failed"
 
 
 def validate_decision_provider(provider_id: str, provider: Provider | None):
     """Check whether the host can use this provider for decision models."""
-    from .local_decision_model import LocalDecisionProviderMixin
-
-    if provider_id not in {"typesafe", "qwenpaw-local"}:
-        raise TypeSafeEvaluationError("Decision model provider is unsupported")
-    expected = (
-        TypeSafeProvider
-        if provider_id == "typesafe"
-        else LocalDecisionProviderMixin
-    )
-    if not isinstance(provider, expected) or not provider.enabled:
-        raise TypeSafeEvaluationError("Decision model provider is unavailable")
+    if provider is None or not provider.enabled:
+        raise TypeSafeEvaluationError(
+            "Decision model provider is unavailable",
+            category="provider_unavailable",
+        )
+    if provider.decision_model_protocol != "systemone" or not callable(
+        getattr(provider, "evaluate", None)
+    ):
+        raise TypeSafeEvaluationError(
+            f"Decision model provider '{provider_id}' is unsupported",
+            category="unsupported_provider",
+        )
+    if provider.require_api_key and not provider.api_key.strip():
+        raise TypeSafeEvaluationError(
+            "Decision model API key is not configured",
+            category="not_configured",
+        )
 
 
 def resolve_decision_model(slot=None, *, default_model: str | None = None):
@@ -50,17 +78,24 @@ def resolve_decision_model(slot=None, *, default_model: str | None = None):
     manager = ProviderManager.get_instance()
     slot = slot or manager.default_models.get("decision")
     if slot is None and default_model is None:
-        raise TypeSafeEvaluationError("Configure a decision model")
+        raise TypeSafeEvaluationError(
+            "Configure a decision model",
+            category="not_configured",
+        )
     provider_id = slot.provider_id if slot is not None else "typesafe"
     provider = manager.get_provider(provider_id)
     validate_decision_provider(provider_id, provider)
     return provider, slot.model if slot is not None else default_model
 
 
-class TypeSafeProvider(Provider):
-    """Manage TypeSafe models using the standard provider lifecycle."""
+class SystemOneDecisionProviderMixin:
+    """Add the AgentScope SystemOne decision protocol to a provider."""
 
-    chat_model: str = ""
+    decision_model_protocol: ClassVar[str | None] = "systemone"
+
+    def _decision_model_base_url(self) -> str | None:
+        """Return the base URL consumed by the SystemOne SDK."""
+        return self.base_url.strip() or None
 
     def as_decision_model(
         self,
@@ -74,11 +109,14 @@ class TypeSafeProvider(Provider):
 
         key = self.api_key.strip()
         if not key:
-            raise TypeSafeEvaluationError("TypeSafe API key is not configured")
+            raise TypeSafeEvaluationError(
+                "Decision model API key is not configured",
+                category="not_configured",
+            )
         return TypeSafeDecisionModel(
             credential=TypeSafeCredential(
                 api_key=key,
-                base_url=self.base_url.strip() or None,
+                base_url=self._decision_model_base_url(),
             ),
             model=model,
             timeout=timeout,
@@ -133,9 +171,17 @@ class TypeSafeProvider(Provider):
             # API errors carry the HTTP status as ``status``; ValueError
             # comes from answer types AgentScope cannot convert.
             status = getattr(exc, "status", None)
+            status_code = status if isinstance(status, int) else None
             raise TypeSafeEvaluationError(
                 f"{type(exc).__name__}: {exc}",
-                status_code=status if isinstance(status, int) else None,
+                status_code=status_code,
+                category=(
+                    "invalid_response"
+                    if isinstance(exc, ValueError)
+                    else TypeSafeEvaluationError.category_for_status(
+                        status_code,
+                    )
+                ),
             ) from exc
         finally:
             if classifier is not None:
@@ -157,6 +203,12 @@ class TypeSafeProvider(Provider):
             raise ValueError("model and questions are required")
         async with self._classifier(model, timeout) as classifier:
             return await classifier(state, questions)
+
+
+class TypeSafeProvider(SystemOneDecisionProviderMixin, Provider):
+    """Manage TypeSafe models using the standard provider lifecycle."""
+
+    chat_model: str = ""
 
     async def fetch_models(self, timeout: float = 5) -> List[ModelInfo]:
         async with self._classifier("jev-latest", timeout) as classifier:
