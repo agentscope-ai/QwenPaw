@@ -2714,6 +2714,118 @@ def _create_hub_model_and_formatter(settings, model_slot, *, explicit):
     return wrapped, formatter
 
 
+def _is_complete_model_slot(slot: Any) -> bool:
+    """Return whether a model slot specifies both provider and model IDs."""
+    return bool(slot and slot.provider_id and slot.model)
+
+
+def _global_default_model_slot(manager: Any, *, is_hub: bool) -> Any:
+    """Read the global default slot without double-fetching the Hub catalog."""
+    if is_hub and hasattr(manager, f"active_model"):
+        return manager.active_model
+    return manager.get_active_model()
+
+
+def _log_disabled_provider_fallback(
+    agent_label: str,
+    disabled_slot: Any,
+    fallback_slot: Any,
+) -> None:
+    """Log when a disabled run-config provider falls back to global default."""
+    disabled_provider = sanitize_log_value(disabled_slot.provider_id)
+    logger.warning(
+        f"Agent '%s' run-config model '%s/%s' points at disabled provider "
+        f"'%s'; falling back to the global default model '%s/%s'.",
+        sanitize_log_value(agent_label),
+        disabled_provider,
+        sanitize_log_value(disabled_slot.model),
+        disabled_provider,
+        sanitize_log_value(fallback_slot.provider_id),
+        sanitize_log_value(fallback_slot.model),
+    )
+
+
+def _resolve_effective_model_slot(
+    *,
+    request_slot: Any,
+    agent_slot: Any,
+    agent_label: str,
+    is_hub: bool,
+) -> tuple[Any, Any]:
+    """Resolve the effective model slot and provider before builder dispatch.
+
+    Returns ``(model_slot, None)`` when Hub-managed routing should use
+    ``_create_hub_model_and_formatter``, or ``(model_slot, provider)`` for
+    an enabled personal provider.
+    """
+    explicit = request_slot is not None
+    from_global = False
+    model_slot = request_slot or agent_slot
+
+    if is_hub and model_slot and model_slot.provider_id == PROVIDER_ID:
+        return model_slot, None
+
+    manager = ProviderManager.get_instance()
+    if model_slot is None:
+        model_slot = _global_default_model_slot(manager, is_hub=is_hub)
+        from_global = True
+        if is_hub and model_slot and model_slot.provider_id == PROVIDER_ID:
+            return model_slot, None
+
+    if not _is_complete_model_slot(model_slot):
+        raise ProviderError(message=f"No active model configured")
+
+    provider = manager.get_provider(model_slot.provider_id)
+    if provider is None:
+        raise ProviderError(
+            message=f"Provider '{model_slot.provider_id}' not found.",
+        )
+    if provider.enabled:
+        return model_slot, provider
+
+    # Fix #8579: an agent's persisted run-config model may point at a
+    # provider disabled after selection. Fall back to the global default
+    # instead of failing every request, while keeping complete per-request
+    # overrides strict.
+    if explicit:
+        raise ProviderError(
+            message=(
+                f"Provider '{model_slot.provider_id}' is disabled; "
+                f"choose another model for agent '{agent_label}'"
+            ),
+        )
+
+    fallback_slot = (
+        None
+        if from_global
+        else _global_default_model_slot(manager, is_hub=is_hub)
+    )
+    if (
+        is_hub
+        and _is_complete_model_slot(fallback_slot)
+        and fallback_slot.provider_id == PROVIDER_ID
+    ):
+        _log_disabled_provider_fallback(agent_label, model_slot, fallback_slot)
+        return fallback_slot, None
+
+    fallback_provider = (
+        manager.get_provider(fallback_slot.provider_id)
+        if _is_complete_model_slot(fallback_slot)
+        else None
+    )
+    if fallback_provider is None or not fallback_provider.enabled:
+        raise ProviderError(
+            message=(
+                f"Provider '{model_slot.provider_id}' is disabled and no "
+                f"enabled global default model is available; reselect a "
+                f"model for agent '{agent_label}'"
+            ),
+        )
+
+    _log_disabled_provider_fallback(agent_label, model_slot, fallback_slot)
+    return fallback_slot, fallback_provider
+
+
 def create_model_and_formatter(
     agent_id: Optional[str] = None,
     model_slot_override: Any = None,
@@ -2761,11 +2873,15 @@ def create_model_and_formatter(
     request_override = resolve_model_slot_override(model_slot_override)
     request_slot = select_primary_model(None, request_model=request_override)
     explicit = request_slot is not None
-    model_slot = request_slot or settings.model_slot
+    is_hub = hub_mode()
+    model_slot, provider = _resolve_effective_model_slot(
+        request_slot=request_slot,
+        agent_slot=settings.model_slot,
+        agent_label=agent_id or f"default",
+        is_hub=is_hub,
+    )
 
-    if hub_mode() and model_slot is None:
-        model_slot = ProviderManager.get_instance().active_model
-    if hub_mode() and model_slot and model_slot.provider_id == PROVIDER_ID:
+    if provider is None:
         model, formatter = _create_hub_model_and_formatter(
             settings,
             model_slot,
@@ -2778,59 +2894,6 @@ def create_model_and_formatter(
             formatter.resize_images_to_max_bytes = True
         return model, formatter
 
-    manager = ProviderManager.get_instance()
-    model_slot = model_slot or manager.get_active_model()
-    if not model_slot or not model_slot.provider_id or not model_slot.model:
-        raise ProviderError(message=f"No active model configured")
-    provider = manager.get_provider(model_slot.provider_id)
-    if provider is None:
-        raise ProviderError(
-            message=f"Provider '{model_slot.provider_id}' not found.",
-        )
-    if not provider.enabled:
-        # Fix #8579: the agent's persisted run-config model may point at a
-        # provider that was disabled on the Models page after the model was
-        # selected. Treat that like an unset run-config model and fall back
-        # to the global default instead of failing every channel message
-        # with an unactionable "Provider is disabled". An explicit
-        # per-request override (slot) still raises: the caller asked for
-        # exactly that model and should learn it is unavailable.
-        agent_label = agent_id or "default"
-        if slot is not None:
-            raise ProviderError(
-                message=(
-                    f"Provider '{model_slot.provider_id}' is disabled; "
-                    f"choose another model for agent '{agent_label}'"
-                ),
-            )
-        fallback_slot = manager.get_active_model()
-        fallback_provider = None
-        if (
-            fallback_slot
-            and fallback_slot.provider_id
-            and fallback_slot.model
-        ):
-            fallback_provider = manager.get_provider(fallback_slot.provider_id)
-        if fallback_provider is None or not fallback_provider.enabled:
-            raise ProviderError(
-                message=(
-                    f"Provider '{model_slot.provider_id}' is disabled and no "
-                    f"enabled global default model is available; reselect a "
-                    f"model for agent '{agent_label}'"
-                ),
-            )
-        logger.warning(
-            "Agent '%s' run-config model '%s/%s' points at disabled provider "
-            "'%s'; falling back to the global default model '%s/%s'.",
-            agent_label,
-            model_slot.provider_id,
-            model_slot.model,
-            model_slot.provider_id,
-            fallback_slot.provider_id,
-            fallback_slot.model,
-        )
-        model_slot = fallback_slot
-        provider = fallback_provider
     with agent_thinking_level(
         settings.thinking_level,
         settings.thinking_budget,
@@ -2894,7 +2957,7 @@ def create_model_and_formatter(
         compact_threshold=settings.compact_threshold,
         retry_config=settings.retry_config,
         rate_limit_config=settings.rate_limit_config,
-        has_model_override=request_override is not None,
+        has_model_override=explicit,
         require_image_support=(
             require_image_support
             and model_info is not None
