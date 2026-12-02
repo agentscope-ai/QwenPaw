@@ -120,13 +120,28 @@ it("keeps attachment drafts and cannot clear a new chat after a late acknowledgm
   expect(
     vi.mocked(request).mock.calls.filter(([, o]) => o?.method === "POST"),
   ).toHaveLength(0);
+  const content: SteerContent = [
+    { type: "image", image_url: "/media/image.png" },
+    { type: "file", file_url: "/media/only.txt", file_name: "only.txt" },
+    { type: "audio", data: "/media/audio.mp3" },
+    { type: "video", video_url: "/media/video.mp4" },
+  ];
   let pending!: Promise<boolean>;
   await act(async () => {
-    pending = hook.result.current.submit([
-      { type: "file", file_url: "/media/only.txt", file_name: "only.txt" },
-    ]);
+    pending = hook.result.current.submit(content);
     await Promise.resolve();
   });
+  expect(useSteerStore.getState().receipts[status.scope][0]).toMatchObject({
+    status: "submitting",
+    content,
+  });
+  expect(useSteerStore.getState().receipts[status.scope][0].content).not.toBe(
+    content,
+  );
+  expect(
+    JSON.parse(sessionStorage.getItem("qwenpaw-steer:agent:A")!).receipt
+      .content,
+  ).toEqual(content);
   hook.rerender({ chat: "B" });
   await act(async () => {
     acknowledge({
