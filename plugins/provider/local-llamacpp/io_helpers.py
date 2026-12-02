@@ -5,8 +5,10 @@ import asyncio
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +72,13 @@ DOWNLOAD_PROCESS_WAIT_SECONDS = 2.0
 DOWNLOAD_MONITOR_WAIT_SECONDS = 2.0
 SERVER_GRACE_SECONDS = 5.0
 SERVER_KILL_SECONDS = 3.0
+
+# Two reads of one process's creation time differ only by the clock's
+# resolution (100 ns on Windows, one tick on Linux), so a tight window still
+# admits the same process while refusing a pid that was reused within the
+# second. A loose window is not an identity check: two different processes
+# started 0.5 s apart would compare equal.
+_PID_IDENTITY_SECONDS = 0.05
 DOWNLOAD_CLOSE_SECONDS = (
     2 * DOWNLOAD_PROCESS_WAIT_SECONDS + DOWNLOAD_MONITOR_WAIT_SECONDS
 )
@@ -157,6 +166,89 @@ class ServerJob:
                 process.pid,
                 ctypes.get_last_error(),
             )
+
+    def assign_pid(
+        self,
+        pid: int,
+        expected_started_at: float | None = None,
+    ) -> bool:
+        """Put an already-running server in the job, by pid.
+
+        Adopting a server left behind by an earlier run means there is no
+        ``Popen`` to take a handle from, so the handle is opened by pid
+        instead. Without this the adopted process stays outside the job and
+        the protection this class exists for does not cover it: it would
+        outlive the next crash just like the original orphan did.
+
+        A pid can be reused between the probe and ``OpenProcess``. Binding the
+        new process would put an unrelated thing in the job, and closing the
+        job would then terminate it. ``expected_started_at`` is compared
+        against the handle's own creation time, so a handle that names a
+        different process is never bound. Returns whether the process is now
+        in the job.
+        """
+        if os.name != "nt":
+            # No job on POSIX: the process group and PDEATHSIG cover it.
+            return True
+        if pid <= 0:
+            return False
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        process_set_quota = 0x0100
+        process_terminate = 0x0001
+        process_query_limited_information = 0x1000
+        handle = kernel32.OpenProcess(
+            process_set_quota
+            | process_terminate
+            | process_query_limited_information,
+            False,
+            pid,
+        )
+        if not handle:
+            logger.warning(
+                "Could not open the adopted llama-server (pid %s) to bind it "
+                "to its job; it may outlive a crash: %s",
+                pid,
+                ctypes.get_last_error(),
+            )
+            return False
+        try:
+            if expected_started_at is not None:
+                created_at = _windows_creation_time(kernel32, handle)
+                if created_at is None or (
+                    abs(created_at - expected_started_at)
+                    > _PID_IDENTITY_SECONDS
+                ):
+                    logger.warning(
+                        "Not binding pid %s to its job: it is no longer the "
+                        "adopted llama-server",
+                        pid,
+                    )
+                    return False
+            if self._handle is None and not self._create():
+                return False
+            if not _KERNEL32.AssignProcessToJobObject(
+                self._handle,
+                wintypes.HANDLE(handle),
+            ):
+                logger.warning(
+                    "Could not put the adopted llama-server (pid %s) in its "
+                    "job; it may outlive a crash: %s",
+                    pid,
+                    ctypes.get_last_error(),
+                )
+                return False
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
 
     def close(self) -> None:
         """Close the job. On Windows this terminates every member."""
@@ -279,6 +371,402 @@ def stop_server(
         except subprocess.TimeoutExpired:
             pass
     raise RuntimeError("llama.cpp did not exit")
+
+
+def pid_is_alive(pid):
+    """Say whether *pid* still names a running process.
+
+    ``os.kill(pid, 0)`` is the POSIX idiom but on Windows it *terminates* the
+    target regardless of the signal, so this checks the handle's exit code
+    there instead.
+    """
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(
+            process_query_limited_information,
+            False,
+            pid,
+        )
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def process_started_at(pid):
+    """Return when *pid* was created, in epoch seconds, or ``None``.
+
+    A pid alone does not identify a process: Windows and Linux both reuse the
+    number once the previous holder exits. Comparing this value against the
+    time recorded when the server started is what tells "our server" from "an
+    unrelated process that inherited its pid".
+    """
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        return psutil.Process(pid).create_time()
+    except (psutil.Error, OSError):
+        return None
+
+
+def has_stable_process_reference():
+    """Say whether this host *offers* a reference bound to a process object.
+
+    A bare pid is only a number: between reading the creation time and calling
+    ``os.kill`` the number can be reused, and the signal then reaches a process
+    nobody verified. Windows gets a handle from ``OpenProcess`` and Linux a
+    pidfd from ``pidfd_open``; both stay bound to the object they name. Where
+    neither exists (macOS, older Linux) adoption is refused rather than
+    accepted with a check that cannot cover the gap.
+
+    This only answers whether the API is present. Presence is not success: the
+    kernel can still refuse the call (``ENOSYS`` on an old kernel). Adoption
+    therefore also opens the reference with :func:`open_process_reference` and
+    refuses the record when that fails.
+    """
+    if os.name == "nt":
+        return True
+    return hasattr(os, "pidfd_open") and hasattr(
+        signal,
+        "pidfd_send_signal",
+    )
+
+
+class ProcessReferenceUnavailable(RuntimeError):
+    """The process cannot be addressed by a reference that survives reuse."""
+
+
+def open_process_reference(pid):
+    """Open a pidfd bound to *pid*, or return ``None`` when unavailable.
+
+    A pidfd keeps naming the process it was opened for even after the number is
+    reused, so it is the only safe handle for a signal that is not already
+    holding one. ``None`` means "this host cannot give such a handle" — the
+    caller must not fall back to the bare pid.
+    """
+    opener = getattr(os, "pidfd_open", None)
+    if not callable(opener):
+        return None
+    try:
+        # pylint: disable=not-callable
+        return opener(pid)
+    except OSError:
+        return None
+
+
+def close_process_reference(fd) -> None:
+    """Release a pidfd, ignoring an already-closed descriptor."""
+    if fd is None:
+        return
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def server_owns_port(port, pid, host="127.0.0.1"):
+    """Say whether *pid* is the process listening on *port* at *host*.
+
+    ``True`` — the listening socket belongs to *pid*.
+    ``False`` — the process holds no socket for that address; the record
+    describes a server that is no longer the one answering there.
+    ``None`` — the answer cannot be established here (psutil absent, or the OS
+    refuses to enumerate this process's sockets). Callers must not read that as
+    a denial: an unverifiable ownership is not the same as a proven mismatch.
+
+    The lookup is scoped to the candidate process. Enumerating every socket on
+    the host needs root on macOS, which made adoption always refuse there. The
+    address must match exactly: the probe is fixed to 127.0.0.1 and this plugin
+    only ever binds 127.0.0.1, so an IPv6 or wildcard listener on the same port
+    is a different process answering a different address.
+    """
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        process = psutil.Process(pid)
+        enumerate_connections = (
+            getattr(
+                process,
+                "net_connections",
+                None,
+            )
+            or process.connections
+        )
+        connections = enumerate_connections(kind="tcp")
+    except (psutil.Error, OSError):
+        return None
+    for connection in connections:
+        if connection.status != psutil.CONN_LISTEN:
+            continue
+        if not connection.laddr or connection.laddr.port != port:
+            continue
+        if connection.family != socket.AF_INET:
+            continue
+        if connection.laddr.ip != host:
+            continue
+        return True
+    return False
+
+
+def stop_server_by_pid(
+    pid,
+    graceful_timeout=SERVER_GRACE_SECONDS,
+    kill_timeout=SERVER_KILL_SECONDS,
+    expected_started_at=None,
+    pidfd=None,
+):
+    """Reap a server this process holds no ``Popen`` for.
+
+    The adopted case: the pid came from a record written by an earlier run, so
+    there is nothing to ``wait`` on. Signalling the bare pid rather than a group
+    is deliberate — the record cannot prove the process still leads the group it
+    was started in, and signalling a recycled group id could reach unrelated
+    processes.
+
+    A pid is only a number: once the server exits the number can belong to
+    another process, and that process must not receive the second signal. On
+    Windows the kill and the wait both go through a handle to one process
+    object, so a recycled pid cannot be addressed. On POSIX the signals go
+    through a pidfd bound to that process — the one the caller opened at
+    adoption, or one opened here. When neither is possible this raises
+    :class:`ProcessReferenceUnavailable` instead of returning successfully:
+    "could not stop it" is not "it is gone", and the caller must keep the
+    record so the next run still knows the server exists.
+    """
+    if pid <= 0:
+        raise ValueError(f"refusing to stop an invalid pid: {pid}")
+
+    if os.name == "nt":
+        _stop_windows_pid(pid, kill_timeout, expected_started_at)
+        return
+
+    opened_here = False
+    if pidfd is None:
+        pidfd = open_process_reference(pid)
+        opened_here = pidfd is not None
+    if pidfd is not None:
+        try:
+            _stop_through_pidfd(
+                pid,
+                pidfd,
+                expected_started_at,
+                graceful_timeout,
+                kill_timeout,
+            )
+            return
+        finally:
+            if opened_here:
+                close_process_reference(pidfd)
+
+    if expected_started_at is not None:
+        # Without a pidfd the only signal left would address a bare pid —
+        # exactly the window this function exists to avoid: the number can be
+        # reused between the check and the kill.
+        raise ProcessReferenceUnavailable(
+            f"cannot stop pid {pid}: no pidfd is available on this host",
+        )
+
+    def wait_gone(timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not pid_is_alive(pid):
+                return True
+            time.sleep(0.1)
+        return not pid_is_alive(pid)
+
+    for sig, timeout in (
+        (signal.SIGTERM, graceful_timeout),
+        (signal.SIGKILL, kill_timeout),
+    ):
+        if not pid_is_alive(pid):
+            return
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return
+        if wait_gone(timeout):
+            return
+    raise RuntimeError("llama.cpp did not exit")
+
+
+def _stop_through_pidfd(
+    pid,
+    pidfd,
+    expected_started_at,
+    graceful_timeout,
+    kill_timeout,
+):
+    """Signal and wait through a pidfd, after confirming who it names.
+
+    A pidfd opened after the pid was reused already names the wrong process:
+    it keeps both signals on that process, but that process is not the server.
+    The creation time of the process the pid points at now must therefore
+    match the recorded one before anything is signalled.
+    """
+    import select
+
+    if expected_started_at is not None:
+        current = process_started_at(pid)
+        if current is None or (
+            abs(current - expected_started_at) > _PID_IDENTITY_SECONDS
+        ):
+            return
+
+    for sig, timeout in (
+        (signal.SIGTERM, graceful_timeout),
+        (signal.SIGKILL, kill_timeout),
+    ):
+        try:
+            signal.pidfd_send_signal(pidfd, sig)
+        except ProcessLookupError:
+            return
+        # ``select`` refuses descriptors at or above ``FD_SETSIZE`` (1024 on
+        # Linux): a pidfd numbered that high raised ``ValueError`` inside the
+        # graceful phase and the forced exit never ran. ``poll`` has no such
+        # limit and a 0 timeout would block forever, hence the minimum of 1.
+        poller = select.poll()
+        poller.register(pidfd, select.POLLIN)
+        if poller.poll(max(1, int(timeout * 1000))):
+            return
+    raise RuntimeError("llama.cpp did not exit")
+
+
+def _stop_windows_pid(pid, timeout, expected_started_at=None):
+    """Terminate and wait for *pid* through a handle to the process object.
+
+    ``taskkill /PID`` resolves the number again at signal time, so a pid
+    recycled between the caller's identity check and the kill receives the
+    signal. ``OpenProcess`` gives a handle to one specific process object
+    instead: the handle stays bound to it after it exits,
+    ``WaitForSingleObject`` returns immediately then, and ``TerminateProcess``
+    on a dead process does nothing.
+
+    Opening the handle is itself a race: the number can be reused after the
+    caller's check and before ``OpenProcess``. ``GetProcessTimes`` reads the
+    creation time from the handle, so a handle that belongs to a different
+    process object is recognised and left alone.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    process_terminate = 0x0001
+    synchronize = 0x00100000
+    process_query_limited_information = 0x1000
+    wait_object_0 = 0
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [
+        wintypes.DWORD,
+        wintypes.BOOL,
+        wintypes.DWORD,
+    ]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(
+        process_terminate | synchronize | process_query_limited_information,
+        False,
+        pid,
+    )
+    if not handle:
+        # Already exited, or access denied. Either way there is no handle to
+        # the process the caller verified, so nothing is signalled.
+        return
+    try:
+        if expected_started_at is not None:
+            created_at = _windows_creation_time(kernel32, handle)
+            if created_at is None or (
+                abs(created_at - expected_started_at) > _PID_IDENTITY_SECONDS
+            ):
+                return
+        kernel32.TerminateProcess(handle, 1)
+        if (
+            kernel32.WaitForSingleObject(handle, int(timeout * 1000))
+            == wait_object_0
+        ):
+            return
+        raise RuntimeError("llama.cpp did not exit")
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _windows_creation_time(kernel32, handle):
+    """Creation time, in epoch seconds, of the process *handle* names."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    created = wintypes.FILETIME()
+    exited = wintypes.FILETIME()
+    kernel = wintypes.FILETIME()
+    user = wintypes.FILETIME()
+    if not kernel32.GetProcessTimes(
+        handle,
+        ctypes.byref(created),
+        ctypes.byref(exited),
+        ctypes.byref(kernel),
+        ctypes.byref(user),
+    ):
+        return None
+    ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+    # FILETIME counts 100 ns intervals since 1601-01-01; epoch is 1970-01-01.
+    return ticks / 10_000_000 - 11_644_473_600
 
 
 def stop_download(

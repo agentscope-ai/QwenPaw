@@ -14,6 +14,8 @@ import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+import ctypes
+import signal
 from unittest import mock
 from typing import Any, cast
 
@@ -26,7 +28,11 @@ from llamacpp.download_manager import (
     DownloadTaskResult,
     DownloadTaskStatus,
 )
-from llamacpp.io_helpers import create_server_job, process_options
+from llamacpp.io_helpers import (
+    create_server_job,
+    process_options,
+    stop_server_by_pid,
+)
 from llamacpp.llamacpp import LlamaCppBackend
 from llamacpp.model_types import LocalModelInfo as ModelInfo
 
@@ -1654,6 +1660,8 @@ def test_force_shutdown_server_uses_plugin_shutdown_helper(
     assert calls == [(process, 5.0, 1.0)]
 
 
+# ---- tests from #8841 (job lifetime) ----
+
 # ---------------------------------------------------------------------------
 # The server must not outlive a crashed provider (#8830)
 # ---------------------------------------------------------------------------
@@ -1937,3 +1945,1489 @@ def test_the_server_dies_with_a_sigkilled_provider(tmp_path: Path) -> None:
         if parent.poll() is None:
             parent.kill()
             parent.wait()
+
+
+# ---- tests for adopt / error reporting ----
+
+
+async def test_server_exit_error_carries_the_code_and_log_tail(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A dead server must say why, not just that it died.
+
+    "exited before becoming ready" leaves a missing runtime, an OOM kill and a
+    bad model file indistinguishable. The exit code separates them and the tail
+    of the log names the reason without asking the user to run it again.
+    """
+    downloader = _build_downloader(monkeypatch)
+    process = _FakeServerProcess()
+    process.returncode = 1
+    downloader._server_process = process
+    downloader._server_port = 43210
+    downloader.log_dir.mkdir(parents=True, exist_ok=True)
+    downloader.server_log_path.write_text(
+        "llama_model_loader: loaded meta data\n"
+        "llama_model_load: error loading model: bad tensor\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await downloader.server_ready(timeout=1)
+
+    message = str(excinfo.value)
+    assert "exit code 1" in message
+    assert "error loading model: bad tensor" in message
+
+
+async def test_server_exit_error_survives_a_missing_log(
+    monkeypatch,
+) -> None:
+    """A missing log must not replace the exit code with a traceback."""
+    downloader = _build_downloader(monkeypatch)
+    process = _FakeServerProcess()
+    process.returncode = -9
+    downloader._server_process = process
+    downloader._server_port = 43211
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await downloader.server_ready(timeout=1)
+
+    message = str(excinfo.value)
+    assert "exit code -9" in message
+    assert "empty or unreadable" in message
+
+
+class _FakeProbeClient:
+    """Answers /health and /v1/models the way a live server would."""
+
+    def __init__(self, *, health_status=200, model_ids=(), fail=None):
+        self._health = health_status
+        self._models = list(model_ids)
+        self._fail = fail
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def get(self, url):
+        request = httpx.Request("GET", url)
+        if self._fail is not None:
+            raise self._fail
+        if url.endswith("/health"):
+            return httpx.Response(self._health, request=request)
+        return httpx.Response(
+            200,
+            json={"data": [{"id": name} for name in self._models]},
+            request=request,
+        )
+
+
+def _record(backend, *, pid, port, model_name, model_path):
+    backend.run_dir.mkdir(parents=True, exist_ok=True)
+    backend.server_record_path.write_text(
+        __import__("json").dumps(
+            {
+                "pid": pid,
+                "port": port,
+                "model_name": model_name,
+                "model_path": str(model_path),
+                "started_at": "2026-11-24T00:00:00+00:00",
+                # The creation time read from the process itself. A record
+                # that only carries the write time is not adoption evidence:
+                # it trails the real start by the model load.
+                "process_created_at": _RECORD_STARTED_AT_EPOCH,
+            },
+        ),
+        encoding="utf-8",
+    )
+
+
+# Epoch seconds of the fixed ``started_at`` written by ``_record``.
+_RECORD_STARTED_AT_EPOCH = 1795478400.0
+
+
+def _trust_record(
+    monkeypatch,
+    *,
+    alive=True,
+    owns_port=True,
+    created_at=None,
+):
+    """Make the recorded pid look like a live server this backend owns.
+
+    The record names a pid the test never started, so the ownership checks are
+    stubbed to answer "yes, this is still our server". A test that needs a
+    mismatch stubs exactly one of them to say otherwise.
+    """
+    monkeypatch.setattr(
+        downloader_module,
+        "pid_is_alive",
+        lambda *_args, **_kwargs: alive,
+    )
+    monkeypatch.setattr(
+        downloader_module,
+        "process_started_at",
+        lambda *_args, **_kwargs: (
+            _RECORD_STARTED_AT_EPOCH if created_at is None else created_at
+        ),
+    )
+    monkeypatch.setattr(
+        downloader_module,
+        "server_owns_port",
+        lambda *_args, **_kwargs: owns_port,
+    )
+    # Adoption is offered only where a signal can be bound to the process
+    # object. These cases are about what adoption does once that holds, so
+    # they do not depend on the host's kernel version.
+    monkeypatch.setattr(
+        downloader_module,
+        "has_stable_process_reference",
+        lambda: True,
+    )
+    # The recorded pid does not exist, so a real pidfd cannot be opened for
+    # it. Stand in a descriptor; closing it is a no-op for the same reason.
+    monkeypatch.setattr(
+        downloader_module,
+        "open_process_reference",
+        lambda _pid: 99,
+    )
+    monkeypatch.setattr(
+        downloader_module,
+        "close_process_reference",
+        lambda _fd: None,
+    )
+
+
+def _accept_job(monkeypatch, backend, calls=None):
+    """Make the job binding succeed, recording what it was asked to bind."""
+
+    def assign(pid, expected_started_at=None):
+        if calls is not None:
+            calls.append((pid, expected_started_at))
+        return True
+
+    monkeypatch.setattr(backend._server_job, "assign_pid", assign)
+
+
+def _assignment_recorder(calls: list[int]):
+    """A job-bind stand-in that records each call and reports success."""
+
+    def assign(*_args):
+        calls.append(1)
+        return 1
+
+    return assign
+
+
+async def test_setup_adopts_a_recorded_server_instead_of_spawning(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A healthy recorded server is reused, not duplicated.
+
+    Starting a second copy is what fills the machine: each one holds several
+    gigabytes, so a few restarts end with the next load dying quietly.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+    _accept_job(monkeypatch, backend)
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    spawned = []
+
+    async def create(**_kwargs):
+        spawned.append(True)
+        raise AssertionError("a second server must not be started")
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+
+    result = await backend.setup_server(model, "A")
+
+    assert result.port == 51000
+    assert backend._adopted_pid == 4321
+    assert backend._server_process is None
+    assert not spawned
+
+
+async def test_setup_ignores_a_record_for_a_different_model(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Serving the wrong model silently is worse than starting the right one."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="B", model_path=model)
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["B"]),
+    )
+
+    spawned = []
+
+    async def create(**_kwargs):
+        spawned.append(True)
+        process = _FakeServerProcess()
+        process.returncode = None
+        return process
+
+    async def ready():
+        return True
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+    monkeypatch.setattr(backend, "server_ready", ready)
+    monkeypatch.setattr(backend, "_resolve_server_port", lambda _port: 51001)
+
+    result = await backend.setup_server(model, "A")
+
+    assert result.port == 51001
+    assert backend._adopted_pid is None
+    assert spawned
+
+
+async def test_setup_ignores_a_record_whose_port_is_free(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A free port means the recorded server is gone, whatever the pid says."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: True,
+    )
+    probed = []
+
+    def client(**_kwargs):
+        probed.append(True)
+        return _FakeProbeClient(model_ids=["A"])
+
+    monkeypatch.setattr(downloader_module.httpx, "AsyncClient", client)
+
+    async def create(**_kwargs):
+        return _FakeServerProcess()
+
+    async def ready():
+        return True
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+    monkeypatch.setattr(backend, "server_ready", ready)
+    monkeypatch.setattr(backend, "_resolve_server_port", lambda _port: 51001)
+
+    await backend.setup_server(model, "A")
+
+    assert backend._adopted_pid is None
+    assert not probed, "a free port should short-circuit before probing"
+
+
+async def test_adopted_server_is_stopped_by_pid(monkeypatch, tmp_path) -> None:
+    """There is no Popen for an adopted server, so shutdown goes by pid."""
+    backend = _build_downloader(monkeypatch)
+    backend._adopted_pid = 4321
+    backend._adopted_started_at = _RECORD_STARTED_AT_EPOCH
+    backend._server_port = 51000
+    stopped = []
+
+    def stop(pid, **_kwargs):
+        stopped.append(pid)
+
+    monkeypatch.setattr(downloader_module, "stop_server_by_pid", stop)
+    _trust_record(monkeypatch)
+
+    await backend.shutdown_server()
+
+    assert stopped == [4321]
+    assert backend._adopted_pid is None
+    assert backend._server_port is None
+    assert not backend.server_record_path.exists()
+
+
+async def test_adopted_server_joins_the_job(monkeypatch, tmp_path) -> None:
+    """An adopted server joins the job by pid, or it outlives the next crash.
+
+    Adoption exists for the process a previous crash left behind, which is
+    exactly when the job matters. Without binding it, the server we just
+    claimed sits outside the job and the next hard kill orphans it again, so
+    adopting would undo the protection instead of inheriting it.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    bound: list[tuple[int, float | None]] = []
+    _accept_job(monkeypatch, backend, bound)
+
+    await backend.setup_server(model, "A")
+
+    # The binding is asked to verify the same start time the probe verified.
+    assert bound == [(4321, _RECORD_STARTED_AT_EPOCH)]
+
+
+async def test_a_reused_pid_is_never_adopted_or_stopped(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A dead pid whose port another server holds must not be trusted.
+
+    The record is only a hint: the number can be reused once its holder exits,
+    and a different copy of the same model can be the one answering on that
+    port. Trusting the probe would bind an unrelated process to the job and
+    terminate it on the next reload.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch, alive=False)
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    bound: list[tuple[int, float | None]] = []
+    _accept_job(monkeypatch, backend, bound)
+    stopped: list[int] = []
+    monkeypatch.setattr(
+        downloader_module,
+        "stop_server_by_pid",
+        lambda pid, **_kwargs: stopped.append(pid),
+    )
+
+    async def create(**_kwargs):
+        raise RuntimeError("start the right server instead")
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+
+    with pytest.raises(RuntimeError):
+        await backend.setup_server(model, "A")
+
+    assert backend._adopted_pid is None
+    assert bound == [], "an unverified pid must not join the job"
+    assert stopped == [], "an unverified pid must not be terminated"
+
+
+async def test_a_port_owned_by_another_process_is_not_adopted(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """The port must belong to the recorded pid, not to a same-named server."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch, owns_port=False)
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    async def create(**_kwargs):
+        raise RuntimeError("start the right server instead")
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+
+    with pytest.raises(RuntimeError):
+        await backend.setup_server(model, "A")
+
+    assert backend._adopted_pid is None
+
+
+async def test_an_unreadable_creation_time_is_not_trusted(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """No creation time means the pid cannot be told from a reused one."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+    monkeypatch.setattr(
+        downloader_module,
+        "process_started_at",
+        lambda *_args, **_kwargs: None,
+    )
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    async def create(**_kwargs):
+        raise RuntimeError("start the right server instead")
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+
+    with pytest.raises(RuntimeError):
+        await backend.setup_server(model, "A")
+
+    assert backend._adopted_pid is None
+
+
+async def test_an_unverifiable_port_owner_is_not_trusted(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Not knowing who listens on the port is not evidence that it is ours."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+
+    def unverifiable(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(
+        downloader_module,
+        "server_owns_port",
+        unverifiable,
+    )
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    async def create(**_kwargs):
+        raise RuntimeError("start the right server instead")
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+
+    with pytest.raises(RuntimeError):
+        await backend.setup_server(model, "A")
+
+    assert backend._adopted_pid is None
+
+
+def test_stopping_an_absent_pid_is_a_no_op() -> None:
+    """A pid that no longer exists must not be signalled.
+
+    On Windows this exercises the handle path: ``OpenProcess`` fails and the
+    function returns without calling ``TerminateProcess``. On POSIX the
+    liveness check returns first.
+    """
+    stop_server_by_pid(2**31 - 1, kill_timeout=0.2)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="job is Windows-only")
+def test_windows_job_refuses_a_half_second_reuse(monkeypatch) -> None:
+    """Two processes half a second apart are not the same process."""
+    kernel = mock.MagicMock()
+    kernel.OpenProcess.return_value = 123
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: kernel)
+    monkeypatch.setattr(
+        io_helpers,
+        "_windows_creation_time",
+        lambda *_a, **_k: 1_000_000.5,
+    )
+    assigned: list[int] = []
+    monkeypatch.setattr(
+        io_helpers,
+        "_KERNEL32",
+        mock.MagicMock(
+            AssignProcessToJobObject=_assignment_recorder(assigned),
+        ),
+    )
+
+    job = io_helpers.ServerJob()
+    bound = job.assign_pid(4321, expected_started_at=1_000_000.0)
+
+    assert bound is False
+    assert assigned == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="job is Windows-only")
+def test_windows_job_skips_a_handle_from_another_process(
+    monkeypatch,
+) -> None:
+    """A pid reused before OpenProcess must not join the job.
+
+    Binding an unrelated process would be worse than not adopting it: closing
+    the job later terminates that process even though the stop path correctly
+    skipped it.
+    """
+    kernel = mock.MagicMock()
+    kernel.OpenProcess.return_value = 123
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: kernel)
+    monkeypatch.setattr(
+        io_helpers,
+        "_windows_creation_time",
+        lambda *_a, **_k: 1_000_000.0,
+    )
+    assigned: list[int] = []
+    monkeypatch.setattr(
+        io_helpers,
+        "_KERNEL32",
+        mock.MagicMock(
+            AssignProcessToJobObject=_assignment_recorder(assigned),
+        ),
+    )
+
+    job = io_helpers.ServerJob()
+    bound = job.assign_pid(
+        4321,
+        expected_started_at=1_000_000.0 + 86400.0,
+    )
+
+    assert bound is False
+    assert assigned == [], "an unverified handle must not join the job"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="pidfd is POSIX")
+def test_posix_pidfd_checks_identity_before_signalling(monkeypatch) -> None:
+    """A pidfd opened after a pid reuse names the wrong process."""
+    sent: list[int] = []
+    monkeypatch.setattr(os, "pidfd_open", lambda _pid: 99, raising=False)
+    monkeypatch.setattr(
+        signal,
+        "pidfd_send_signal",
+        lambda _fd, sig: sent.append(sig),
+        raising=False,
+    )
+    monkeypatch.setattr(os, "close", lambda _fd: None)
+    monkeypatch.setattr(
+        io_helpers,
+        "process_started_at",
+        lambda *_a, **_k: 1_000_000.0,
+    )
+    monkeypatch.setattr(
+        io_helpers,
+        "pid_is_alive",
+        lambda *_a, **_k: True,
+    )
+
+    stop_server_by_pid(
+        4321,
+        kill_timeout=1.0,
+        expected_started_at=1_000_000.0 + 86400.0,
+    )
+
+    assert sent == [], "an unverified pidfd must not be signalled"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="handle path is Windows-only")
+def test_windows_stop_skips_a_handle_from_another_process(
+    monkeypatch,
+) -> None:
+    """A handle opened after a pid reuse must not be terminated.
+
+    Simulates the window the review describes: ``OpenProcess`` succeeds, but
+    the process the handle names started at a different time than the record.
+    The creation time is read from the handle itself, so a mismatch is caught
+    before anything is signalled.
+    """
+    kernel = mock.MagicMock()
+    kernel.OpenProcess.return_value = 123
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: kernel)
+    monkeypatch.setattr(
+        io_helpers,
+        "_windows_creation_time",
+        lambda *_a, **_k: 1_000_000.0,
+    )
+
+    stop_server_by_pid(
+        4321,
+        kill_timeout=1.0,
+        expected_started_at=1_000_000.0 + 86400.0,
+    )
+
+    kernel.TerminateProcess.assert_not_called()
+    kernel.CloseHandle.assert_called_once_with(123)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="handle path is Windows-only")
+def test_windows_stop_terminates_the_process_it_opened() -> None:
+    """The handle path must end the process it opened, not a bare pid."""
+    proc = subprocess.Popen(
+        ["cmd", "/c", "ping", "-n", "30", "127.0.0.1"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        stop_server_by_pid(proc.pid, kill_timeout=5)
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+async def test_shutdown_leaves_a_pid_reused_half_a_second_later_alone(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A half-second reuse must not pass as the same process.
+
+    The identity window is the clock's resolution, not a second: two
+    different processes started 0.5 s apart used to compare equal.
+    """
+    backend = _build_downloader(monkeypatch)
+    backend._adopted_pid = 4321
+    backend._adopted_started_at = _RECORD_STARTED_AT_EPOCH
+    backend._server_port = 51000
+    stopped: list[int] = []
+
+    monkeypatch.setattr(
+        downloader_module,
+        "stop_server_by_pid",
+        lambda pid, **_kwargs: stopped.append(pid),
+    )
+    _trust_record(
+        monkeypatch,
+        created_at=_RECORD_STARTED_AT_EPOCH + 0.5,
+    )
+
+    await backend.shutdown_server()
+
+    assert stopped == [], "a half-second reuse must not be stopped"
+
+
+async def test_shutdown_leaves_a_recycled_pid_alone(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A pid that now belongs to another process must not be signalled."""
+    backend = _build_downloader(monkeypatch)
+    backend._adopted_pid = 4321
+    backend._adopted_started_at = _RECORD_STARTED_AT_EPOCH
+    backend._server_port = 51000
+    stopped: list[int] = []
+
+    monkeypatch.setattr(
+        downloader_module,
+        "stop_server_by_pid",
+        lambda pid, **_kwargs: stopped.append(pid),
+    )
+    _trust_record(
+        monkeypatch,
+        created_at=_RECORD_STARTED_AT_EPOCH + 86400.0,
+    )
+
+    await backend.shutdown_server()
+
+    assert stopped == [], "a recycled pid must not be terminated"
+    assert backend._adopted_pid is None
+
+
+async def test_a_record_without_any_time_is_not_adopted(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Neither creation time nor start time means the pid cannot be judged."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    record = __import__("json").loads(
+        backend.server_record_path.read_text(encoding="utf-8"),
+    )
+    record.pop("started_at", None)
+    record.pop("process_created_at", None)
+    backend.server_record_path.write_text(
+        __import__("json").dumps(record),
+        encoding="utf-8",
+    )
+    _trust_record(monkeypatch)
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    async def create(**_kwargs):
+        raise RuntimeError("start the right server instead")
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+
+    with pytest.raises(RuntimeError):
+        await backend.setup_server(model, "A")
+
+    assert backend._adopted_pid is None
+
+
+async def test_a_pid_started_long_after_the_record_is_not_adopted(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A recycled pid has a later creation time than the recorded start."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(
+        monkeypatch,
+        created_at=_RECORD_STARTED_AT_EPOCH + 86400.0,
+    )
+
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    # A healthy server answers here as well: the only fact that can reject this
+    # record is the creation time, so the probe must fail on it alone.
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    async def create(**_kwargs):
+        raise RuntimeError("start the right server instead")
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+
+    with pytest.raises(RuntimeError):
+        await backend.setup_server(model, "A")
+
+    assert backend._adopted_pid is None
+
+
+async def test_switching_models_stops_the_adopted_server(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Adopting A and then asking for B must not leave A holding memory.
+
+    ``_server_process`` is ``None`` for an adopted server, so the old check
+    skipped the stop entirely: B started, the record was overwritten, and A
+    kept several gigabytes until the machine ran out.
+    """
+    backend = _build_downloader(monkeypatch)
+    model_a = tmp_path / "a.gguf"
+    model_a.write_bytes(b"GGUF")
+    model_b = tmp_path / "b.gguf"
+    model_b.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model_a)
+    _trust_record(monkeypatch)
+    _accept_job(monkeypatch, backend)
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    await backend.setup_server(model_a, "A")
+    status = backend.get_server_status()
+    assert status["running"] is True, "an adopted server is still running"
+    assert status["pid"] == 4321
+    assert status["model_name"] == "A"
+
+    stopped: list[int] = []
+    monkeypatch.setattr(
+        downloader_module,
+        "stop_server_by_pid",
+        lambda pid, **_kwargs: stopped.append(pid),
+    )
+
+    # B starts successfully. That is the case the old code got wrong: with no
+    # failure to roll back, stopping A has to have happened before the start.
+    replacement = _FakeServerProcess(pid=7777)
+
+    async def create(**_kwargs):
+        return replacement
+
+    async def ready(**_kwargs):
+        return True
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+    monkeypatch.setattr(backend, "server_ready", ready)
+
+    await backend.setup_server(model_b, "B")
+
+    assert stopped == [4321], "the adopted server has to be stopped"
+    assert backend._adopted_pid is None
+    assert backend._server_process is replacement
+
+
+async def test_server_ready_accepts_an_adopted_process(monkeypatch) -> None:
+    """An adopted server has no Popen; readiness must not depend on one.
+
+    The management page asks this question for a server the same API lists as
+    running, so answering "process was not created" contradicts it.
+    """
+    backend = _build_downloader(monkeypatch)
+    backend._server_process = None
+    backend._adopted_pid = 4321
+    backend._adopted_started_at = _RECORD_STARTED_AT_EPOCH
+    backend._server_port = 51000
+    monkeypatch.setattr(
+        downloader_module,
+        "pid_is_alive",
+        lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        downloader_module,
+        "process_started_at",
+        lambda *_args, **_kwargs: _RECORD_STARTED_AT_EPOCH,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(),
+    )
+
+    assert await backend.server_ready(timeout=1) is True
+
+
+async def test_server_ready_reports_a_dead_adopted_process(
+    monkeypatch,
+) -> None:
+    """A dead adopted pid is an exit, not an endless wait."""
+    backend = _build_downloader(monkeypatch)
+    backend._server_process = None
+    backend._adopted_pid = 4321
+    backend._adopted_started_at = _RECORD_STARTED_AT_EPOCH
+    backend._server_port = 51000
+    monkeypatch.setattr(
+        downloader_module,
+        "pid_is_alive",
+        lambda *_args, **_kwargs: False,
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await backend.server_ready(timeout=1)
+
+    assert "exited before it became ready" in str(excinfo.value)
+
+
+async def test_a_platform_without_a_process_reference_does_not_adopt(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Without a handle or pidfd, a check cannot cover the signal.
+
+    The adopted server is the one this backend later stops. Where the only
+    way to stop it is a bare pid, a reuse between the check and the signal
+    would hit a stranger, so the record is not adopted at all.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+    _accept_job(monkeypatch, backend)
+    monkeypatch.setattr(
+        downloader_module,
+        "has_stable_process_reference",
+        lambda: False,
+    )
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    spawned = []
+
+    async def create(**_kwargs):
+        spawned.append(True)
+        return _FakeServerProcess()
+
+    async def ready(**_kwargs):
+        return True
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+    monkeypatch.setattr(backend, "server_ready", ready)
+    monkeypatch.setattr(backend, "_resolve_server_port", lambda _port: 51001)
+
+    result = await backend.setup_server(model, "A")
+
+    assert result.port == 51001
+    assert backend._adopted_pid is None
+    assert spawned, "the server still has to start, just not by adoption"
+
+
+async def test_a_record_with_only_a_write_time_is_not_adopted(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """The write time trails the real start by the model load.
+
+    That gap is wide enough for a reused pid to look like the recorded server,
+    so a record without the process's own creation time is not evidence.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    record = __import__("json").loads(
+        backend.server_record_path.read_text(encoding="utf-8"),
+    )
+    record.pop("process_created_at", None)
+    backend.server_record_path.write_text(
+        __import__("json").dumps(record),
+        encoding="utf-8",
+    )
+    _trust_record(monkeypatch)
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    async def create(**_kwargs):
+        raise RuntimeError("start the right server instead")
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+
+    with pytest.raises(RuntimeError):
+        await backend.setup_server(model, "A")
+
+    assert backend._adopted_pid is None
+
+
+def test_server_owns_port_matches_the_probed_address(monkeypatch) -> None:
+    """The listener has to be IPv4 on 127.0.0.1, not merely on the port.
+
+    The probe is fixed to 127.0.0.1 and this plugin only binds 127.0.0.1, so a
+    wildcard or IPv6 listener on the same port answers a different address and
+    must not be credited as the recorded server.
+    """
+    import socket as socket_module
+
+    import psutil
+
+    class _Process:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def net_connections(self, kind=None):
+            assert kind == "tcp"
+            return self._rows
+
+    rows = [
+        SimpleNamespace(
+            status=psutil.CONN_LISTEN,
+            family=socket_module.AF_INET,
+            laddr=SimpleNamespace(ip="192.168.1.9", port=51000),
+        ),
+        SimpleNamespace(
+            status=psutil.CONN_LISTEN,
+            family=socket_module.AF_INET,
+            laddr=SimpleNamespace(ip="0.0.0.0", port=51000),
+        ),
+        SimpleNamespace(
+            status=psutil.CONN_LISTEN,
+            family=socket_module.AF_INET6,
+            laddr=SimpleNamespace(ip="::", port=51000),
+        ),
+    ]
+    monkeypatch.setattr(psutil, "Process", lambda _pid: _Process(rows))
+    monkeypatch.setattr(
+        psutil,
+        "net_connections",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            AssertionError("host-wide enumeration is not used"),
+        ),
+    )
+
+    assert io_helpers.server_owns_port(51000, 4321) is False
+
+    rows.append(
+        SimpleNamespace(
+            status=psutil.CONN_LISTEN,
+            family=socket_module.AF_INET,
+            laddr=SimpleNamespace(ip="127.0.0.1", port=51000),
+        ),
+    )
+    assert io_helpers.server_owns_port(51000, 4321) is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="pidfd is POSIX")
+def test_pidfd_wait_does_not_use_fd_sets(monkeypatch) -> None:
+    """A pidfd at or above FD_SETSIZE raised inside select and skipped SIGKILL."""
+    import select as select_module
+
+    sent = []
+    monkeypatch.setattr(os, "pidfd_open", lambda _pid: 4000, raising=False)
+    monkeypatch.setattr(
+        signal,
+        "pidfd_send_signal",
+        lambda _fd, sig: sent.append(sig),
+        raising=False,
+    )
+    monkeypatch.setattr(os, "close", lambda _fd: None)
+    monkeypatch.setattr(
+        io_helpers,
+        "process_started_at",
+        lambda *_args, **_kwargs: 1_000_000.0,
+    )
+    monkeypatch.setattr(
+        io_helpers,
+        "pid_is_alive",
+        lambda *_args, **_kwargs: True,
+    )
+
+    class _Poller:
+        def register(self, fd, events):
+            assert fd == 4000
+            assert events == select_module.POLLIN
+
+        def poll(self, timeout=None):
+            assert timeout is not None and timeout > 0
+            return [(4000, select_module.POLLIN)]
+
+    monkeypatch.setattr(
+        select_module,
+        "poll",
+        lambda: _Poller(),
+        raising=False,
+    )
+
+    def no_select(*_args, **_kwargs):
+        raise AssertionError("select() cannot take a pidfd above FD_SETSIZE")
+
+    monkeypatch.setattr(select_module, "select", no_select)
+
+    stop_server_by_pid(
+        4321,
+        kill_timeout=1.0,
+        expected_started_at=1_000_000.0,
+    )
+
+    assert sent == [signal.SIGTERM]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="pidfd is POSIX")
+def test_no_bare_pid_signal_without_a_pidfd(monkeypatch) -> None:
+    """Without a pidfd the stop is reported as failed, not as done.
+
+    The check and the kill would be two separate reads of a number that may be
+    reused in between. Returning normally would let the caller clear the
+    record while the old server keeps running, so this raises instead.
+    """
+
+    def no_pidfd(_pid):
+        raise OSError("pidfd unavailable")
+
+    monkeypatch.setattr(os, "pidfd_open", no_pidfd, raising=False)
+    monkeypatch.setattr(
+        io_helpers,
+        "pid_is_alive",
+        lambda *_args, **_kwargs: True,
+    )
+    killed = []
+    monkeypatch.setattr(
+        os,
+        "kill",
+        lambda pid, sig: killed.append((pid, sig)),
+    )
+
+    with pytest.raises(io_helpers.ProcessReferenceUnavailable):
+        stop_server_by_pid(
+            4321,
+            kill_timeout=1.0,
+            expected_started_at=1_000_000.0,
+        )
+
+    assert killed == [], "a bare pid must not be signalled without a pidfd"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="pidfd is POSIX")
+async def test_adoption_is_refused_when_the_pidfd_cannot_be_opened(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Having the API is not the same as being allowed to use it.
+
+    ``pidfd_open`` can be present and still fail (ENOSYS on an old kernel).
+    Without the descriptor the later stop has no safe way to address the
+    process, so the record is not adopted and a fresh server is started.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+    # Isolate the pidfd: the job would accept the pid, so a refusal here can
+    # only come from the missing descriptor.
+    _accept_job(monkeypatch, backend)
+    # The capability check still says yes; the open itself is what fails.
+    monkeypatch.setattr(
+        downloader_module,
+        "open_process_reference",
+        lambda _pid: None,
+    )
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+
+    spawned = []
+
+    async def create(**_kwargs):
+        spawned.append(True)
+        return _FakeServerProcess()
+
+    async def ready(**_kwargs):
+        return True
+
+    monkeypatch.setattr(backend, "_create_server_process", create)
+    monkeypatch.setattr(backend, "server_ready", ready)
+    monkeypatch.setattr(backend, "_resolve_server_port", lambda _port: 51001)
+
+    result = await backend.setup_server(model, "A")
+
+    assert result.port == 51001
+    assert backend._adopted_pid is None
+    assert backend._adopted_pidfd is None
+    assert spawned, "the server still has to start, just not by adoption"
+
+
+async def test_a_failed_stop_keeps_the_adopted_record(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A stop that cannot run must not look like a stopped server.
+
+    The shutdown context clears the memory state and the record after the body
+    returns. If the stop raised, that body must not return: the next run still
+    needs the record to know the old server exists, otherwise a second copy
+    starts beside it and memory doubles.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+    backend._server_process = None
+    backend._adopted_pid = 4321
+    backend._adopted_started_at = _RECORD_STARTED_AT_EPOCH
+    backend._adopted_pidfd = 99
+    backend._server_port = 51000
+    backend._server_model_name = "A"
+
+    def cannot_stop(*_args, **_kwargs):
+        raise io_helpers.ProcessReferenceUnavailable(
+            "cannot stop pid 4321: no pidfd is available on this host",
+        )
+
+    monkeypatch.setattr(downloader_module, "stop_server_by_pid", cannot_stop)
+
+    with pytest.raises(io_helpers.ProcessReferenceUnavailable):
+        await backend.shutdown_server()
+
+    assert backend._adopted_pid == 4321
+    assert backend._server_port == 51000
+    assert backend.server_record_path.exists()
+
+
+async def test_a_second_start_reuses_the_adopted_server(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Starting the same model twice must not adopt the same server twice.
+
+    An adopted server has no Popen, so the reuse branch skipped it and the
+    second start went through adoption again: another pidfd was opened and
+    the one held for the first start was overwritten, leaking a descriptor
+    per start. Reuse the live, matching adoption instead.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+    _accept_job(monkeypatch, backend)
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+    calls = []
+    original = backend._try_adopt_recorded_server
+
+    async def counting(**kwargs):
+        calls.append(kwargs)
+        return await original(**kwargs)
+
+    monkeypatch.setattr(backend, "_try_adopt_recorded_server", counting)
+
+    first = await backend.setup_server(model, "A")
+    second = await backend.setup_server(model, "A")
+
+    assert first.port == 51000
+    assert second.port == 51000
+    assert len(calls) == 1, "the second start re-probed the record"
+    assert backend._adopted_pid == 4321
+
+
+@pytest.mark.skipif(os.name == "nt", reason="pidfd is POSIX")
+async def test_a_second_start_opens_only_one_pidfd(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Two starts, one descriptor: the held one is reused, not replaced."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+    _accept_job(monkeypatch, backend)
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+    opened = []
+
+    def open_fd(pid):
+        opened.append(pid)
+        return 90 + len(opened)
+
+    monkeypatch.setattr(
+        downloader_module,
+        "open_process_reference",
+        open_fd,
+    )
+
+    await backend.setup_server(model, "A")
+    await backend.setup_server(model, "A")
+
+    assert opened == [4321], "a descriptor was opened for a reused server"
+    assert backend._adopted_pidfd == 91
+
+
+@pytest.mark.skipif(os.name == "nt", reason="pidfd is POSIX")
+async def test_cancelling_the_wait_does_not_lose_the_pidfd(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """A cancelled open must not leave the descriptor unowned.
+
+    ``run_io`` waits for its worker even after the awaiting task is cancelled,
+    then raises. The worker has already opened the descriptor by then, and the
+    caller never receives it, so it leaks. Opening inline and assigning on the
+    next line puts it into the backend before any await can cancel.
+    """
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    _record(backend, pid=4321, port=51000, model_name="A", model_path=model)
+    _trust_record(monkeypatch)
+    _accept_job(monkeypatch, backend)
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        downloader_module.httpx,
+        "AsyncClient",
+        lambda **_kwargs: _FakeProbeClient(model_ids=["A"]),
+    )
+    opened = []
+
+    def open_fd(pid):
+        opened.append(pid)
+        return 90
+
+    monkeypatch.setattr(downloader_module, "open_process_reference", open_fd)
+
+    original_run_io = downloader_module.run_io
+
+    async def cancelling_run_io(func, *args, **kwargs):
+        if func is open_fd:
+            # This is what cancellation does to run_io: the worker finished,
+            # the await raises, and the result is dropped.
+            raise asyncio.CancelledError()
+        return await original_run_io(func, *args, **kwargs)
+
+    monkeypatch.setattr(downloader_module, "run_io", cancelling_run_io)
+
+    result = await backend.setup_server(model, "A")
+
+    assert result.port == 51000
+    assert opened == [4321]
+    assert backend._adopted_pidfd == 90
