@@ -149,8 +149,13 @@ class FeishuDriver(SharedResponseDriver):
             logger.error(
                 f"Feishu connection supervisor failed ({type(exc).__name__})",
             )
-            self._connected = False
-            await self._context.set_platform_state("failed")
+        finally:
+            if not self._stopping:
+                self._connected = False
+                try:
+                    await self._diagnostic("SUPERVISOR_EXITED")
+                finally:
+                    await self._context.set_platform_state("failed")
 
     async def stop(self):
         self._stopping = True

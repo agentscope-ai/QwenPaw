@@ -331,6 +331,8 @@ After installation, configure your model in **Console → Settings → Models**,
 
 ## Terminal UI (TUI)
 
+For Feishu reconnection and agent-scoped health checks, see the [channel guide](https://qwenpaw.agentscope.io/docs/channels#feishu-lark).
+
 Prefer to stay in the terminal? Run `qwenpaw` to open a full-screen chat **TUI** that drives the _same_ agent as the Console and the IM Channels — same memory, skills, MCP tools, and sessions — without leaving your keyboard.
 
 ```bash

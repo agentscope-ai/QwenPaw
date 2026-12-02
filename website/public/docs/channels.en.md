@@ -136,6 +136,8 @@ Step-by-step:
 
 ## Feishu (Lark)
 
+The host replaces the Feishu worker if its connection supervisor exits or it stays offline for two minutes. Short disconnects use the usual reconnect backoff. For multi-agent deployments, send the workspace’s agent ID in the `X-Agent-Id` header when querying channel health.
+
 The Feishu channel receives messages via **WebSocket long connection** (no public IP or webhook). Sending uses the Feishu Open API. It supports text, image, and file in both directions. For group chats, `chat_id` and `message_id` are included in the request message metadata for downstream deduplication and context.
 
 ### Create a Feishu app and get credentials

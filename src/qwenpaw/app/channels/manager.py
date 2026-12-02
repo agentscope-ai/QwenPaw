@@ -77,6 +77,8 @@ OnLastDispatch = Optional[Callable[[str, str, str], Awaitable[None]]]
 _CHANNEL_QUEUE_MAXSIZE = 1000
 _CHANNEL_START_STOP_TIMEOUT = 3.0
 _CHANNEL_DRAIN_TIMEOUT = 5.0
+_FEISHU_WATCH_INTERVAL = 10.0
+_FEISHU_OUTAGE_TIMEOUT = 120.0
 
 
 @dataclass(frozen=True)
@@ -688,6 +690,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self._defer_channel_start = False
         self._paused_channels: set[str] = set()
         self._started_channels: set[int] = set()
+        self._feishu_watchdog: asyncio.Task | None = None
 
         # Track enqueue tasks for graceful shutdown
         self._enqueue_tasks: set[asyncio.Task] = set()
@@ -1355,7 +1358,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 self._bind_enqueue(channel)
                 self._reserve_channel_auth(channel)
                 await channel.start()
-                self._started_channels.add(id(channel))
+                self._monitor_started_channel(channel)
                 self._start_contexts.pop(channel, None)
             except BaseException as exc:
                 from ...utils.io_utils import run_async_to_completion
@@ -1376,8 +1379,78 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self._start_task_channels[task] = channel
         task.add_done_callback(self._forget_start_task)
         await task
-        self._started_channels.add(id(channel))
+        self._monitor_started_channel(channel)
         self._start_contexts.pop(channel, None)
+
+    def _monitor_started_channel(self, channel):
+        self._started_channels.add(id(channel))
+        if (
+            isinstance(channel, IsolatedChannelProxy)
+            and channel.channel == "feishu"
+            and (self._feishu_watchdog is None or self._feishu_watchdog.done())
+        ):
+            self._feishu_watchdog = asyncio.create_task(self._watch_feishu())
+
+    def _feishu_outage(self, channel):
+        if (
+            not isinstance(channel, IsolatedChannelProxy)
+            or id(channel) not in self._started_channels
+            or channel.channel in self._paused_channels
+        ):
+            return None
+        health = channel.channel_process.health_snapshot()
+        if health["state"] != "ready":
+            return None
+        if channel._last_diagnostic == "SUPERVISOR_EXITED":
+            return "SUPERVISOR_EXITED"
+        if health["platform_state"] in {
+            "connecting",
+            "disconnected",
+            "failed",
+        }:
+            return health["platform_state"]
+        return None
+
+    async def _watch_feishu(self):
+        """Recover a stalled transport through the ordinary ownership handoff."""
+        from ...utils.io_utils import run_async_to_completion
+
+        loop = asyncio.get_running_loop()
+        owner = None
+        since = None
+        while not self._stopping:
+            await asyncio.sleep(_FEISHU_WATCH_INTERVAL)
+            channel = self._find_channel("feishu")
+            if channel is None or self._stopping:
+                return
+            outage = self._feishu_outage(channel)
+            if channel is not owner or outage is None:
+                since = None
+                owner = channel
+            if outage is None:
+                continue
+            now = loop.time()
+            if since is None:
+                since = now
+            if (
+                outage != "SUPERVISOR_EXITED"
+                and now - since < _FEISHU_OUTAGE_TIMEOUT
+            ):
+                continue
+            try:
+                logger.warning(f"Restarting stalled Feishu worker: {outage}")
+                await run_async_to_completion(
+                    self.replace_channel(
+                        "feishu",
+                        self._channel_restart_config(),
+                        recover_reaped=True,
+                        unhealthy_owner=channel,
+                    ),
+                )
+            except Exception:
+                logger.exception("Failed to recover Feishu worker")
+                await asyncio.sleep(_FEISHU_OUTAGE_TIMEOUT)
+            since = None
 
     def _forget_start_task(self, task: asyncio.Task) -> None:
         self._start_tasks.discard(task)
@@ -1458,6 +1531,8 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         for channel in self.channels:
             if channel.channel not in self._failed_channels:
                 self._bind_enqueue(channel)
+                if id(channel) in self._started_channels:
+                    self._monitor_started_channel(channel)
 
     async def _prepare_channel_stop(self, channel):
         """Retain owners whose preparation failed or cannot be resumed."""
@@ -1541,6 +1616,10 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         from ...plugins.lifecycle import QuiescenceError
 
         self._stopping = True
+        if self._feishu_watchdog is not None:
+            self._feishu_watchdog.cancel()
+            await asyncio.gather(self._feishu_watchdog, return_exceptions=True)
+            self._feishu_watchdog = None
         unowned: set[asyncio.Task] = (
             self._start_tasks - self._start_task_channels.keys()
         )
@@ -1994,17 +2073,20 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 "detail": str(exc),
             }
 
+    def _channel_restart_config(self):
+        from ...config.config import load_agent_config
+
+        if self._workspace is not None:
+            return load_agent_config(self._workspace.agent_id)
+        if self._workspace_config is None:
+            raise RuntimeError("Cannot restart channel: workspace not set")
+        return self._workspace_config
+
     async def restart_channel(self, channel_name: str) -> Dict[str, Any]:
         """Replace the current generation through the workspace factory."""
         if self._find_channel(channel_name) is None:
             raise KeyError(f"Channel not found: {channel_name}")
-        from ...config.config import load_agent_config
-
-        config = self._workspace_config
-        if self._workspace is None and config is None:
-            raise RuntimeError("Cannot restart channel: workspace not set")
-        if self._workspace is not None:
-            config = load_agent_config(self._workspace.agent_id)
+        config = self._channel_restart_config()
         logger.info(f"Restarting channel {channel_name}")
         await self.replace_channel(channel_name, config, recover_reaped=True)
         logger.info(f"Channel {channel_name} restarted")
@@ -2057,6 +2139,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         workspace_config=None,
         *,
         recover_reaped: bool = False,
+        unhealthy_owner=None,
     ) -> None:
         """Drain and stop the old owner before constructing its successor."""
         from ...plugins.lifecycle import QuiescenceError
@@ -2084,6 +2167,10 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             if self._stopping:
                 raise RuntimeError("CHANNEL_STOPPING")
             old = self._find_channel(key)
+            if unhealthy_owner is not None and (
+                old is not unhealthy_owner or self._feishu_outage(old) is None
+            ):
+                return
             if old is not None and self._pending_channel_starts(old):
                 raise RuntimeError(f"Channel '{key}' is still starting")
             if old is not None:

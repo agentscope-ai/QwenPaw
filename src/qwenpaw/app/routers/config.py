@@ -477,8 +477,8 @@ async def get_channel_health(
         raise HTTPException(
             status_code=404,
             detail=(
-                f"Channel '{channel_name}' is not running."
-                " It may be disabled or not configured."
+                f"Channel '{channel_name}' is not running for the selected agent. "
+                "For another workspace, specify its agent with X-Agent-Id."
             ),
         ) from exc
 

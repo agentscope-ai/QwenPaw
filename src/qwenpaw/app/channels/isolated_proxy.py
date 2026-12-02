@@ -636,6 +636,9 @@ class IsolatedChannelProxy(BaseChannel):
             ),
         )
         reason = params["reason_code"]
+        if reason == "SUPERVISOR_EXITED" and self.channel == "feishu":
+            self._record_diagnostic(reason)
+            return
         if reason not in {
             "HOST_ADMISSION_EXHAUSTED",
             "RESPONSE_FINISH_FAILED",

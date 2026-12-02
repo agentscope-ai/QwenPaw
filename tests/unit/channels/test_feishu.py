@@ -983,3 +983,99 @@ async def test_build_interactive_content_chunks_accepts_plain_markdown():
     assert utils.build_interactive_content_chunks(text) == [
         utils.build_interactive_content(text),
     ]
+
+
+@pytest.mark.asyncio
+async def test_unexpected_supervisor_exit_is_reported():
+    from unittest.mock import AsyncMock
+
+    driver = module("feishu").FeishuDriver()
+    driver._stopping = False
+    driver._platform = NS(
+        wait_disconnected=AsyncMock(side_effect=RuntimeError("socket wait")),
+    )
+    driver._context = NS(set_platform_state=AsyncMock())
+    driver._diagnostic = AsyncMock()
+
+    await driver._supervise()
+
+    driver._diagnostic.assert_awaited_once_with("SUPERVISOR_EXITED")
+    driver._context.set_platform_state.assert_awaited_once_with("failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["disconnected", "SUPERVISOR_EXITED"])
+async def test_host_recovers_only_the_current_unhealthy_feishu_worker(
+    monkeypatch,
+    reason,
+):
+    from unittest.mock import AsyncMock, Mock
+    from qwenpaw.app.channels import manager as channel_manager
+    from qwenpaw.app.channels.isolated_proxy import IsolatedChannelProxy
+
+    owner = Mock(spec=IsolatedChannelProxy)
+    owner.channel = "feishu"
+    owner._last_diagnostic = None if reason == "disconnected" else reason
+    owner.channel_process = Mock()
+    owner.channel_process.health_snapshot.return_value = {
+        "state": "ready",
+        "platform_state": "disconnected",
+    }
+    manager = channel_manager.ChannelManager([owner])
+    manager._workspace_config = object()
+    manager._started_channels.add(id(owner))
+
+    async def replace(*_args, **_kwargs):
+        manager.channels.clear()
+
+    manager.replace_channel = AsyncMock(side_effect=replace)
+    monkeypatch.setattr(channel_manager, "_FEISHU_WATCH_INTERVAL", 0)
+    monkeypatch.setattr(
+        channel_manager,
+        "_FEISHU_OUTAGE_TIMEOUT",
+        0 if reason == "disconnected" else 120,
+    )
+
+    await asyncio.wait_for(manager._watch_feishu(), timeout=1)
+
+    manager.replace_channel.assert_awaited_once_with(
+        "feishu",
+        manager._workspace_config,
+        recover_reaped=True,
+        unhealthy_owner=owner,
+    )
+    # A fresh connection or an explicit stop invalidates the pending restart.
+    manager.channels.append(owner)
+    manager._stop_one_unlocked = AsyncMock()
+    owner._last_diagnostic = None
+    owner.channel_process.health_snapshot.return_value[
+        "platform_state"
+    ] = "connected"
+    await channel_manager.ChannelManager.replace_channel(
+        manager,
+        "feishu",
+        unhealthy_owner=owner,
+    )
+    manager._paused_channels.add("feishu")
+    owner.channel_process.health_snapshot.return_value[
+        "platform_state"
+    ] = "disconnected"
+    await channel_manager.ChannelManager.replace_channel(
+        manager,
+        "feishu",
+        unhealthy_owner=owner,
+    )
+    manager._stop_one_unlocked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_channel_health_explains_agent_scope():
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from qwenpaw.app.routers.config import get_channel_health
+
+    manager = NS(get_channel_health=AsyncMock(side_effect=KeyError("feishu")))
+    with pytest.raises(HTTPException) as error:
+        await get_channel_health("feishu", channel_manager=manager)
+    assert error.value.status_code == 404
+    assert "X-Agent-Id" in error.value.detail
