@@ -469,6 +469,47 @@ describe("recovering the result of Resume", () => {
       .getQueue(key)
       .map((item) => item.hostInput);
 
+  it.each(["partly available", "unavailable"])(
+    "reconciles Resume before the first poll after Stop when receipts are %s",
+    async (availability) => {
+      const [first, second] = ["warranty", "delivery"].map((text) => {
+        const input = store().enqueue(key, { text, hostInput: "submitting" })!;
+        store().setItemStatus(key, input.id, "sending", undefined, "pending");
+        return input;
+      });
+      store().pauseQueue(key);
+      const fetch = vi
+        .mocked(request)
+        .mockImplementation(async (path, options) => {
+          if (
+            availability === "unavailable" ||
+            path.endsWith(first.clientMessageId!)
+          )
+            throw new TypeError("connection lost");
+          return {
+            status: options?.method === "POST" ? "pending" : "paused",
+            disposition: "queued",
+          };
+        });
+
+      if (availability === "unavailable") {
+        await expect(resume()).rejects.toThrow();
+        expect(
+          fetch.mock.calls.map(([, options]) => options?.method),
+        ).not.toContain("POST");
+        expect(store().getRunState(key)).toBe("paused");
+        return;
+      }
+      await resume();
+
+      expect(fetch).toHaveBeenCalledWith(
+        `/console/chat/input/chat-a/${second.clientMessageId}/resume?scope=queue`,
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(states()).toEqual(["pending", "pending"]);
+    },
+  );
+
   it.each(["queue", "next"] as const)(
     "uses the host receipts when the %s release response is lost",
     async (scope) => {
