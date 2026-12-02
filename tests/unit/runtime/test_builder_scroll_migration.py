@@ -14,6 +14,7 @@ from qwenpaw.runtime.builder import AgentBuilder, _resolve_react_iterations
 from qwenpaw.agents.context.types import LogEntry
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.config.config import AgentProfileConfig, LightContextConfig
 from qwenpaw.utils.io_utils import run_sync_io
@@ -161,11 +162,14 @@ async def test_final_stop_cancels_request_and_persists_history(
             finally:
                 await run_sync_io(components.context_manager.close)
 
-    await ws.task_tracker.attach_or_start("request", None, request, owner=ws)
+    assert ws.sessions.start_if_idle(
+        "request",
+        RunRequest(None, request, owner=ws),
+    )
     await asyncio.wait_for(started.wait(), timeout=2)
     if retired:
         replacement = _history_workspace(tmp_path, filename="replacement.db")
-        replacement.set_task_tracker(ws.task_tracker)
+        replacement.set_sessions(ws.sessions)
         await replacement._service_manager.start_all()
         replacement._started = replacement._start_attempted = True
         multi.agents["agent"] = replacement
@@ -184,7 +188,7 @@ async def test_final_stop_cancels_request_and_persists_history(
         assert store.closed and not ws._started
         assert "agent" not in multi.agents
         assert not multi._agent_stop_tasks
-        assert not await ws.task_tracker.has_active_tasks()
+        assert not await ws.sessions.has_active_tasks()
         from qwenpaw.agents.context.scroll.history import HistoryStore
 
         reopened = HistoryStore(store.path)
@@ -193,7 +197,7 @@ async def test_final_stop_cancels_request_and_persists_history(
         finally:
             reopened.close()
     finally:
-        await ws.task_tracker.request_stop("request")
+        await ws.sessions.request_stop("request")
         await stopping
 
 

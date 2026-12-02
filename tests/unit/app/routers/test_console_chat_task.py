@@ -22,8 +22,9 @@ from qwenpaw.agents.fork_project import (
     begin_fork_scope,
     register_fork,
 )
+from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.routers import console
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.sessions import SessionRegistry
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,9 @@ class _ChatManager:
     async def can_start_run(self, chat_id: str) -> bool:
         return True
 
+    async def get_chat(self, chat_id):
+        return SimpleNamespace(id=chat_id, meta={})
+
     async def get_or_create_chat(
         self,
         *args: Any,
@@ -99,18 +103,10 @@ class _ChatManager:
         return SimpleNamespace(id="test-chat", meta={})
 
     async def mark_chat_finished(self, chat_id: str, finish_time: Any) -> None:
-        """Match the production completion callback used by TaskTracker."""
+        """Match the production completion callback used by SessionRegistry."""
 
 
-class _ConsoleChannel:
-    def resolve_session_id(
-        self,
-        *,
-        sender_id: str,
-        channel_meta: dict[str, Any],
-    ) -> str:
-        return channel_meta["session_id"]
-
+class _ConsoleChannel(ConsoleChannel):
     async def stream_one(
         self,
         payload: dict[str, Any],
@@ -120,16 +116,18 @@ class _ConsoleChannel:
 
 class _ChannelManager:
     async def get_channel(self, name: str) -> _ConsoleChannel | None:
-        return _ConsoleChannel() if name == "console" else None
+        return _ConsoleChannel(None, True, "") if name == "console" else None
 
 
 class _Workspace:
+    config = SimpleNamespace(backend="qwenpaw")
+
     def __init__(self, workspace_dir: Path) -> None:
         self.agent_id = "test-agent"
         self.workspace_dir = workspace_dir
         self.chat_manager = _ChatManager()
         self.channel_manager = _ChannelManager()
-        self.task_tracker = TaskTracker()
+        self.sessions = SessionRegistry()
 
 
 @pytest.fixture(autouse=True)

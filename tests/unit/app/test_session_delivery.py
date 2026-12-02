@@ -1,0 +1,420 @@
+# -*- coding: utf-8 -*-
+"""Public admission, authorization and replay at a stable chat address."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from qwenpaw.app.chats.manager import ChatManager
+from qwenpaw.app.chats.repo import JsonChatRepository
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.delivery import StartWork
+from qwenpaw.app.sessions.runtime import RunRequest
+from qwenpaw.app.workspace.workspace import Workspace
+from qwenpaw.runtime.session_input import (
+    ExternalNotice,
+    InputSource,
+    SessionInput,
+    WaiterSignal,
+)
+from qwenpaw.schemas import AgentRequest, Message
+
+DONE = 'data: {"object":"response","status":"completed"}\n\n'
+
+
+def user_input(chat, text, event_ids=()):
+    request = AgentRequest(
+        session_id=chat,
+        channel="console",
+        user_id="user",
+        input=[
+            Message(role="user", content=[{"type": "text", "text": text}]),
+        ],
+        channel_meta={"_sdk_message_ids": event_ids},
+    )
+    return SessionInput.from_request(chat, request)
+
+
+@pytest.fixture
+def notice_workspace(tmp_path):
+    calls = []
+
+    async def stream(request):
+        calls.append(request.input)
+        yield DONE
+
+    channel = SimpleNamespace(channel="console", stream_one=stream)
+    workspace = SimpleNamespace(
+        stream_query=stream,
+        chat_manager=ChatManager(
+            repo=JsonChatRepository(tmp_path / "chats.json"),
+        ),
+        sessions=SessionRegistry(),
+        config=SimpleNamespace(backend="test"),
+        channel_manager=SimpleNamespace(
+            get_channel=AsyncMock(return_value=channel),
+        ),
+    )
+    workspace.deliver = Workspace.deliver.__get__(workspace)
+    return workspace, calls
+
+
+def build_notice(chat_id, *event_ids, generation=None):
+    return SessionInput(
+        session_id=chat_id,
+        source=InputSource(
+            channel="ci",
+            actor="ci",
+            sender="ci",
+            conversation="build",
+            event_ids=event_ids,
+            generation=generation,
+        ),
+        payload=ExternalNotice(topic="build", data={"passed": True}),
+        causation_id="build-42",
+    )
+
+
+async def test_notice_starts_only_work_authorized_by_policy(notice_workspace):
+    workspace, calls = notice_workspace
+    chat = await workspace.chat_manager.get_or_create_chat(
+        "chat",
+        "human",
+        "console",
+    )
+    notice = build_notice(chat.id, "42")
+    assert (await workspace.deliver(notice)).reason == "unauthorized_source"
+    signal = notice.model_copy(
+        update={"payload": WaiterSignal(correlation_id="job", data="done")},
+    )
+    assert (await workspace.deliver(signal)).reason == "unsupported_waiter"
+    assert not calls
+
+    mandate = user_input(chat.id, "summarize build status").payload
+
+    def grant_work(envelope, session):
+        assert session.chat.id == envelope.session_id
+        assert session.active_run_id is None
+        return StartWork(mandate)
+
+    workspace.sessions.notice_policy = grant_work
+    receipt = await workspace.deliver(notice)
+    assert (receipt.disposition, receipt.guarantee) == (
+        "started",
+        "process_local",
+    )
+    assert await workspace.sessions.wait_all_done(1)
+    [messages] = calls
+    assert messages[0].content == mandate.messages[0].content
+    assert messages[0].metadata["session_input_origin"]["actor"] == "ci"
+
+
+async def test_recorded_notice_retries_are_scoped_to_the_destination(
+    notice_workspace,
+):
+    workspace, calls = notice_workspace
+    record_only = lambda *_: "record_context"
+    workspace.sessions.notice_policy = record_only
+    manager = workspace.chat_manager
+    for key in ("first", "second"):
+        chat = await manager.get_or_create_chat(key, "human", "console")
+        notice = build_notice(chat.id, "42")
+        first, repeat = await asyncio.gather(
+            workspace.deliver(notice),
+            workspace.deliver(notice),
+        )
+        assert first.model_dump() == repeat.model_dump()
+        assert first.disposition == "recorded"
+        [record] = (await manager.get_chat(chat.id)).meta["session_notices"]
+        assert record["causation_id"] == "build-42"
+
+    # Restart the registry with a small receipt cache; chat notices persist.
+    workspace.sessions = SessionRegistry(
+        receipt_limit=3,
+        notice_policy=record_only,
+    )
+    overlap = await workspace.deliver(build_notice(chat.id, "42", "43"))
+    assert overlap.reason == "overlapping_batch"
+    assert (await workspace.deliver(notice)).input_id == first.input_id
+
+    original = await workspace.deliver(build_notice(chat.id, "44", "45"))
+    for event_id in ("46", "47"):
+        fresh = await workspace.deliver(build_notice(chat.id, event_id))
+        assert fresh.disposition == "recorded"
+    retry = await workspace.deliver(
+        build_notice(chat.id, "45", "44", "44", generation="2"),
+    )
+    assert (retry.disposition, retry.input_id) == (
+        "recorded",
+        original.input_id,
+    )
+    assert not calls
+    assert not await workspace.sessions.has_active_tasks()
+
+
+async def test_retries_and_revoked_followup_are_scoped_to_one_input():
+    sessions, release = SessionRegistry(), asyncio.Event()
+    executed = []
+
+    async def stream(payload):
+        executed.append(payload)
+        await release.wait()
+        yield DONE
+
+    async def submit(text, ids, allowed=True):
+        envelope = user_input("one", text, ids)
+        work = RunRequest(
+            text,
+            stream,
+            envelope=envelope,
+            reauthorize=AsyncMock(return_value=allowed),
+        )
+        receipt, _ = await sessions.admit(work)
+        return receipt
+
+    try:
+        first = await submit("A", ("m1", "m2"))
+        retry = await submit("retry", ("m2",))
+        assert retry.model_dump() == first.model_dump()
+        assert (
+            await submit("partial", ("m2", "m3"))
+        ).reason == "overlapping_batch"
+        denied = await submit("B", ("m3",), False)
+        accepted = await submit("C", ("m4",))
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(1)
+    assert executed == ["A", "C"]
+    assert (
+        denied.reason == "authorization_changed" and denied.status == "failed"
+    )
+    assert accepted.status == "completed"
+
+
+async def test_receipt_window_starts_when_the_session_releases_an_input():
+    sessions = SessionRegistry(receipt_limit=2)
+    release = asyncio.Event()
+    chat = SimpleNamespace(id="one", session_id="one", user_id="user")
+
+    async def stream(text):
+        if text == "running":
+            await release.wait()
+        yield DONE
+
+    async def submit(envelope, text):
+        receipt, _ = await sessions.admit(
+            RunRequest(text, stream, channel_id="console", envelope=envelope),
+        )
+        return receipt
+
+    active = user_input(chat.id, "running", ("a", "b"))
+    waiting = user_input(chat.id, "later")
+    try:
+        started = await submit(active, "running")
+        paused = await submit(waiting, "later")
+        sessions.pause_console_queue(chat.id, None)
+        for index in range(3):
+            other = user_input("two", str(index))
+            await submit(other, str(index))
+            await asyncio.wait_for(sessions.active_run("two").wait(), 1)
+        assert sessions.input_receipt(active) is started
+        assert sessions.input_receipt(waiting) is paused
+        assert paused.status == "paused"
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(1)
+
+    assert sessions.input_receipt(other) is None
+    assert sessions.input_receipt(active) is started
+    assert sessions.withdraw_console_input(chat, waiting.input_id) == (
+        paused,
+        True,
+    )
+    for event_id in ("a", "b"):
+        assert (
+            sessions.input_receipt(user_input(chat.id, "", (event_id,)))
+            is None
+        )
+    assert sessions.input_receipt(waiting).status == "withdrawn"
+
+
+async def test_workspace_shutdown_joins_cleanup_after_early_cancellation():
+    workspace = SimpleNamespace(sessions=SessionRegistry(), _manager=None)
+    entered_cleanup, release = asyncio.Event(), asyncio.Event()
+
+    async def unused_stream(_):
+        raise AssertionError("Cancelled before the producer started")
+        yield
+
+    async def discard(_):
+        entered_cleanup.set()
+        await release.wait()
+
+    envelope = user_input("one", "A")
+    await workspace.sessions.admit(
+        RunRequest(
+            None,
+            unused_stream,
+            owner=workspace,
+            envelope=envelope,
+            discard=discard,
+        ),
+    )
+    workspace.sessions.active_run("one").task.cancel()
+    shutdown = asyncio.create_task(Workspace.cancel_active_requests(workspace))
+    try:
+        await asyncio.wait_for(entered_cleanup.wait(), 1)
+        done, _ = await asyncio.wait((shutdown,), timeout=0.01)
+        assert not done
+    finally:
+        release.set()
+        await asyncio.wait_for(shutdown, 1)
+        assert await workspace.sessions.wait_all_done(1)
+
+
+async def test_admitted_followup_runs_after_previous_response_fails():
+    sessions = SessionRegistry()
+    executed = []
+
+    async def stream(text):
+        executed.append(text)
+        if text == "A":
+            yield 'data: {"object":"response","status":"failed"}\n\n'
+        else:
+            yield DONE
+
+    first, _ = await sessions.admit(
+        RunRequest("A", stream, envelope=user_input("one", "A")),
+    )
+    followup, _ = await sessions.admit(
+        RunRequest("B", stream, envelope=user_input("one", "B")),
+    )
+    assert followup.disposition == "followup_queued"
+    assert await sessions.wait_all_done(1)
+    assert first.status == "failed" and followup.status == "completed"
+    assert executed == ["A", "B"]
+
+
+@pytest.mark.parametrize(("limit", "submitted"), [(None, 513), (2, 3)])
+async def test_run_capacity_applies_only_when_configured(limit, submitted):
+    sessions = (
+        SessionRegistry() if limit is None else SessionRegistry(max_runs=limit)
+    )
+    release = asyncio.Event()
+
+    async def stream(_):
+        await release.wait()
+        yield DONE
+
+    async def submit(index):
+        receipt, _ = await sessions.admit(
+            RunRequest(None, stream, envelope=user_input(str(index), "A")),
+        )
+        return receipt
+
+    try:
+        receipts = await asyncio.gather(*(submit(i) for i in range(submitted)))
+        accepted = submitted if limit is None else limit
+        assert [r.disposition for r in receipts[:accepted]] == [
+            "started",
+        ] * accepted
+        assert [r.reason for r in receipts[accepted:]] == ["capacity"] * (
+            submitted - accepted
+        )
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(3)
+
+
+async def test_backlog_overflow_detaches_reader_without_stopping_run():
+    sessions = SessionRegistry(subscriber_queue_max=2)
+    release = asyncio.Event()
+    entered, saw_backlog = asyncio.Event(), asyncio.Event()
+    reader = None
+
+    async def stream(_):
+        for _ in range(6):
+            yield "data: {}\n\n"
+        entered.set()
+        await release.wait()
+        yield DONE
+
+    async def consume(queue, session_id):
+        async for event in sessions.stream_from_queue(
+            queue,
+            session_id,
+        ):
+            if "reconnect_required" in event:
+                saw_backlog.set()
+
+    async with asyncio.timeout(3):
+        receipt, queue = await sessions.admit(
+            RunRequest(None, stream, envelope=user_input("chat", "A")),
+            subscribe=True,
+        )
+        try:
+            await entered.wait()
+            reader = asyncio.create_task(consume(queue, receipt.session_id))
+            await saw_backlog.wait()
+            await asyncio.wait_for(reader, 1)
+            assert await sessions.get_status(receipt.session_id) == "running"
+        finally:
+            release.set()
+            if reader is not None:
+                await asyncio.wait_for(reader, 1)
+            assert await sessions.wait_all_done(1)
+    assert receipt.status == "completed"
+
+
+async def test_default_admission_accepts_more_than_1024_pending_inputs():
+    sessions, release = SessionRegistry(), asyncio.Event()
+
+    async def stream(_):
+        await release.wait()
+        yield DONE
+
+    try:
+        receipts = []
+        for index in range(1026):
+            receipt, _ = await sessions.admit(
+                RunRequest(
+                    None,
+                    stream,
+                    envelope=user_input("chat", str(index)),
+                ),
+            )
+            receipts.append(receipt)
+        assert receipts[0].disposition == "started"
+        assert all(
+            receipt.disposition == "followup_queued"
+            for receipt in receipts[1:]
+        )
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(3)
+
+
+def test_stream_defaults_keep_large_replay_and_many_subscribers():
+    from qwenpaw.app.sessions.events import RunEventStream
+
+    events = RunEventStream()
+    for index in range(65_537):
+        snapshot = (
+            'data: {"id":"m","object":"message","role":"assistant",'
+            '"type":"message","status":"in_progress",'
+            f'"content":[{{"type":"text","text":"revision {index}"}}]}}\n\n'
+        )
+        events.publish(snapshot)
+    replay = events.subscribe(replay_end=True)
+    snapshot = json.loads(replay.get_nowait().removeprefix("data: "))
+    assert snapshot["content"][-1]["text"] == "revision 65536"
+    assert "replay_end" in replay.get_nowait()
+    assert replay.empty()
+
+    events = RunEventStream()
+    subscribers = [events.subscribe() for _ in range(257)]
+    events.publish(DONE)
+    assert all(queue.get_nowait() == DONE for queue in subscribers)

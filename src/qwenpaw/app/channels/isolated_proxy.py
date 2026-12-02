@@ -102,6 +102,22 @@ def _finish_result_unknown(error):
     )
 
 
+def _response_handles(meta):
+    yield from meta.get("_merged_response_handles") or ()
+    if meta.get("response_handle"):
+        yield meta["response_handle"]
+
+
+def _retained_response_handles(requests):
+    return {
+        handle
+        for request in requests
+        for handle in _response_handles(
+            getattr(request, "channel_meta", None) or {},
+        )
+    }
+
+
 def _approval_card_params(metadata):
     """Adapt host severity values to the validated approval wire contract."""
     severity = metadata.get("severity", "medium")
@@ -209,6 +225,10 @@ class IsolatedChannelProxy(BaseChannel):
         service = getattr(self, "endpoint_service", None)
         if not self._endpoint_ingress_open and service is not None:
             service.pause()
+
+    def session_source(self):
+        identity = self._identity()
+        return identity.instance_id, str(identity.generation)
 
     def _normalize_event(self, event):
         payload = normalize_inbound_event(event)
@@ -1013,7 +1033,7 @@ class IsolatedChannelProxy(BaseChannel):
             if meta is None:
                 meta = {}
                 payload.channel_meta = meta
-        session_id = self.get_debounce_key(payload)
+        session_id = self._message_debounce_key(payload)
         if ready:
             meta["_sdk_message_ids"] = list(
                 dict.fromkeys(
@@ -1058,17 +1078,47 @@ class IsolatedChannelProxy(BaseChannel):
                         )
         return ready
 
+    async def _prepare_native_batch(self, items):
+        if not items:
+            return items
+        key = self._message_debounce_key(items[0])
+        fresh, retries, chat_id = await self._partition_session_items(
+            items,
+            self._buffered_message_ids.get(key, ()),
+        )
+        if retries:
+            retained = _retained_response_handles(
+                self._workspace.sessions.active_payloads(chat_id),
+            )
+            retained.update(self._buffered_handles.get(key, ()))
+            for item in fresh:
+                retained.update(_response_handles(item["meta"]))
+            handles = [
+                handle
+                for item in retries
+                for handle in _response_handles(item["meta"])
+            ]
+            try:
+                await self._finish_route(
+                    {"_merged_response_handles": handles},
+                    "cancelled",
+                    retained,
+                )
+            except Exception as exc:
+                self._record_finish_failure(exc)
+        return fresh
+
     def merge_native_items(self, items):
         if not items:
             return None
         meta = dict(items[-1].get("meta") or {})
-        handles = []
-        for item in items:
-            current = item.get("meta") or {}
-            handles.extend(current.get("_merged_response_handles") or [])
-            if current.get("response_handle"):
-                handles.append(current["response_handle"])
-        meta["_merged_response_handles"] = list(dict.fromkeys(handles))
+        meta["_merged_response_handles"] = list(
+            dict.fromkeys(
+                handle
+                for item in items
+                for handle in _response_handles(item.get("meta") or {})
+            ),
+        )
         meta["_sdk_message_ids"] = list(
             dict.fromkeys(
                 message_id
@@ -1971,18 +2021,17 @@ class IsolatedChannelProxy(BaseChannel):
             f"stage=text_merge finish_sent=false reason={reason}",
         )
 
-    async def _finish_route(self, meta, outcome):
+    async def _finish_route(self, meta, outcome, retained=()):
         if (
             outcome != "cancelled"
             and meta.get("_text_merge_error") is not None
         ):
             self._log_text_merge_finish_skipped(meta["_text_merge_error"])
             raise meta["_text_merge_error"]
-        handles = list(meta.get("_merged_response_handles") or [])
-        if meta.get("response_handle"):
-            handles.append(meta["response_handle"])
         failure = None
-        for handle in dict.fromkeys(handles):
+        for handle in dict.fromkeys(_response_handles(meta)):
+            if handle in retained:
+                continue
             checking_text_merge = outcome != f"cancelled"
             try:
                 if outcome == "cancelled":
@@ -3102,6 +3151,15 @@ class IsolatedChannelProxy(BaseChannel):
         if cancelled or error is not None:
             self._record_finish_failure(error)
 
+    async def discard_session_input(self, request, outcome, retained=()):
+        """Finish the exact worker routes of inputs consumed without a native run."""
+        meta = getattr(request, "channel_meta", None) or {}
+        await self._finish_route(
+            meta,
+            outcome,
+            _retained_response_handles(retained),
+        )
+
     async def _consume_request(self, request, payload):
         # Base calls this only after debounce and the host access gate.
         meta = getattr(request, "channel_meta", None) or {}
@@ -3127,14 +3185,14 @@ class IsolatedChannelProxy(BaseChannel):
             ):
                 await super()._run_process_loop(request, to_handle, send_meta)
 
-    async def _stream_with_tracker(self, payload):
+    async def _stream_session_response(self, payload):
         meta = (
             dict(payload.get("meta") or {})
             if isinstance(payload, dict)
             else dict(getattr(payload, "channel_meta", None) or {})
         )
         async with self._response_scope(meta, isolate_delivery_errors=True):
-            iterator = super()._stream_with_tracker(payload)
+            iterator = super()._stream_session_response(payload)
             try:
                 async for item in iterator:
                     yield item

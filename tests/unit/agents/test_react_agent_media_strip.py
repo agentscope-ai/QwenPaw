@@ -33,6 +33,7 @@ from agentscope.message import (
     ToolResultState,
     URLSource,
 )
+from agentscope.state import AgentState
 
 from qwenpaw.agents import model_factory
 from qwenpaw.agents.react_agent import QwenPawAgent
@@ -101,7 +102,8 @@ def _reasoning_agent() -> QwenPawAgent:
     agent._context_manager = None
     agent._gate_pending_stop = None
     agent._request_context = {}
-    agent.state = SimpleNamespace(context=[], reply_id="reply")
+    agent.state = AgentState()
+    agent.state.reply_id = "reply"
     agent.name = "agent"
     agent.model = SimpleNamespace(model_key=None)
     agent._model_rejects_media = lambda: False

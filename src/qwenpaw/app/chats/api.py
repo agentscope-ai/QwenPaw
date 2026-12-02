@@ -21,7 +21,8 @@ from fastapi import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...plugins.registry import PluginRegistry
-from ..task_tracker import RunUnavailableError
+from ..sessions.registry import RunUnavailableError
+from ..sessions.runtime import RunRequest
 from .session import DatabaseSession, LegacyConversationSnapshot
 from .provider_migration import (
     recover_codex_boundaries,
@@ -65,13 +66,14 @@ from ...services.project_directory import (
     session_project_dirs_raw_from_meta,
 )
 from ...providers.thinking import ThinkingPreference
-from ...schemas import Message, Role, TextContent
+from ...schemas import AgentRequest, Message, Role, TextContent
 from ...services.session_thinking import (
     session_model,
     thinking_view,
 )
 from ...config.config import ModelSlotConfig
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
+from ...runtime.session_input import SessionInput, UserInput
 
 logger = logging.getLogger(__name__)
 
@@ -370,17 +372,15 @@ async def _delete_chat_data(
 async def _delete_chats(workspace, mgr, chat_ids: list[str]) -> bool:
     """Delete chats with a reversible transcript commit boundary."""
     try:
-        async with workspace.task_tracker.prevent_new_runs(chat_ids):
+        async with workspace.sessions.close_chats(chat_ids):
             catalog = await mgr.list_chats(archived=None)
             targets = [chat for chat in catalog if chat.id in chat_ids]
-            for chat_id in chat_ids:
-                await workspace.task_tracker.request_stop(chat_id)
             data_targets = _unshared_chat_data_targets(targets, catalog)
             identities = [
                 (chat.session_id, chat.user_id, chat.channel)
                 for chat in data_targets
             ]
-            async with workspace.task_tracker.stop_session_writers(identities):
+            async with workspace.sessions.stop_session_writers(identities):
 
                 async def complete_delete() -> bool:
                     store = getattr(workspace, "transcript_store", None)
@@ -606,7 +606,7 @@ async def _recover_pending_deletions(workspace, chat_id) -> None:
                 (chat.session_id, chat.user_id, chat.channel)
                 for chat in targets
             ]
-            async with workspace.task_tracker.stop_session_writers(identities):
+            async with workspace.sessions.stop_session_writers(identities):
                 for target in operation["targets"]:
                     await run_sync_io(store.cleanup_deletion_target, target)
                 if targets:
@@ -631,7 +631,7 @@ async def _recover_pending_deletions(workspace, chat_id) -> None:
 
 async def recover_pending_forks(workspace) -> None:
     """Recover native forks only while no request owns a live fork."""
-    async with workspace.task_tracker.native_fork_lock:
+    async with workspace.sessions.native_fork_lock:
         await run_async_to_completion(_recover_pending_forks(workspace))
 
 
@@ -829,9 +829,10 @@ class ProjectDirectoryUpdate(BaseModel):
 
 
 class ChatStatusResponse(BaseModel):
-    """Lightweight TaskTracker status for one chat."""
+    """Lightweight SessionRegistry status for one chat."""
 
     status: Literal["idle", "running"]
+    run_id: str | None = None
 
 
 class ChatForkRequest(BaseModel):
@@ -1072,10 +1073,10 @@ async def list_chats(
     )
     if not include_app_owned:
         chats = [chat for chat in chats if not _is_app_owned_chat(chat)]
-    tracker = workspace.task_tracker
+    sessions = workspace.sessions
     result = []
     for spec in chats:
-        status = await tracker.get_status(spec.id)
+        status = await sessions.get_status(spec.id)
         result.append(spec.model_copy(update={"status": status}))
     return result
 
@@ -1120,6 +1121,28 @@ class ChatSteerRequest(BaseModel):
     client_message_id: str = Field(min_length=1, max_length=128)
     content: list[dict] = Field(min_length=1, max_length=32)
 
+    def user_message(self) -> Message:
+        """Validate the original Console wire format before session admission."""
+        fields = {
+            "text": "text",
+            "image": "image_url",
+            "audio": "data",
+            "video": "video_url",
+            "file": "file_url",
+        }
+        for block in self.content:
+            kind = block.get("type")
+            if not isinstance(kind, str) or kind not in fields:
+                raise ValueError("unsupported_content")
+            value = block.get(fields[kind])
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("unsupported_content")
+        return Message(
+            role="user",
+            content=self.content,
+            metadata={QWENPAW_CLIENT_MESSAGE_ID_KEY: self.client_message_id},
+        )
+
 
 def _history_steer_scope(workspace, chat: ChatSpec) -> str | None:
     """Bind receipt reads to this chat, including copied fork history."""
@@ -1142,9 +1165,19 @@ async def _steer_chat(chat_id, mgr, workspace):
         user_id=chat.user_id,
         channel=chat.channel,
     )
-    key = session_storage_identity(**identity)
-    control = getattr(workspace, "steer_runs", {}).get(key)
-    return identity, control
+    return identity, _console_steer(workspace, chat_id, chat.channel)
+
+
+def _console_steer(workspace, chat_id, channel):
+    run = workspace.sessions.active_run(chat_id)
+    if (
+        channel == "console"
+        and run
+        and run.request.owner is workspace
+        and run.request.channel_id == channel
+    ):
+        return run.inbox
+    return None
 
 
 @router.get("/{chat_id}/steer")
@@ -1155,6 +1188,10 @@ async def get_chat_steer(
     workspace=Depends(get_workspace),
 ) -> dict:
     identity, control = await _steer_chat(chat_id, mgr, workspace)
+    scope = (
+        f"{getattr(workspace, 'agent_id', '')}:"
+        f"{session_storage_identity(**identity)}"
+    )
     try:
         receipts = await run_sync_io(
             workspace.transcript_store.list_steers,
@@ -1164,14 +1201,15 @@ async def get_chat_steer(
             include_messages=True,
         )
         # Recover only turns observed before a new invocation can start.
-        control = getattr(workspace, "steer_runs", {}).get(
-            session_storage_identity(**identity),
-        )
+        control = _console_steer(workspace, chat_id, identity["channel"])
         abandoned = {
             r["turn_id"]
             for r in receipts
             if r["status"] == "accepted"
-            and (control is None or r["turn_id"] != control.turn_id)
+            and not workspace.sessions.owns_transcript_turn(
+                scope,
+                r["turn_id"],
+            )
         }
         for lost_turn in abandoned:
             await run_sync_io(
@@ -1191,10 +1229,7 @@ async def get_chat_steer(
     except (KeyError, ValueError):
         receipts = []
     return {
-        "scope": (
-            f"{getattr(workspace, 'agent_id', '')}:"
-            f"{session_storage_identity(**identity)}"
-        ),
+        "scope": scope,
         "turn_id": control.turn_id if control else None,
         "needs_sync": bool(control)
         or any(receipt["status"] == "accepted" for receipt in receipts),
@@ -1231,7 +1266,22 @@ async def post_chat_steer(
     if control is None or control.turn_id != payload.turn_id:
         raise HTTPException(409, "no_active_turn")
     try:
-        return await control.accept(payload.client_message_id, payload.content)
+        request = AgentRequest(**identity, input=[payload.user_message()])
+        envelope = SessionInput.from_request(chat_id, request)
+        envelope.intent = "steer"
+        envelope.input_id = payload.client_message_id
+        work = RunRequest(
+            request,
+            None,
+            workspace,
+            "console",
+            envelope=envelope,
+        )
+        return await workspace.sessions.admit_turn_input(
+            work,
+            payload.turn_id,
+            payload.content,
+        )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -1462,7 +1512,7 @@ async def fork_chat_at_turn(
     """Serialize native fork ownership through registration and recovery."""
     if workspace.config.backend == "qwenpaw":
         return await _fork_chat_at_turn(chat_id, payload, mgr, workspace)
-    async with workspace.task_tracker.native_fork_lock:
+    async with workspace.sessions.native_fork_lock:
         return await run_async_to_completion(
             _fork_chat_at_turn(chat_id, payload, mgr, workspace),
         )
@@ -1663,7 +1713,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
 
     identity = (parent.session_id, parent.user_id, parent.channel)
     try:
-        async with workspace.task_tracker.session_execution(
+        async with workspace.sessions.session_execution(
             identity,
             can_start_fork,
         ):
@@ -1781,10 +1831,10 @@ async def batch_archive_chats(
     workspace=Depends(get_workspace),
 ):
     """Batch archive chats. Running chats are skipped."""
-    tracker = workspace.task_tracker
+    sessions = workspace.sessions
     return await mgr.batch_archive(
         chat_ids=payload.chat_ids,
-        get_status=tracker.get_status,
+        get_status=sessions.get_status,
     )
 
 
@@ -1807,7 +1857,7 @@ async def archive_chat(
 
     Returns 409 if the chat is currently running.
     """
-    status = await workspace.task_tracker.get_status(chat_id)
+    status = await workspace.sessions.get_status(chat_id)
     try:
         result = await mgr.archive_chat(chat_id, check_status=status)
     except ValueError as e:
@@ -2106,8 +2156,12 @@ async def get_chat_status(
     workspace=Depends(get_workspace),
 ) -> ChatStatusResponse:
     """Return agent-scoped run status without reading chat persistence."""
-    status = await workspace.task_tracker.get_status(chat_id)
-    return ChatStatusResponse(status=status)
+    run = workspace.sessions.active_run(chat_id)
+    return (
+        ChatStatusResponse(status="running", run_id=run.run_id)
+        if run
+        else ChatStatusResponse(status="idle")
+    )
 
 
 @router.get("/{chat_id}/messages", response_model=ChatMessagePage)
@@ -2333,7 +2387,7 @@ async def get_chat(
 
     from ...config.config import load_agent_config_async
 
-    status = await workspace.task_tracker.get_status(chat_id)
+    status = await workspace.sessions.get_status(chat_id)
     config = await load_agent_config_async(workspace.agent_id)
     backend = config.backend
 
@@ -2453,21 +2507,69 @@ async def get_chat(
                 exc_info=True,
             )
 
-    if not state:
-        return ChatHistory(
-            messages=[],
-            status=status,
-            history=ChatHistoryMetadata(),
-            context_state=context_state,
+    messages = (
+        await asyncio.to_thread(session_state_to_messages, state)
+        if state
+        else []
+    )
+    if status == "running" and chat_spec.channel == "console":
+        _append_running_console_input(
+            messages,
+            workspace.sessions.active_run(chat_id),
         )
-
-    messages = await asyncio.to_thread(session_state_to_messages, state)
     return ChatHistory(
         messages=messages,
         status=status,
         history=ChatHistoryMetadata(),
         context_state=context_state,
     )
+
+
+def _append_running_console_input(messages, run):
+    """Show the active Console question until persistence includes it."""
+    if run is None or not run.used_route:
+        return
+    envelope = run.request.envelope
+    if (
+        envelope is None
+        or envelope.source.channel != "console"
+        or not isinstance(envelope.payload, UserInput)
+    ):
+        return
+    saved = [
+        message.metadata or {}
+        for message in messages
+        if message.role == "user"
+    ]
+    saved_client_ids = {
+        client_id
+        for metadata in saved
+        if isinstance(
+            client_id := (metadata.get("metadata") or {}).get(
+                QWENPAW_CLIENT_MESSAGE_ID_KEY,
+            ),
+            str,
+        )
+    }
+    saved_original_ids = {metadata.get("original_id") for metadata in saved}
+    for message in envelope.payload.messages:
+        metadata = message.metadata or {}
+        client_id = metadata.get(QWENPAW_CLIENT_MESSAGE_ID_KEY)
+        if message.id in saved_original_ids or (
+            isinstance(client_id, str) and client_id in saved_client_ids
+        ):
+            continue
+        messages.append(
+            message.model_copy(
+                update={
+                    "metadata": {
+                        "original_id": message.id,
+                        "timestamp": envelope.received_at.isoformat(),
+                        "metadata": metadata,
+                    },
+                },
+            ).completed(),
+        )
 
 
 @router.put("/{chat_id}", response_model=ChatSpec)

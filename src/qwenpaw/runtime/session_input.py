@@ -1,0 +1,203 @@
+# -*- coding: utf-8 -*-
+"""Addressed session input and process-local admission receipts."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from ..schemas import AgentRequest, Message
+
+
+def reply_scope(metadata):
+    """Identify a native reply destination without using a per-message handle."""
+    return (
+        metadata.get("conversation_id") or "",
+        metadata.get("thread_id") or metadata.get("sdk_reply_to") or "",
+    )
+
+
+class InputSource(BaseModel):
+    """Origin assigned by the receiving adapter after access checks."""
+
+    model_config = ConfigDict(frozen=True)
+    channel: str
+    actor: str
+    sender: str
+    conversation: str
+    event_ids: tuple[str, ...] = ()
+    generation: str | None = None
+    account: str | None = None
+    session_user: str | None = None
+
+    def delivery_key(self, session_id, kind, identity):
+        return (
+            session_id,
+            self.channel,
+            self.account,
+            self.actor,
+            self.conversation,
+            kind,
+            identity,
+        )
+
+
+class InputRoute(BaseModel):
+    """Reconstructible native addressing, scoped to the admitted generation."""
+
+    fields: dict[str, str | bool | int] = Field(default_factory=dict)
+    requires_live_request: bool = False
+
+    @classmethod
+    def from_metadata(cls, metadata):
+        # These scalar fields have transport-defined addressing or ACL meaning.
+        # All other delivery state stays with the admitting adapter.
+        stable = {
+            "is_group",
+            "bot_mentioned",
+            "sdk_reply_to",
+            "thread_id",
+            "reply_to_message_id",
+            "conversation_id",
+            "conversation_type",
+            "_sdk_session_scope",
+            "_sdk_channel_instance",
+            "message_id",
+        }
+        fields = {
+            key: value
+            for key, value in metadata.items()
+            if key in stable and type(value) in (str, bool, int)
+        }
+        derived = {"_sdk_sender_id", "_sdk_acl_sender_id", "_sdk_message_ids"}
+        return cls(
+            fields=fields,
+            requires_live_request=any(
+                key not in fields and key not in derived and value is not None
+                for key, value in metadata.items()
+            ),
+        )
+
+
+class UserInput(BaseModel):
+    kind: Literal["user"] = "user"
+    messages: tuple[Message, ...]
+
+
+class ExternalNotice(BaseModel):
+    kind: Literal["notice"] = "notice"
+    topic: str
+    data: JsonValue
+
+
+class WaiterSignal(BaseModel):
+    """A correlated completion for a host-owned waiter."""
+
+    kind: Literal["waiter_signal"] = "waiter_signal"
+    correlation_id: str
+    data: JsonValue
+
+
+class SessionInput(BaseModel):
+    """Serializable delivery addressed to a host chat across run lifetimes."""
+
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal[1] = 1
+    input_id: str = Field(default_factory=lambda: uuid4().hex)
+    session_id: str
+    received_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+    )
+    source: InputSource
+    route: InputRoute = Field(default_factory=InputRoute)
+    payload: UserInput | ExternalNotice | WaiterSignal = Field(
+        discriminator="kind",
+    )
+    intent: Literal["auto", "steer", "follow_up"] = "auto"
+    expected_run_id: str | None = None
+    submitted_during_run_id: str | None = None
+    correlation_id: str | None = None
+    causation_id: str | None = None
+
+    @property
+    def delivery_keys(self):
+        source = self.source
+        if source.event_ids:
+            return tuple(
+                source.delivery_key(self.session_id, "event", event_id)
+                for event_id in set(source.event_ids)
+            )
+        return (source.delivery_key(self.session_id, "input", self.input_id),)
+
+    @classmethod
+    def from_request(cls, chat_id: str, request: AgentRequest) -> SessionInput:
+        """Snapshot the authored input after the transport admits its sender."""
+        meta = getattr(request, "channel_meta", None) or {}
+        event_ids = meta.get("_sdk_message_ids") or ()
+        if not event_ids and meta.get("message_id"):
+            event_ids = (meta["message_id"],)
+        return cls(
+            session_id=chat_id,
+            route=InputRoute.from_metadata(meta),
+            source=InputSource(
+                channel=request.channel,
+                actor=getattr(request, "acl_sender_id", "")
+                or meta.get("_sdk_acl_sender_id")
+                or request.user_id
+                or "",
+                sender=meta.get("_sdk_sender_id") or request.user_id or "",
+                conversation=request.session_id or "",
+                event_ids=tuple(str(value) for value in event_ids),
+                session_user=request.user_id,
+                generation=meta.get("_sdk_channel_instance"),
+            ),
+            payload=UserInput(messages=tuple(request.input)),
+        )
+
+
+class InputReceipt(BaseModel):
+    """Admission and subsequent consumption are independently observable."""
+
+    session_id: str
+    input_id: str
+    run_id: str | None = Field(
+        default=None,
+        description="Run assigned at admission or by Send now.",
+    )
+    sequence: int | None = None
+    guarantee: Literal["process_local", "durably_committed"] = "process_local"
+    disposition: Literal[
+        "started",
+        "steer_accepted",
+        "followup_queued",
+        "recorded",
+        "accepted_pending",
+        "rejected",
+    ]
+    status: Literal[
+        "pending",
+        "claimed",
+        "paused",
+        "applied",
+        "completed",
+        "unconsumed",
+        "unknown",
+        "failed",
+        "cancelled",
+        "withdrawn",
+        "deleted",
+    ] = "pending"
+    reason: str | None = None
+
+    @classmethod
+    def for_input(cls, envelope, reason=None):
+        return cls(
+            session_id=envelope.session_id,
+            input_id=envelope.input_id,
+            disposition="rejected",
+            status="failed",
+            reason=reason,
+        )

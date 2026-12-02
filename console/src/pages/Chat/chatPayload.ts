@@ -1,6 +1,30 @@
 import { chatExtensions } from "../../plugins/registry/chatExtensions";
 import { ChatList } from "../../plugins/registry/slotKeys";
+import type { QueueAttachment } from "../../stores/messageQueueStore";
 import { attachClientMessageId } from "../../utils/clientMessageId";
+import { toStoredName } from "./utils";
+
+export const DEFAULT_USER_ID = "default";
+export const DEFAULT_CHANNEL = "console";
+
+/** Encode the same file references for queued requests and their previews. */
+export function buildAttachmentContentItems(
+  attachments?: QueueAttachment[],
+): Array<{ type: string; [key: string]: unknown }> {
+  return (attachments ?? []).map(({ url, type, name }) => {
+    const storedUrl = toStoredName(url);
+    if (type?.startsWith("image/")) {
+      return { type: "image", image_url: storedUrl };
+    }
+    if (type?.startsWith("video/")) {
+      return { type: "video", video_url: storedUrl };
+    }
+    if (type?.startsWith("audio/")) {
+      return { type: "audio", data: storedUrl };
+    }
+    return { type: "file", file_url: storedUrl, file_name: name || "file" };
+  });
+}
 
 /** Both foreground SDK sends and host background sends use this pipeline. */
 export function applyChatPayloadTransforms(

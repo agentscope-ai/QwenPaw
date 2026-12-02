@@ -2,7 +2,10 @@
 """Internal lossless conversion of SDK values and AgentScope messages."""
 
 from copy import deepcopy
+from dataclasses import replace
 
+from ..constant import STEERING_HISTORY
+from ..runtime.steering_history import authored_corrections
 from .messages import Attachment, ContentBlock, Message
 from .errors import SDKError
 from .storage import _restore_preview_url
@@ -433,3 +436,27 @@ def from_host(message) -> Message:
         metadata,
         attributes,
     )
+
+
+def model_messages(messages):
+    """Expose authored corrections at their position in a provider request."""
+    for host in messages:
+        message = from_host(host)
+        originals = authored_corrections(message.metadata)
+        message.metadata.pop(STEERING_HISTORY, None)
+        if message.role != "assistant" or not originals:
+            yield message
+            continue
+        segment = []
+        for block in message.content:
+            original = originals.get(block.id)
+            if block.type != "hint" or original is None:
+                segment.append(block)
+                continue
+            if segment:
+                yield replace(message, content=tuple(segment))
+                segment.clear()
+            author = original["metadata"]["sender_id"]
+            yield Message("user", block.output, author)
+        if segment:
+            yield replace(message, content=tuple(segment))

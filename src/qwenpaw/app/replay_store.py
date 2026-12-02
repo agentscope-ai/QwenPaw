@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Folded reconnect replay storage for ``TaskTracker``.
+"""Folded storage for reconnecting to a session's output stream.
 
-``TaskTracker`` retains every SSE event of a run so a reconnecting
-console can replay what it missed. Retaining them verbatim keeps every
-full tool result snapshot the envelope re-emits, so one long run holds
-hundreds of near-identical copies of the same bytes.
+The console replays a run's events after reconnecting. A long stream
+can include hundreds of near-identical snapshots of a tool result.
 
 :class:`ReplayStore` retains only what survives the reduction the
 frontend already performs, keyed the way the SDK response builder keys

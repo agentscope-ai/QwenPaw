@@ -16,8 +16,9 @@ from unittest.mock import patch
 
 import pytest
 
-from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.checkpoints.service import CheckpointService
 from qwenpaw.checkpoints.policy import (
     encode_metadata,
@@ -1139,7 +1140,7 @@ async def test_precise_guard_timeout_resumes_cron() -> None:
 
     class Workspace:
         def __init__(self) -> None:
-            self.task_tracker = TaskTracker()
+            self.sessions = SessionRegistry()
             self.cron_executor = CronExecutor()
 
     workspace = Workspace()
@@ -1149,11 +1150,10 @@ async def test_precise_guard_timeout_resumes_cron() -> None:
         await release.wait()
         yield "done"
 
-    queue, _ = await workspace.task_tracker.attach_or_start(
+    queue = workspace.sessions.start_if_idle(
         "running-agent",
-        None,
-        running_agent,
-    )
+        RunRequest(None, running_agent),
+    ).events.subscribe()
     guard = WorkspaceMutationGuard(workspace, timeout=0.01)
 
     with pytest.raises(CheckpointError, match="did not become idle"):
@@ -1162,7 +1162,7 @@ async def test_precise_guard_timeout_resumes_cron() -> None:
     assert workspace.cron_executor.paused is False
     assert workspace.cron_executor.resume_count == 1
     release.set()
-    async for _ in workspace.task_tracker.stream_from_queue(
+    async for _ in workspace.sessions.stream_from_queue(
         queue,
         "running-agent",
     ):
@@ -1196,7 +1196,7 @@ async def test_file_restore_quiesces_internal_workspace_writers(
 
     class Workspace:
         def __init__(self) -> None:
-            self.task_tracker = BusyTasks()
+            self.sessions = BusyTasks()
             self.cron_executor = CronExecutor()
 
     engine = CheckpointService(tmp_path)
@@ -1219,14 +1219,14 @@ async def test_file_restore_quiesces_internal_workspace_writers(
             selected_files=("src/app.py",),
         ),
     )
-    await asyncio.wait_for(workspace.task_tracker.waiting.wait(), timeout=1)
+    await asyncio.wait_for(workspace.sessions.waiting.wait(), timeout=1)
 
     assert workspace.cron_executor.paused is True
     assert source.read_text(encoding="utf-8") == "after"
     assert not restore_task.done()
     assert not engine.query_gate.is_set()
 
-    workspace.task_tracker.release.set()
+    workspace.sessions.release.set()
     restored = await restore_task
 
     assert restored.include_files is True

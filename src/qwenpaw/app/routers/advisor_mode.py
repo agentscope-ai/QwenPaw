@@ -124,7 +124,7 @@ async def exit_advisor_session(
     chat = await workspace.chat_manager.get_chat(body.chat_id)
     if chat is None:
         raise HTTPException(status_code=404, detail="Chat not found")
-    if await workspace.task_tracker.get_status(chat.id) == "running":
+    if await workspace.sessions.get_status(chat.id) == "running":
         raise HTTPException(status_code=409, detail="Chat is still running")
     for mode in getattr(workspace.plugins, "modes", []):
         if isinstance(mode, AdvisorMode):

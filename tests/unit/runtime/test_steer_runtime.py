@@ -19,12 +19,40 @@ from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.runtime.executor import AgentExecutor
+from qwenpaw.runtime.session_input import InputReceipt, SessionInput
+from qwenpaw.utils.io_utils import run_async_to_completion
 from qwenpaw.runtime.steer import (
     SteerControl,
     SteerMiddleware,
     current_steer,
 )
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
+
+
+async def submit_steer(control, client_id, content):
+    """Supply an admitted exact-turn input to the real execution boundary."""
+    request = AgentRequest(
+        session_id="s",
+        user_id="u",
+        channel="console",
+        input=[Message(role="user", content=content)],
+    )
+    envelope = SessionInput.from_request("chat", request)
+    envelope.input_id = client_id
+    receipt = InputReceipt(
+        session_id=envelope.session_id,
+        input_id=client_id,
+        disposition="steer_accepted",
+        run_id="run",
+        sequence=1 + len(control.pending),
+    )
+    async with control.lock:
+        if control.unavailable:
+            raise ValueError(control.unavailable)
+        control.offer(envelope, receipt, "run")
+        return await run_async_to_completion(
+            control.persist_offer(receipt, content),
+        )
 
 
 class ControlledModel(ChatModelBase):
@@ -43,7 +71,7 @@ class ControlledModel(ChatModelBase):
     async def __call__(self, messages, **kwargs):
         self.inputs.append([m.model_dump() for m in messages])
         if len(self.inputs) == 1:
-            await self.control.accept("correction", self.content)
+            await submit_steer(self.control, "correction", self.content)
         return ChatResponse(
             content=[TextBlock(text=f"answer {len(self.inputs)}")],
             is_last=True,
@@ -170,12 +198,12 @@ async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
     control.agent = agent
     control.envelope = Envelope("s")
     control.envelope.bind_turn(recorder.turn_id, "u1", "scope")
-    await control.accept("c", [{"type": "text", "text": "fix"}])
+    await submit_steer(control, "c", [{"type": "text", "text": "fix"}])
     entered, release = asyncio.Event(), asyncio.Event()
     original = recorder.apply_steers
 
-    async def delayed(messages, step):
-        await original(messages, step)
+    async def delayed(messages, step, **kwargs):
+        await original(messages, step, **kwargs)
         entered.set()
         await release.wait()
 
@@ -185,7 +213,13 @@ async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
         return [event async for event in control.apply(agent)]
 
     task = asyncio.create_task(apply())
-    await entered.wait()
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+    finally:
+        if not entered.is_set():
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     task.cancel()
     await asyncio.sleep(0)
     task.cancel()
@@ -222,7 +256,8 @@ async def test_tool_round_finishes_before_steer_enters_context(tmp_path):
 
     async def tool_one():
         """Finish the first tool and submit a correction."""
-        await control.accept(
+        await submit_steer(
+            control,
             "c",
             [{"type": "text", "text": "after both tools"}],
         )
@@ -303,7 +338,6 @@ async def test_workspace_stop_at_steer_output_settles_history(
     monkeypatch,
 ):
     catalog = TranscriptCatalog(tmp_path)
-    controls = []
     streams = []
 
     class Runtime(workspace_module.Runtime):
@@ -312,7 +346,6 @@ async def test_workspace_stop_at_steer_output_settles_history(
 
         async def run(self, request):
             control = current_steer.get()
-            controls.append(control)
             model = ControlledModel(control)
             agent = Agent(
                 "test",
@@ -359,23 +392,21 @@ async def test_workspace_stop_at_steer_output_settles_history(
         transcript_store=catalog,
         session=None,
         _app_services=None,
-        steer_runs={},
         finalize_turn_usage=AsyncMock(),
     )
     identity = dict(session_id="s", user_id="u", channel="console")
-    stream = workspace_module.Workspace._stream_query(
-        workspace,
-        AgentRequest(
-            **identity,
-            input=[
-                Message(
-                    id="u1",
-                    role="user",
-                    content=[TextContent(text="go")],
-                ),
-            ],
-        ),
+    request = AgentRequest(
+        **identity,
+        input=[
+            Message(
+                id="u1",
+                role="user",
+                content=[TextContent(text="go")],
+            ),
+        ],
     )
+    control = request._run_inbox = SteerControl()
+    stream = workspace_module.Workspace._stream_query(workspace, request)
     try:
         async for obj in stream:
             if (
@@ -386,11 +417,10 @@ async def test_workspace_stop_at_steer_output_settles_history(
                 break
         else:
             pytest.fail("steer boundary not reached")
-        control = controls[0]
         assert not control.lock.locked()
         await asyncio.wait_for(stream.aclose(), 2)
         assert all(source.ag_frame is None for source in streams)
-        assert not workspace.steer_runs
+        assert control.closed and not control.pending
         assert not catalog._handles
         receipt = catalog.list_steers(**identity)[0]
         assert receipt["status"] == "failed"
@@ -410,7 +440,10 @@ async def test_workspace_stop_at_steer_output_settles_history(
 
 
 @pytest.mark.asyncio
-async def test_new_attachment_during_boundary_stays_in_next_batch(tmp_path):
+async def test_new_attachment_during_boundary_stays_in_next_batch(
+    tmp_path,
+    monkeypatch,
+):
     store = TranscriptStore(tmp_path / "s.db")
     request = SimpleNamespace(
         session_id="s",
@@ -437,7 +470,7 @@ async def test_new_attachment_during_boundary_stays_in_next_batch(tmp_path):
         )
 
     envelope.close_input_segment = boundary
-    await control.accept("first", [{"type": "text", "text": "first"}])
+    await submit_steer(control, "first", [{"type": "text", "text": "first"}])
     stream = control.apply(agent)
     try:
         item = await anext(stream)
@@ -445,7 +478,8 @@ async def test_new_attachment_during_boundary_stays_in_next_batch(tmp_path):
         file = tmp_path / "next.txt"
         file.write_text("NEXT_ATTACHMENT", encoding="utf-8")
         await asyncio.wait_for(
-            control.accept(
+            submit_steer(
+                control,
                 "next",
                 [
                     {"type": "text", "text": "next"},
@@ -462,14 +496,44 @@ async def test_new_attachment_during_boundary_stays_in_next_batch(tmp_path):
             await recorder.observe(item.output)
         receipts = store.list_steers(session_id="s")
         assert [r["status"] for r in receipts] == ["applied", "accepted"]
-        assert [r["client_message_id"] for r in control.pending] == ["next"]
+        assert [r.client_id for r in control.pending] == ["next"]
+
+        from qwenpaw.agents import utils as media
+
+        process_attachment = media.process_file_and_media_blocks_in_message
+
+        async def read_while_another_input_arrives(message):
+            await asyncio.wait_for(
+                submit_steer(
+                    control,
+                    "last",
+                    [{"type": "text", "text": "also check the date"}],
+                ),
+                2,
+            )
+            await process_attachment(message)
+
+        monkeypatch.setattr(
+            media,
+            "process_file_and_media_blocks_in_message",
+            read_while_another_input_arrives,
+        )
+        async for item in control.apply(agent):
+            await recorder.observe(item.output)
+        assert [r.client_id for r in control.pending] == ["last"]
         async for item in control.apply(agent):
             await recorder.observe(item.output)
         await recorder.finish("completed")
         page = store.get_page(session_id="s", user_id="u", channel="console")
-        assert [m.role for m in page.messages] == ["assistant", "user", "user"]
-        assert page.messages[-1].content[-1].file_url == str(file)
-        assert "next.txt" in str(agent.state.context[-1].metadata)
+        assert [m.role for m in page.messages] == [
+            "assistant",
+            "user",
+            "user",
+            "user",
+        ]
+        assert page.messages[-2].content[-1].file_url == str(file)
+        assert "next.txt" in str(agent.state.context[-2].metadata)
+        assert page.messages[-1].content[0].text == "also check the date"
         assert not control.pending
     finally:
         await stream.aclose()
@@ -507,7 +571,8 @@ async def test_stop_drains_accepted_attachment_before_settling(tmp_path):
     attachment = tmp_path / "pending.txt"
     attachment.write_text("PENDING", encoding="utf-8")
     submit = asyncio.create_task(
-        control.accept(
+        submit_steer(
+            control,
             "pending",
             [
                 {
@@ -533,7 +598,11 @@ async def test_stop_drains_accepted_attachment_before_settling(tmp_path):
         await asyncio.wait_for(closing, 2)
         await recorder.finish("cancelled")
         with pytest.raises(ValueError, match="no_active_turn"):
-            await control.accept("late", [{"type": "text", "text": "late"}])
+            await submit_steer(
+                control,
+                "late",
+                [{"type": "text", "text": "late"}],
+            )
         receipts = store.list_steers(session_id="s")
         assert len(receipts) == 1
         assert receipts[0]["status"] == "failed"

@@ -16,7 +16,7 @@ export function historyPagingId(bubble?: Bubble): string | undefined {
   return typeof input?.id === "string" && input.id ? input.id : undefined;
 }
 
-function userReceipt(bubble: Bubble): string | undefined {
+export function userReceipt(bubble: Bubble): string | undefined {
   if (bubble.role !== "user") return;
   const card = bubble.cards?.find(
     ({ code }) => code === "AgentScopeRuntimeRequestCard",

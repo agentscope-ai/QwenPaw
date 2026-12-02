@@ -1,4 +1,3 @@
-import { STEER_SUBMIT_QUEUE } from "./chatFeatures";
 import {
   captureResumedTurn,
   captureLiveTurn,
@@ -411,7 +410,7 @@ function mountHost(
         },
         sender: {
           suggestions: composer?.suggestions,
-          queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false,
+          queue: borrowQueueEntry ? { enable: true, getQueueKey: () => "", maxSize: 0 } : false,
           beforeSubmit: beforeSubmit
             ? () => beforeSubmit(currentSessionId)
             : undefined,
@@ -2022,7 +2021,7 @@ describe("published SDK cancellation with CoPaw adapter", () => {
   );
 });
 
-it("borrows the queue entry without storing, restoring or draining queued inputs", async () => {
+it("leaves previous SDK queue entries untouched while sending attachments", async () => {
   const stored = JSON.stringify(
     enqueueInputQueueState(
       createEmptyInputQueueState(),
@@ -2035,11 +2034,11 @@ it("borrows the queue entry without storing, restoring or draining queued inputs
     getInputQueueStorageKey(`default::${A}`),
   ];
   keys.forEach((key) => localStorage.setItem(key, stored));
-  const host = mountHost(fixture, undefined, false, false, true);
+  const host = mountHost(fixture);
   await waitFor(() =>
     expect(host.loaded).toContainEqual({ id: A, generating: false }),
   );
-  expect(host.current().controller.inputQueueEnabled).toBe(true);
+  expect(host.current().controller.inputQueueEnabled).toBe(false);
   expect(host.current().controller.inputQueue).toEqual([]);
   await act(async () => {
     const result = await host

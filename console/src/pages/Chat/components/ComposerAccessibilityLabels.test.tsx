@@ -45,7 +45,11 @@ function Harness({ showMarker = true }: { showMarker?: boolean }) {
               </button>
               <button
                 type="button"
-                className="qwenpaw-sender-actions-btn spark-button"
+                className={`qwenpaw-sender-actions-btn spark-button ${
+                  inputState.loading
+                    ? "qwenpaw-sender-actions-btn-loading-button"
+                    : ""
+                }`}
               >
                 <svg aria-label="arrow-up" />
               </button>

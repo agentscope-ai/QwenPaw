@@ -239,7 +239,7 @@ def test_exit_session_keeps_chat_and_ends_advisor_mode(
     workspace = SimpleNamespace(
         agent_id="agent-1",
         chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
-        task_tracker=SimpleNamespace(
+        sessions=SimpleNamespace(
             get_status=AsyncMock(return_value="idle"),
         ),
         plugins=SimpleNamespace(modes=[mode]),
@@ -271,7 +271,7 @@ def test_exit_session_rejects_a_running_chat(client, monkeypatch):
     workspace = SimpleNamespace(
         agent_id="agent-1",
         chat_manager=SimpleNamespace(get_chat=AsyncMock(return_value=chat)),
-        task_tracker=SimpleNamespace(
+        sessions=SimpleNamespace(
             get_status=AsyncMock(return_value="running"),
         ),
         plugins=SimpleNamespace(modes=[mode]),

@@ -1436,12 +1436,12 @@
       "edit": "Chỉnh sửa",
       "retry": "Thử lại",
       "skip": "Bỏ qua",
-      "interruptAndSend": "Ngắt và gửi",
+      "sendNow": "Gửi ngay",
+      "interruptAndSend": "Gửi ngay và dừng câu trả lời đang tạo",
       "delete": "Xóa",
       "file": "Tệp",
       "noChatWarning": "Vui lòng gửi một tin nhắn đầu tiên để tạo cuộc trò chuyện trước khi sử dụng hàng đợi",
-      "queueFull": "Hàng đợi đầy (tối đa {{max}} mục), vui lòng gửi hoặc xóa một số tin nhắn trước",
-      "otherTabOwner": "This tab queues only; sending is handled by another tab"
+      "queueFull": "Hàng đợi đầy (tối đa {{max}} mục), vui lòng gửi hoặc xóa một số tin nhắn trước"
     },
     "group": {
       "pinned": "Đã ghim",

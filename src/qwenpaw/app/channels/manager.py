@@ -45,6 +45,7 @@ from .registry import get_channel_registry
 from .unified_queue_manager import EnqueueResult, UnifiedQueueManager
 from .wechat_auth_custody import release_wechat_auth, reserve_wechat_auth
 from ...config import get_available_channels
+from ...runtime.session_input import InputReceipt
 
 if TYPE_CHECKING:
     from ...config.config import Config
@@ -563,25 +564,8 @@ def instantiate_channel(
     return ch_cls.from_config(**filtered_kwargs)
 
 
-def _acl_identity_of(payload: Any) -> str:
-    """Return the ACL identity a payload would be judged by.
-
-    Mirrors the preference order in ``BaseChannel._access_control_gate``
-    so grouping and gating never disagree.
-    """
-    if isinstance(payload, dict):
-        return str(
-            payload.get("acl_sender_id") or payload.get("sender_id") or "",
-        )
-    return str(
-        getattr(payload, "acl_sender_id", "")
-        or getattr(payload, "user_id", "")
-        or "",
-    )
-
-
-def _split_batch_by_acl_identity(batch: List[Any]) -> List[List[Any]]:
-    """Split a drained batch into runs that share one ACL identity.
+def _split_batch(channel: BaseChannel, batch: List[Any]) -> List[List[Any]]:
+    """Group adjacent messages with the same ACL identity and reply destination.
 
     A shared-session group chat (``share_session_in_group=True``) routes
     every member to the same queue key, so a drained batch can hold
@@ -593,9 +577,12 @@ def _split_batch_by_acl_identity(batch: List[Any]) -> List[List[Any]]:
     across senders. Arrival order is preserved.
     """
     groups: List[List[Any]] = []
-    current_identity: Optional[str] = None
+    current_identity = None
     for payload in batch:
-        identity = _acl_identity_of(payload)
+        identity = (
+            channel._acl_identity(payload),
+            channel.reply_scope(payload),
+        )
         if groups and identity == current_identity:
             groups[-1].append(payload)
         else:
@@ -604,7 +591,10 @@ def _split_batch_by_acl_identity(batch: List[Any]) -> List[List[Any]]:
     return groups
 
 
-async def _process_batch(ch: BaseChannel, batch: List[Any]) -> None:
+async def _process_batch(
+    ch: BaseChannel,
+    batch: List[Any],
+) -> InputReceipt | None:
     """Merge if needed and process one payload (native or request)."""
     if ch.channel == "dingtalk" and batch and ch._is_native_payload(batch[0]):
         first = batch[0] if isinstance(batch[0], dict) else {}
@@ -613,27 +603,27 @@ async def _process_batch(ch: BaseChannel, batch: List[Any]) -> None:
             len(batch),
             bool(first.get("session_webhook")),
         )
-    if len(batch) > 1 and ch._is_native_payload(batch[0]):
+    if ch._is_native_payload(batch[0]):
+        batch = await ch._prepare_native_batch(batch)
+        if not batch:
+            return None
+        if len(batch) == 1:
+            return await ch._consume_one_request(batch[0])
         merged = ch.merge_native_items(batch)
         if ch.channel == "dingtalk" and isinstance(merged, dict):
             logger.info(
                 "manager _process_batch dingtalk merged: has_sw=%s",
                 bool(merged.get("session_webhook")),
             )
-        await ch._consume_one_request(merged)
-    elif len(batch) > 1:
+        return await ch._consume_one_request(merged)
+    if len(batch) > 1:
         merged = ch.merge_requests(batch)
         if merged is not None:
-            await ch._consume_one_request(merged)
-        else:
-            await ch.consume_one(batch[0])
-    elif ch._is_native_payload(batch[0]):
-        await ch._consume_one_request(batch[0])
-    else:
-        await ch.consume_one(batch[0])
+            return await ch._consume_one_request(merged)
+    return await ch.consume_one(batch[0])
 
 
-async def _process_owned_batch(default_channel, batch):
+async def _process_owned_batch(default_channel, batch, queue):
     """Keep queued process messages on their original owner and generation."""
 
     def owner(item):
@@ -659,15 +649,34 @@ async def _process_owned_batch(default_channel, batch):
                 )
                 continue
             values = [item.payload for item in values]
-        for group in _split_batch_by_acl_identity(values):
-            await _process_batch(bound_channel, group)
+        route = getattr(bound_channel, "_input_route", None)
+        for group in _split_batch(bound_channel, values):
+            session_bound = (
+                queue is not None
+                and route is not None
+                and any(route(item) == "session" for item in group)
+            )
+            if queue is not None and not session_bound:
+                queue.release_batch(len(group))
+            receipt = await _process_batch(bound_channel, group)
+            if queue is not None and isinstance(receipt, InputReceipt):
+                sessions = bound_channel._workspace.sessions
+                sessions.retain_pending_input(
+                    receipt,
+                    queue.retain,
+                    len(group),
+                )
+            if session_bound:
+                queue.release_batch(len(group))
 
 
-async def _complete_queue_batch(channel, batch):
+async def _complete_queue_batch(channel, batch, queue):
     # Plugin invocation ownership belongs to this request, never to the
     # long-lived queue consumer. Its cancellation must leave that consumer
     # available for the next batch.
-    execution = asyncio.create_task(_process_owned_batch(channel, batch))
+    execution = asyncio.create_task(
+        _process_owned_batch(channel, batch, queue),
+    )
     try:
         await asyncio.shield(execution)
         return True
@@ -1297,10 +1306,15 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
 
         while True:
             batch = []
+            session_queue = None
             try:
                 # Get first payload
                 payload = await queue.get()
                 batch.append(payload)
+                if self._workspace is not None and channel_id != "console":
+                    # Claim before channel lookup can yield to an admission.
+                    session_queue = queue
+                    session_queue.hold_batch(1)
 
                 # Re-fetch channel each iteration so replace_channel()
                 # swaps are picked up automatically.
@@ -1341,7 +1355,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 # Process batch (with merge logic). A shared-session
                 # group chat can put several senders in one queue key, so
                 # never merge across ACL identities.
-                if not await _complete_queue_batch(ch, batch):
+                if session_queue is not None:
+                    session_queue.hold_batch(len(batch))
+                if not await _complete_queue_batch(ch, batch, session_queue):
                     logger.debug(
                         f"Cancelled queue batch: channel={channel_id} "
                         f"priority={priority_level} batch_size={len(batch)}",
@@ -1377,6 +1393,8 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             finally:
                 # Start custody at the first get, including channel lookup
                 # and retries before batch execution can begin.
+                if session_queue is not None:
+                    session_queue.hold_batch(0)
                 for _ in batch:
                     queue.task_done()
 
@@ -1545,21 +1563,22 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         ):
             self._log_drain_timeout(key, "queue")
             return False
-        tracker = getattr(self._workspace, "task_tracker", None)
-        if tracker is not None:
-            tasks = await tracker.snapshot_active_tasks(
+        sessions = getattr(self._workspace, "sessions", None)
+        if sessions is not None:
+            tasks = await sessions.snapshot_active_tasks(
                 owner=self._workspace,
                 channel_id=key,
                 channel_handoff=channel_handoff,
+                drain=True,
             )
-            completed = await tracker.wait_tasks_done(
+            completed = await sessions.wait_tasks_done(
                 list(tasks.values()),
                 timeout=max(0, deadline - asyncio.get_running_loop().time()),
             )
             if not completed:
                 self._log_drain_timeout(
                     key,
-                    "tracker",
+                    "sessions",
                     sum(not task.done() for task in tasks.values()),
                 )
             return completed
@@ -2263,7 +2282,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         """Set workspace and inject to all channels.
 
         Args:
-            workspace: Workspace instance with task_tracker and chat_manager
+            workspace: Workspace instance with sessions and chat_manager
         """
         self._workspace = workspace
         for ch in self.channels:

@@ -125,15 +125,17 @@ class WorkspaceMutationGuard:
         return resume_callbacks
 
     async def _wait_workspace_idle(self) -> None:
-        task_tracker = getattr(self.workspace, "task_tracker", None)
-        if task_tracker is not None and hasattr(
-            task_tracker,
+        sessions = getattr(self.workspace, "sessions", None)
+        if sessions is None:
+            sessions = getattr(self.workspace, "task_tracker", None)
+        if sessions is not None and hasattr(
+            sessions,
             "has_active_tasks_excluding",
         ):
             try:
                 async with asyncio.timeout(self.timeout):
                     await self._wait_for_other_tasks(
-                        task_tracker,
+                        sessions,
                         asyncio.current_task(),
                     )
             except TimeoutError as exc:
@@ -146,13 +148,13 @@ class WorkspaceMutationGuard:
                     "Checkpoint restore was cancelled because active tasks "
                     "could not be inspected.",
                 ) from exc
-        elif task_tracker is not None and hasattr(
-            task_tracker,
+        elif sessions is not None and hasattr(
+            sessions,
             "wait_all_idle",
         ):
             try:
                 await asyncio.wait_for(
-                    task_tracker.wait_all_idle(),
+                    sessions.wait_all_idle(),
                     timeout=self.timeout,
                 )
             except asyncio.TimeoutError as exc:
@@ -165,13 +167,13 @@ class WorkspaceMutationGuard:
                     "Checkpoint restore was cancelled because workspace "
                     "idle state could not be verified.",
                 ) from exc
-        elif task_tracker is not None and hasattr(
-            task_tracker,
+        elif sessions is not None and hasattr(
+            sessions,
             "list_active_tasks",
         ):
             try:
                 await asyncio.wait_for(
-                    self._wait_for_no_active_tasks(task_tracker),
+                    self._wait_for_no_active_tasks(sessions),
                     timeout=self.timeout,
                 )
             except asyncio.TimeoutError as exc:
@@ -187,15 +189,15 @@ class WorkspaceMutationGuard:
 
     async def _wait_for_other_tasks(
         self,
-        task_tracker,
+        sessions,
         restore_task: asyncio.Task | None,
     ) -> None:
         while True:
             if self.waiting_tasks is not None and hasattr(
-                task_tracker,
+                sessions,
                 "snapshot_active_tasks",
             ):
-                active = await task_tracker.snapshot_active_tasks()
+                active = await sessions.snapshot_active_tasks()
                 # Gate waiters cannot mutate state until this restore exits.
                 # Waiting for them here would make both sides wait forever.
                 busy = any(
@@ -205,7 +207,7 @@ class WorkspaceMutationGuard:
                     for task in active.values()
                 )
             else:
-                busy = await task_tracker.has_active_tasks_excluding(
+                busy = await sessions.has_active_tasks_excluding(
                     restore_task,
                 )
             if not busy:
@@ -213,9 +215,9 @@ class WorkspaceMutationGuard:
             await asyncio.sleep(0.5)
 
     @staticmethod
-    async def _wait_for_no_active_tasks(task_tracker) -> None:
+    async def _wait_for_no_active_tasks(sessions) -> None:
         while True:
-            active = await task_tracker.list_active_tasks()
+            active = await sessions.list_active_tasks()
             if not active:
                 return
             await asyncio.sleep(0.5)

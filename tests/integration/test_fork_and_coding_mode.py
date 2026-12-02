@@ -397,9 +397,7 @@ def test_agent_status_idle_values(app_server) -> None:
 def test_agent_status_disabled_after_toggle(app_server) -> None:
     """Toggle an agent off → GET agent-status returns status=disabled.
 
-    The handler checks the enabled flag from config before touching the
-    task tracker (agent_status.py:81), so a disabled agent returns a
-    200 with status=disabled.
+    A disabled agent returns HTTP 200 before its workspace is loaded.
 
     API endpoints:
     - POST /api/agents

@@ -73,7 +73,7 @@ async def get_loop_status(
             raise HTTPException(status_code=404, detail="Chat not found")
         if chat is not None:
             session_id = chat.session_id
-            run_status = await workspace.task_tracker.get_status(chat.id)
+            run_status = await workspace.sessions.get_status(chat.id)
             if run_status == "running":
                 execution_phase = "running"
             session_state = await workspace.session.get_session_state_dict(
