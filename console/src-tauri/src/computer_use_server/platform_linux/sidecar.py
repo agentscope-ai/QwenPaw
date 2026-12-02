@@ -1169,6 +1169,14 @@ def inside(point, box):
     return box[0] <= x < box[0] + box[2] and box[1] <= y < box[1] + box[3]
 
 
+def indicator_first(node, box):
+    try:
+        role = node.get_role_name()
+    except Exception:
+        return False
+    return role in ("check box", "radio button") and box[2] > 3 * box[3]
+
+
 def element_point(args, window):
     node, states = observed_node(args)
     if not states.contains(S.SHOWING):
@@ -1183,6 +1191,11 @@ def element_point(args, window):
             "The element has no clickable area.",
         )
     point = (box[0] + box[2] // 2, box[1] + box[3] // 2)
+    if indicator_first(node, box):
+        # Some toolkits (LibreOffice's VCL) take a click on a check box or
+        # radio button only on its indicator and text, not on the whole box
+        # they report; the indicator at the leading edge works everywhere.
+        point = (box[0] + min(box[3] // 2 + 2, box[2] // 2), point[1])
     surfaces = [geometry(window)]
     if not inside(point, surfaces[0]):
         # Menus and drop-downs may extend past the window they belong to.
