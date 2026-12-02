@@ -81,6 +81,12 @@ export interface VideoModelCapabilities {
   effectiveModels: Record<string, string>;
   derivesModeModel: boolean;
   documentationUrl: string;
+  /**
+   * Whether the runtime will attach the text-model credential to this
+   * video selection. Absent on an older backend, where the caller falls
+   * back to its own protocol rule.
+   */
+  reuseLlmKeySupported?: boolean;
 }
 
 /** Backend-owned exact capability lookup; performs no provider request. */

@@ -363,6 +363,7 @@
     "reuseLlmConfig": "Reuse LLM Config",
     "reuseLlmNotMultimodal": "The current LLM model {{model}} does not support image input and cannot be reused as the VLM",
     "reuseLlmApiKey": "Reuse LLM API Key",
+    "videoReuseNotApplied": "This video protocol does not use the Bailian channel, so reuse has no effect — enter that provider's own API Key.",
     "sendImageToVerify": "Send image request to verify LLM multimodal capability",
     "languageOptional": "Language (optional, e.g. zh)",
     "configSaved": "Configuration saved",

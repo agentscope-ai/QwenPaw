@@ -697,4 +697,6 @@ def test_video_capability_route_exposes_wan3_all_in_one_contract(
             "https://help.aliyun.com/zh/model-studio/"
             "wan3-video-generation-api-reference"
         ),
+        # The panel reads this instead of re-deriving reuse from a regex.
+        "reuseLlmKeySupported": True,
     }

@@ -756,6 +756,22 @@ function videoCanReuseLlmKey(protocol: string): boolean {
   return /dashscope|百炼|token plan/i.test(protocol);
 }
 
+/**
+ * Whether the text-model credential is valid for a video selection.
+ *
+ * The backend answers this as a capability so the panel cannot disagree
+ * with the runtime about which secret it is about to send where - the
+ * protocol regex alone read a custom Bailian endpoint as "no reuse" while
+ * the runtime resolved it to wan. The regex only serves a card that has no
+ * capability payload yet (an empty model name, or an older backend).
+ */
+function videoReuseSupported(
+  protocol: string,
+  supported: boolean | undefined,
+): boolean {
+  return supported ?? videoCanReuseLlmKey(protocol);
+}
+
 function connectionInputs(config: ModelConfigData, type: ModelType): string {
   const item = config[type] as ModelConfigItem;
   const itemInputs = [
@@ -1343,9 +1359,9 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         merged.image.protocol = IMAGE_PROTOCOLS[0];
       if (!VIDEO_PROTOCOLS.includes(merged.video.protocol))
         merged.video.protocol = VIDEO_PROTOCOLS[0];
-      if (!videoCanReuseLlmKey(merged.video.protocol)) {
-        merged.video = { ...merged.video, reuse_llm_key: false };
-      }
+      // The saved reuse flag is kept verbatim: the card always renders the
+      // switch, and the key field plus the connectivity test derive whether
+      // the reuse can take effect for the selected protocol.
       // A never-configured section arrives with empty base_url/model, and a
       // frozen preset URL cannot be typed in. Sections with a single
       // protocol (TTS/S2V) would therefore be unsavable, because switching
@@ -1499,6 +1515,34 @@ export default function ModelConfigModal({ open, onClose }: Props) {
     },
     [config, ttsModels],
   );
+
+  // A reuse that takes effect must own the credential: the locked field,
+  // the connection test and the saved payload all ride the LLM key. The
+  // checkbox callback clears the stored key when checked, but a protocol
+  // switch or a delayed capability answer can turn reuse on without that
+  // event. Restore the same invariant here so a leftover independent key
+  // (plain or masked) cannot survive into the save and outrank the LLM key
+  // at runtime - get_video_api_key prefers an explicit video key.
+  useEffect(() => {
+    if (!open) return;
+    if (
+      config.video.reuse_llm_key &&
+      config.video.api_key !== "" &&
+      videoReuseSupported(
+        config.video.protocol,
+        videoCapabilities?.reuseLlmKeySupported,
+      )
+    ) {
+      updateItem("video", "api_key", "");
+    }
+  }, [
+    open,
+    config.video.reuse_llm_key,
+    config.video.api_key,
+    config.video.protocol,
+    videoCapabilities,
+    updateItem,
+  ]);
 
   const updateGrounding = useCallback(
     (field: keyof GroundingConfig, value: unknown) => {
@@ -1837,7 +1881,12 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           (type === "tts" && config.tts.reuse_llm_key) ||
           (type === "s2v" && config.s2v.reuse_llm_key) ||
           (type === "image" && config.image.reuse_llm_key) ||
-          (type === "video" && config.video.reuse_llm_key)
+          (type === "video" &&
+            config.video.reuse_llm_key &&
+            videoReuseSupported(
+              item.protocol,
+              videoCapabilities?.reuseLlmKeySupported,
+            ))
         ? hasUsableApiKey(config.llm)
         : type === "embedding" && config.embedding.reuse_vlm_key
         ? hasUsableApiKey(config.vlm.use_llm ? config.llm : config.vlm) ||
@@ -1857,7 +1906,12 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           (type === "tts" && config.tts.reuse_llm_key) ||
           (type === "s2v" && config.s2v.reuse_llm_key) ||
           (type === "image" && config.image.reuse_llm_key) ||
-          (type === "video" && config.video.reuse_llm_key)
+          (type === "video" &&
+            config.video.reuse_llm_key &&
+            videoReuseSupported(
+              item.protocol,
+              videoCapabilities?.reuseLlmKeySupported,
+            ))
         ) {
           // ASR/TTS/S2V/Image/Video can reuse the LLM API key (same
           // DashScope credential).
@@ -1920,7 +1974,7 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         setTesting((prev) => ({ ...prev, [type]: false }));
       }
     },
-    [config],
+    [config, videoCapabilities],
   );
 
   // Enabling a model runs the connectivity probe first and only switches
@@ -2238,9 +2292,8 @@ export default function ModelConfigModal({ open, onClose }: Props) {
 
   const handleProtocolChange = async (type: ModelType, protocol: string) => {
     updateItem(type, "protocol", protocol);
-    if (type === "video" && !videoCanReuseLlmKey(protocol)) {
-      updateItem("video", "reuse_llm_key", false);
-    }
+    // No silent reuse reset here: the switch is visible for every protocol,
+    // so flipping it back is always one click away.
     const preset = getPresetForType(type, protocol);
     if (preset) {
       if (preset.base_url_options?.length) {
@@ -2340,7 +2393,17 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         ? config.embedding.reuse_vlm_key
         : null;
     const reuseSourceLabel = type === "embedding" ? "VLM" : "LLM";
-    const reusingKey = reuseFlag === true;
+    // A persisted flag can name a reuse the current transport ignores:
+    // get_video_api_key only borrows the text credential on the DashScope
+    // (wan) channel. Derive the locked state from what actually applies, so
+    // the key field never disables while the switch is out of reach.
+    const reusingKey =
+      reuseFlag === true &&
+      (type !== "video" ||
+        videoReuseSupported(
+          item.protocol,
+          videoCapabilities?.reuseLlmKeySupported,
+        ));
 
     return (
       <>
@@ -2456,9 +2519,15 @@ export default function ModelConfigModal({ open, onClose }: Props) {
             )}
           </div>
         </div>
-        {(type === "image" ||
-          (type === "video" && videoCanReuseLlmKey(item.protocol))) && (
-          <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
+        {(type === "image" || type === "video") && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 18,
+              flexWrap: "wrap",
+            }}
+          >
             <Checkbox
               checked={
                 type === "image"
@@ -2468,13 +2537,38 @@ export default function ModelConfigModal({ open, onClose }: Props) {
               onChange={(e) => {
                 const checked = e.target.checked;
                 updateItem(type, "reuse_llm_key", checked);
-                if (checked) {
+                // Clearing the stored key is only safe when the reuse will
+                // actually take effect; otherwise the section is left with no
+                // credential at all and no way to type one back.
+                if (
+                  checked &&
+                  (type !== "video" ||
+                    videoReuseSupported(
+                      item.protocol,
+                      videoCapabilities?.reuseLlmKeySupported,
+                    ))
+                ) {
                   updateItem(type, "api_key", "");
                 }
               }}
             >
               {t("modelConfig.reuseLlmApiKey")}
             </Checkbox>
+            {type === "video" &&
+              config.video.reuse_llm_key &&
+              !videoReuseSupported(
+                item.protocol,
+                videoCapabilities?.reuseLlmKeySupported,
+              ) && (
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: "var(--color-text-tertiary)",
+                  }}
+                >
+                  {t("modelConfig.videoReuseNotApplied")}
+                </span>
+              )}
           </div>
         )}
         {type === "asr" && (

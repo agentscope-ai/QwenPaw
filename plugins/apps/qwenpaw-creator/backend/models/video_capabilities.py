@@ -1920,6 +1920,10 @@ def video_model_capability_payload(
         },
         "derivesModeModel": capability.derives_mode_model,
         "documentationUrl": capability.documentation_url,
+        # Which credential the runtime will actually attach. The settings
+        # panel used to re-derive this from its own protocol regex and got
+        # it backwards for custom endpoints.
+        "reuseLlmKeySupported": (protocol_backend or "").casefold() == "wan",
     }
 
 

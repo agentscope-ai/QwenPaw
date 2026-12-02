@@ -363,6 +363,7 @@
     "reuseLlmConfig": "复用 LLM 配置",
     "reuseLlmNotMultimodal": "当前 LLM 模型 {{model}} 不支持图像输入，无法复用为视觉理解模型",
     "reuseLlmApiKey": "复用 LLM API Key",
+    "videoReuseNotApplied": "当前视频协议不走百炼通道，复用不会生效，请填写该服务商自己的 API Key",
     "sendImageToVerify": "发送图片请求验证 LLM 多模态能力",
     "languageOptional": "语言（可选，如 zh）",
     "configSaved": "配置已保存",
