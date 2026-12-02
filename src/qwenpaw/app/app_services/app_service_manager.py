@@ -8,10 +8,8 @@ break — per-workspace state belongs on ``Workspace.service_manager`` /
 
 ``start`` / ``stop`` are called by FastAPI lifespan (the very first thing
 to come up so hooks running in any later phase can read
-``ctx.app_services.*`` safely). The existing ``TaskTracker`` has no
-lifecycle methods yet, so ``start``/``stop`` delegate via ``hasattr`` to
-stay forward-compatible without forcing an out-of-scope edit to
-``task_tracker.py``.
+``ctx.app_services.*`` safely). The legacy app-wide tracker field is available to installed integrations.
+User chats are owned by the agent-scoped registry on each Workspace.
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ from ...tool_calls import ToolCoordinator
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from ..task_tracker import TaskTracker
+    from ..sessions import SessionRegistry
 
 
 class AppServiceManager:
@@ -34,7 +32,7 @@ class AppServiceManager:
 
     Fields (frozen by contract — do not extend):
 
-    * ``task_tracker``        — :class:`TaskTracker`
+    * ``task_tracker``        — :class:`SessionRegistry`
     * ``tool_coordinator``    — :class:`ToolCoordinator`
     * ``approval_coordinator`` — :class:`ApprovalCoordinator`
     """
@@ -48,12 +46,12 @@ class AppServiceManager:
     def __init__(
         self,
         *,
-        task_tracker: "TaskTracker | None" = None,
+        task_tracker: "SessionRegistry | None" = None,
     ) -> None:
         if task_tracker is None:
-            from ..task_tracker import TaskTracker
+            from ..sessions import SessionRegistry
 
-            task_tracker = TaskTracker()
+            task_tracker = SessionRegistry()
         self.task_tracker = task_tracker
         self.tool_coordinator = ToolCoordinator(
             offload_on_deadline=self._load_offload_policy(),

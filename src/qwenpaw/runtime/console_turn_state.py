@@ -8,6 +8,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from ..constant import STEERING_HISTORY
+from .steering_history import authored_corrections
+
 CLIENT_ID = "qwenpaw_client_message_id"
 TURN_STATE = "qwenpaw_turn_state"
 REGENERATE_FROM = "qwenpaw_regenerate_from"
@@ -103,14 +106,49 @@ def prepare_console_regeneration(data: dict, request: Any) -> None:
     context = state.get("context") or []
     for index in range(len(context) - 1, -1, -1):
         message = context[index]
+        metadata = message.get("metadata") or {}
+        authored = authored_corrections(metadata)
+        content = message.get("content") or []
+        if message.get("role") == "assistant" and authored:
+            for offset in range(len(content) - 1, -1, -1):
+                block = content[offset]
+                original = (
+                    authored.get(block.get("id"))
+                    if block.get("type") == "hint"
+                    else None
+                )
+                if original is None:
+                    continue
+                if not _matches_regeneration_target(original, target):
+                    raise ValueError(
+                        "The regeneration target is no longer the last turn",
+                    )
+                # Keep prior tools and corrections. The incoming request supplies
+                # this user input once, after the retained assistant prefix.
+                prefix = content[:offset]
+                prefix_ids = {part.get("id") for part in prefix}
+                retained = {
+                    key: value
+                    for key, value in authored.items()
+                    if key in prefix_ids
+                }
+                state["context"] = context[:index]
+                if prefix:
+                    state["context"].append(
+                        {
+                            **message,
+                            "content": prefix,
+                            "metadata": {
+                                **metadata,
+                                STEERING_HISTORY: retained,
+                            },
+                        },
+                    )
+                data.pop("scroll", None)
+                return
         if message.get("role") != "user":
             continue
-        matches = (
-            message.get("id") == target.get("message_id")
-            if isinstance(target, dict)
-            else (message.get("metadata") or {}).get(CLIENT_ID) == target
-        )
-        if not matches:
+        if not _matches_regeneration_target(message, target):
             raise ValueError(
                 "The regeneration target is no longer the last turn",
             )
@@ -120,3 +158,9 @@ def prepare_console_regeneration(data: dict, request: Any) -> None:
         data.pop("scroll", None)
         return
     raise ValueError("The regeneration target was not found")
+
+
+def _matches_regeneration_target(message, target):
+    if isinstance(target, dict):
+        return message.get("id") == target.get("message_id")
+    return (message.get("metadata") or {}).get(CLIENT_ID) == target

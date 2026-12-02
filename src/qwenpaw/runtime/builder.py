@@ -588,7 +588,6 @@ class AgentBuilder:
             ctx,
             agent_config,
         )
-
         running_config = agent_config.running
 
         from ..modes.default import (

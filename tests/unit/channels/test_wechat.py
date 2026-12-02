@@ -49,7 +49,7 @@ from qwenpaw.plugins.channel_adapter import (
 )
 from qwenpaw.plugins.execution_backend import BackendBinding
 from qwenpaw.plugins.ownership import RuntimeKey, RuntimeStopReceipt
-from qwenpaw.schemas import ImageContent
+from qwenpaw.schemas import ImageContent, TextContent
 from tests.channel_support.driver import bind, module
 from tests.channel_support.host import Host
 
@@ -570,6 +570,106 @@ def route_proxy():
         qwenpaw_version=f"test",
         prepared_config=prepared,
     )
+
+
+async def test_native_batch_retries_preserve_fresh_content_and_reply_routes(
+    route_proxy,
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.app.channels.command_registry import CommandRegistry
+    from qwenpaw.app.channels.manager import _process_batch
+    from qwenpaw.app.chats.manager import ChatManager
+    from qwenpaw.app.chats.repo import JsonChatRepository
+    from qwenpaw.app.sessions import SessionRegistry
+
+    channel = route_proxy
+    sessions = SessionRegistry()
+    workspace = SimpleNamespace(
+        chat_manager=ChatManager(
+            repo=JsonChatRepository(tmp_path / "chats.json"),
+        ),
+        channel_manager=SimpleNamespace(
+            get_channel=AsyncMock(return_value=channel),
+        ),
+        sessions=sessions,
+        config=SimpleNamespace(backend="test"),
+    )
+    channel.set_workspace(workspace, CommandRegistry())
+    release = asyncio.Event()
+    executed = []
+
+    async def stream(request):
+        executed.append(
+            (
+                request.input[0].content,
+                request.channel_meta["response_handle"],
+            ),
+        )
+        await release.wait()
+        yield 'data: {"object":"response","status":"completed"}\n\n'
+
+    monkeypatch.setattr(channel, "_stream_session_response", stream)
+    errors = AsyncMock()
+    monkeypatch.setattr(channel, "_on_consume_error", errors)
+    rpc = AsyncMock()
+    monkeypatch.setattr(channel.channel_process, "call", rpc)
+
+    def native(message, handle, text, actor="alice"):
+        return {
+            "session_id": "room",
+            "user_id": "group",
+            "sender_id": actor,
+            "acl_sender_id": actor,
+            "content_parts": [
+                ImageContent(image_url="photo")
+                if text is None
+                else TextContent(text=text),
+            ],
+            "meta": {
+                "debounce_key": "room",
+                "_sdk_message_ids": [message],
+                "_sdk_acl_sender_id": actor,
+                "is_group": True,
+                "response_handle": handle,
+            },
+        }
+
+    try:
+        await _process_batch(channel, [native("A", "active", "original")])
+        await _process_batch(
+            channel,
+            [
+                native("A", "active", "retry on active route"),
+                native("A", "orphan", "retry on new route"),
+                native("B", "fresh", "new input"),
+                native("B", "fresh", "retry before admission"),
+            ],
+        )
+        # A media-only event waits for a caption across queue drains.
+        await _process_batch(channel, [native("A", "orphan-image", None)])
+        await _process_batch(channel, [native("C", "photo", None)])
+        await _process_batch(channel, [native("C", "photo", None)])
+        await _process_batch(channel, [native("C", "peer", "same ID", "bob")])
+        await _process_batch(channel, [native("D", "caption", "describe it")])
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(2)
+    errors.assert_not_awaited()
+    assert executed == [
+        ([TextContent(text="original")], "active"),
+        ([TextContent(text="new input")], "fresh"),
+        ([TextContent(text="same ID")], "peer"),
+        (
+            [ImageContent(image_url="photo"), TextContent(text="describe it")],
+            "caption",
+        ),
+    ]
+    assert [
+        call.args[1]["response_handle"]
+        for call in rpc.await_args_list
+        if call.args[0] == "channel.response.finish"
+    ] == ["orphan", "orphan-image"]
 
 
 async def test_no_text_backlog_logs_routes_across_sessions(

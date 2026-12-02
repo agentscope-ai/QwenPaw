@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   STORAGE_PREFIX,
   getStorageKey,
@@ -71,8 +71,75 @@ async function postFromPeer(payload: unknown) {
 
 /** Dispatch a synthetic cross-tab storage event on window. */
 function dispatchStorage(key: string | null, newValue: string | null) {
+  if (key) {
+    if (newValue === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, newValue);
+  }
   window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
 }
+
+it("keeps both tabs' inputs when writes precede peer notifications", async () => {
+  const sessionId = "sess-concurrent";
+  const key = getStorageKey(sessionId);
+  const firstTab = useMessageQueueStore.getState();
+  vi.resetModules();
+  const { useMessageQueueStore: peerStore } = await import(
+    "./messageQueueStore"
+  );
+  const secondTab = peerStore.getState();
+  const texts = (items: QueueItem[]) => items.map(({ text }) => text);
+
+  try {
+    const first = firstTab.enqueue(sessionId, { text: "First input" })!;
+    const olderWrite = localStorage.getItem(key);
+    const second = secondTab.enqueue(sessionId, { text: "Second input" })!;
+
+    expect(first.id).not.toBe(second.id);
+    expect(texts(secondTab.getQueue(sessionId))).toEqual([
+      "First input",
+      "Second input",
+    ]);
+    window.dispatchEvent(
+      new StorageEvent("storage", { key, newValue: olderWrite }),
+    );
+    await postFromPeer({
+      type: "enqueue",
+      sessionId,
+      items: [first],
+      persisted: true,
+    });
+    expect(texts(firstTab.getQueue(sessionId))).toEqual([
+      "First input",
+      "Second input",
+    ]);
+    expect(texts(secondTab.getQueue(sessionId))).toEqual([
+      "First input",
+      "Second input",
+    ]);
+
+    firstTab.remove(sessionId, first.id);
+    secondTab.setItemStatus(sessionId, second.id, "draft");
+    secondTab.editDraft(sessionId, second.id, () => ({
+      text: "Edited in second tab",
+    }));
+    expect(texts(secondTab.getQueue(sessionId))).toEqual([
+      "Edited in second tab",
+    ]);
+
+    firstTab.clear(sessionId);
+    await postFromPeer({
+      type: "enqueue",
+      sessionId,
+      items: [first],
+      persisted: true,
+    });
+    expect(secondTab.getQueue(sessionId)).toEqual([]);
+    expect(localStorage.getItem(key)).toBeNull();
+  } finally {
+    resetStore();
+    clearStorage();
+  }
+});
 
 describe("messageQueueStore cross-tab BroadcastChannel listener", () => {
   beforeEach(() => {
@@ -527,6 +594,23 @@ describe("messageQueueStore pure helper edge cases", () => {
     ]);
     expect(after.getQueue("sess-mig-to")).toEqual([]);
     expect(store).toBeTruthy();
+  });
+
+  it("keeps an edited draft when history confirms its earlier failed attempt", () => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue("chat", { text: "old", agentId: "agent" })!;
+    store.setItemStatus("chat", item.id, "failed");
+    store.setItemStatus("chat", item.id, "draft");
+    store.editDraft("chat", item.id, () => ({ text: "new" }));
+    store.reconcileHistory("chat", "agent", [
+      {
+        role: "user",
+        metadata: { qwenpaw_client_message_id: item.clientMessageId! },
+      },
+    ]);
+    expect(store.getQueue("chat")).toMatchObject([
+      { text: "new", status: "draft" },
+    ]);
   });
 
   it("clears a stale error run state once reconciliation drops the failed item", () => {

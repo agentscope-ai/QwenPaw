@@ -10,7 +10,7 @@ import uuid
 from contextlib import aclosing
 from typing import Any, AsyncGenerator, Dict
 
-from ...utils.io_utils import run_sync_io
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ..inbox_trace_store import (
     append_trace_from_session_delta,
     create_trace,
@@ -18,6 +18,7 @@ from ..inbox_trace_store import (
     read_session_messages,
 )
 from .models import CronJobSpec
+from ..sessions.runtime import RunRequest
 from ...security.tool_guard.execution_level import ToolExecutionLevel
 from ...schemas import RunStatus
 
@@ -341,14 +342,12 @@ class CronExecutor:
                 )
 
         async def _run_tracked() -> None:
-            tracker = getattr(self._workspace, "task_tracker", None)
+            tracker = getattr(self._workspace, "sessions", None)
             if _chat_spec is None or tracker is None:
                 async with aclosing(_run()) as events:
                     async for _ in events:
                         pass
                 return
-
-            error: BaseException | None = None
 
             def _to_sse(event: Any) -> str:
                 if hasattr(event, "model_dump_json"):
@@ -361,41 +360,36 @@ class CronExecutor:
                 return f"data: {data}\n\n"
 
             async def _tracked_stream(_payload: Any):
-                nonlocal error
-                try:
-                    async with aclosing(_run()) as events:
-                        async for event in events:
-                            yield _to_sse(event)
-                except asyncio.CancelledError as exc:
-                    error = exc
-                    raise
-                except Exception as exc:
-                    error = exc
-                    raise
+                async with aclosing(_run()) as events:
+                    async for event in events:
+                        yield _to_sse(event)
 
-            queue, is_new_run = await tracker.attach_or_start(
+            run = tracker.start_if_idle(
                 _chat_spec.id,
-                None,
-                _tracked_stream,
-                owner=self._workspace,
-                on_finished=chat_manager.mark_chat_finished,
-                channel_id=target_channel,
-                channel_handoff_safe=delivery is not None,
+                RunRequest(
+                    None,
+                    _tracked_stream,
+                    owner=self._workspace,
+                    finished=chat_manager.mark_chat_finished,
+                    channel_id=target_channel,
+                    handoff_safe=delivery is not None,
+                ),
             )
-            if not is_new_run:
-                await tracker.detach_subscriber(_chat_spec.id, queue)
+            if run is None:
                 raise RuntimeError(
                     "A task is already running for this cron chat",
                 )
 
-            async for _ in tracker.stream_from_queue(
-                queue,
-                _chat_spec.id,
-                cancel_run=True,
-            ):
-                pass
-            if error is not None:
-                raise error
+            try:
+                await run.wait()
+            except asyncio.CancelledError:
+                run.cancel("cron caller cancelled")
+                await run_async_to_completion(run.wait())
+                raise
+            if run.error is not None:
+                raise run.error
+            if run.outcome == "cancelled":
+                raise asyncio.CancelledError
 
         from ...token_usage.model_wrapper import isolated_turn_usage
 

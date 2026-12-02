@@ -46,6 +46,7 @@ from .renderer import ChannelDisplayConfig, MessageRenderer, RenderStyle
 from .schema import ChannelType
 from .access_control import get_access_control_store
 from ...config.utils import load_config
+from ...runtime.session_input import SessionInput, reply_scope
 
 # Optional callback to enqueue payload (set by manager)
 EnqueueCallback = Optional[Callable[[Any], None]]
@@ -76,6 +77,7 @@ _MEDIA_PART_TYPES = {
 }
 
 if TYPE_CHECKING:
+    from ...runtime.session_input import InputReceipt
     from qwenpaw.schemas import (
         AgentRequest,
         AgentResponse,
@@ -169,6 +171,9 @@ class BaseChannel(ABC):
         self.access_control_group = access_control_group
         self._language = "zh"
         self._enqueue: EnqueueCallback = None
+        from uuid import uuid4
+
+        self._session_generation = uuid4().hex
         self._workspace = None
         cfg = load_config()
         internal_tools = frozenset(
@@ -211,6 +216,43 @@ class BaseChannel(ABC):
             )
         return getattr(payload, "session_id", "") or ""
 
+    def _acl_identity(self, payload: Any) -> str:
+        """Return the identity that the channel access gate checks."""
+        if isinstance(payload, dict):
+            return str(
+                payload.get("acl_sender_id") or payload.get("sender_id") or "",
+            )
+        return str(
+            getattr(payload, "acl_sender_id", "")
+            or getattr(payload, "user_id", "")
+            or "",
+        )
+
+    def reply_scope(self, payload):
+        """Return the native destination shared by messages that can merge."""
+        if isinstance(payload, dict):
+            metadata = payload.get("meta")
+        else:
+            metadata = getattr(payload, "channel_meta", None)
+        return reply_scope(metadata or {})
+
+    def _message_debounce_key(self, payload) -> str:
+        if isinstance(payload, dict):
+            meta = payload.get("meta") or {}
+            sender = payload.get("sender_id")
+        else:
+            meta = getattr(payload, "channel_meta", None) or {}
+            sender = meta.get("_sdk_sender_id") or getattr(
+                payload,
+                "user_id",
+                None,
+            )
+        # A shared group conversation needs the individual ACL principal.
+        actor = self._acl_identity(payload) if meta.get("is_group") else sender
+        return str(
+            (self.get_debounce_key(payload), actor, self.reply_scope(payload)),
+        )
+
     def merge_native_items(self, items: List[Any]) -> Any:
         """
         Merge multiple native payloads into one. Override for
@@ -242,6 +284,10 @@ class BaseChannel(ABC):
             "content_parts": merged_parts,
             "meta": merged_meta,
         }
+
+    async def _prepare_native_batch(self, items):
+        """Select native events before queue or debounce merging."""
+        return items
 
     def merge_requests(self, requests: List[Any]) -> Any:
         """
@@ -392,18 +438,10 @@ class BaseChannel(ABC):
 
     async def _access_control_gate(self, payload: Any) -> bool:
         """Check access control. Returns True if blocked."""
-        # Prefer acl_sender_id (real sender, unaffected by shared session)
+        sender_id = self._acl_identity(payload)
         if isinstance(payload, dict):
-            sender_id = (
-                payload.get("acl_sender_id") or payload.get("sender_id") or ""
-            )
             raw_meta = payload.get("meta") or {}
         else:
-            sender_id = (
-                getattr(payload, "acl_sender_id", "")
-                or getattr(payload, "user_id", "")
-                or ""
-            )
             raw_meta = getattr(payload, "channel_meta", None) or {}
 
         if sender_id and not self.access_control_enabled:
@@ -514,10 +552,10 @@ class BaseChannel(ABC):
         workspace,
         command_registry=None,
     ) -> None:
-        """Set workspace reference for TaskTracker access.
+        """Set workspace reference for SessionRegistry access.
 
         Args:
-            workspace: Workspace instance with task_tracker and chat_manager
+            workspace: Workspace instance with sessions and chat_manager
             command_registry: CommandRegistry for control command detection
         """
         self._workspace = workspace
@@ -559,21 +597,72 @@ class BaseChannel(ABC):
             )
             return "New Chat"
 
-    async def _consume_with_tracker(
+    def session_source(self):
+        """Return the account scope and generation of this native reply adapter."""
+        return self.channel, self._session_generation
+
+    def _session_input(self, chat_id, request, source):
+        envelope = SessionInput.from_request(chat_id, request)
+        account, generation = source
+        envelope.source = envelope.source.model_copy(
+            update={"account": account, "generation": generation},
+        )
+        return envelope
+
+    async def _partition_session_items(self, items, buffered_ids):
+        """Find native retries while their individual content is still available."""
+        if (
+            not items
+            or self._workspace is None
+            or self._command_registry is None
+        ):
+            return items, [], None
+        if (
+            len(items) == 1
+            and not buffered_ids
+            and (
+                not self._no_text_debounce
+                or self._extract_query_from_payload(items[0]).strip()
+            )
+        ):
+            # Ordinary single messages get their receipt during admission.
+            return items, [], None
+        first = self._payload_to_request(items[0])
+        chat_id = await self._workspace.chat_manager.get_chat_id_by_session(
+            first.session_id,
+            self.channel,
+            first.user_id,
+        )
+        source = self.session_source()
+        seen = set()
+        buffered = set(buffered_ids)
+        fresh, retries = [], []
+        for item in items:
+            request = self._payload_to_request(item)
+            envelope = self._session_input(chat_id or "", request, source)
+            ids = envelope.source.event_ids
+            keys = envelope.delivery_keys
+            if ids and (
+                buffered.issuperset(ids)
+                or seen.issuperset(keys)
+                or (
+                    chat_id
+                    and self._workspace.sessions.input_receipt(envelope)
+                )
+            ):
+                retries.append(item)
+            else:
+                fresh.append(item)
+                seen.update(keys)
+        return fresh, retries, chat_id
+
+    async def _deliver_session_input(
         self,
         request: "AgentRequest",
         payload: Any,
-    ) -> None:
-        """Consume message with TaskTracker registration for cancellation.
-
-        TaskTracker is used to track the running task so /stop can cancel it.
-        Message serialization is ensured by UnifiedQueueManager which queues
-        messages per (channel, session, priority).
-
-        Args:
-            request: AgentRequest
-            payload: Original payload
-        """
+    ) -> InputReceipt:
+        """Hand off admitted input while the run owns native reply delivery."""
+        account, generation = self.session_source()
         session_id = getattr(request, "session_id", "") or ""
         user_id = getattr(request, "user_id", "") or ""
         channel_id = getattr(request, "channel", self.channel)
@@ -600,36 +689,54 @@ class BaseChannel(ABC):
                 f"({type(exc).__name__})",
             )
 
-        queue, is_new = await self._workspace.task_tracker.attach_or_start(
-            chat.id,
-            payload,
-            self._stream_with_tracker,
-            owner=self._workspace,
-            channel_id=self.channel,
-            on_finished=self._workspace.chat_manager.mark_chat_finished,
-            can_start=lambda: self._workspace.chat_manager.can_start_run(
-                chat.id,
-            ),
-        )
+        if isinstance(payload, dict):
+            meta = {
+                **(payload.get("meta") or {}),
+                **(getattr(request, "channel_meta", None) or {}),
+            }
+            if payload.get("acl_sender_id"):
+                request.acl_sender_id = payload["acl_sender_id"]
+            if payload.get("sender_id"):
+                meta.setdefault("_sdk_sender_id", payload["sender_id"])
+            if payload.get("session_webhook"):
+                meta["session_webhook"] = payload["session_webhook"]
+            request.channel_meta = meta
+        envelope = self._session_input(chat.id, request, (account, generation))
+        if self._extract_query_from_payload(payload).lstrip().startswith("/"):
+            envelope.intent = "follow_up"
+        from ..sessions.delivery import deliver
 
-        if is_new:
-            try:
-                async for _ in self._workspace.task_tracker.stream_from_queue(
-                    queue,
-                    chat.id,
-                    cancel_run=True,
-                ):
-                    pass
-            except asyncio.CancelledError:
-                logger.info(
-                    f"{self.channel} task cancelled: chat_id={chat.id}",
+        receipt = await deliver(
+            self._workspace,
+            envelope,
+            native_request=request,
+        )
+        unused = (
+            receipt.disposition == "rejected"
+            or receipt.input_id != envelope.input_id
+        )
+        try:
+            if receipt.disposition == "rejected" and self.session_source() == (
+                account,
+                generation,
+            ):
+                await self._on_consume_error(
+                    request,
+                    self.get_to_handle_from_request(request),
+                    receipt.reason,
                 )
-                raise
-        else:
-            logger.warning(
-                f"Message ignored (task already running): "
-                f"channel={self.channel} chat_id={chat.id}",
-            )
+        finally:
+            if (
+                unused
+                and self.session_source() == (account, generation)
+                and callable(getattr(self, "discard_session_input", None))
+            ):
+                await self.discard_session_input(
+                    request,
+                    "cancelled",
+                    self._workspace.sessions.active_payloads(chat.id),
+                )
+        return receipt
 
     _STREAMABLE_TYPES = {"reasoning", "message"}
     _STREAM_DELTA_MIN_INTERVAL_S: float = 0.0
@@ -1127,11 +1234,11 @@ class BaseChannel(ABC):
             return {**send_meta, "bot_prefix": bot_prefix}
         return send_meta
 
-    async def _stream_with_tracker(
+    async def _stream_session_response(
         self,
         payload: Any,
     ) -> AsyncGenerator[str, None]:
-        """Stream events via TaskTracker, yielding SSE strings.
+        """Stream events via SessionRegistry, yielding SSE strings.
 
         When ``streaming_enabled``, streaming hooks are invoked for
         reasoning / message events alongside the normal path.
@@ -1323,7 +1430,7 @@ class BaseChannel(ABC):
 
         except Exception as e:
             logger.error(
-                f"{self.channel} _stream_with_tracker failed: "
+                f"{self.channel} _stream_session_response failed: "
                 f"{type(e).__name__}",
             )
             self._clear_session_turn_usage(session_id)
@@ -1676,7 +1783,7 @@ class BaseChannel(ABC):
         that need periodic or on-401 refresh. Default no-op.
         """
 
-    async def consume_one(self, payload: Any) -> None:
+    async def consume_one(self, payload: Any) -> InputReceipt | None:
         """
         Process one payload from the manager-owned queue. If
         _debounce_seconds > 0 and payload is native (dict with
@@ -1687,7 +1794,7 @@ class BaseChannel(ABC):
         a different flow (e.g. print).
         """
         if self._debounce_seconds > 0 and self._is_native_payload(payload):
-            key = self.get_debounce_key(payload)
+            key = self._message_debounce_key(payload)
             if key in self._debounce_pending and self._debounce_pending[key]:
                 self._on_debounce_buffer_append(
                     key,
@@ -1703,16 +1810,20 @@ class BaseChannel(ABC):
                 await asyncio.sleep(self._debounce_seconds)
                 items = self._debounce_pending.pop(k, [])
                 self._debounce_timers.pop(k, None)
+                items = await self._prepare_native_batch(items)
                 if not items:
                     return
                 merged = self.merge_native_items(items)
-                if not merged:
-                    return
-                await self._consume_one_request(merged)
+                if merged:
+                    await self._consume_one_request(merged)
 
             self._debounce_timers[key] = asyncio.create_task(flush(key))
-            return
-        await self._consume_one_request(payload)
+            return None
+        if self._is_native_payload(
+            payload,
+        ) and not await self._prepare_native_batch([payload]):
+            return None
+        return await self._consume_one_request(payload)
 
     def _extract_query_from_payload(self, payload: Any) -> str:
         """Extract query text from payload for command detection.
@@ -1755,7 +1866,7 @@ class BaseChannel(ABC):
         if not content_parts:
             return True
 
-        session_id = self.get_debounce_key(payload)
+        session_id = self._message_debounce_key(payload)
         should_process, merged = self._apply_no_text_debounce(
             session_id,
             content_parts,
@@ -1776,14 +1887,23 @@ class BaseChannel(ABC):
                 first.content = merged
         return True
 
-    async def _consume_one_request(self, payload: Any) -> None:
+    def _input_route(self, payload):
+        """Classify execution and whether the input can occupy a session slot."""
+        if self._workspace is None or self._command_registry is None:
+            return "direct"
+        query = self._extract_query_from_payload(payload)
+        if self._command_registry.is_control_command(query):
+            return "control"
+        return "session"
+
+    async def _consume_one_request(self, payload: Any) -> InputReceipt | None:
         """
         Convert payload to request, apply no-text debounce, run _process,
         send messages, handle errors and on_reply_sent. Used by
         consume_one (direct or after time-debounce flush).
 
-        If workspace is available, routes through TaskTracker for tracking.
-        Control commands bypass TaskTracker for immediate response.
+        If workspace is available, routes through SessionRegistry for tracking.
+        Control commands bypass SessionRegistry for immediate response.
         """
         logger.debug(
             "base _consume_one_request: "
@@ -1791,29 +1911,18 @@ class BaseChannel(ABC):
         )
 
         if not self._debounce_payload(payload):
-            return
+            return None
 
         # ── Unified access control gate ─────────────────────────────────
         if await self._access_control_gate(payload):
-            return
+            return None
 
-        if self._workspace is not None and self._command_registry is not None:
-            query_text = self._extract_query_from_payload(payload)
-            logger.debug(
-                f"Channel request: query_chars={len(query_text)}",
-            )
-            is_control = self._command_registry.is_control_command(
-                query_text,
-            )
-            logger.debug(
-                f"base _consume_one_request: is_control={is_control}",
-            )
-            if not is_control:
-                request = self._payload_to_request(payload)
-                await self._consume_with_tracker(request, payload)
-                return
-
+        route = self._input_route(payload)
         request = self._payload_to_request(payload)
+        if route == "session":
+            return await self._deliver_session_input(request, payload)
+        if route == "control":
+            request._channel_control = True
         # Build meta from payload so session_webhook is never lost when
         # request has no channel_meta (e.g. AgentRequest schema has no field).
         if isinstance(payload, dict):
@@ -1826,6 +1935,7 @@ class BaseChannel(ABC):
             # (e.g. Feishu save receive_id for cron send).
             setattr(request, "channel_meta", meta_from_payload)
         await self._consume_request(request, payload)
+        return None
 
     async def _consume_request(
         self,

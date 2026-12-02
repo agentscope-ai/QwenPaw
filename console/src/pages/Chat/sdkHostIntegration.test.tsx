@@ -1,5 +1,3 @@
-// Exercise the retained queue implementation explicitly; production freezes it.
-vi.mock("./chatFeatures", () => ({ MESSAGE_QUEUE_ENABLED: true }));
 /**
  * CoPaw ↔ AgentScope Chat SDK host-contract tests.
  *
@@ -26,17 +24,23 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { renderWithProviders } from "@/test/common_setup";
 import ChatPage from "./index";
+import AgentScopeRuntimeResponseBuilder from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/AgentScopeRuntime/Response/Builder";
+import {
+  AgentScopeRuntimeRunStatus,
+  type IAgentScopeRuntimeWebUIMessage,
+} from "@agentscope-ai/chat";
 import { LongTextPasteInput } from "./LongTextPaste";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
 import { composer } from "@/plugins/hostSdk/composer";
 import { ApiError } from "@/api/request";
 import i18n from "../../i18n";
 import type { ChatSpec } from "@/api";
-import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
 import sessionApi from "./sessionApi";
 import { historyMessageWindow } from "./historyMessageWindowStore";
 import { captureResumedTurn } from "./chatHistoryRefresh";
+import { projectTurnTimeline, type TimelineMessage } from "./steerTimeline";
 import { useStoppedTurnsStore } from "./stoppedTurns";
+import { useFilesSurfaceStore } from "../../stores/filesSurfaceStore";
 import {
   getPendingProjectDirectory,
   setPendingProjectDirectory,
@@ -59,6 +63,7 @@ const {
   mockExecutionGetActiveRun,
   mockExecutionResume,
   mockSdkRunListeners,
+  mockSubmitChatInput,
   mockFilePreviewUrl,
   mockGetApiUrl,
   mockSelectedAgent,
@@ -87,6 +92,7 @@ const {
   mockExecutionGetActiveRun: vi.fn(),
   mockExecutionResume: vi.fn(),
   mockSdkRunListeners: new Set<(event: any) => void>(),
+  mockSubmitChatInput: vi.fn(),
   mockFilePreviewUrl: vi.fn((f: string) => `/preview/${f}`),
   mockGetApiUrl: vi.fn((p: string) => `http://localhost:3000${p}`),
   mockSelectedAgent: vi.fn(() => "default"),
@@ -97,7 +103,11 @@ const {
   mockCopyText: vi.fn().mockResolvedValue(undefined),
   mockBeginLoopModeSubmission: vi.fn((text: string) => text),
   mockRequiresQwenPawModel: vi.fn(() => true),
-  mockSdkInput: { loading: false, setSessionLoading: vi.fn() },
+  mockSdkInput: {
+    loading: false,
+    sendDisabled: false,
+    setSessionLoading: vi.fn(),
+  },
   mockResolveChat: vi.fn(),
   mockUnknownRoutes: new Set<string>(),
   mockResolvedRoutes: new Map<string, ChatSpec>(),
@@ -152,6 +162,19 @@ vi.mock("./components/ChatSessionInitializer", () => ({
   default: () => null,
 }));
 
+// The SDK's attachment preview imports optional icons that jsdom does not supply.
+vi.mock("@agentscope-ai/icons", async (original) => {
+  const icons = await original<Record<string, unknown>>();
+  const placeholder = () => <span />;
+  return new Proxy(icons, {
+    has: (target, key) =>
+      Reflect.has(target, key) || String(key).startsWith("Spark"),
+    get: (target, key) =>
+      Reflect.get(target, key) ??
+      (String(key).startsWith("Spark") ? placeholder : undefined),
+  });
+});
+
 vi.mock("@agentscope-ai/design", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@agentscope-ai/design")>();
   const { ConfigProvider } = await import("antd");
@@ -203,7 +226,10 @@ vi.mock("@agentscope-ai/chat", async (importOriginal) => {
           {props.options?.theme?.rightHeader}
           {props.options?.sender?.prefix}
           {typeof actionAffix === "function"
-            ? actionAffix({ loading: mockSdkInput.loading })
+            ? actionAffix({
+                loading: mockSdkInput.loading,
+                sendDisabled: mockSdkInput.sendDisabled,
+              })
             : actionAffix}
         </div>
       );
@@ -261,6 +287,7 @@ vi.mock("@/api/modules/chat", () => ({
     resolveChat: mockResolveChat,
     uploadFile: mockUploadFile,
     getChatStatus: mockGetChatStatus,
+    submitChatInput: mockSubmitChatInput,
     filePreviewUrl: mockFilePreviewUrl,
     stopChat: mockStopChat,
   },
@@ -305,6 +332,10 @@ vi.mock("@/contexts/ThemeContext", () => ({
 vi.mock("./sessionApi", async (importOriginal) => ({
   mergeHistoryMessages: (await importOriginal<typeof import("./sessionApi")>())
     .mergeHistoryMessages,
+  buildUserCard: (await importOriginal<typeof import("./sessionApi")>())
+    .buildUserCard,
+  buildPendingUserCard: (await importOriginal<typeof import("./sessionApi")>())
+    .buildPendingUserCard,
   default: {
     loadUserMessageIndexPage: vi.fn(async () => ({ items: [], total: 0 })),
     onSessionIdResolved: null,
@@ -346,7 +377,6 @@ vi.mock("./sessionApi", async (importOriginal) => ({
     getSession: vi.fn(async (id: string) => ({ id, messages: [] })),
     lastActiveChatId: "last-chat-1",
     refreshSession: vi.fn(async () => undefined),
-    patchLastUserMessage: vi.fn(),
     getSessionIdentity: vi.fn((id?: string) => {
       const chat = mockResolvedRoutes.get(`${mockSelectedAgent()}:${id}`);
       return {
@@ -354,7 +384,7 @@ vi.mock("./sessionApi", async (importOriginal) => ({
         chatId: chat?.id ?? (mockUnknownRoutes.has(id ?? "") ? undefined : id),
         sessionId:
           chat?.session_id ??
-          (mockUnknownRoutes.has(id ?? "") ? "" : "test-session"),
+          (!id || mockUnknownRoutes.has(id) ? "" : "test-session"),
         userId: chat?.user_id ?? "test-user",
         channel: chat?.channel ?? "console",
       };
@@ -486,16 +516,19 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
       const state = {
         queues: {},
         runStates: {},
+        handoffs: new Set<string>(),
         getQueue: vi.fn(() => []),
+        getDispatchQueue: vi.fn(() => []),
         getRunState: vi.fn(() => "idle"),
         setItemStatus: vi.fn(),
+        reconcileHistory: vi.fn(),
         setCurrentSendingId: vi.fn(),
         currentSendingId: null,
         remove: vi.fn(),
         loadFromStorage: vi.fn(),
         consumeMigratedTo: vi.fn(() => undefined),
         enqueue: mockQueueEnqueue,
-        edit: vi.fn(),
+        editDraft: vi.fn(),
         reorder: vi.fn(),
         clear: vi.fn(),
         setRunState: vi.fn(),
@@ -507,16 +540,19 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
       getState: vi.fn(() => ({
         queues: {},
         runStates: {},
+        handoffs: new Set<string>(),
         getQueue: vi.fn(() => []),
+        getDispatchQueue: vi.fn(() => []),
         getRunState: vi.fn(() => "idle"),
         setItemStatus: vi.fn(),
+        reconcileHistory: vi.fn(),
         setCurrentSendingId: vi.fn(),
         currentSendingId: null,
         remove: vi.fn(),
         loadFromStorage: vi.fn(),
         consumeMigratedTo: vi.fn(() => undefined),
         enqueue: mockQueueEnqueue,
-        edit: vi.fn(),
+        editDraft: vi.fn(),
         reorder: vi.fn(),
         clear: vi.fn(),
         setRunState: vi.fn(),
@@ -529,8 +565,8 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
   getLatestQueuedSessionIdForAgent: vi.fn(() => undefined),
   recoverLegacyDraftQueue: vi.fn(() => Promise.resolve()),
   withSendLock: vi.fn(async (_key: string, fn: () => any) => fn()),
-  holdOwnershipLock: vi.fn((_key: string, cb: () => void, _signal: any) => {
-    if (mockOwnershipState.acquire) cb();
+  holdOwnershipLock: vi.fn((_key: string, cb: (tookOver: boolean) => void) => {
+    if (mockOwnershipState.acquire) cb(false);
     return Promise.resolve();
   }),
 }));
@@ -621,7 +657,11 @@ vi.mock("./approvalPayload", () => ({
 vi.mock("../../api/modules/chatProjectDirectory", () => ({
   chatProjectDirectoryApi: {
     get: vi.fn(() => Promise.resolve({ project_dir: "/project" })),
-    getProjectDirs: vi.fn(() => Promise.resolve({ project_dirs: [] })),
+    getProjectDirs: vi.fn(async () => ({
+      project_dirs: [],
+      source: "workspace_fallback",
+      agent_project_dir: null,
+    })),
   },
 }));
 
@@ -642,7 +682,8 @@ vi.mock("../../api/modules/projectDirectory", () => ({
   },
 }));
 
-vi.mock("./turnUsage", () => ({
+vi.mock("./turnUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./turnUsage")>()),
   patchContextMaxInputLength: vi.fn((body: any) => body),
   wrapChatResponseUsageStream: vi.fn((stream: any) => stream),
 }));
@@ -707,12 +748,12 @@ vi.mock("../../stores/codingTabsStore", () => ({
 }));
 
 vi.mock("./utils", async () => {
-  const actual = await vi.importActual("./utils");
+  const actual = await vi.importActual<typeof import("./utils")>("./utils");
   return {
     ...actual,
     copyText: mockCopyText,
-    getActiveSenderTextarea: vi.fn(() => null),
-    getSenderTextareaFromTarget: vi.fn(() => null),
+    getActiveSenderTextarea: vi.fn(actual.getActiveSenderTextarea),
+    getSenderTextareaFromTarget: vi.fn(actual.getSenderTextareaFromTarget),
     setTextareaValue: vi.fn(),
   };
 });
@@ -729,6 +770,7 @@ describe("ChatPage coverage", () => {
       mockSelectedAgent.mockReturnValue(id);
     });
     mockSdkInput.loading = false;
+    mockSdkInput.sendDisabled = false;
     mockSdkMessages.enabled = false;
     mockSdkMessages.getMessages.mockReturnValue([]);
     mockSdkMessages.getSessionMessages.mockReset().mockReturnValue([]);
@@ -746,6 +788,16 @@ describe("ChatPage coverage", () => {
     vi.mocked(sessionApi.refreshSession).mockResolvedValue(undefined);
     mockSdkRunListeners.clear();
     useStoppedTurnsStore.setState({ stoppedSessionIds: new Set() });
+    mockSubmitChatInput.mockReset();
+    mockQueueEnqueue.mockImplementation((_key, input) => ({
+      ...input,
+      id: "local-id",
+      clientMessageId: "input-id",
+    }));
+    mockSubmitChatInput.mockResolvedValue({
+      disposition: "steer_accepted",
+      status: "applied",
+    });
     chatExtensions.__resetForTests();
     capturedOptions = null;
     observedSdkSessions = [];
@@ -1152,53 +1204,41 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions.session.currentSessionId).toBeUndefined();
   });
 
-  it("queues attachments when SDK loading is false but backend cleanup is still running", async () => {
-    const chatId = "75590000-0000-4000-8000-000000000001";
-    mockGetChatStatus.mockResolvedValue({ status: "running" });
-    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
-    await screen.findByTestId("chat-ui");
-    const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
-    await waitFor(() =>
-      expect(holdOwnershipLock).toHaveBeenCalledWith(
-        chatId,
-        expect.any(Function),
-        expect.any(AbortSignal),
-      ),
-    );
-    const result = await capturedOptions.sender.beforeSubmit({
-      query: "follow-up during cleanup",
-      fileList: [
-        {
-          uid: "file",
-          name: "notes.txt",
-          type: "text/plain",
-          response: { url: "/files/notes.txt" },
-        },
-      ],
-    });
-    expect(mockSdkInput.loading).toBe(false);
-    expect(mockGetChatStatus).toHaveBeenCalledWith(chatId, {
-      agentId: "default",
-    });
-    expect(result).toEqual({ proceed: false, clear: true });
-    expect(mockQueueEnqueue).toHaveBeenCalledWith(
-      chatId,
-      expect.objectContaining({
-        text: "follow-up during cleanup",
-        agentId: "default",
-        backendSessionId: "test-session",
-        userId: "test-user",
-        channel: "console",
-        attachments: [
-          {
-            url: "/files/notes.txt",
-            name: "notes.txt",
-            type: "text/plain",
-            size: undefined,
-          },
-        ],
+  it("settles a saved manual steer before admitting another composer message", async () => {
+    const chatId = "test-session";
+    const key = `qwenpaw-steer:default:${chatId}`;
+    const content = [{ type: "text", text: "pending correction" }];
+    const receipt = {
+      turn_id: "old",
+      client_message_id: "saved-id",
+      user_message_id: "saved-user",
+      content,
+      append_seq: 1,
+      revision: 1,
+      status: "applied",
+    };
+    sessionStorage.setItem(key, JSON.stringify({ scope: "scope", receipt }));
+    vi.mocked(fetch).mockImplementation(async () =>
+      Response.json({
+        scope: "scope",
+        turn_id: null,
+        needs_sync: false,
+        receipts: [receipt],
       }),
     );
+    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
+    await screen.findByTestId("chat-ui");
+    expect(
+      await capturedOptions.sender.beforeSubmit({
+        query: "pending correction",
+      }),
+    ).toEqual({ proceed: false, clear: true });
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(mockSubmitChatInput).not.toHaveBeenCalled();
+    expect(mockGetChatStatus).not.toHaveBeenCalled();
+    expect(
+      await capturedOptions.sender.beforeSubmit({ query: "new message" }),
+    ).toMatchObject({ proceed: true });
   });
 
   it("queues a late admission into its original Chat and preserves the new route's input", async () => {
@@ -1357,6 +1397,88 @@ describe("ChatPage coverage", () => {
     }
   });
 
+  it("keeps two steering corrections between the same reply's streamed and saved text", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    const parse = capturedOptions.api.responseParser;
+    const { __test__ } = await vi.importActual<typeof import("./sessionApi")>(
+      "./sessionApi",
+    );
+    const segment = (
+      id: string,
+      role: string,
+      text: string,
+      metadata: Record<string, unknown> = {},
+    ) => ({
+      id,
+      object: "message",
+      type: "message",
+      role,
+      status: "completed",
+      content: [{ type: "text", text }],
+      metadata,
+    });
+    const original = segment("question", "user", "What is open?");
+    const correction = (id: string, text: string) =>
+      segment(id, "user", text, {
+        input_kind: "steer",
+        client_message_id: id,
+        input_id: id,
+      });
+    const output = [
+      segment("checking", "assistant", "Checking opening hours"),
+      correction("first", "Only A shares"),
+      segment("market", "assistant", "Looking at the market", {
+        after_user_message_id: "first",
+      }),
+      correction("second", "List restaurants instead"),
+      segment("result", "assistant", "Three nearby restaurants", {
+        after_user_message_id: "second",
+      }),
+    ];
+    const positions = (messages: TimelineMessage[]) =>
+      projectTurnTimeline(messages, [], "turn").map((row) => [
+        row.kind,
+        (row.messages[0].content?.[0] as { text: string }).text,
+      ]);
+    const expected = [
+      ["assistant", "Checking opening hours"],
+      ["user", "Only A shares"],
+      ["assistant", "Looking at the market"],
+      ["user", "List restaurants instead"],
+      ["assistant", "Three nearby restaurants"],
+    ];
+    // Live delivery and a fresh replay both go through the SDK response builder.
+    for (const events of [output, [...output, output[3]]]) {
+      const builder = new AgentScopeRuntimeResponseBuilder({
+        id: "turn",
+        status: AgentScopeRuntimeRunStatus.Created,
+        created_at: 0,
+      });
+      for (const event of events) builder.handle(parse(JSON.stringify(event)));
+      expect(positions(builder.data.output)).toEqual(expected);
+      const response = builder.handle(
+        parse(
+          JSON.stringify({
+            id: "turn",
+            object: "response",
+            status: "completed",
+            output,
+          }),
+        ),
+      );
+      expect(positions(response.output)).toEqual(expected);
+    }
+    const history = __test__.convertMessages([original, ...output], true);
+    expect(history.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+    ]);
+    expect(positions(history[1].cards![0].data.output)).toEqual(expected);
+  });
+
   it("invokes responseParser via captured options", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
@@ -1378,27 +1500,6 @@ describe("ChatPage coverage", () => {
         }),
       );
       expect(parsed).toBeTruthy();
-    }
-  });
-
-  it("handles file upload via captured options", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.sender?.attachments?.customRequest) {
-      const smallFile = new File(["content"], "img.png", { type: "image/png" });
-      const onSuccess = vi.fn();
-      const onError = vi.fn();
-      await capturedOptions.sender.attachments.customRequest({
-        file: smallFile,
-        onSuccess,
-        onError,
-        onProgress: vi.fn(),
-      });
-      // Just verify the customRequest was invoked without crashing
-      expect(true).toBe(true);
     }
   });
 
@@ -2353,42 +2454,98 @@ describe("ChatPage coverage", () => {
     );
   });
 
-  it("enqueues an uploaded attachment with empty text on busy Enter", async () => {
-    mockSdkInput.loading = true;
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-    await capturedOptions.sender.attachments.customRequest({
-      file: new File(["attachment"], "attachment.txt", { type: "text/plain" }),
-      onSuccess: vi.fn(),
-      onError: vi.fn(),
-    });
-    const utils = await import("./utils");
-    const textarea = document.createElement("textarea");
-    document.body.appendChild(textarea);
-    vi.mocked(utils.getSenderTextareaFromTarget).mockReturnValueOnce(textarea);
-    const event = new KeyboardEvent("keydown", {
-      key: "Enter",
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => textarea.dispatchEvent(event));
-    expect(event.defaultPrevented).toBe(true);
-    expect(mockQueueEnqueue).toHaveBeenCalledWith(
-      "test-session",
-      expect.objectContaining({
-        text: "",
-        attachments: [
-          expect.objectContaining({
-            name: "attachment.txt",
-            url: "/preview/uploaded.png",
+  it.each(["Enter", "Send"])(
+    "submits busy %s using only the SDK's completed attachments",
+    async (action) => {
+      const chatId = "75590000-0000-4000-8000-000000000006";
+      mockSdkInput.loading = true;
+      mockGetChatStatus.mockResolvedValue({
+        status: "running",
+        run_id: "active-run",
+      });
+      renderWithProviders(<ChatPage />, {
+        initialEntries: [`/chat/${chatId}`],
+      });
+      await screen.findByTestId("chat-ui");
+      await act(async () => window.dispatchEvent(new Event("online")));
+      const { AgentScopeRuntimeWebUI } = await vi.importActual<
+        typeof import("@agentscope-ai/chat")
+      >("@agentscope-ai/chat");
+      const view = renderWithProviders(
+        <AgentScopeRuntimeWebUI
+          options={{
+            ...capturedOptions,
+            sender: { ...capturedOptions.sender, allowSpeech: false },
+            theme: {
+              narrowMode: true,
+              rightHeader: capturedOptions.theme.rightHeader,
+            },
+          }}
+        />,
+      );
+      const textarea = view.container.querySelector("textarea")!;
+      fireEvent.change(textarea, { target: { value: "read attachment" } });
+      let uploaded!: (value: { url: string }) => void;
+      mockUploadFile.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            uploaded = resolve;
           }),
-        ],
-      }),
-    );
-    textarea.remove();
-  });
+      );
+      fireEvent.paste(textarea, {
+        clipboardData: {
+          files: [new File(["x"], "sample.txt", { type: "text/plain" })],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => expect(uploaded).toBeTypeOf("function"));
+      fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
+      expect(mockQueueEnqueue).not.toHaveBeenCalled();
+      expect(textarea).toHaveValue("read attachment");
+      await act(async () => uploaded({ url: "sample.txt" }));
+      if (action === "Enter") {
+        fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
+      } else {
+        const remove = view.container.querySelector<HTMLButtonElement>(
+          'button[class*="attachment-list-card-remove"]',
+        )!;
+        fireEvent.click(remove);
+        fireEvent.click(
+          await within(view.container).findByRole("button", {
+            name: "Send message",
+          }),
+        );
+      }
+      await waitFor(() => expect(mockSubmitChatInput).toHaveBeenCalledOnce());
+      const text = { type: "text", text: "read attachment" };
+      expect(mockSubmitChatInput.mock.calls[0][2]).toEqual(
+        action === "Enter"
+          ? [
+              text,
+              expect.objectContaining({
+                type: "file",
+                file_name: "sample.txt",
+              }),
+            ]
+          : [text],
+      );
+      expect(mockQueueEnqueue).toHaveBeenCalledOnce();
+      if (action === "Enter") {
+        fireEvent.change(textarea, { target: { value: "save for later" } });
+        fireEvent.keyDown(textarea, {
+          key: "Enter",
+          code: "Enter",
+          ctrlKey: true,
+        });
+        await waitFor(() => expect(mockQueueEnqueue).toHaveBeenCalledTimes(2));
+        expect(mockQueueEnqueue.mock.lastCall?.[1]).toMatchObject({
+          text: "save for later",
+          hostInput: undefined,
+        });
+        expect(mockSubmitChatInput).toHaveBeenCalledOnce();
+      }
+    },
+  );
 
   it("does not queue a new Chat's Enter because another Chat has a sending marker", async () => {
     renderWithProviders(<ChatPage />, { initialEntries: ["/chat"] });
@@ -2421,6 +2578,18 @@ describe("ChatPage coverage", () => {
     await screen.findByTestId("chat-ui");
     const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
     await waitFor(() => expect(holdOwnershipLock).toHaveBeenCalled());
+    const { getDraftStorageKey } = await import("./chatInputDraft");
+    const draftKey = getDraftStorageKey("default", "test-session");
+    localStorage.setItem(draftKey, "next turn");
+    mockQueueEnqueue.mockReturnValueOnce(undefined);
+    expect(
+      await capturedOptions.sender.beforeSubmit({
+        query: "next turn",
+        fileList: [],
+      }),
+    ).toBe(false);
+    expect(localStorage.getItem(draftKey)).toBe("next turn");
+    expect(mockMessageWarning).toHaveBeenCalled();
     const result = await capturedOptions.sender.beforeSubmit({
       query: "next turn",
       fileList: [],
@@ -2432,7 +2601,7 @@ describe("ChatPage coverage", () => {
     );
   });
 
-  it("queues an attachment-only submission in a non-owner tab", async () => {
+  it("submits attachments directly even when another tab drains the queue", async () => {
     mockOwnershipState.acquire = false;
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
@@ -2453,24 +2622,12 @@ describe("ChatPage coverage", () => {
       ],
     });
 
-    expect(result).toMatchObject({ proceed: false, clear: true });
-    expect(mockQueueEnqueue).toHaveBeenCalledWith(
-      "test-session",
-      expect.objectContaining({
-        text: "",
-        attachments: [
-          {
-            url: "/preview/report.pdf",
-            name: "report.pdf",
-            type: "application/pdf",
-            size: 123,
-          },
-        ],
-      }),
-    );
+    expect(result).toMatchObject({ proceed: true });
+    expect(result).not.toHaveProperty("clear", true);
+    expect(mockQueueEnqueue).not.toHaveBeenCalled();
   });
 
-  it("queues from /chat under this Agent draft despite a remembered history Chat", async () => {
+  it("starts a new Chat directly even when another tab owns the draft queue", async () => {
     const session = (await import("./sessionApi")).default;
     const previous = session.lastActiveChatId;
     session.lastActiveChatId = "remembered-history";
@@ -2483,11 +2640,8 @@ describe("ChatPage coverage", () => {
           query: "fresh draft",
           fileList: [],
         }),
-      ).toEqual({ proceed: false, clear: true });
-      expect(mockQueueEnqueue).toHaveBeenCalledWith(
-        "draft:default",
-        expect.objectContaining({ text: "fresh draft", agentId: "default" }),
-      );
+      ).toMatchObject({ proceed: true, session_id: undefined });
+      expect(mockQueueEnqueue).not.toHaveBeenCalled();
     } finally {
       session.lastActiveChatId = previous;
     }
@@ -2524,7 +2678,7 @@ describe("ChatPage coverage", () => {
   // ── handleBeforeSubmit: SDK query override ─────────────────────────────
   it("returns the prepared query after the SDK captures input data", async () => {
     const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
-    let acquireOwnership: (() => void) | undefined;
+    let acquireOwnership: ((tookOver: boolean) => void) | undefined;
     vi.mocked(holdOwnershipLock).mockImplementationOnce((_key, onAcquired) => {
       acquireOwnership = onAcquired;
       return Promise.resolve();
@@ -2546,7 +2700,7 @@ describe("ChatPage coverage", () => {
 
     // Rendering the SDK does not imply that this tab owns the send lock.
     await waitFor(() => expect(acquireOwnership).toBeTypeOf("function"));
-    await act(async () => acquireOwnership!());
+    await act(async () => acquireOwnership!(false));
 
     const beforeSubmit = capturedOptions?.sender?.beforeSubmit;
     expect(typeof beforeSubmit).toBe("function");
@@ -2584,7 +2738,7 @@ describe("ChatPage coverage", () => {
 
   it("leaves the query unchanged for a non-QwenPaw backend", async () => {
     const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
-    let acquireOwnership: (() => void) | undefined;
+    let acquireOwnership: ((tookOver: boolean) => void) | undefined;
     vi.mocked(holdOwnershipLock).mockImplementationOnce((_key, onAcquired) => {
       acquireOwnership = onAcquired;
       return Promise.resolve();
@@ -2598,7 +2752,7 @@ describe("ChatPage coverage", () => {
     });
     await screen.findByTestId("chat-ui");
     await waitFor(() => expect(acquireOwnership).toBeTypeOf("function"));
-    await act(async () => acquireOwnership!());
+    await act(async () => acquireOwnership!(false));
 
     const beforeSubmit = capturedOptions?.sender?.beforeSubmit;
     const result = await beforeSubmit({ query: "do the task" });
@@ -2648,83 +2802,24 @@ describe("ChatPage coverage", () => {
     expect(mockMessageWarning).not.toHaveBeenCalled();
   });
 
-  // ── file upload: multimodal warning path ───────────────────────────────
-  it("file upload warns when model has no multimodal support", async () => {
-    // The initial render has multimodalCaps all false (before async fetch resolves)
-    // So the handleFileUpload in capturedOptions will warn but not block
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.sender?.attachments?.customRequest) {
-      const smallFile = new File(["content"], "doc.pdf", {
-        type: "application/pdf",
-      });
-      const onSuccess = vi.fn();
-      const onError = vi.fn();
-      await capturedOptions.sender.attachments.customRequest({
-        file: smallFile,
-        onSuccess,
-        onError,
-        onProgress: vi.fn(),
-      });
-      // Should still succeed (warns but doesn't block for non-image files when no multimodal)
-      expect(true).toBe(true);
-    }
-  });
-
   // ── file upload: error path ────────────────────────────────────────────
   it("file upload calls onError when upload fails", async () => {
-    mockUploadFile.mockRejectedValueOnce(new Error("upload failed"));
+    const error = new Error("upload failed");
+    mockUploadFile.mockRejectedValueOnce(error);
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
 
-    if (capturedOptions?.sender?.attachments?.customRequest) {
-      const smallFile = new File(["content"], "img.png", { type: "image/png" });
-      const onSuccess = vi.fn();
-      const onError = vi.fn();
-      await capturedOptions.sender.attachments.customRequest({
-        file: smallFile,
-        onSuccess,
-        onError,
-        onProgress: vi.fn(),
-      });
-      expect(onError).toHaveBeenCalled();
-    }
-  });
-
-  // ── onFileCardClick → dispatches file preview ──────────────────────────
-  it("onFileCardClick dispatches file preview event", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    await capturedOptions.sender.attachments.customRequest({
+      file: new File(["terms"], "terms.pdf", { type: "application/pdf" }),
+      onSuccess,
+      onError,
     });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.onFileCardClick) {
-      capturedOptions.api.onFileCardClick({
-        name: "test.txt",
-        size: 100,
-        url: "http://example.com/test.txt",
-      });
-      // Should not throw
-      expect(true).toBe(true);
-    }
-  });
-
-  // ── onFileCardClick: no url → early return ─────────────────────────────
-  it("onFileCardClick does nothing when no url", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.onFileCardClick) {
-      capturedOptions.api.onFileCardClick({ name: "test.txt", size: 100 });
-      expect(true).toBe(true);
-    }
+    expect(onError).toHaveBeenCalledWith(error);
+    expect(onSuccess).not.toHaveBeenCalled();
   });
 
   // ── customFetch: successful fetch with full request body ───────────────
@@ -3172,56 +3267,6 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  // ── file upload: image-only warning when only image supported ──────────
-  it("file upload warns for non-image when only image supported", async () => {
-    // Default mocks already return supports_multimodal: true, supports_image: true, supports_video: false
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.sender?.attachments?.customRequest) {
-      // Upload a non-image file (PDF) when only image is supported
-      const pdfFile = new File(["content"], "doc.pdf", {
-        type: "application/pdf",
-      });
-      const onSuccess = vi.fn();
-      const onError = vi.fn();
-      await capturedOptions.sender.attachments.customRequest({
-        file: pdfFile,
-        onSuccess,
-        onError,
-        onProgress: vi.fn(),
-      });
-      // Should succeed (warns but doesn't block) - just verify no crash
-      expect(true).toBe(true);
-    }
-  });
-
-  // ── file upload: video file when video supported ───────────────────────
-  it("file upload handles video file when video supported", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.sender?.attachments?.customRequest) {
-      const videoFile = new File(["video-content"], "clip.mp4", {
-        type: "video/mp4",
-      });
-      const onSuccess = vi.fn();
-      const onError = vi.fn();
-      await capturedOptions.sender.attachments.customRequest({
-        file: videoFile,
-        onSuccess,
-        onError,
-        onProgress: vi.fn(),
-      });
-      // Just verify no crash — actual success depends on async multimodal caps resolution
-      expect(true).toBe(true);
-    }
-  });
-
   // ── model-switched event with maxInputLength ───────────────────────────
   it("model-switched refreshes capabilities for the session model", async () => {
     renderWithProviders(<ChatPage />, {
@@ -3244,27 +3289,34 @@ describe("ChatPage coverage", () => {
     });
   });
 
-  // ── qwenpaw:open-file-preview event ────────────────────────────────────
-  it("handles qwenpaw:open-file-preview custom event", async () => {
+  it("opens a workspace file preview when a plugin requests it", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
+    const dispatchSession = vi.fn();
+    vi.mocked(useFilesSurfaceStore.getState).mockReturnValueOnce({
+      ...useFilesSurfaceStore.getState(),
+      dispatchSession,
+    });
+    const target = { source: "workspace", path: "/test/file.txt" };
 
-    // Dispatch the file preview event
     act(() => {
       window.dispatchEvent(
         new CustomEvent("qwenpaw:open-file-preview", {
-          detail: {
-            target: { source: "workspace", path: "/test/file.txt" },
-            trigger: null,
-          },
+          detail: { target },
         }),
       );
     });
 
-    // Should not throw
-    expect(true).toBe(true);
+    expect(dispatchSession).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      {
+        type: "OPEN_PREVIEW",
+        target,
+        trigger: null,
+      },
+    );
   });
 
   // ── responseParser: duplicate fallback events are deduplicated ─────────
@@ -3311,120 +3363,6 @@ describe("ChatPage coverage", () => {
       expect(Array.isArray(parsed.output)).toBe(true);
       expect(parsed.output.length).toBeGreaterThanOrEqual(1);
     }
-  });
-
-  // ── Ctrl+Shift+M shortcut for voice recording ─────────────────────────
-  it("Ctrl+Shift+M shortcut triggers whisper recording when enabled", async () => {
-    mockGetTranscriptionProviderType.mockResolvedValueOnce({
-      transcription_provider_type: "openai_whisper",
-    });
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    // Wait for whisper to be checked
-    await waitFor(() => {
-      expect(screen.getByTestId("whisper-btn")).toBeInTheDocument();
-    });
-
-    // Dispatch the shortcut key
-    act(() => {
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "m",
-          ctrlKey: true,
-          shiftKey: true,
-          bubbles: true,
-        }),
-      );
-    });
-
-    // Should not throw
-    expect(true).toBe(true);
-  });
-
-  // ── Tab key completion for slash commands ──────────────────────────────
-  it("Tab key in sender textarea with slash command does not crash", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    // Dispatch Tab key event — should be handled gracefully
-    act(() => {
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Tab",
-          bubbles: true,
-        }),
-      );
-    });
-
-    expect(true).toBe(true);
-  });
-
-  // ── Enter key enqueue when loading ─────────────────────────────────────
-  it("Enter key enqueue handler is registered without crash", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    // Dispatch Enter key — should be handled gracefully
-    act(() => {
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          bubbles: true,
-        }),
-      );
-    });
-
-    expect(true).toBe(true);
-  });
-
-  // ── composition events (IME) ───────────────────────────────────────────
-  it("IME composition events are handled", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    // Dispatch composition events
-    act(() => {
-      document.dispatchEvent(
-        new CompositionEvent("compositionstart", { bubbles: true }),
-      );
-    });
-    act(() => {
-      document.dispatchEvent(
-        new CompositionEvent("compositionend", { bubbles: true }),
-      );
-    });
-
-    expect(true).toBe(true);
-  });
-
-  // ── ArrowUp/ArrowDown history navigation ──────────────────────────────
-  it("ArrowUp/ArrowDown key events are handled without crash", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    act(() => {
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
-      );
-    });
-    act(() => {
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
-      );
-    });
-
-    expect(true).toBe(true);
   });
 
   // ── Trigger rate limit banner via responseParser ───────────────────────
@@ -3621,6 +3559,7 @@ describe("ChatPage coverage", () => {
           }),
       ) as any;
       const request = capturedOptions.api.fetch({
+        context: admission.context,
         input: [{ role: "user", content: "hello" }],
       });
       await waitFor(() => expect(finish).toBeDefined());
@@ -3664,6 +3603,13 @@ describe("ChatPage coverage", () => {
       fileList: [],
     });
     expect(finish).toBeDefined();
+    expect(
+      await capturedOptions.sender.beforeSubmit({
+        query: "hello",
+        fileList: [],
+      }),
+    ).toBe(false);
+    expect(mockGetChatStatus).toHaveBeenCalledOnce();
     localStorage.setItem(key, "newer-draft");
     finish({ status: "idle" });
     const admission = await submission;
@@ -3761,7 +3707,7 @@ describe("ChatPage coverage", () => {
     expect(textarea.value).toBe("accepted result");
     rendered.unmount();
     expect(composer.read()).toBeNull();
-    vi.mocked(utils.getActiveSenderTextarea).mockImplementation(() => null);
+    vi.mocked(utils.getActiveSenderTextarea).mockReset();
     vi.mocked(utils.setTextareaValue).mockReset();
     localStorage.clear();
   });
@@ -3926,43 +3872,56 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  // ── File upload with progress callback ─────────────────────────────────
-  it("file upload calls onProgress callback", async () => {
+  it("reports a preview URL and completion when attaching a document", async () => {
+    const file = new File(["terms"], "terms.pdf", { type: "application/pdf" });
+    mockUploadFile.mockResolvedValueOnce({ url: "stored-terms.pdf" });
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
 
-    if (capturedOptions?.sender?.attachments?.customRequest) {
-      const smallFile = new File(["content"], "img.png", { type: "image/png" });
-      const onSuccess = vi.fn();
-      const onError = vi.fn();
-      const onProgress = vi.fn();
-      await capturedOptions.sender.attachments.customRequest({
-        file: smallFile,
-        onSuccess,
-        onError,
-        onProgress,
-      });
-      // onProgress should be called with 100% after upload
-      expect(onProgress).toHaveBeenCalledWith({ percent: 100 });
-    }
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    const onProgress = vi.fn();
+    await capturedOptions.sender.attachments.customRequest({
+      file,
+      onSuccess,
+      onError,
+      onProgress,
+    });
+    expect(onSuccess).toHaveBeenCalledWith({
+      url: "/preview/stored-terms.pdf",
+    });
+    expect(onProgress).toHaveBeenCalledWith({ percent: 100 });
+    expect(onError).not.toHaveBeenCalled();
   });
 
-  // ── onFileCardClick with url containing query params ───────────────────
-  it("onFileCardClick handles url with query params", async () => {
+  it("opens an attachment preview with its original URL and a clean filename", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.onFileCardClick) {
-      capturedOptions.api.onFileCardClick({
-        name: "test.txt",
-        size: 100,
-        url: "http://example.com/test.txt?token=abc123",
-      });
-      expect(true).toBe(true);
-    }
+    const dispatchSession = vi.fn();
+    const filesStore = useFilesSurfaceStore.getState();
+    vi.mocked(useFilesSurfaceStore.getState).mockReturnValueOnce({
+      ...filesStore,
+      dispatchSession,
+    });
+    capturedOptions.api.onFileCardClick({ name: "missing.pdf" });
+    expect(dispatchSession).not.toHaveBeenCalled();
+    const url = "https://example.invalid/warranty.pdf?token=fixture";
+    capturedOptions.api.onFileCardClick({ url });
+    expect(dispatchSession).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      {
+        type: "OPEN_PREVIEW",
+        target: {
+          source: "attachment",
+          path: "warranty.pdf",
+          artifactUrl: url,
+        },
+        trigger: null,
+      },
+    );
   });
 });

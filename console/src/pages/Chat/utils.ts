@@ -265,20 +265,22 @@ export function contentToRequestParts(
 // DOM utilities
 // ---------------------------------------------------------------------------
 
+const composerTextareaSelector = "textarea:not([data-queue-editor])";
+
 /** Return the sender textarea belonging to the focused sender surface. */
 export function getActiveSenderTextarea(): HTMLTextAreaElement | null {
   const focused =
     document.activeElement instanceof HTMLElement
       ? document.activeElement.closest('[class*="sender"]')
       : null;
-  const focusedTextarea = focused?.querySelector("textarea");
+  const focusedTextarea = focused?.querySelector(composerTextareaSelector);
   if (focusedTextarea instanceof HTMLTextAreaElement) {
     return focusedTextarea;
   }
 
   const candidates = Array.from(
     document.querySelectorAll<HTMLTextAreaElement>(
-      '[class*="sender"] textarea',
+      `[class*="sender"] ${composerTextareaSelector}`,
     ),
   );
   return (
@@ -298,14 +300,14 @@ export function getSenderTextareaFromTarget(
   if (!sender) return null;
 
   if (target instanceof HTMLTextAreaElement) {
-    return target;
+    return target.matches(composerTextareaSelector) ? target : null;
   }
 
   const isRichEditor =
     target.isContentEditable ||
     target.getAttribute("contenteditable") === "true";
   if (!isRichEditor) return null;
-  const textarea = sender.querySelector("textarea");
+  const textarea = sender.querySelector(composerTextareaSelector);
   return textarea instanceof HTMLTextAreaElement ? textarea : null;
 }
 

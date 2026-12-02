@@ -32,7 +32,11 @@ import {
   useState,
 } from "react";
 import { useLoopStore } from "../../stores/loopStore";
-import { setTextareaValue } from "./utils";
+import {
+  getActiveSenderTextarea,
+  getSenderTextareaFromTarget,
+  setTextareaValue,
+} from "./utils";
 
 export const DRAFT_STORAGE_KEY_PREFIX = "qwenpaw_chat_input_draft";
 
@@ -316,22 +320,14 @@ export function useChatInputDraft(
     // Ignore a pre-#8351 per-agent entry instead of restoring it (#8351).
     discardLegacyDraft(agentId);
 
-    const getTextarea = (): HTMLTextAreaElement | null => {
-      const sender = document.querySelector('[class*="sender"]');
-      return sender?.querySelector("textarea") as HTMLTextAreaElement | null;
-    };
-
     const handleInput = (e: Event) => {
-      const target = e.target as HTMLElement;
-      if (target?.tagName !== "TEXTAREA") return;
-      if (!target?.closest('[class*="sender"]')) return;
-
-      const { value, selectionStart, selectionEnd } =
-        target as HTMLTextAreaElement;
-      onDraftChange(value, selectionStart, selectionEnd);
+      if (!(e.target instanceof HTMLTextAreaElement)) return;
+      const textarea = getSenderTextareaFromTarget(e.target);
+      if (!textarea) return;
+      onDraftChange(textarea.value, textarea.selectionStart, textarea.selectionEnd);
 
       // Minimal loop mode detection: sync indicator with availableModes
-      const val = value.trimStart();
+      const val = textarea.value.trimStart();
       const modes = useLoopStore.getState().availableModes;
       const match = modes.find((m) => {
         if (!m.slash_command) return false;
@@ -363,7 +359,7 @@ export function useChatInputDraft(
     // Replace its value before the browser handles another keystroke.
     // setTextareaValue dispatches input only after the new value is in place,
     // so this save records the session's own draft (or clears an empty one).
-    const existingTextarea = getTextarea();
+    const existingTextarea = getActiveSenderTextarea();
     if (existingTextarea) applyStoredDraft(existingTextarea);
 
     // Restore draft on mount with polling for textarea readiness.
@@ -371,7 +367,7 @@ export function useChatInputDraft(
     const maxRestoreAttempts = 20;
     const restoreInterval = setInterval(() => {
       restoreAttempts++;
-      const textarea = getTextarea();
+      const textarea = getActiveSenderTextarea();
       if (textarea) {
         clearInterval(restoreInterval);
         // A node that mounts later starts empty. Fill it from this session

@@ -29,7 +29,7 @@ from agentscope.event import (
     TextBlockEndEvent,
     TextBlockStartEvent,
 )
-from agentscope.message import HintBlock, Msg, TextBlock
+from agentscope.message import AssistantMsg, HintBlock, Msg, TextBlock
 from agentscope.model import FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
@@ -60,6 +60,7 @@ from ..constant import (
     LOOP_CONTINUATION_MESSAGE_TAG,
     MEDIA_UNSUPPORTED_PLACEHOLDER,
     QWENPAW_MESSAGE_TAG_KEY,
+    SYNTHETIC_USER_MESSAGE_TAGS,
     WORKING_DIR,
 )
 from ..loop.gates import StopAction, StopHandlerResult
@@ -518,6 +519,19 @@ class QwenPawAgent(Agent):
         block_list = drop_empty_text_blocks(list(blocks or []))
         tool_call_extras = collect_transient_tool_call_extras(block_list)
 
+        # Loop gates insert a user message between two steps of the same
+        # SDK reply. Keep the next step after that instruction in history.
+        context = self.state.context
+        if block_list and context and context[-1].role == "user":
+            tag = (context[-1].metadata or {}).get(QWENPAW_MESSAGE_TAG_KEY)
+            if tag in SYNTHETIC_USER_MESSAGE_TAGS and self._get_last_msg():
+                context.append(
+                    AssistantMsg(
+                        id=self.state.reply_id,
+                        name=self.name,
+                        content=[],
+                    ),
+                )
         super()._save_to_context(block_list, usage)
         if tool_call_extras:
             last_msg = self._get_last_msg()

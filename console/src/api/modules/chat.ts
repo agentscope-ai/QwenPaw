@@ -21,11 +21,23 @@ export interface ChatUploadResponse {
   stored_name?: string;
 }
 
+export interface InputReceipt {
+  run_id?: string | null;
+  disposition: string;
+  status: string;
+  reason?: string;
+}
+
 export interface ChatStatusResponse {
   status: "idle" | "running";
+  run_id?: string | null;
 }
 
 const FILES_PREVIEW = "/files/preview";
+const chatInputPath = (chatId: string, inputId: string) =>
+  `/console/chat/input/${encodeURIComponent(chatId)}/${encodeURIComponent(
+    inputId,
+  )}`;
 
 export const chatApi = {
   resolveChat: (
@@ -41,12 +53,18 @@ export const chatApi = {
   },
 
   /** Upload a file for chat attachment. Returns URL path for content. */
-  uploadFile: async (file: File): Promise<ChatUploadResponse> => {
+  uploadFile: async (
+    file: File,
+    agentId?: string,
+  ): Promise<ChatUploadResponse> => {
     const formData = new FormData();
     formData.append("file", file);
     const response = await fetch(getApiUrl("/console/upload"), {
       method: "POST",
-      headers: buildAuthHeaders(),
+      headers: {
+        ...buildAuthHeaders(),
+        ...(agentId ? { "X-Agent-Id": agentId } : {}),
+      },
       body: formData,
     });
     if (!response.ok) {
@@ -318,9 +336,84 @@ export const chatApi = {
       { method: "DELETE" },
     ),
 
-  stopChat: (chatId: string, agentId?: string) =>
+  submitChatInput: (
+    chatId: string,
+    inputId: string,
+    content: Array<Record<string, unknown>>,
+    agentId: string,
+    approvalLevel?: string,
+    submittedDuringRunId?: string,
+  ) =>
+    request<InputReceipt>("/console/chat/input", {
+      method: "POST",
+      headers: { "X-Agent-Id": agentId },
+      body: JSON.stringify({
+        chat_id: chatId,
+        intent: "auto",
+        submitted_during_run_id: submittedDuringRunId,
+        approval_level: approvalLevel,
+        input_id: inputId,
+        input: [
+          {
+            role: "user",
+            content,
+            metadata: { qwenpaw_client_message_id: inputId },
+          },
+        ],
+      }),
+    }),
+
+  getInputReceipt: (
+    chatId: string,
+    inputId: string,
+    agentId: string,
+    signal?: AbortSignal,
+  ) =>
+    request<InputReceipt>(chatInputPath(chatId, inputId), {
+      headers: { "X-Agent-Id": agentId },
+      signal,
+    }),
+
+  withdrawChatInput: (chatId: string, inputId: string, agentId: string) =>
+    request<InputReceipt>(chatInputPath(chatId, inputId), {
+      method: "DELETE",
+      headers: { "X-Agent-Id": agentId },
+    }),
+
+  deleteChatInput: (chatId: string, inputId: string, agentId: string) =>
+    request<InputReceipt>(`${chatInputPath(chatId, inputId)}?discard=true`, {
+      method: "DELETE",
+      headers: { "X-Agent-Id": agentId },
+    }),
+
+  pauseChatQueue: (chatId: string, agentId: string) =>
+    request<string[]>(
+      `/console/chat/queue/${encodeURIComponent(chatId)}/pause`,
+      {
+        method: "POST",
+        headers: { "X-Agent-Id": agentId },
+      },
+    ),
+
+  resumeChatQueue: (
+    chatId: string,
+    inputId: string,
+    agentId: string,
+    scope: "input" | "next" | "queue" = "queue",
+  ) =>
+    request<InputReceipt>(
+      `${chatInputPath(chatId, inputId)}/resume?scope=${scope}`,
+      {
+        method: "POST",
+        headers: { "X-Agent-Id": agentId },
+      },
+    ),
+
+  stopChat: (chatId: string, agentId?: string, runId?: string) =>
     request<{ stopped: boolean }>(
-      `/console/chat/stop?chat_id=${encodeURIComponent(chatId)}`,
+      `/console/chat/stop?chat_id=${encodeURIComponent(chatId)}${
+        runId ? `&expected_run_id=${encodeURIComponent(runId)}` : ""
+      }`,
       {
         method: "POST",
         ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),

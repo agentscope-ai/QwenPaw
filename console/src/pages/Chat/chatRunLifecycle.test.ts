@@ -1,28 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import ts from "typescript";
+import { setImmediate } from "node:timers/promises";
 import { ChatRunLifecycle } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Execution/runLifecycle";
 import { request } from "../../api/request";
 import {
+  startAllBackgroundQueues,
+  startBackgroundQueue,
+} from "./backgroundQueue";
+import {
   useMessageQueueStore,
   withBackgroundSendLock,
+  withQueueControlLock,
   withSendLock,
 } from "../../stores/messageQueueStore";
 import {
   awaitInChatScope,
   awaitQueueAcceptance,
+  pauseChatQueue,
   recoverSendingQueueHead,
-  waitForChatIdle,
   waitForChatStatusIdle,
+  refreshHostInput,
+  resumeChatQueue,
 } from "./chatRunLifecycle";
 import {
-  clearBackgroundAbortIfCurrent,
-  getBackgroundAbort,
-  setBackgroundAbort,
+  hasBackgroundQueue,
   stopBackgroundQueue,
 } from "./backgroundQueueRegistry";
-vi.mock("../../api/request", () => ({ request: vi.fn() }));
+vi.mock("../../api/request", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/request")>()),
+  request: vi.fn(),
+}));
+vi.mock("./sessionApi", () => ({
+  default: {
+    getRealIdForSession: vi.fn(),
+  },
+}));
 const key = "chat-a";
 function run() {
   return new ChatRunLifecycle({
@@ -129,89 +140,6 @@ describe("lightweight chat status polling", () => {
   });
 });
 
-/**
- * Execute the actual private startBackgroundQueue body, without mounting the
- * whole ChatPage or exporting test-only production APIs. TypeScript AST
- * extraction avoids a copied worker implementation or fragile line offsets.
- * Only transport/payload/UI glue is injected. Scope cancellation, queue store,
- * both lock wrappers, idle polling and abort registry are production code.
- * This is a worker protocol test, not browser/Web Locks/backend E2E.
- */
-const chatSource = ts.createSourceFile(
-  "index.tsx",
-  readFileSync(join(process.cwd(), "src/pages/Chat/index.tsx"), "utf8"),
-  ts.ScriptTarget.ES2020,
-  true,
-  ts.ScriptKind.TSX,
-);
-const backgroundWorkerNode = chatSource.statements.find(
-  (node): node is ts.FunctionDeclaration =>
-    ts.isFunctionDeclaration(node) &&
-    node.name?.text === "startBackgroundQueue",
-);
-if (!backgroundWorkerNode)
-  throw new Error("Missing production startBackgroundQueue");
-const backgroundWorkerJS = ts.transpileModule(
-  backgroundWorkerNode.getText(chatSource),
-  {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2020,
-      module: ts.ModuleKind.None,
-    },
-  },
-).outputText;
-
-function backgroundWorkerFixture(queueEnabled = true) {
-  const sessionApi = {};
-  const dependencies = {
-    MESSAGE_QUEUE_ENABLED: queueEnabled,
-    useMessageQueueStore,
-    withBackgroundSendLock,
-    awaitInChatScope,
-    waitForChatIdle,
-    recoverSendingQueueHead,
-    stopBackgroundQueue,
-    setBackgroundAbort,
-    clearBackgroundAbortIfCurrent,
-    sessionApi,
-    i18n: { t: (value: string) => value },
-    buildAuthHeaders: () => ({}),
-    getApiUrl: (path: string) => `/api${path}`,
-    buildAttachmentContentItems: () => [],
-    applyChatPayloadTransforms: (payload: unknown) => payload,
-    withPendingSessionSettings: (requestBody: unknown) => ({ requestBody }),
-    setPendingProjectDirectory: vi.fn(),
-    notifyProjectDirectoryChanged: vi.fn(),
-    setPendingThinking: vi.fn(),
-    QWENPAW_CLIENT_MESSAGE_ID_KEY: "qwenpaw_client_message_id",
-    DEFAULT_USER_ID: "default",
-    DEFAULT_CHANNEL: "console",
-  };
-  const start = new Function(
-    ...Object.keys(dependencies),
-    `${backgroundWorkerJS}\nreturn startBackgroundQueue;`,
-  )(...Object.values(dependencies)) as (
-    queueKey: string,
-    backendSessionId: string,
-    chatId: string,
-  ) => Promise<void>;
-  return { start, sessionApi };
-}
-
-it("does not start transport or alter persisted entries when queues are frozen", async () => {
-  useMessageQueueStore.getState().enqueue("frozen", { text: "old queued" });
-  const before = JSON.stringify(
-    useMessageQueueStore.getState().getQueue("frozen"),
-  );
-  const fetchSpy = vi.spyOn(globalThis, "fetch");
-  await backgroundWorkerFixture(false).start("frozen", "runtime", "chat");
-  expect(fetchSpy).not.toHaveBeenCalled();
-  expect(
-    JSON.stringify(useMessageQueueStore.getState().getQueue("frozen")),
-  ).toBe(before);
-  fetchSpy.mockRestore();
-});
-
 describe("background queue transport handoff", () => {
   let held: Set<string>;
   let workers: Promise<void>[];
@@ -259,7 +187,7 @@ describe("background queue transport handoff", () => {
 
   async function expectReleased() {
     await vi.waitFor(() => expect(held.size).toBe(0), { timeout: 1000 });
-    expect(getBackgroundAbort(key)).toBeUndefined();
+    expect(hasBackgroundQueue(key)).toBe(false);
     expect(
       await withBackgroundSendLock(key, () => "foreground acquired both"),
     ).toBe("foreground acquired both");
@@ -279,8 +207,7 @@ describe("background queue transport handoff", () => {
         cancelFinished.resolve();
         headers.resolve(response);
       });
-      const fixture = backgroundWorkerFixture();
-      workers.push(fixture.start(key, "runtime-a", key));
+      workers.push(startBackgroundQueue(key, "runtime-a", key));
       await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledTimes(1));
       expect(held).toEqual(
         new Set([`qwenpaw:queue-owner:${key}`, `qwenpaw:queue-send:${key}`]),
@@ -324,8 +251,7 @@ describe("background queue transport handoff", () => {
     });
     const fetchFixture = vi.fn(async () => new Response(body));
     vi.stubGlobal("fetch", fetchFixture);
-    const fixture = backgroundWorkerFixture();
-    workers.push(fixture.start(key, "runtime-a", key));
+    workers.push(startBackgroundQueue(key, "runtime-a", key));
     await vi.waitFor(() => expect(body.locked).toBe(true));
     expect(held.size).toBe(2);
     stopBackgroundQueue(key);
@@ -347,8 +273,7 @@ describe("background queue transport handoff", () => {
       "fetch",
       vi.fn(async () => new Response(null, { status: 503 })),
     );
-    const fixture = backgroundWorkerFixture();
-    const worker = fixture.start(key, "runtime-a", key);
+    const worker = startBackgroundQueue(key, "runtime-a", key);
     workers.push(worker);
     await worker;
     expect(
@@ -359,6 +284,31 @@ describe("background queue transport handoff", () => {
     ).toEqual(["failed", "pending"]);
     expect(useMessageQueueStore.getState().getRunState(key)).toBe("error");
     await expectReleased();
+  });
+
+  it("sends a saved queue when the browser opens on a different chat", async () => {
+    const store = useMessageQueueStore.getState();
+    store.enqueue("another-chat", { text: "foreground" });
+    store.enqueue("paused-chat", { text: "paused" });
+    store.pauseQueue("paused-chat");
+    useMessageQueueStore.setState({ queues: {}, runStates: {} });
+    const fetchFixture = vi.fn<typeof fetch>(async () => new Response(null));
+    vi.stubGlobal("fetch", fetchFixture);
+
+    startAllBackgroundQueues("another-chat");
+
+    await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledTimes(2));
+    expect(
+      fetchFixture.mock.calls.map(([, init]) => {
+        const { session_id, input } = JSON.parse(String(init?.body));
+        return [session_id, input[0].content[0].text];
+      }),
+    ).toEqual([
+      ["runtime-a", "first"],
+      ["runtime-a", "second"],
+    ]);
+    await expectReleased();
+    expect(useMessageQueueStore.getState().getQueue(key)).toEqual([]);
   });
 });
 describe("queue Run handoff", () => {
@@ -428,6 +378,186 @@ describe("queue Run handoff", () => {
     ).resolves.toMatchObject({ accepted: false });
   });
 });
+describe("pausing queued chat inputs", () => {
+  it("waits for in-flight admission so Pause includes the submitted input", async () => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "pending message",
+      hostInput: "submitting",
+    })!;
+    const inputId = item.clientMessageId!;
+    const submitted = deferred<void>();
+    let admitted = false;
+    const admission = withSendLock(inputId, async () => {
+      await submitted.promise;
+      admitted = true;
+      store.setItemStatus(key, item.id, "sending", undefined, "pending");
+    });
+    vi.mocked(request).mockImplementation(async () =>
+      admitted ? [inputId] : [],
+    );
+
+    const pause = withQueueControlLock(key, () =>
+      pauseChatQueue(key, key, "agent-a"),
+    );
+    // Keep admission blocked for the current event-loop turn.
+    await setImmediate();
+    submitted.resolve();
+    await Promise.all([admission, pause]);
+
+    expect(request).toHaveBeenCalledOnce();
+    expect(store.getRunState(key)).toBe("paused");
+    expect(store.getQueue(key)).toMatchObject([
+      { id: item.id, hostInput: "paused" },
+    ]);
+  });
+
+  it("keeps a stale automatic sender from releasing an item after Pause", async () => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "next input",
+      hostInput: "submitting",
+    })!;
+    store.setItemStatus(key, item.id, "sending", undefined, "paused");
+    store.resumeQueue(key);
+    const paused = deferred<string[]>();
+    vi.mocked(request).mockReturnValue(paused.promise);
+
+    const pause = withQueueControlLock(key, () =>
+      pauseChatQueue(key, key, "agent-a"),
+    );
+    const staleSender = withSendLock(key, () =>
+      recoverSendingQueueHead(
+        key,
+        new AbortController().signal,
+        "agent-a",
+        key,
+        "retry required",
+      ),
+    );
+    paused.resolve([item.clientMessageId!]);
+    await Promise.all([pause, staleSender]);
+
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "/console/chat/queue/chat-a/pause",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(store.getRunState(key)).toBe("paused");
+    expect(store.getQueue(key)).toMatchObject([
+      { id: item.id, hostInput: "paused", resumeRequested: false },
+    ]);
+  });
+});
+
+describe("recovering the result of Resume", () => {
+  const store = () => useMessageQueueStore.getState();
+
+  function pausedInputs() {
+    const items = ["warranty", "delivery"].map(
+      (text) => store().enqueue(key, { text, hostInput: "submitting" })!,
+    );
+    store().pauseQueue(
+      key,
+      items.map((item) => item.clientMessageId!),
+    );
+    return items;
+  }
+
+  const resume = () => resumeChatQueue(key, key, "agent-a", "send failed");
+  const states = () =>
+    store()
+      .getQueue(key)
+      .map((item) => item.hostInput);
+
+  it.each(["queue", "next"] as const)(
+    "uses the host receipts when the %s release response is lost",
+    async (scope) => {
+      const [warranty, delivery] = pausedInputs();
+      const local =
+        scope === "next"
+          ? store().enqueue(key, { text: "returns" })
+          : undefined;
+      if (local) store().reorder(key, [warranty, local, delivery]);
+      const fetch = vi
+        .mocked(request)
+        .mockImplementation(async (path, options) => {
+          if (options?.method === "POST")
+            throw new TypeError("connection lost");
+          return {
+            status: path.endsWith(warranty.clientMessageId!)
+              ? "completed"
+              : "pending",
+            disposition: "queued",
+          };
+        });
+      if (scope === "queue") {
+        await resume();
+      } else {
+        // A mixed queue releases one host item when it reaches the front.
+        store().resumeQueue(key);
+        await recoverSendingQueueHead(
+          key,
+          new AbortController().signal,
+          "agent-a",
+          key,
+          "send failed",
+        );
+      }
+      expect(store().getQueue(key)).toMatchObject([
+        ...(local ? [{ id: local.id, status: "pending" }] : []),
+        {
+          id: delivery.id,
+          hostInput: scope === "queue" ? "pending" : "paused",
+        },
+      ]);
+      expect(store().getRunState(key)).toBe("running");
+      const commands = fetch.mock.calls
+        .filter(([, options]) => options?.method === "POST")
+        .map(([path]) => path);
+      expect(commands).toEqual([
+        `/console/chat/input/chat-a/${warranty.clientMessageId}/resume?scope=${scope}`,
+      ]);
+    },
+  );
+
+  it.each(["host reachable", "host unreachable"])(
+    "keeps the inputs when Resume never reaches the host (%s)",
+    async (connection) => {
+      pausedInputs();
+      const fetch = vi
+        .mocked(request)
+        .mockImplementation(async (_, options) => {
+          if (options?.method === "POST" || connection === "host unreachable")
+            throw new TypeError("connection lost");
+          return { status: "paused", disposition: "queued" };
+        });
+      await expect(resume()).rejects.toThrow("connection lost");
+      if (connection === "host unreachable") {
+        expect(states()).toEqual(["unconfirmed", "unconfirmed"]);
+        expect(store().getRunState(key)).toBe("running");
+        fetch.mockResolvedValue({ status: "paused", disposition: "queued" });
+        await Promise.all(
+          store()
+            .getQueue(key)
+            .map((item) =>
+              refreshHostInput(
+                key,
+                undefined,
+                "agent-a",
+                key,
+                item,
+                "send failed",
+              ),
+            ),
+        );
+      } else {
+        expect(store().getRunState(key)).toBe("paused");
+      }
+      expect(states()).toEqual(["paused", "paused"]);
+    },
+  );
+});
+
 describe("persisted sending recovery", () => {
   it("removes a confirmed receipt after reload and preserves the next queued task", async () => {
     const head = sendingHead();

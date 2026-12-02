@@ -112,7 +112,12 @@ class TranscriptRecorder:
             **kwargs,
         )
 
-    async def apply_steers(self, messages: list, step_index: int) -> None:
+    async def apply_steers(
+        self,
+        messages: list,
+        step_index: int,
+        admitted_inputs=None,
+    ) -> None:
         """Commit input text and its receipt atomically before publication."""
         batch = []
         for message in messages:
@@ -131,6 +136,17 @@ class TranscriptRecorder:
             "apply_steers",
             messages=batch,
             step_index=step_index,
+            admitted_content={
+                key: [
+                    part.model_dump(
+                        mode="json",
+                        exclude_unset=True,
+                        exclude_none=True,
+                    )
+                    for part in content
+                ]
+                for key, content in (admitted_inputs or {}).items()
+            },
         )
 
     async def start(self) -> None:

@@ -284,7 +284,7 @@ async def main():
                            and any(b.get("text") == "native-correction"
                                    for b in message["content"])
                            for message in saved["agent"]["state"]["context"])
-                assert not workspace.steer_runs
+                assert not (await workspace.sessions.has_active_tasks())
     assert not (imports or probes or processes)
     assert not any(name == root or name.startswith(root + ".")
                    for name in sys.modules for root in forbidden)
@@ -859,7 +859,7 @@ async def test_console_exposes_unavailable_and_busy_failures(
             "plugin_busy" if state == "busy" else "backend_unavailable"
         )
         native.assert_not_called()
-        assert await workspace.task_tracker.get_status(chat.id) == "idle"
+        assert await workspace.sessions.get_status(chat.id) == "idle"
         if active:
             assert len(plugin(host).created) == 1 and not active.done()
     finally:

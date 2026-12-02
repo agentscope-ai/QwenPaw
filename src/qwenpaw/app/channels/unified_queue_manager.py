@@ -51,6 +51,40 @@ class _AdmissionQueue(asyncio.Queue):
     def __init__(self, maxsize):
         super().__init__(maxsize=maxsize)
         self.changed = asyncio.Event()
+        self._handed_off = 0
+        self._batch_size = 0
+
+    @property
+    def backlog(self):
+        return self.qsize() + self._batch_size + self._handed_off
+
+    def full(self):
+        return self.maxsize > 0 and self.backlog >= self.maxsize
+
+    def hold_batch(self, size):
+        """Reserve dequeued messages until their consumer transfers or releases them."""
+        self._batch_size = size
+        if not size:
+            self.changed.set()
+
+    def release_batch(self, count):
+        """Return a group's provisional capacity when its routing is known."""
+        self._batch_size -= count
+        self.changed.set()
+
+    def retain(self, count):
+        """Keep raw ingress slots while a session owns a waiting batch."""
+        self._handed_off += count
+
+        def release():
+            self._handed_off -= count
+            self.changed.set()
+
+        return release
+
+    @property
+    def idle(self):
+        return not self.unfinished and not self._handed_off
 
     @property
     def unfinished(self):
@@ -224,11 +258,11 @@ class UnifiedQueueManager:
             rejection = rejected()
             if rejection is not None:
                 return rejection
-            depth = state.queue.qsize() if state is not None else 0
+            depth = state.queue.backlog if state is not None else 0
             logger.warning(
                 f"Channel queue admission timed out: channel={channel_id} "
                 f"priority={priority_level} timeout={timeout:g}s "
-                f"qsize={depth}",
+                f"backlog={depth}",
             )
             return EnqueueResult(
                 False,
@@ -347,7 +381,7 @@ class UnifiedQueueManager:
                 if (
                     current is not None
                     and current.queue is queue
-                    and not queue.unfinished
+                    and queue.idle
                 ):
                     self._queues.pop(queue_key)
                 # A dead consumer may retain unfinished work. Wake blocked
@@ -501,7 +535,7 @@ class UnifiedQueueManager:
                         cancelled_count,
                         key,
                     )
-                if not state.queue.unfinished:
+                if state.queue.idle:
                     self._queues.pop(key)
                     state.queue.changed.set()
             if self._queues:
@@ -531,7 +565,7 @@ class UnifiedQueueManager:
                 async with self._lock:
                     for key, state in self._queues.items():
                         # Check if queue is empty and idle
-                        if not state.queue.unfinished:
+                        if state.queue.idle:
                             idle_time = now - state.last_activity
                             if idle_time > self._idle_timeout:
                                 to_cleanup.append((key, state))
@@ -543,7 +577,7 @@ class UnifiedQueueManager:
                         state = self._queues.get(key)
                         if (
                             state is expected
-                            and not state.queue.unfinished
+                            and state.queue.idle
                             and time.time() - state.last_activity
                             > self._idle_timeout
                         ):

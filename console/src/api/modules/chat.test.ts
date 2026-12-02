@@ -27,6 +27,42 @@ it("resolves a deep link with an explicit alias scope and abort signal", async (
   );
 });
 
+it("pauses the chat queue and returns the IDs the host parked", async () => {
+  vi.mocked(request).mockResolvedValueOnce(["input-2"]);
+  await expect(chatApi.pauseChatQueue("chat/id", "agent-a")).resolves.toEqual([
+    "input-2",
+  ]);
+  expect(request).toHaveBeenCalledWith("/console/chat/queue/chat%2Fid/pause", {
+    method: "POST",
+    headers: { "X-Agent-Id": "agent-a" },
+  });
+});
+
+it("addresses the selected paused input in the agent's chat", async () => {
+  await chatApi.resumeChatQueue("chat/id", "input/2", "agent-a", "input");
+
+  expect(request).toHaveBeenCalledWith(
+    "/console/chat/input/chat%2Fid/input%2F2/resume?scope=input",
+    { method: "POST", headers: { "X-Agent-Id": "agent-a" } },
+  );
+});
+
+it.each([
+  ["withdrawChatInput", ""],
+  ["deleteChatInput", "?discard=true"],
+] as const)(
+  "sends %s with the correct discard choice",
+  async (action, query) => {
+    vi.mocked(request).mockClear();
+    await chatApi[action]("chat/id", "input/2", "agent-a");
+
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      `/console/chat/input/chat%2Fid/input%2F2${query}`,
+      { method: "DELETE", headers: { "X-Agent-Id": "agent-a" } },
+    );
+  },
+);
+
 // ---------------------------------------------------------------------------
 // filePreviewUrl — pure function, highest ROI
 // ---------------------------------------------------------------------------
@@ -93,7 +129,10 @@ describe("chatApi.uploadFile", () => {
     } as unknown as Response);
 
     const file = new File(["content"], "img.png", { type: "image/png" });
-    const result = await chatApi.uploadFile(file);
+    const result = await chatApi.uploadFile(file, "draft-owner");
+    expect(vi.mocked(fetch).mock.calls[0][1]?.headers).toMatchObject({
+      "X-Agent-Id": "draft-owner",
+    });
     expect(result).toEqual({ url: "/uploads/img.png", file_name: "img.png" });
   });
 
@@ -323,6 +362,11 @@ describe("chatApi CRUD", () => {
     expect(request).toHaveBeenCalledWith(
       "/console/chat/stop?chat_id=chat%2F1",
       expect.objectContaining({ method: "POST" }),
+    );
+    await chatApi.stopChat("chat/1", "default", "old/run");
+    expect(request).toHaveBeenLastCalledWith(
+      "/console/chat/stop?chat_id=chat%2F1&expected_run_id=old%2Frun",
+      { method: "POST", headers: { "X-Agent-Id": "default" } },
     );
   });
 

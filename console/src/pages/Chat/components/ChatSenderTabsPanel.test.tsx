@@ -1,4 +1,3 @@
-vi.mock("../chatFeatures", () => ({ MESSAGE_QUEUE_ENABLED: true }));
 // @vitest-environment jsdom
 /**
  * ChatSenderTabsPanel tests — the two-tab strip the composer renders above the
@@ -13,7 +12,13 @@ vi.mock("../chatFeatures", () => ({ MESSAGE_QUEUE_ENABLED: true }));
  * active tab when its list empties, and verbatim prop forwarding to both
  * children.
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -79,9 +84,13 @@ vi.mock("../../../stores/backgroundTasksStore", () => ({
   ) => (sessionId ? tasks.filter((t) => t.sessionId === sessionId) : []),
 }));
 
-vi.mock("../../../stores/messageQueueStore", () => ({
+vi.mock("../../../stores/messageQueueStore", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../../stores/messageQueueStore")
+  >()),
   useMessageQueueStore: (selector: (s: unknown) => unknown) =>
     selector({
+      handoffs: new Set(),
       queues: { "sess-q": h.queueItems },
       runStates: { "sess-q": h.runState },
     }),
@@ -182,14 +191,14 @@ function queueItem(over: Record<string, unknown> = {}) {
 /** One fresh set of callbacks per render so forwarding can be asserted by identity. */
 function callbacks() {
   return {
-    onRemove: vi.fn(),
+    onWithdraw: vi.fn(),
+    onRemoveDraftFile: vi.fn(),
+    onDelete: vi.fn(),
     onEdit: vi.fn(),
     onReorder: vi.fn(),
-    onInterruptAndSend: vi.fn(),
     onClear: vi.fn(),
     onPauseResume: vi.fn(),
-    onRetry: vi.fn(),
-    onSkip: vi.fn(),
+    onSendInput: vi.fn(),
   };
 }
 
@@ -484,45 +493,39 @@ describe("ChatSenderTabsPanel clear-completed", () => {
 });
 
 describe("ChatSenderTabsPanel queue toolbar", () => {
-  it("shows the pause action while the queue runs", () => {
-    h.queueItems = [queueItem()];
-    h.runState = "running";
-    renderPanel();
-    expect(screen.getByRole("button", { name: /Pause queue/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Resume queue/ })).toBeNull();
-    expect(screen.queryByText("Paused")).toBeNull();
-    expect(screen.queryByText("Send failed")).toBeNull();
-  });
+  it.each([
+    ["running", "Pause queue", "pause", null],
+    ["paused", "Resume queue", "resume", "Paused"],
+    ["error", "Resume queue", "resume", "Send failed"],
+  ] as const)(
+    "shows and dispatches the queue action while %s",
+    (state, label, action, hint) => {
+      h.queueItems = [queueItem()];
+      h.runState = state;
+      const { props } = renderPanel();
+      expect(screen.queryByText("Paused", { exact: true }) !== null).toBe(
+        hint === "Paused",
+      );
+      expect(screen.queryByText("Send failed", { exact: true }) !== null).toBe(
+        hint === "Send failed",
+      );
+      expect(
+        screen.queryByRole("button", {
+          name: action === "pause" ? /Resume queue/ : /Pause queue/,
+        }),
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(props.onPauseResume).toHaveBeenCalledExactlyOnceWith(action);
+    },
+  );
 
-  it("shows the paused hint and switches the action to resume", () => {
-    h.queueItems = [queueItem()];
-    h.runState = "paused";
+  it("hides clear when only one of several items is local", () => {
+    h.queueItems = [
+      queueItem(),
+      queueItem({ id: "host", status: "sending", hostInput: "paused" }),
+    ];
     renderPanel();
-    expect(screen.getByText("Paused")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Resume queue/ })).toBeTruthy();
-    expect(screen.queryByText("Send failed")).toBeNull();
-  });
-
-  it("shows the send-failed hint and switches the action to resume", () => {
-    h.queueItems = [queueItem()];
-    h.runState = "error";
-    renderPanel();
-    expect(screen.getByText("Send failed")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Resume queue/ })).toBeTruthy();
-    expect(screen.queryByText("Paused")).toBeNull();
-  });
-
-  it("calls the pause/resume handler from the toolbar action", () => {
-    h.queueItems = [queueItem()];
-    const { props } = renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: /Pause queue/ }));
-    expect(props.onPauseResume).toHaveBeenCalledTimes(1);
-  });
-
-  it("hides the clear action while a single message is queued", () => {
-    h.queueItems = [queueItem()];
-    renderPanel();
-    expect(screen.queryByRole("button", { name: /Clear queue/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Clear.*queue/ })).toBeNull();
   });
 
   it("offers the clear action once more than one message is queued", () => {
@@ -624,22 +627,47 @@ describe("ChatSenderTabsPanel prop forwarding", () => {
     expect(last.items).toBe(items);
   });
 
-  it("forwards all eight queue callbacks by identity", () => {
-    h.queueItems = [queueItem()];
-    const { props } = renderPanel();
-    const last = h.queuePanelProps[h.queuePanelProps.length - 1];
-    for (const name of [
-      "onRemove",
-      "onEdit",
-      "onReorder",
-      "onInterruptAndSend",
-      "onClear",
-      "onPauseResume",
-      "onRetry",
-      "onSkip",
-    ]) {
-      expect(last[name]).toBe(props[name as keyof typeof props]);
-    }
+  it("keeps the draft pending until its whole file selection finishes uploading", async () => {
+    h.queueItems = [queueItem({ status: "draft" })];
+    let finish!: () => void;
+    const onUploadDraftFiles = vi.fn<
+      (id: string, files: File[]) => Promise<void>
+    >(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { props } = renderPanel({ onUploadDraftFiles });
+    const panel = () => h.queuePanelProps[h.queuePanelProps.length - 1];
+    const file = new File(["image"], "photo.png");
+    const other = new File(["image 2"], "photo2.png");
+    let upload!: Promise<void>;
+    act(() => {
+      upload = (
+        panel().onUploadDraftFiles as (
+          id: string,
+          files: File[],
+        ) => Promise<void>
+      )("q1", [file, other]);
+    });
+    expect(onUploadDraftFiles).toHaveBeenCalledExactlyOnceWith("q1", [
+      file,
+      other,
+    ]);
+    expect(panel().uploadingDraftIds).toEqual(new Set(["q1"]));
+    await act(async () => {
+      finish();
+      await upload;
+    });
+    expect(panel().uploadingDraftIds).toEqual(new Set());
+    expect(props.onSendInput).not.toHaveBeenCalled();
+    expect(props.onDelete).not.toHaveBeenCalled();
+    await act(async () =>
+      (panel().onWithdraw as (id: string) => Promise<void>)("q1"),
+    );
+    expect(props.onWithdraw).not.toHaveBeenCalled();
+    expect(panel().editingId).toBe("q1");
   });
 
   it("uses the dark finished-only badge palette", () => {

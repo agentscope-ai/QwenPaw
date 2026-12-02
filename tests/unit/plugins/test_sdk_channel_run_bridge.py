@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Controlled real TaskTracker cancellation; author callback remains public."""
+"""Controlled real SessionRegistry cancellation; author callback remains public."""
 
 # Inspect host ownership and cleanup state at the tested bridge boundary.
 # pylint: disable=protected-access
@@ -57,7 +57,7 @@ async def test_repeated_cancellation_preserves_queued_terminal_callback(
             async with asyncio.timeout(WAIT_TIMEOUT):
                 while not ctx.storage.read_json("model.json", []):
                     await asyncio.sleep(0.01)
-            tracker = (await host._workspace("test")).task_tracker
+            tracker = (await host._workspace("test")).sessions
             tasks = await tracker.snapshot_active_tasks()
             producers = {
                 key: task
@@ -239,11 +239,10 @@ async def test_host_close_retains_native_tracker_completion_callback(
         )
         await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT)
         native = callback_tasks[0]
-        active = await workspace.task_tracker.snapshot_active_tasks(
+        active = await workspace.sessions.snapshot_active_tasks(
             owner=workspace,
         )
         assert len(active) == 1 and native in active.values()
-        assert "_producer" in native.get_coro().__qualname__
         closing = asyncio.create_task(host.close())
         try:
             if timeout_then_retry:

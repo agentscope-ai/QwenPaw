@@ -12,7 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, Optional, Union
+from typing import Any, AsyncGenerator, Dict, Literal, Optional, Union
 
 from fastapi import (
     APIRouter,
@@ -22,14 +22,17 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
 
 from qwenpaw.schemas import (
     AgentRequest,
+    Message,
     _coerce_content_item,
 )
 from qwenpaw.tool_calls import CancelReason
+from qwenpaw.runtime.console_turn_state import CLIENT_ID
+from qwenpaw.runtime.session_input import InputReceipt, SessionInput
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
 from ...providers.thinking import ThinkingPreference
 from ...services.session_thinking import (
@@ -39,14 +42,20 @@ from ...services.session_thinking import (
     thinking_view,
 )
 from ...config.config import ModelSlotConfig, load_agent_config
-from ...utils.io_utils import run_sync_io
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...utils.logging import LOG_FILE_PATH, sanitize_log_value
+from ..sessions.delivery import (
+    prepare_channel_run,
+    receive_channel,
+    workspace_accepts_input,
+)
 from ..agent_context import get_agent_for_request
 from ..approvals.display import approval_display_fields
 from ..chats.models import ChatUpdate
+from ..chats.resolver import is_app_owned_chat
 from ..chats.title_generator import generate_and_update_title
 from ..replay_snapshot import ReplayPrefix
-from ..task_tracker import REPLAY_END_SSE, RunUnavailableError
+from ..sessions.events import REPLAY_END_SSE
 from ..notification_store import snapshot as notification_snapshot
 from ..utils import check_upload_size
 
@@ -192,6 +201,15 @@ async def _persist_pending_model_settings(workspace, chat, request_context):
     return chat
 
 
+async def _guard_decision_approval(workspace, request_context):
+    """Keep tool approval strict when the requested reviewer is unavailable."""
+    if str(request_context.get("approval_level", "")).upper() != "JEV":
+        return
+    config = await run_sync_io(load_agent_config, workspace.agent_id)
+    if not await run_sync_io(decision_model_configured, config):
+        request_context["approval_level"] = "STRICT"
+
+
 async def _persist_pending_project_dirs(
     workspace,
     chat,
@@ -226,16 +244,7 @@ async def _persist_pending_project_dirs(
         chat,
         request_context,
     )
-    if str(request_context.get("approval_level", "")).upper() == "JEV":
-        config = await run_sync_io(load_agent_config, workspace.agent_id)
-        configured = await run_sync_io(
-            decision_model_configured,
-            config,
-        )
-        if not configured:
-            # A requested decision review must not become automatic execution
-            # when the model is unavailable.
-            request_context["approval_level"] = "STRICT"
+    await _guard_decision_approval(workspace, request_context)
 
     raw_list = request_context.pop("session_project_dirs", None)
     raw_single = request_context.pop("session_project_dir", None)
@@ -433,6 +442,30 @@ def _empty_sse_response() -> StreamingResponse:
     )
 
 
+def _raise_chat_start_error(receipt: InputReceipt) -> None:
+    if receipt.reason == "capacity":
+        raise HTTPException(
+            status_code=503,
+            detail="Session execution capacity reached",
+        )
+    if receipt.reason == "unknown_session":
+        raise HTTPException(status_code=404, detail="Chat not found")
+    if receipt.reason == "workspace_unavailable":
+        raise HTTPException(status_code=503, detail="Workspace unavailable")
+    if receipt.reason == "busy":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A task is already running for this chat. Wait for it "
+                "to finish or use a different session_id."
+            ),
+        )
+    raise HTTPException(
+        status_code=500,
+        detail="Could not start chat execution",
+    )
+
+
 def _tail_text_file(
     path: Path,
     *,
@@ -502,15 +535,21 @@ async def post_console_chat(
         name=name,
         **_chat_registration_fields(native_payload),
     )
-    tracker = workspace.task_tracker
+    sessions = workspace.sessions
+    response_headers = {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    }
 
     replay_prefix: list[str] | ReplayPrefix = []
     if is_reconnect:
+        run = sessions.active_run(chat.id)
         materialized_replay = (
             request.query_params.get("materialized_replay") == "1"
         )
         replay_prefix, queue = await _attach_reconnect(
-            tracker,
+            sessions,
             chat.id,
             materialized_replay,
         )
@@ -520,6 +559,8 @@ async def post_console_chat(
             # completes normally and falls back to the persisted
             # history. Returning a JSON null here left the chat blank.
             return _empty_sse_response()
+        if run is not None:
+            response_headers["X-QwenPaw-Run-Id"] = run.run_id
     else:
         # The web UI allocates a Chat UUID before its first message. Give
         # that explicit placeholder the same first-turn naming behavior as
@@ -545,28 +586,21 @@ async def post_console_chat(
         # ContextVarsSetupHook (from the chat meta persisted above);
         # the router no longer pre-resolves or injects them.
 
-        try:
-            queue, is_new_run = await tracker.attach_or_start(
-                chat.id,
-                native_payload,
-                console_channel.stream_one,
-                owner=workspace,
-                on_finished=workspace.chat_manager.mark_chat_finished,
-                can_start=lambda: workspace.chat_manager.can_start_run(
-                    chat.id,
-                ),
-            )
-        except RunUnavailableError as exc:
-            raise HTTPException(409, str(exc)) from exc
-        if not is_new_run:
-            await tracker.detach_subscriber(chat.id, queue)
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "A task is already running for this chat. Wait for it "
-                    "to finish or use a different session_id."
-                ),
-            )
+        agent_request = console_channel.build_agent_request_from_native(
+            native_payload,
+        )
+        receipt, queue = await receive_channel(
+            workspace,
+            console_channel,
+            SessionInput.from_request(chat.id, agent_request),
+            agent_request,
+            start_only=True,
+            subscribe=True,
+        )
+        if queue is None:
+            _raise_chat_start_error(receipt)
+
+        response_headers["X-QwenPaw-Run-Id"] = receipt.run_id
 
         # Title generation is only needed when starting a new run.
         if first_text and chat.name == name:
@@ -582,13 +616,13 @@ async def post_console_chat(
 
     relay_run = request.headers.get("X-QwenPaw-Relay-Run")
     if relay_run:
-        active = await tracker.snapshot_active_tasks()
+        active = await sessions.snapshot_active_tasks()
         request.app.state.relay_runs.track(relay_run, active.get(chat.id))
 
     async def event_generator() -> AsyncGenerator[str, None]:
         # Hold iterator so finally can aclose(); guarantees stream_from_queue's
         # finally (detach_subscriber) on client abort / generator teardown.
-        stream_it = tracker.stream_from_queue(
+        stream_it = sessions.stream_from_queue(
             queue,
             chat.id,
             recover_overflow=True,
@@ -609,17 +643,212 @@ async def post_console_chat(
         finally:
             await stream_it.aclose()
             # Prefix reads can fail before stream_it starts its own finally.
-            await tracker.detach_subscriber(chat.id, queue)
+            await sessions.detach_subscriber(chat.id, queue)
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=response_headers,
     )
+
+
+class ConsoleChatInput(BaseModel):
+    chat_id: str
+    input: list[Message] = Field(min_length=1)
+    intent: Literal["auto", "steer", "follow_up"] = "auto"
+    expected_run_id: str | None = None
+    submitted_during_run_id: str | None = None
+    approval_level: str | None = None
+    input_id: str = Field(
+        default_factory=lambda: uuid.uuid4().hex,
+        min_length=1,
+    )
+
+
+async def _get_console_input_chat(request, chat_id):
+    workspace = await get_agent_for_request(request)
+    chat = await workspace.chat_manager.get_chat(chat_id)
+    if (
+        chat is None
+        or chat.channel != "console"
+        or chat.source == "subagent"
+        or is_app_owned_chat(chat)
+    ):
+        raise HTTPException(status_code=404, detail="Console chat not found")
+    return workspace, chat
+
+
+@router.post("/chat/input", response_model=InputReceipt)
+async def post_console_chat_input(body: ConsoleChatInput, request: Request):
+    """Submit input independently of the client receiving the reply."""
+    workspace, chat = await _get_console_input_chat(request, body.chat_id)
+    if any(
+        message.role != "user"
+        or message.type != "message"
+        or not message.content
+        or any(
+            getattr(block, "type", None)
+            not in ("text", "image", "audio", "video", "file")
+            for block in message.content
+        )
+        for message in body.input
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Expected authored user input",
+        )
+    if body.intent == "steer" and not body.expected_run_id:
+        raise HTTPException(status_code=422, detail="Expected a target run ID")
+    request_context = {}
+    if body.approval_level:
+        request_context["approval_level"] = body.approval_level
+        await _guard_decision_approval(workspace, request_context)
+    for index, message in enumerate(body.input):
+        client_id = body.input_id if index == 0 else message.id
+        metadata = dict(message.metadata or {})
+        saved_id = metadata.get(CLIENT_ID)
+        if not isinstance(saved_id, str) or not saved_id:
+            metadata[CLIENT_ID] = client_id
+        message.metadata = metadata
+    agent_request = AgentRequest(
+        channel=chat.channel,
+        session_id=chat.session_id,
+        user_id=chat.user_id,
+        input=body.input,
+        request_context=request_context,
+    )
+    envelope = SessionInput.from_request(chat.id, agent_request)
+    envelope.intent = body.intent
+    envelope.input_id = body.input_id
+    envelope.expected_run_id = body.expected_run_id
+    if body.intent == "auto" and not body.expected_run_id:
+        envelope.submitted_during_run_id = body.submitted_during_run_id
+    return await workspace.deliver(envelope, native_request=agent_request)
+
+
+@router.get("/chat/input/{chat_id}/{input_id}", response_model=InputReceipt)
+async def get_console_input(chat_id: str, input_id: str, request: Request):
+    """Read the current process-local disposition of a Console submission."""
+    workspace = await get_agent_for_request(request)
+    chat = await workspace.chat_manager.get_chat(chat_id)
+    if chat and chat.channel == "console":
+        receipt = workspace.sessions.console_receipt(chat, input_id)
+        if receipt is not None:
+            return receipt
+    raise HTTPException(status_code=404, detail="Input receipt unavailable")
+
+
+@router.delete("/chat/input/{chat_id}/{input_id}", response_model=InputReceipt)
+async def withdraw_console_input(
+    chat_id: str,
+    input_id: str,
+    request: Request,
+    discard: bool = False,
+):
+    """Withdraw a waiting submission without stopping the active run."""
+    workspace, chat = await _get_console_input_chat(request, chat_id)
+    receipt, accepted = workspace.sessions.withdraw_console_input(
+        chat,
+        input_id,
+        discard,
+    )
+    if receipt is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Input receipt unavailable",
+        )
+    if not accepted:
+        raise HTTPException(status_code=409, detail="Input no longer pending")
+    if receipt.guarantee == "durably_committed":
+        await run_sync_io(
+            workspace.transcript_store.fail_steers,
+            session_id=chat.session_id,
+            user_id=chat.user_id,
+            channel=chat.channel,
+            client_message_id=input_id,
+            reason=receipt.status,
+        )
+    return receipt
+
+
+@router.post("/chat/queue/{chat_id}/pause")
+async def pause_console_queue(chat_id: str, request: Request) -> list[str]:
+    """Pause waiting Console inputs and return all their IDs."""
+    workspace, chat = await _get_console_input_chat(request, chat_id)
+    return workspace.sessions.pause_console_queue(chat.id, workspace)
+
+
+@router.post(
+    "/chat/input/{chat_id}/{input_id}/resume",
+    response_model=InputReceipt,
+)
+async def resume_console_queue(
+    chat_id: str,
+    input_id: str,
+    request: Request,
+    scope: Literal["queue", "next", "input"] = "queue",
+):
+    """Resume all paused inputs (queue), resume one in order (next), or
+    interrupt the current reply to send the selected input now (input).
+    """
+    workspace, chat = await _get_console_input_chat(request, chat_id)
+    if not await workspace_accepts_input(workspace):
+        raise HTTPException(status_code=503, detail="Workspace unavailable")
+    channel = await workspace.channel_manager.get_channel("console")
+    if channel is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Console channel unavailable",
+        )
+
+    def prepare(envelope, payload):
+        return prepare_channel_run(workspace, channel, envelope, payload)
+
+    sessions = workspace.sessions
+    if scope != "input":
+        receipt, reason = sessions.resume_console_queue(
+            chat,
+            input_id,
+            workspace,
+            prepare,
+            only_selected=scope == "next",
+        )
+    else:
+        ready = asyncio.get_running_loop().create_future()
+        receipt, target, reason = sessions.send_console_input_now(
+            chat,
+            input_id,
+            workspace,
+            prepare,
+            ready,
+        )
+        if target:
+            # Stop the model before tool cleanup yields. Otherwise a late
+            # chunk can reach persisted history even if SSE drops it.
+            target.cancel(CancelReason.USER.value)
+
+            async def stop_previous():
+                stopped = False
+                try:
+                    await _stop_console_run(
+                        request,
+                        workspace,
+                        chat.id,
+                        chat.session_id,
+                        CancelReason.USER,
+                        target,
+                    )
+                    stopped = True
+                finally:
+                    # The successor owns the session but may start its tools
+                    # only after the previous run's foreground tools stop.
+                    ready.set_result(stopped)
+
+            await run_async_to_completion(stop_previous())
+    if reason:
+        status = {"unknown_input": 404, "capacity": 503, "busy": 409}[reason]
+        raise HTTPException(status_code=status, detail=reason)
+    return receipt
 
 
 @router.post(
@@ -631,6 +860,7 @@ async def post_console_chat_stop(
     request: Request,
     chat_id: str = Query(..., description="Chat id (ChatSpec.id) to stop"),
     cancel_reason: CancelReason = Query(default=CancelReason.USER),
+    expected_run_id: str | None = None,
     initiator: str = Query(
         default="",
         description=(
@@ -664,31 +894,22 @@ async def post_console_chat_stop(
         if chat is not None:
             runtime_session_id = chat.session_id
 
-    tool_cancelled = 0
-    app_services = getattr(request.app.state, "app_services", None)
-    coordinator = getattr(app_services, "tool_coordinator", None)
-    cancel_session = getattr(
-        coordinator,
-        "cancel_running_for_session",
-        None,
-    )
-    if runtime_session_id and callable(cancel_session):
-        # Tool calls have their own task owner. Cancel them before cancelling
-        # the producer so subprocess bridges can observe cancel_event and tear
-        # down the process tree deterministically.
-        tool_cancelled = await cancel_session(
-            runtime_session_id,
-            agent_id=workspace.agent_id,
-            reason=cancel_reason,
-        )
-
-    logger.debug(
-        "[STOP API] Got workspace, calling task_tracker.request_stop...",
-    )
-    run_stopped = await workspace.task_tracker.request_stop(
+    target = workspace.sessions.begin_stop(
         resolved_chat_id,
-        reason=cancel_reason.value,
+        expected_run_id,
+        pause_followups=cancel_reason == CancelReason.USER,
     )
+    if expected_run_id is not None and target is None:
+        return {"stopped": False}
+    tool_cancelled = await _stop_console_run(
+        request,
+        workspace,
+        resolved_chat_id,
+        runtime_session_id,
+        cancel_reason,
+        target,
+    )
+    run_stopped = target is not None
     stopped = run_stopped or tool_cancelled > 0
 
     # One INFO audit line so a cancelled session can be traced back to WHO
@@ -705,6 +926,40 @@ async def post_console_chat_stop(
         tool_cancelled,
     )
     return {"stopped": stopped}
+
+
+async def _stop_console_run(
+    request,
+    workspace,
+    chat_id,
+    session_id,
+    reason,
+    target,
+):
+    """Cancel the chat's foreground tools and join its pinned run."""
+    tool_cancelled = 0
+    app_services = getattr(request.app.state, "app_services", None)
+    coordinator = getattr(app_services, "tool_coordinator", None)
+    cancel_session = getattr(
+        coordinator,
+        "cancel_running_for_session",
+        None,
+    )
+    try:
+        if session_id and callable(cancel_session):
+            tool_cancelled = await cancel_session(
+                session_id,
+                agent_id=workspace.agent_id,
+                reason=reason,
+            )
+    finally:
+        if target:
+            await workspace.sessions.request_stop(
+                chat_id,
+                reason=reason.value,
+                expected_run_id=target.run_id,
+            )
+    return tool_cancelled
 
 
 @router.post("/upload", response_model=dict, summary="Upload file for chat")
@@ -1208,68 +1463,43 @@ async def post_console_chat_task(
         started_at=time.time(),
     )
     timed_out = False
-    producer_error: Exception | None = None
-    producer_cancelled = False
-    tracker = workspace.task_tracker
+    last_response: Optional[Dict[str, Any]] = None
+    sessions = workspace.sessions
 
     async def _tracked_stream(payload: dict) -> AsyncGenerator[str, None]:
-        """Expose the background run to TaskTracker without hiding failures."""
-        nonlocal producer_cancelled, producer_error
-        try:
-            async for sse_line in console_channel.stream_one(payload):
-                yield sse_line
-        except asyncio.CancelledError:
-            producer_cancelled = True
-            raise
-        except Exception as exc:
-            producer_error = exc
-            raise
+        """Capture the latest event for the polling task result."""
+        nonlocal last_response
+        async for sse_line in console_channel.stream_one(payload):
+            parsed = _parse_sse_payload(sse_line)
+            if parsed and parsed.get("type") != "turn_usage":
+                last_response = parsed
+            yield sse_line
 
-    try:
-        queue, is_new_run = await tracker.attach_or_start(
-            chat.id,
-            native_payload,
-            _tracked_stream,
-            owner=workspace,
-            on_finished=workspace.chat_manager.mark_chat_finished,
-            can_start=lambda: workspace.chat_manager.can_start_run(
-                chat.id,
-            ),
-        )
-    except RunUnavailableError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    if not is_new_run:
-        await tracker.detach_subscriber(chat.id, queue)
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "A task is already running for this chat. Wait for it to "
-                "finish or use a different session_id."
-            ),
-        )
+    agent_request = console_channel.build_agent_request_from_native(
+        native_payload,
+    )
+    receipt, _ = await receive_channel(
+        workspace,
+        console_channel,
+        SessionInput.from_request(chat.id, agent_request),
+        agent_request,
+        _tracked_stream,
+        start_only=True,
+    )
+    if receipt.disposition != "started":
+        _raise_chat_start_error(receipt)
+
+    run = sessions.active_run(chat.id)
 
     # pylint: disable-next=too-many-branches
     async def _run() -> None:
-        last_response: Optional[Dict[str, Any]] = None
         finalize_started = False
         try:
-            async for sse_line in tracker.stream_from_queue(queue, chat.id):
-                parsed = _parse_sse_payload(sse_line)
-                if parsed and parsed.get("type") != "turn_usage":
-                    last_response = parsed
-
-            # ``stream_from_queue`` intentionally consumes cancellation so an
-            # aborted SSE client does not leak it.  This background consumer,
-            # however, owns the tracked run and must preserve task
-            # cancellation.
-            current_task = asyncio.current_task()
-            if current_task is not None and current_task.cancelling():
+            await run.wait()
+            if run.outcome == "cancelled":
                 raise asyncio.CancelledError
-
-            if producer_cancelled:
-                raise asyncio.CancelledError
-            if producer_error is not None:
-                raise producer_error
+            if run.error is not None:
+                raise run.error
 
             # Fork subagents: commit dirty worktree so branch tips are
             # mergeable before exposing a completed task result.
@@ -1307,8 +1537,10 @@ async def post_console_chat_task(
                     }
                     return
         except asyncio.CancelledError:
-            if is_new_run:
-                await tracker.request_stop(chat.id)
+            await sessions.request_stop(
+                chat.id,
+                expected_run_id=receipt.run_id,
+            )
             cancel_error = _background_task_cancel_error(
                 timed_out=timed_out,
                 timeout_seconds=effective_timeout,

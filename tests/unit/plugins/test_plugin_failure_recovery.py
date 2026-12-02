@@ -897,17 +897,22 @@ def test_existing_provision_can_gain_restartable_cleanup_without_setup(
     )
 
 
-@pytest.mark.asyncio
-async def test_workspace_stop_releases_its_plugin_bindings(registry):
+@pytest.fixture
+def retiring_workspace(tmp_path):
     from qwenpaw.app.workspace.workspace import Workspace
 
-    old = Workspace.__new__(Workspace)
-    old.agent_id = "same-agent"
-    old.plugins = WorkspacePlugins()
-    old._started = True
-    old._start_attempted = True
-    old._backend_runtime = None
+    old = Workspace("same-agent", str(tmp_path))
+    old._started = old._start_attempted = True
     old._service_manager = SimpleNamespace(stop_all=AsyncMock(), services={})
+    return old
+
+
+@pytest.mark.asyncio
+async def test_workspace_stop_releases_its_plugin_bindings(
+    registry,
+    retiring_workspace,
+):
+    old = retiring_workspace
     new = workspace()
     registry.projector = WorkspaceProjector(lambda: [old])
     api = PluginApi("stop-workspace", {}, {"id": "stop-workspace"})
@@ -939,16 +944,11 @@ async def test_workspace_stop_continues_after_failed_plugin_revoke(
     registry,
     final,
     preserve_reused,
+    retiring_workspace,
 ):
-    from qwenpaw.app.task_tracker import TaskTracker
-    from qwenpaw.app.workspace.workspace import Workspace
     from qwenpaw.plugins.lifecycle import QuiescenceError
 
-    old = Workspace.__new__(Workspace)
-    old.agent_id = "retiring"
-    old._started = old._start_attempted = True
-    old._task_tracker = TaskTracker()
-    old._service_manager = SimpleNamespace(stop_all=AsyncMock(), services={})
+    old = retiring_workspace
     backend = SimpleNamespace(close=AsyncMock())
     old._backend_runtime = backend
     registry.projector = WorkspaceProjector(lambda: [])
@@ -990,16 +990,15 @@ async def test_workspace_stop_continues_after_failed_plugin_revoke(
 
 
 @pytest.mark.asyncio
-async def test_workspace_stop_retains_failed_backend_for_retry(registry):
-    from qwenpaw.app.workspace.workspace import Workspace
-
-    old = Workspace.__new__(Workspace)
-    old.agent_id = "retiring"
-    old._started = old._start_attempted = True
-    old._service_manager = SimpleNamespace(
-        stop_all=AsyncMock(side_effect=[RuntimeError("service busy"), None]),
-        services={},
-    )
+async def test_workspace_stop_retains_failed_backend_for_retry(
+    registry,
+    retiring_workspace,
+):
+    old = retiring_workspace
+    old._service_manager.stop_all.side_effect = [
+        RuntimeError("service busy"),
+        None,
+    ]
     backend = SimpleNamespace(
         close=AsyncMock(side_effect=[RuntimeError("backend busy"), None]),
     )

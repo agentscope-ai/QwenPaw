@@ -107,7 +107,7 @@ def register(plugin, spec):
             self._prepare_stop_lock = asyncio.Lock()
             self._calls = {}
             self._call_done = {}
-            self._tracker_calls = set()
+            self._response_tasks = set()
             self._terminal_notifications = set()
             self._sdk_id = uuid.uuid4().hex
             self._stream_contexts = {}
@@ -382,7 +382,19 @@ def register(plugin, spec):
                 "_sdk_session_scope": message.session_scope,
                 "_sdk_sender_id": message.sender_id,
             }
+            if message.thread_id:
+                request.channel_meta["thread_id"] = message.thread_id
             return request
+
+        def _acl_identity(self, payload):
+            if isinstance(payload, _Incoming):
+                payload = payload.requests[0]
+            return super()._acl_identity(payload)
+
+        def reply_scope(self, payload):
+            if isinstance(payload, _Incoming):
+                payload = payload.requests[0]
+            return super().reply_scope(payload)
 
         def get_debounce_key(self, payload):
             if isinstance(payload, _Incoming):
@@ -395,7 +407,7 @@ def register(plugin, spec):
             return super().get_debounce_key(payload)
 
         def _debounce_payload(self, payload):
-            key = self.get_debounce_key(payload)
+            key = self._message_debounce_key(payload)
             meta = getattr(payload, "channel_meta", {}) or {}
             ids = tuple(meta.get("_sdk_message_ids", ()))
             previous = self._pending_message_ids.pop(key, ())
@@ -513,12 +525,12 @@ def register(plugin, spec):
             from .custody import TASK_STOP_SECONDS
 
             # A transport must stay usable for cancellation/final stream events
-            # until its actual consumers and TaskTracker producers have
+            # until its actual consumers and SessionRegistry producers have
             # stopped.
             while self._calls or self._terminal_notifications:
                 for task in sorted(
                     self._calls.keys() | self._terminal_notifications,
-                    key=lambda item: item not in self._tracker_calls,
+                    key=lambda item: item not in self._response_tasks,
                 ):
                     if task in self._terminal_notifications:
                         # A submitted terminal may already have changed remote
@@ -585,22 +597,22 @@ def register(plugin, spec):
             ) == self._sdk_id
 
         def merge_requests(self, requests):
-            if requests and isinstance(requests[0], _Incoming):
-                return _Incoming(
-                    tuple(
-                        item
-                        for incoming in requests
-                        for item in incoming.requests
-                        if self._owns_request(item)
-                    ),
-                )
-            return super().merge_requests(
-                [item for item in requests if self._owns_request(item)],
+            return _Incoming(
+                tuple(
+                    request
+                    for incoming in requests
+                    for request in (
+                        incoming.requests
+                        if isinstance(incoming, _Incoming)
+                        else (incoming,)
+                    )
+                    if self._owns_request(request)
+                ),
             )
 
         async def consume_one(self, payload):
             if self._owns_request(payload):
-                await super().consume_one(payload)
+                return await super().consume_one(payload)
 
         async def _consume_one_request(self, payload):
             if not self._owns_request(payload):
@@ -631,14 +643,23 @@ def register(plugin, spec):
                     session_id=session_id,
                 ),
             ):
-                if isinstance(payload, _Incoming):
+                batch = isinstance(payload, _Incoming)
+                allowed = [payload]
+                if batch:
                     allowed = []
                     for request in payload.requests:
-                        if await self._access_control_gate(request):
-                            continue
-                        allowed.append(request)
-                    if not allowed:
-                        return
+                        if not await self._access_control_gate(request):
+                            allowed.append(request)
+                if not allowed:
+                    return
+                key = self._message_debounce_key(allowed[0])
+                allowed, _, _ = await self._partition_session_items(
+                    allowed,
+                    self._pending_message_ids.get(key, ()),
+                )
+                if not allowed:
+                    return
+                if batch:
                     payload = super().merge_requests(allowed)
                     # Identity comes from the first accepted sender.
                     # Delivery addresses may expire, so use the newest
@@ -664,15 +685,18 @@ def register(plugin, spec):
                             )
                         ),
                     }
-                await super()._consume_one_request(payload)
+                return await super()._consume_one_request(payload)
 
-        async def _stream_with_tracker(self, payload):
+        async def _stream_session_response(self, payload):
             if not self._receiving:
                 return
-            async with self._owned_call():
+            async with self._owned_call(), plugin._invocation(
+                workspace_id=self._workspace.agent_id,
+                session_id=payload.session_id,
+            ):
                 task = asyncio.current_task()
-                self._tracker_calls.add(task)
-                stream = super()._stream_with_tracker(payload)
+                self._response_tasks.add(task)
+                stream = super()._stream_session_response(payload)
                 try:
                     async for event in stream:
                         yield event
@@ -686,7 +710,7 @@ def register(plugin, spec):
                         try:
                             await self._end_run(payload)
                         finally:
-                            self._tracker_calls.discard(task)
+                            self._response_tasks.discard(task)
 
         def _set_run_status(self, request, status):
             state = self._run_states.get(id(request))

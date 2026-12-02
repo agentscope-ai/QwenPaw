@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Internal production TaskTracker boundary for public Channel callbacks."""
+"""Internal production SessionRegistry boundary for public Channel callbacks."""
 
 # Inspect host ownership and cleanup state at the tested bridge boundary.
 # pylint: disable=protected-access
@@ -93,10 +93,10 @@ plugin = Plugin()
         cancellation = None
         try:
             await wait_flag(ctx, "entered.json")
-            runs = await workspace.task_tracker.list_active_tasks()
+            runs = await workspace.sessions.list_active_tasks()
             assert len(runs) == 1
             cancellation = asyncio.create_task(
-                workspace.task_tracker.request_stop(runs[0]),
+                workspace.sessions.request_stop(runs[0]),
             )
             done, _ = await asyncio.wait({cancellation}, timeout=WAIT_TIMEOUT)
             assert (
@@ -105,7 +105,7 @@ plugin = Plugin()
             assert await cancellation is True
             assert ctx.storage.read_json("observed-cancel.json") is True
             assert ctx.storage.read_json("stopped.json") is True
-            assert not await workspace.task_tracker.has_active_tasks()
+            assert not await workspace.sessions.has_active_tasks()
         finally:
             release.touch()
             if cancellation is not None:
@@ -200,17 +200,17 @@ plugin = Plugin()
         )
         try:
             await wait_flag(ctx, "delta.json")
-            runs = await workspace.task_tracker.list_active_tasks()
+            runs = await workspace.sessions.list_active_tasks()
             assert len(runs) == 1
-            assert await workspace.task_tracker.request_stop(runs[0])
+            assert await workspace.sessions.request_stop(runs[0])
             assert ctx.storage.read_json("model-stopped.json") is True
             rows = ctx.storage.read_json("events.json")
             assert [row["phase"] for row in rows].count("end") == 1
             assert rows[-1] == {"phase": "end", "status": "cancelled"}
-            assert not await workspace.task_tracker.has_active_tasks()
+            assert not await workspace.sessions.has_active_tasks()
         finally:
-            for run in await workspace.task_tracker.list_active_tasks():
-                await workspace.task_tracker.request_stop(run)
+            for run in await workspace.sessions.list_active_tasks():
+                await workspace.sessions.request_stop(run)
             await host.stop_channel("cancel-stream")
 
 
@@ -444,26 +444,22 @@ async def test_stop_waits_for_invocation_not_long_lived_queue_worker(
             {"token": "test-channel-token"},
         )
         workspace = await host._workspace("test")
-        tracker = workspace.task_tracker
-        attach = tracker.attach_or_start
+        channel = await workspace.channel_manager.get_channel(
+            "sdk-contract-channel",
+        )
+        process = channel._process
         waiting = asyncio.Event()
         release = asyncio.Event()
         requests = []
 
-        async def attach_with_queue_gate(*args, **kwargs):
-            queue, fresh = await attach(*args, **kwargs)
-            get = queue.get
+        async def gated_process(request):
+            requests.append(asyncio.current_task())
+            waiting.set()
+            await release.wait()
+            async for event in process(request):
+                yield event
 
-            async def gated_get():
-                requests.append(asyncio.current_task())
-                waiting.set()
-                await release.wait()
-                return await get()
-
-            monkeypatch.setattr(queue, "get", gated_get)
-            return queue, fresh
-
-        monkeypatch.setattr(tracker, "attach_or_start", attach_with_queue_gate)
+        monkeypatch.setattr(channel, "_process", gated_process)
         await host.receive_channel(
             "sdk-contract-channel",
             ChannelMessage(
@@ -483,13 +479,14 @@ async def test_stop_waits_for_invocation_not_long_lived_queue_worker(
             host.assert_quiescent("extension-contract")
             # Host queue workers can survive a completed plugin invocation.
             assert requests and all(
-                request.cancelled() and request is not consumer
+                request.done()
+                and request.cancelling()
+                and request is not consumer
                 for request in requests
             )
             assert not consumer.done() and consumer.cancelling() == 0
             assert (await host.reload("extension-contract")).ok
             # A new generation reuses the same manager queue/session safely.
-            monkeypatch.setattr(tracker, "attach_or_start", attach)
             await host.start_channel(
                 "sdk-contract-channel",
                 {"token": "test-channel-token"},

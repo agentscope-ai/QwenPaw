@@ -50,11 +50,11 @@ class TestIsAgentBusy:
         tracker = SimpleNamespace(
             has_active_tasks=lambda: _async_true(),
         )
-        workspace = SimpleNamespace(task_tracker=tracker)
+        workspace = SimpleNamespace(sessions=tracker)
         assert await pu.is_agent_busy(workspace) is True
 
     async def test_not_busy_without_tracker(self):
-        workspace = SimpleNamespace(task_tracker=None)
+        workspace = SimpleNamespace(sessions=None)
         assert await pu.is_agent_busy(workspace) is False
 
     async def test_error_returns_false(self):
@@ -62,7 +62,7 @@ class TestIsAgentBusy:
             raise RuntimeError("tracker down")
 
         workspace = SimpleNamespace(
-            task_tracker=SimpleNamespace(has_active_tasks=boom),
+            sessions=SimpleNamespace(has_active_tasks=boom),
         )
         assert await pu.is_agent_busy(workspace) is False
 

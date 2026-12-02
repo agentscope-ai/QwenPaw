@@ -22,7 +22,7 @@ class ControlContext:
     """Context for control command execution.
 
     Attributes:
-        workspace: Current workspace instance (for task_tracker, etc.)
+        workspace: Workspace that owns the session and its running commands
         payload: Original message payload (native dict or AgentRequest)
         channel: Channel instance
         session_id: Normalized session ID (e.g. "console:user1")

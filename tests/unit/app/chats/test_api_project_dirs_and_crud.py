@@ -660,8 +660,9 @@ def _chat_workspace(*, agent_id: str = "agent-x", status: str = "idle"):
     """Workspace carrying the collaborators ``get_chat`` touches."""
     return SimpleNamespace(
         agent_id=agent_id,
-        task_tracker=SimpleNamespace(
+        sessions=SimpleNamespace(
             get_status=AsyncMock(return_value=status),
+            active_run=lambda _: None,
         ),
         backend_runtime=SimpleNamespace(hydrate_session=AsyncMock()),
     )

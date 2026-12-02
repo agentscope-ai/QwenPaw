@@ -1,8 +1,5 @@
 import type { ChatSubmitInput } from "../../plugins/types/qwenpaw";
-import {
-  MAX_QUEUE_SIZE,
-  useMessageQueueStore,
-} from "../../stores/messageQueueStore";
+import { useMessageQueueStore } from "../../stores/messageQueueStore";
 import { buildSubmissionBizParams } from "./submissionBizParams";
 import type { SessionIdentity } from "./sessionApi";
 
@@ -38,10 +35,7 @@ export function enqueuePluginSubmission(
     throw new Error(context.staleMessage);
   }
   const store = useMessageQueueStore.getState();
-  if (store.getQueue(context.queueKey).length >= MAX_QUEUE_SIZE) {
-    throw new Error(context.queueFullMessage);
-  }
-  store.enqueue(context.queueKey, {
+  const item = store.enqueue(context.queueKey, {
     text: context.prepareQuery(input.query),
     agentId: input.agentId,
     backendSessionId: identity.sessionId,
@@ -50,4 +44,5 @@ export function enqueuePluginSubmission(
     requestContext: context.requestContext,
     bizParams: buildSubmissionBizParams(identity),
   });
+  if (!item) throw new Error(context.queueFullMessage);
 }
