@@ -631,7 +631,8 @@ class TestRegisterServiceJobs:
 
     @pytest.mark.asyncio
     async def test_memory_manager_without_jobs_registers_nothing(
-        self, manager
+        self,
+        manager,
     ):
         manager._workspace.memory_manager = None
         await manager._register_memory_jobs()
