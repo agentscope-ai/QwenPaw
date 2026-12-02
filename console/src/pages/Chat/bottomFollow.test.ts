@@ -176,6 +176,36 @@ describe("Chat bottom following", () => {
     expect(s.scroll.scrollTop).toBe(900);
     s.control.dispose();
   });
+  it("keeps End in a nested vertical scroller native", () => {
+    const s = setup();
+    s.flush();
+    s.manual(100);
+
+    const output = document.createElement("pre");
+    output.tabIndex = 0;
+    output.style.overflowY = "auto";
+    Object.defineProperties(output, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 2400 },
+    });
+    s.scroll.append(output);
+    output.focus();
+
+    const end = new KeyboardEvent("keydown", {
+      key: "End",
+      bubbles: true,
+      cancelable: true,
+    });
+    output.dispatchEvent(end);
+
+    expect(end.defaultPrevented).toBe(false);
+    expect(s.scroll.scrollTop).toBe(100);
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(100);
+    expect(s.report).toHaveBeenLastCalledWith(true);
+    s.control.dispose();
+  });
   it("leaves modified End and End in an editor to the browser", () => {
     const s = setup();
     s.flush();

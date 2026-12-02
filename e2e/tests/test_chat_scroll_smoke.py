@@ -449,6 +449,7 @@ def test_end_from_copy_button_restores_live_follow(page: Page) -> None:
     _register_chat_routes(page, status="running")
     page.add_init_script(
         "localStorage.setItem('qwenpaw_auth_token', 'scroll-smoke-token');"
+        "localStorage.setItem('language', 'en');"
     )
     ChatPage(page).goto(f"{config.server.base_url}/chat/{CHAT_ID}")
     scroller = page.locator(
@@ -490,3 +491,72 @@ def test_end_from_copy_button_restores_live_follow(page: Page) -> None:
     )
     expect(scroller).to_have_js_property("scrollTop", 0)
     expect(return_to_latest).to_be_hidden()
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.test_id("CHAT-SCROLL-007")
+def test_end_in_nested_tool_output_keeps_chat_position(page: Page) -> None:
+    """End scrolls long tool output without moving the chat list."""
+    page.set_viewport_size({"width": 1366, "height": 705})
+    _register_api_mocks(page)
+    _register_chat_routes(page, status="running")
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'scroll-smoke-token');"
+        "localStorage.setItem('language', 'en');"
+    )
+    ChatPage(page).goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    scroller = page.locator(
+        '[class*="chat-anywhere-message-list-bubble-scroll"]',
+    )
+    scroller.get_by_text("history message 1", exact=True).wait_for()
+    message = scroller.locator("#history-24 .qwenpaw-bubble-content")
+    message.evaluate(
+        """content => {
+            const card = document.createElement("section");
+            card.dataset.testid = "read-file-tool-card";
+            const copy = document.createElement("button");
+            copy.type = "button";
+            copy.setAttribute("aria-label", "Copy");
+            copy.textContent = "Copy";
+            const output = document.createElement("pre");
+            output.id = "nested-tool-output";
+            Object.assign(output.style, {
+                display: "block",
+                maxHeight: "120px",
+                overflowY: "auto",
+                whiteSpace: "pre",
+                width: "300px",
+                margin: "0",
+            });
+            output.textContent = Array.from(
+                { length: 120 }, (_, index) => `line ${index + 1}`,
+            ).join("\\n");
+            card.append(copy, output);
+            content.append(card);
+        }""",
+    )
+    tool_card = scroller.locator('[data-testid="read-file-tool-card"]')
+    copy = tool_card.get_by_role("button", name="Copy")
+    output = tool_card.locator("#nested-tool-output")
+    scroller.hover()
+    element = scroller.element_handle()
+    page.mouse.wheel(0, -300)
+    page.wait_for_function("el => el.scrollTop < -24", arg=element)
+
+    copy.evaluate("button => button.focus()")
+    expect(copy).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(output).to_be_focused()
+    outer_top = scroller.evaluate("el => el.scrollTop")
+    output_handle = output.element_handle()
+
+    return_to_latest = page.get_by_role("button", name="Scroll to bottom")
+    expect(return_to_latest).to_be_visible()
+    page.keyboard.press("End")
+    page.wait_for_function(
+        "el => el.scrollTop === el.scrollHeight - el.clientHeight",
+        arg=output_handle,
+    )
+    expect(scroller).to_have_js_property("scrollTop", outer_top)
+    expect(return_to_latest).to_be_visible()

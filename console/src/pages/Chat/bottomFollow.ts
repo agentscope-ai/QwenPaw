@@ -7,6 +7,26 @@ export function distanceFromBottom(scroll: HTMLElement): number {
     : Math.max(0, scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop);
 }
 
+function hasScrollableAncestor(
+  target: HTMLElement,
+  scroll: HTMLElement,
+): boolean {
+  let ancestor: HTMLElement | null = target;
+  while (ancestor && ancestor !== scroll) {
+    const overflowY = getComputedStyle(ancestor).overflowY;
+    if (
+      (overflowY === "auto" ||
+        overflowY === "scroll" ||
+        overflowY === "overlay") &&
+      ancestor.clientHeight > 0 &&
+      ancestor.scrollHeight > ancestor.clientHeight
+    )
+      return true;
+    ancestor = ancestor.parentElement;
+  }
+  return false;
+}
+
 /** Own live following independently of SDK message insertion effects. */
 export function attachBottomFollow(
   scroll: HTMLElement,
@@ -68,6 +88,7 @@ export function attachBottomFollow(
         target.closest("input, textarea, select, [contenteditable='true']"))
     )
       return;
+    if (target !== scroll && hasScrollableAncestor(target, scroll)) return;
 
     const modified = event.altKey || event.ctrlKey || event.metaKey;
     if (key === "End" && !modified && !shiftKey) {
