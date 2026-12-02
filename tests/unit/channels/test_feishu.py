@@ -106,7 +106,7 @@ class Api:
 
 
 @pytest_asyncio.fixture
-async def native(tmp_path, monkeypatch):
+async def native(tmp_path, monkeypatch, request):
     if not isinstance(
         getattr(sys.modules.get("lark_oapi"), "__file__", None),
         str,
@@ -172,6 +172,7 @@ async def native(tmp_path, monkeypatch):
             "workspace_dir": str(tmp_path),
             "streaming_enabled": True,
             "require_mention": True,
+            **getattr(request, "param", {}),
         },
     )
     try:
@@ -272,6 +273,75 @@ async def test_dm_and_group_mention_keep_sender_and_reply_target(
     row = next(r for r in rt.rows if r["kind"] == "create")
     assert row["receive_id"] == ("oc_room" if group else "ou_alice")
     assert "answer" in row["content"]
+
+
+@pytest.mark.parametrize(
+    ("message_type", "content", "mentioned"),
+    [
+        ("text", {"text": "@_all hello"}, False),
+        ("text", {"text": '<at user_id="all">所有人</at> hello'}, False),
+        (
+            "post",
+            {
+                "content": [
+                    [
+                        {"tag": "at", "user_id": "all"},
+                        {"tag": "img", "image_key": "img_1"},
+                    ],
+                ],
+            },
+            True,
+        ),
+    ],
+)
+async def test_group_mention_all_is_dropped_before_download_or_admission(
+    native,
+    message_type,
+    content,
+    mentioned,
+):
+    await ingress(
+        native,
+        message(
+            "broadcast",
+            group=True,
+            mentioned=mentioned,
+            kind=message_type,
+            content=content,
+        ),
+    )
+    assert not native.peer.batches
+    assert not native.rows
+
+
+@pytest.mark.parametrize(
+    "native",
+    [{"ignore_mention_all": False}],
+    indirect=True,
+)
+async def test_group_mention_all_keeps_legacy_admission_when_switch_is_off(
+    native,
+):
+    event = await ingress(
+        native,
+        message("broadcast", group=True, content={"text": "@_all hello"}),
+    )
+    assert event["event_id"] == "broadcast"
+
+
+async def test_group_literal_mention_all_text_is_not_a_broadcast(native):
+    event = await ingress(
+        native,
+        message(
+            "literal",
+            group=True,
+            mentioned=True,
+            content={"text": "@_user_1 literal @所有人 and @_allow"},
+        ),
+    )
+    assert event["content_parts"] == [
+        {"type": "text", "text": "literal @所有人 and @_allow"},
+    ]
 
 
 async def test_image_download_and_upload_preserve_bytes(native, tmp_path):
