@@ -80,6 +80,7 @@ async def test_interrupted_additions_require_verified_recovery(
     if outcome == "missing_dependency":
         context["requirements"].append("absent-recovery-dependency>=1")
     if outcome == "no_bootstrap":
+        host_package = Path(context["support_root"]) / "qwenpaw"
         support = tmp_path / "support"
         package = support / "qwenpaw/plugins"
         package.mkdir(parents=True)
@@ -87,7 +88,10 @@ async def test_interrupted_additions_require_verified_recovery(
             "raise AssertionError('Recovery must not restart host bootstrap')\n",
         )
         (package / "__init__.py").write_text(
-            f"__path__ = {[str(Path(context['support_root']) / 'qwenpaw/plugins')]!r}\n",
+            "from qwenpaw import __path__ as host_path\n"
+            f"host_path.append({str(host_package)!r})\n"
+            f"__path__ = {[str(host_package / 'plugins')]!r}\n",
+            encoding="utf-8",
         )
         context["support_root"] = str(support)
 
@@ -1345,9 +1349,17 @@ async def test_host_observation_reuses_only_scoped_raw_inputs(
             reads[name] += 1
         return original(distribution, name)
 
+    realpath = deps.os.path.realpath
+
+    def counted_path(path, *args, **kwargs):
+        if path == module:
+            reads["package_path"] += 1
+        return realpath(path, *args, **kwargs)
+
     monkeypatch.setattr(PathDistribution, "read_text", counted)
+    monkeypatch.setattr(deps.os.path, "realpath", counted_path)
     packet = {"code_root": source, "_audit_sites": (site,)}
-    fact = HostModuleFact("shared_ns.actual", 1, str(module), (), ())
+    fact = HostModuleFact("plugin_alias", 1, str(module), (), ())
     async with environment_observation((site,)):
         inputs = observation_inputs()
         async with environment_observation((site,)):
@@ -1368,6 +1380,7 @@ async def test_host_observation_reuses_only_scoped_raw_inputs(
             record_reads=inputs["records"],
         )
         assert reads["METADATA"] == reads["RECORD"] == 1
+        assert reads["package_path"] == 1
         with observation_write():
             metadata.write_text("Name: sdk\nVersion: 2.0\n")
             record.write_text("unrelated.py,,\n")

@@ -1,3 +1,4 @@
+import { cloneProject, seedProject } from "@/test/projectSnapshotFixtures";
 import {
   act,
   fireEvent,
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Modal, message } from "antd";
 import AssetsPage, {
   GenerationPromptEditor,
+  characterVariantCardName,
   visualEntityPromptTarget,
   VoiceGenerationModal,
 } from "@/pages/AssetsPage";
@@ -20,25 +22,9 @@ import { useAgentDockUiStore } from "@/store/agentDockUiStore";
 import { useCreatorInteractionStore } from "@/store/creatorInteractionStore";
 import { useCreatorTaskViewStore } from "@/store/creatorTaskViewStore";
 import { useProjectSnapshotStore } from "@/store/projectSnapshotStore";
-import { projectDocument } from "@/test/creatorFixtures";
 import { installMockFetch } from "@/test/mockFetch";
 import type { ProjectDocument } from "@/contracts/creator";
-
-function cloneProject(): ProjectDocument {
-  return structuredClone(projectDocument);
-}
-
-function seedProject(project = cloneProject()) {
-  useProjectSnapshotStore.getState().reset("p1");
-  useProjectSnapshotStore.setState({
-    projectId: "p1",
-    project,
-    generation: project.generation,
-    etag: '"sha256:g3"',
-    syncStatus: "healthy",
-    syncError: null,
-  });
-}
+import AssetMediaPreview from "@/components/assets/AssetMediaPreview";
 
 function renderPage(entry = "/project/p1/assets") {
   return render(
@@ -289,6 +275,52 @@ describe("AssetsPage Project projection", () => {
     expect(
       screen.queryByRole("button", { name: "交给 Agent" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("titles character-variant cards with the character name, never the description", () => {
+    // Regression: the title used to echo `requirements` -- the same text the
+    // card already shows as its description -- and, before that, the English
+    // id slug ("Wet"). The title is now the character name; multiple looks
+    // get a short tag (默认造型 / 造型N) instead of repeating the description.
+    const project = cloneProject();
+    const entity = project.visual.entities.items.cat;
+    entity.variants.order.push("variant:cat:wet");
+    entity.variants.items["variant:cat:wet"] = {
+      ...entity.variants.items["variant:cat:default"],
+      variant_id: "variant:cat:wet",
+      requirements: "淋湿后的造型：毛发贴在身上",
+      generated_artifact_version_ids: [],
+      selected_artifact_version_id: null,
+    };
+    seedProject(project);
+    installMockFetch(ingestRoutes());
+    renderPage();
+
+    expect(
+      screen.getByRole("heading", { name: "圆润大橘猫 · 默认造型" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "圆润大橘猫 · 造型2" }),
+    ).toBeInTheDocument();
+    // The title must not duplicate the description line.
+    expect(
+      screen.queryByRole("heading", { name: /淋湿后的造型/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Wet")).not.toBeInTheDocument();
+  });
+
+  it("falls back to the bare character name when a variant is absent from order", () => {
+    // Regression: the old fallback produced "小周 · 小周" when a variant
+    // existed in ``items`` but not ``order`` (reachable via artifact cards).
+    const entity = cloneProject().visual.entities.items.cat;
+    entity.variants.order.push("variant:cat:wet");
+    const ghost = {
+      ...entity.variants.items["variant:cat:default"],
+      variant_id: "variant:cat:ghost",
+    };
+    entity.variants.items["variant:cat:ghost"] = ghost;
+
+    expect(characterVariantCardName(entity, ghost)).toBe(entity.name);
   });
 
   it("filters locally without requiring a separate backend asset projection", () => {
@@ -1111,5 +1143,42 @@ describe("AssetsPage upload of a file the Project already holds", () => {
       expect(toastCounts().success).toBeGreaterThan(before.success),
     );
     expect(toastCounts().info).toBe(before.info);
+  });
+});
+
+describe("AssetMediaPreview audio waveform", () => {
+  it("renders a waveform for ready audio instead of a blank placeholder", () => {
+    const { container } = render(
+      <AssetMediaPreview
+        name="旁白 v1"
+        mediaType="audio"
+        previewUrl="http://media.test/audio.wav"
+        state="ready"
+        mediaClassName="media"
+        placeholderClassName="placeholder"
+      />,
+    );
+    const waveform = container.querySelector(
+      '[data-asset-preview-kind="audio-waveform"]',
+    );
+    expect(waveform).toBeInTheDocument();
+    expect(waveform?.querySelectorAll("i").length).toBeGreaterThan(10);
+    expect(container.querySelector(".placeholder")).not.toBeInTheDocument();
+  });
+
+  it("keeps the ingest-state placeholder for audio that is not ready yet", () => {
+    const { container } = render(
+      <AssetMediaPreview
+        name="旁白 v1"
+        mediaType="audio"
+        state="processing"
+        mediaClassName="media"
+        placeholderClassName="placeholder"
+      />,
+    );
+    expect(
+      container.querySelector('[data-asset-preview-kind="audio-waveform"]'),
+    ).toBeNull();
+    expect(screen.getByText("入库中")).toBeInTheDocument();
   });
 });

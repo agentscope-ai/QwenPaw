@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import runpy
 import shutil
@@ -331,12 +332,14 @@ def test_real_harness_archives_contain_own_entries_and_frontends(
 
     assert not failed
     expected = {"codex", "qoder"}
-    assert set(index["platforms"]["harness"]["versions"]) == {
-        f"qwenpaw-harness-{vendor}-1.0.0" for vendor in expected
-    }
+    expected_versions = set()
     for vendor in expected:
         plugin_id = f"qwenpaw-harness-{vendor}"
-        archive_path = dist / "harness" / plugin_id / f"{plugin_id}-1.0.0.zip"
+        manifest_path = plugins_root / "harness" / vendor / "plugin.json"
+        version = json.loads(manifest_path.read_text())["version"]
+        release_id = f"{plugin_id}-{version}"
+        expected_versions.add(release_id)
+        archive_path = dist / "harness" / plugin_id / f"{release_id}.zip"
         with zipfile.ZipFile(archive_path) as archive:
             names = set(archive.namelist())
             requirements = archive.read(
@@ -360,7 +363,38 @@ def test_real_harness_archives_contain_own_entries_and_frontends(
         other = (expected - {vendor}).pop()
         assert not any(other in name for name in names)
         assert other not in requirements
-        assert index["files"][f"{plugin_id}-1.0.0"]["platform"] == "harness"
+        assert index["files"][release_id]["platform"] == "harness"
+    assert set(index["platforms"]["harness"]["versions"]) == expected_versions
+
+
+def test_channel_template_packages_named_dependencies_and_public_entry(
+    tmp_path,
+):
+    from qwenpaw.plugins.channel_workers import ChannelDefinition
+    from qwenpaw.plugins.compliance import check_plugin
+
+    source = tmp_path / "mailbox"
+    template = REPO_ROOT / "src/qwenpaw/plugins/templates/channel"
+    shutil.copytree(template, source)
+    manifest_path = source / "plugin.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["entry"]["backend"] = "plugin.py"
+    manifest["sdk"]["capabilities"].append("dependencies")
+    manifest["optional_dependencies"] = {"transport": ["packaging"]}
+    manifest_path.write_text(json.dumps(manifest))
+    (source / "plugin.py").write_text("def register(api): pass")
+    path = source / "channel.json"
+    data = json.loads(path.read_text())
+    data["requires"] = ["transport"]
+    path.write_text(json.dumps(data))
+    assert ChannelDefinition.load(path).to_dict()["requires"] == ["transport"]
+    assert check_plugin(source).ok
+    archive = tmp_path / "mailbox.zip"
+    _zip_plugin(source, archive, manifest)
+    with zipfile.ZipFile(archive) as packaged:
+        names = [Path(name).name for name in packaged.namelist()]
+    assert {"plugin.py", "driver.py", "channel.json"} <= set(names)
+    assert "requirements.txt" not in names
 
 
 def test_private_channel_zip_preserves_runtime_and_source_manifest(tmp_path):
@@ -528,3 +562,25 @@ def test_immutable_release_distinguishes_legacy_hosts_from_broken_bundles(
             check_release(tmp_path, no_remote, dry_run=True)
     else:
         check_release(tmp_path, no_remote, dry_run=True)
+
+
+def test_official_mcp_protocol_archive_is_a_checked_release(tmp_path):
+    index, failed = discover_and_pack(
+        REPO_ROOT / "plugins",
+        tmp_path,
+        "/files/plugins",
+        only=["qwenpaw-mcp"],
+    )
+    assert not failed
+    row = index["files"]["qwenpaw-mcp-1.0.0"]
+    assert row["platform"] == "protocol"
+    checker = runpy.run_path(
+        str(REPO_ROOT / "scripts/pack/check_plugin_versions.py"),
+    )
+    candidates, _ = checker["_release_candidates"](tmp_path, None)
+    assert len(candidates) == 1
+    record, payload, _ = candidates[0]
+    assert record["kind"] == "protocol"
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        assert "qwenpaw-mcp/requirements.txt" in archive.namelist()
+        assert "qwenpaw-mcp/frontend/dist/index.js" in archive.namelist()

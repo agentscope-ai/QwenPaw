@@ -10,7 +10,9 @@ option.
 
 import os
 import runpy
+import shutil
 import sys
+import tomllib
 from importlib.metadata import packages_distributions
 from pathlib import Path
 
@@ -88,6 +90,31 @@ datas = [
     (str(SRC / src), dst) for src, dst in _data_dirs if (SRC / src).is_dir()
 ]
 datas.append((str(REPO_ROOT / "plugins/hub"), "qwenpaw/plugins/bundled/hub"))
+# Keep the offline, opt-in MCP payload identical to wheel package data. Do not
+# copy the whole author tree (which may contain node_modules or build caches).
+_packaging = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())[
+    "tool"
+]["setuptools"]
+_optional_package = "qwenpaw.plugins.bundled.optional.mcp"
+_optional_source = REPO_ROOT / _packaging["package-dir"][_optional_package]
+for _pattern in _packaging["package-data"][_optional_package]:
+    for _path in sorted(_optional_source.glob(_pattern)):
+        if _path.is_file():
+            datas.append(
+                (
+                    str(_path),
+                    str(
+                        Path(*_optional_package.split("."))
+                        / _path.relative_to(_optional_source).parent
+                    ),
+                ),
+            )
+datas.append(
+    (
+        str(REPO_ROOT / "plugins/provider"),
+        "qwenpaw/plugins/bundled/provider",
+    )
+)
 datas += collect_tree(CONSOLE_DIST, "qwenpaw/console")
 # Ship the SDK adapter as source data, without analysing its optional imports.
 datas += collect_tree(
@@ -98,12 +125,6 @@ datas.append(
     (
         str(SRC / "browser/control_link/injected/engine.js"),
         "qwenpaw/browser/control_link/injected",
-    ),
-)
-datas.append(
-    (
-        str(SRC / "local_models/runtime-release.json"),
-        "qwenpaw/local_models",
     ),
 )
 
@@ -168,7 +189,6 @@ _metadata_pkgs = [
     "reme-auto-fin",
     "reme-daily-paper",
     "huggingface_hub",
-    "modelscope",
 ]
 for _pkg in _metadata_pkgs:
     try:
@@ -246,9 +266,9 @@ a = Analysis(
         "psutil",
         "multipart",
         "websockets",
-        "modelscope",
-        "modelscope.hub.api",
-        "modelscope.hub.snapshot_download",
+        # Model download SDKs reuse the host's tqdm at runtime. Their
+        # imports are outside PyInstaller's analysis of the host.
+        "tqdm.auto",
         *collect_submodules("agentscope.tool._builtin._scripts"),
         *collect_submodules("agentscope.workspace._mcp_gateway"),
         *collect_submodules("chromadb"),
@@ -267,9 +287,14 @@ a = Analysis(
         "openai_codex",
         "codex_cli_bin",
         "qoder_agent_sdk",
+        "modelscope",
         "lark_oapi",
         "dingtalk_stream",
         "alibabacloud_dingtalk",
+        # The desktop bundle does not need GPU/CUDA wheels; the Linux build
+        # installs CPU-only torch, which is what this exclusion keeps out.
+        "nvidia",
+        "triton",
         *_external_channel_modules,
     ],
     noarchive=False,
@@ -373,3 +398,30 @@ coll = COLLECT(
     upx=False,
     name="qwenpaw-backend",
 )
+
+
+def _strip_cuda_payload(bundle):
+    """Drop the CUDA runtime that torch pulls in through the whisper extra.
+
+    The ``nvidia-*`` wheels and ``triton`` add several gigabytes and are only
+    usable with a matching driver. Desktop installs fetch llama.cpp on demand
+    for local inference, so only torch's CPU path is shipped. PyInstaller
+    collects these libs from package data rather than from imports, so the
+    ``excludes`` entry alone is not enough.
+    """
+    for entry in sorted((bundle / "_internal").glob("*")):
+        # Match the payload only. ``triton-*.dist-info`` must stay: Whisper
+        # declares triton, and plugin dependency checks read that metadata.
+        name = entry.name
+        if name not in ("nvidia", "triton") and not name.startswith(
+            ("nvidia.", "triton."),
+        ):
+            continue
+        print(f"stripping CUDA payload: {name}")
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
+_strip_cuda_payload(Path(DISTPATH) / "qwenpaw-backend")

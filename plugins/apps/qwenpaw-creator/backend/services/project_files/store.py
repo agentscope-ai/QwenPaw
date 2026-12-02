@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import json
@@ -355,6 +355,7 @@ class ProjectStore:
         root: str | os.PathLike[str],
         *,
         max_project_json_bytes: int = DEFAULT_MAX_PROJECT_JSON_BYTES,
+        asset_uri_rewrites: Mapping[str, str] | None = None,
     ) -> None:
         raw_root = Path(root).expanduser()
         if not raw_root.is_absolute():
@@ -368,6 +369,9 @@ class ProjectStore:
         if not self.root.is_dir():
             raise UnsafeProjectPath("ProjectStore root must be a directory")
         self.max_project_json_bytes = max_project_json_bytes
+        # Archive recovery checks renamed files on disk while the original
+        # URIs still participate in the Project and transaction ETags.
+        self._asset_uri_rewrites = dict(asset_uri_rewrites or {})
         self._lock = threading.RLock()
 
     def project_root(self, project_id: str) -> Path:
@@ -561,7 +565,7 @@ class ProjectStore:
         - AudioCreation.source_asset_version_id → audio track uses this
         - R2VCreation storyboard/video_reference_version_ids
         - OverlayCreation.reference_version_ids
-        - I2VCreation.first_frame_version_id
+        - I2VCreation.first_frame_version_id / last_frame_version_id
         - S2VCreation.portrait_version_id / audio_version_id
 
         Automatic snapshot timelines count here too: a snapshot freezes the
@@ -914,6 +918,15 @@ class ProjectStore:
                                 detachable=True,
                             ),
                         )
+                    if creation.last_frame_version_id == version_id:
+                        references.append(
+                            _timeline_reference_record(
+                                timeline,
+                                element,
+                                "i2v-last-frame",
+                                detachable=True,
+                            ),
+                        )
                 # S2VCreation inputs are consumed directly by r2v_execution
                 # without ever being copied into an owned version, so dropping
                 # the file here would break an active digital-human shot.
@@ -1138,6 +1151,10 @@ class ProjectStore:
             if creation.first_frame_version_id == version_id:
                 creation = creation.model_copy(
                     update={"first_frame_version_id": None},
+                )
+            if creation.last_frame_version_id == version_id:
+                creation = creation.model_copy(
+                    update={"last_frame_version_id": None},
                 )
         elif isinstance(creation, S2VCreation):
             s2v_updates: dict[str, Any] = {}
@@ -1901,9 +1918,11 @@ class ProjectStore:
         # directory still lands outside) and only inspect the leaf itself.
         resolved_parents: dict[Path, Path] = {assets_root: resolved_assets}
         for indexed in project.assets.files_by_id.values():
-            candidate = project_root.joinpath(
-                *_lexical_asset_parts(indexed.relative_uri),
-            )
+            parts = _lexical_asset_parts(indexed.relative_uri)
+            rewritten = self._asset_uri_rewrites.get(indexed.relative_uri)
+            if rewritten is not None:
+                parts = _lexical_asset_parts(rewritten)
+            candidate = project_root.joinpath(*parts)
             parent = candidate.parent
             resolved_parent = resolved_parents.get(parent)
             if resolved_parent is None:

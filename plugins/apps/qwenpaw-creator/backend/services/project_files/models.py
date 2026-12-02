@@ -31,7 +31,7 @@ from pydantic import (
     model_validator,
 )
 
-CURRENT_PROJECT_SCHEMA_VERSION = 10
+CURRENT_PROJECT_SCHEMA_VERSION = 12
 DEFAULT_TIMELINE_ID = "timeline:main"
 DEFAULT_TIMELINE_TICKS_PER_SECOND = 1_000
 
@@ -164,6 +164,13 @@ class ProjectSettings(StrictModel):
     language: str = "zh-CN"
     target_duration_seconds: float | None = Field(default=None, ge=0)
     content_type: str | None = None
+    # Project-level continuity dial (the UI's "段间连贯优先" switch):
+    # "continuity" (default) lets the planner route same-scene
+    # continuations onto anchored/extended shapes and serializes only
+    # those segments; "throughput" pins every r2v segment to plain
+    # omni-reference and lets the whole track render in parallel.
+    # Unset falls back to the global CREATOR_VIDEO_CONTINUITY env dial.
+    video_continuity: Literal["continuity", "throughput"] | None = None
     # Captions are opt-in end to end: a Project without an explicit choice
     # never grows subtitle Overlays on its own.
     subtitle_policy: Literal["auto", "on", "off"] = "off"
@@ -848,6 +855,29 @@ class R2VPromptSync(StrictModel):
     video_input_fingerprint: Sha256 | None = None
 
 
+class R2VGenerationPlan(StrictModel):
+    """A generation choice authored by the planning model for one shot."""
+
+    method: Literal["r2v", "r2v_last_frame", "video_extend"]
+    use_storyboard: bool
+    predecessor_element_id: EntityId | None = None
+    anchor_instruction: str = ""
+
+    @model_validator(mode="after")
+    def _validate_inputs(self) -> R2VGenerationPlan:
+        if (self.method != "r2v") != bool(self.predecessor_element_id):
+            raise ValueError(
+                "只有末帧参考和视频延长使用 predecessor_element_id",
+            )
+        if self.method == "video_extend" and self.use_storyboard:
+            raise ValueError("视频延长只接收前段视频，不能同时使用分镜")
+        if (self.method == "r2v_last_frame") != bool(
+            self.anchor_instruction.strip(),
+        ):
+            raise ValueError("仅末帧参考方式需要填写 anchor_instruction")
+        return self
+
+
 class R2VCreation(StrictModel):
     """Declarative R2V creative facts, independent of the executing Agent."""
 
@@ -866,11 +896,27 @@ class R2VCreation(StrictModel):
     # frame.
     cast_lineup_refs: list[EntityId] = Field(default_factory=list)
     recipe: GenerationRecipe | None = None
+    # Manual override of the automatic storyboard tier (2026-11-25):
+    # anchored segments normally skip the storyboard when simple and ship
+    # it with the anchor when complex; forcing this flag pins the segment
+    # to the anchored+storyboard shape even when the complexity triage
+    # says the anchor alone is enough.
+    force_storyboard: bool = False
+    # Author/agent-declared routing intent (design review 2026-11-27):
+    # structured semantics outrank the keyword/regex fallbacks in the
+    # planner; None keeps legacy projects on the vocabulary path.
+    transition_intent: Literal["cut", "continue", "one_take"] | None = None
+    storyboard_intent: Literal["needed", "none"] | None = None
+    generation_plan: R2VGenerationPlan | None = None
     storyboard_prompt: str = ""
     storyboard_reference_version_ids: list[EntityId] = Field(
         default_factory=list,
     )
     video_prompt: str = ""
+    generate_audio: bool = Field(
+        default=True,
+        description="Generate native video audio. Set false for silent footage.",
+    )
     prompt_sync: R2VPromptSync | None = None
     video_reference_version_ids: list[EntityId] = Field(default_factory=list)
 
@@ -917,6 +963,10 @@ class T2VCreation(StrictModel):
     narrative: str = ""
     continuity: str = ""
     video_prompt: str = ""
+    generate_audio: bool = Field(
+        default=True,
+        description="Generate native video audio. Set false for silent footage.",
+    )
     recipe: GenerationRecipe | None = None
 
 
@@ -932,8 +982,21 @@ class I2VCreation(StrictModel):
     narrative: str = ""
     continuity: str = ""
     first_frame_version_id: EntityId | None = None
+    predecessor_element_id: EntityId | None = None
+    # An exact end-frame version used when the provider supports it.
+    last_frame_version_id: EntityId | None = None
     video_prompt: str = ""
+    generate_audio: bool = Field(
+        default=True,
+        description="Generate native video audio. Set false for silent footage.",
+    )
     recipe: GenerationRecipe | None = None
+
+    @model_validator(mode="after")
+    def _validate_first_frame(self) -> I2VCreation:
+        if self.first_frame_version_id and self.predecessor_element_id:
+            raise ValueError("I2V 首帧请选择一个素材版本或一个前段镜头")
+        return self
 
 
 class S2VCreation(StrictModel):
@@ -1493,13 +1556,25 @@ def narrative_timeline_ids(project: "Project") -> tuple[str, ...]:
     )
 
 
+class LinearPresentation(StrictModel):
+    """The empty presentation carried by a linear interactive-edition project."""
+
+    design_prompt: Literal[""] = ""
+    screens: dict[str, Any] = Field(default_factory=dict, max_length=0)
+    motion: None = None
+    cover_file_id: None = None
+    cover_checksum: None = None
+    cover_fingerprint: Literal[""] = ""
+
+
 class Project(StrictModel):
-    schema_version: Literal[10] = CURRENT_PROJECT_SCHEMA_VERSION
+    schema_version: Literal[10, 11, 12] = CURRENT_PROJECT_SCHEMA_VERSION
     project_id: EntityId
     generation: int = Field(default=0, ge=0)
     created_at: UtcDateTime
     updated_at: UtcDateTime
     name: str = Field(min_length=1)
+    name_source: Literal["user", "auto"] | None = None
     description: str = ""
     scenario: Literal["short_drama", "video_edit", "general"] = "general"
     settings: ProjectSettings = Field(default_factory=ProjectSettings)
@@ -1515,6 +1590,26 @@ class Project(StrictModel):
         ),
     )
     assets: AssetIndex = Field(default_factory=AssetIndex)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_linear_project(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or not (
+            "narrative_edges" in value or "interactive_presentation" in value
+        ):
+            return value
+        if value.get("narrative_edges", []) != []:
+            raise ValueError(
+                "Interactive narrative edges require the interactive edition",
+            )
+        LinearPresentation.model_validate(
+            value.get("interactive_presentation", {}),
+        )
+        return {
+            key: item
+            for key, item in value.items()
+            if key not in {"narrative_edges", "interactive_presentation"}
+        }
 
     @model_validator(mode="before")
     @classmethod
@@ -2332,6 +2427,7 @@ __all__ = [
     "ProjectSettings",
     "ProjectSource",
     "R2VCreation",
+    "R2VGenerationPlan",
     "RenderSource",
     "MotionGraphic",
     "SourceAssetVersion",

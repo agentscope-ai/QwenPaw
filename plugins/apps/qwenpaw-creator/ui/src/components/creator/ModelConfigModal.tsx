@@ -203,6 +203,7 @@ const LLM_PROTOCOL_FALLBACK_BASE_URLS: Record<string, string> = {
 // AutoComplete, so anything unlisted can still be typed.
 const LLM_PROTOCOL_FALLBACK_MODELS: Record<string, string[]> = {
   "Aliyun Token Plan": [
+    "qwen4-max",
     "qwen3.8-max",
     "qwen3.8-flash",
     "qwen3.7-max",
@@ -751,11 +752,53 @@ const PANE_OF_TYPE: Record<TabType, SettingsPane> = {
   s2v: "media",
 };
 
+function videoCanReuseLlmKey(protocol: string): boolean {
+  return /dashscope|百炼|token plan/i.test(protocol);
+}
+
+function connectionInputs(config: ModelConfigData, type: ModelType): string {
+  const item = config[type] as ModelConfigItem;
+  const itemInputs = [
+    item.protocol,
+    item.base_url,
+    item.model_name,
+    item.api_key,
+  ];
+
+  switch (type) {
+    case "vlm":
+      return config.vlm.use_llm
+        ? connectionInputs(config, "llm")
+        : JSON.stringify(itemInputs);
+    case "embedding":
+      return JSON.stringify([
+        itemInputs,
+        config.embedding.reuse_vlm_key
+          ? [connectionInputs(config, "vlm"), connectionInputs(config, "llm")]
+          : null,
+      ]);
+    case "image":
+    case "video":
+    case "asr":
+    case "tts":
+    case "s2v":
+      return JSON.stringify([
+        itemInputs,
+        type === "asr" ? config.asr.provider : null,
+        type === "tts" ? config.tts.voice : null,
+        config[type].reuse_llm_key ? connectionInputs(config, "llm") : null,
+      ]);
+    default:
+      return JSON.stringify(itemInputs);
+  }
+}
+
 const VIDEO_MODE_LABEL_KEYS: Record<string, string> = {
   r2v: "modelConfig.videoModeR2v",
   t2v: "modelConfig.videoModeT2v",
   i2v: "modelConfig.videoModeI2v",
   video_edit: "modelConfig.videoModeEdit",
+  video_extend: "modelConfig.videoModeExtend",
 };
 
 function isWan3VideoModel(modelName: string): boolean {
@@ -1127,6 +1170,8 @@ export default function ModelConfigModal({ open, onClose }: Props) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
     llm: true,
   });
+  const latestConfig = useRef(config);
+  latestConfig.current = config;
   const [testing, setTesting] = useState<Record<string, boolean>>({});
   const [tested, setTested] = useState<Record<string, boolean>>({});
   const [testingLlmMultimodal, setTestingLlmMultimodal] = useState(false);
@@ -1298,6 +1343,9 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         merged.image.protocol = IMAGE_PROTOCOLS[0];
       if (!VIDEO_PROTOCOLS.includes(merged.video.protocol))
         merged.video.protocol = VIDEO_PROTOCOLS[0];
+      if (!videoCanReuseLlmKey(merged.video.protocol)) {
+        merged.video = { ...merged.video, reuse_llm_key: false };
+      }
       // A never-configured section arrives with empty base_url/model, and a
       // frozen preset URL cannot be typed in. Sections with a single
       // protocol (TTS/S2V) would therefore be unsavable, because switching
@@ -1352,11 +1400,26 @@ export default function ModelConfigModal({ open, onClose }: Props) {
     }
   }, [open, loadConfig]);
 
+  // The skills pane keeps its own list state and reports its refresh up, so
+  // that "reload config" can re-pull that list too while the pane is open.
+  const skillsRefreshRef = useRef<(() => Promise<void>) | null>(null);
+
+  const handleSkillsRefreshReady = useCallback(
+    (refresh: (() => Promise<void>) | null) => {
+      skillsRefreshRef.current = refresh;
+    },
+    [],
+  );
+
   const handleReload = useCallback(async () => {
     if (reloading) return;
     setReloading(true);
     try {
       await loadConfig();
+      // Null unless the skills pane is mounted. That refresh surfaces its own
+      // failure inside the pane, so a skill-list problem cannot pass itself
+      // off as a config reload error.
+      await skillsRefreshRef.current?.();
       message.success(t("modelConfig.configReloaded"));
     } catch (err) {
       message.error(
@@ -1406,7 +1469,22 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         return updated;
       });
       if (field !== "enabled") {
-        setTested((prev) => ({ ...prev, [type]: false }));
+        setTested((prev) => {
+          const result = { ...prev, [type]: false };
+          if (type === "llm") {
+            for (const section of [
+              "image",
+              "video",
+              "tts",
+              "asr",
+              "s2v",
+            ] as const) {
+              if (config[section].reuse_llm_key) result[section] = false;
+            }
+            if (config.embedding.reuse_vlm_key) result.embedding = false;
+          }
+          return result;
+        });
         if (type === "llm" || type === "vlm") {
           setTested((prev) => ({
             ...prev,
@@ -1419,7 +1497,7 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         }
       }
     },
-    [config.grounding.search_reuse_llm, ttsModels],
+    [config, ttsModels],
   );
 
   const updateGrounding = useCallback(
@@ -1745,6 +1823,7 @@ export default function ModelConfigModal({ open, onClose }: Props) {
 
   const handleTest = useCallback(
     async (type: ModelType): Promise<boolean> => {
+      const inputs = connectionInputs(config, type);
       let item = config[type] as ModelConfigItem;
       if (type === "vlm" && config.vlm.use_llm) {
         item = config.llm;
@@ -1808,6 +1887,8 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           voice: type === "tts" ? config.tts.voice : undefined,
           require_api_key: !isFree,
         });
+        if (inputs !== connectionInputs(latestConfig.current, type))
+          return false;
         if (data.ok) {
           if (data.capability_verified === false) {
             // The backend only managed a free read-only call for this
@@ -1819,8 +1900,10 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           } else {
             message.success(t("modelConfig.connectionTestSuccess"));
           }
+          // Testing only probes connectivity now; enabling is the toggle's
+          // job (see handleEnableToggle), so a passing test no longer
+          // switches the card on behind the user's back.
           setTested((prev) => ({ ...prev, [type]: true }));
-          updateItem(type, "enabled", true);
           return true;
         } else {
           message.warning(data.error || t("modelConfig.connectionTestFailed"));
@@ -1837,12 +1920,14 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         setTesting((prev) => ({ ...prev, [type]: false }));
       }
     },
-    [config, updateItem],
+    [config],
   );
 
   // Enabling a model runs the connectivity probe first and only switches
   // the card on after a passing test, so an enabled card is never left in
   // the red "untested" state; a failed or incomplete probe keeps it off.
+  // Testing and enabling are deliberately decoupled: the standalone
+  // “测试连通性” button only probes and must not flip enabled.
   const handleEnableToggle = useCallback(
     async (type: ModelType, checked: boolean): Promise<void> => {
       if (type === "vlm") {
@@ -1854,12 +1939,16 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         setTested((prev) => ({ ...prev, [type]: false }));
         return;
       }
-      // handleTest itself validates the fields (warning toast when
-      // incomplete) and only enables the card after a passing probe, so no
-      // pre-check is needed here.
-      await handleTest(type);
+      // handleTest validates the fields (warning toast when incomplete) and
+      // returns whether the probe passed, but no longer enables the card
+      // itself, so switch it on here only after a passing probe.
+      const inputs = connectionInputs(config, type);
+      const ok = await handleTest(type);
+      if (ok && inputs === connectionInputs(latestConfig.current, type)) {
+        updateItem(type, "enabled", true);
+      }
     },
-    [handleTest, handleVlmToggle, updateItem],
+    [config, handleTest, handleVlmToggle, updateItem],
   );
 
   const handleGroundingTest = useCallback(async (): Promise<boolean> => {
@@ -1969,12 +2058,17 @@ export default function ModelConfigModal({ open, onClose }: Props) {
       }
 
       for (const section of dirtySections) {
-        if (section !== "grounding" && !tested[section]) {
+        if (
+          section !== "grounding" &&
+          (section === "llm" || config[section].enabled) &&
+          !tested[section]
+        ) {
           const ok = await handleTest(section);
           if (!ok) return;
         }
       }
 
+      if (latestConfig.current !== config) return;
       if (dirtySections.length > 0) {
         // Save everything in one POST: sequential per-section PATCHes each
         // re-validate the full grounding config, so interdependent edits
@@ -2144,6 +2238,9 @@ export default function ModelConfigModal({ open, onClose }: Props) {
 
   const handleProtocolChange = async (type: ModelType, protocol: string) => {
     updateItem(type, "protocol", protocol);
+    if (type === "video" && !videoCanReuseLlmKey(protocol)) {
+      updateItem("video", "reuse_llm_key", false);
+    }
     const preset = getPresetForType(type, protocol);
     if (preset) {
       if (preset.base_url_options?.length) {
@@ -2359,29 +2456,27 @@ export default function ModelConfigModal({ open, onClose }: Props) {
             )}
           </div>
         </div>
-        {(type === "image" || type === "video") &&
-          (item.protocol.toLowerCase().includes("dashscope") ||
-            item.protocol.includes("百炼") ||
-            item.protocol.toLowerCase().includes("token plan")) && (
-            <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
-              <Checkbox
-                checked={
-                  type === "image"
-                    ? config.image.reuse_llm_key
-                    : config.video.reuse_llm_key
+        {(type === "image" ||
+          (type === "video" && videoCanReuseLlmKey(item.protocol))) && (
+          <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
+            <Checkbox
+              checked={
+                type === "image"
+                  ? config.image.reuse_llm_key
+                  : config.video.reuse_llm_key
+              }
+              onChange={(e) => {
+                const checked = e.target.checked;
+                updateItem(type, "reuse_llm_key", checked);
+                if (checked) {
+                  updateItem(type, "api_key", "");
                 }
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  updateItem(type, "reuse_llm_key", checked);
-                  if (checked) {
-                    updateItem(type, "api_key", "");
-                  }
-                }}
-              >
-                {t("modelConfig.reuseLlmApiKey")}
-              </Checkbox>
-            </div>
-          )}
+              }}
+            >
+              {t("modelConfig.reuseLlmApiKey")}
+            </Checkbox>
+          </div>
+        )}
         {type === "asr" && (
           <>
             <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
@@ -3836,7 +3931,9 @@ export default function ModelConfigModal({ open, onClose }: Props) {
             gap: 12,
           }}
         >
-          {activePane === "skills" && <SkillsConfigPane />}
+          {activePane === "skills" && (
+            <SkillsConfigPane onRefreshReady={handleSkillsRefreshReady} />
+          )}
           {(activePane === "lang" ||
             activePane === "perception" ||
             activePane === "media") &&
