@@ -58,7 +58,7 @@ def validate_decision_provider(provider_id: str, provider: Provider | None):
             category="provider_unavailable",
         )
     if provider.decision_model_protocol != "systemone" or not callable(
-        getattr(provider, "evaluate", None)
+        getattr(provider, "evaluate", None),
     ):
         raise TypeSafeEvaluationError(
             f"Decision model provider '{provider_id}' is unsupported",
