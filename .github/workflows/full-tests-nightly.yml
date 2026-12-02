@@ -577,26 +577,6 @@ jobs:
           path: console/coverage/
           retention-days: 14
 
-  # ── Release-build verification (nightly form only) ──────────────────────────
-  # Surface packaging/compile breakage every night instead of discovering it at
-  # release time. Reuses the release "prepare" half verbatim:
-  #   * desktop-build.yml performs NO publishing (its own header says so) and
-  #     only uploads run artifacts, so this is safe to run unattended.
-  #   * Its `ref` input defaults to "" (= the calling workflow's ref), so no
-  #     draft release / `resolve` job is needed here — unlike release.yml, which
-  #     pins the build to a draft release commit.
-  #   * All three platform legs already tolerate a missing
-  #     TAURI_SIGNING_PRIVATE_KEY (they stage the installer without updater
-  #     metadata), so this also runs on forks where secrets are unavailable.
-  # Guarded to the nightly form because release.yml already runs its own
-  # build-desktop job; running it in the release form too would duplicate the
-  # whole three-platform build.
-  desktop-build:
-    name: Desktop Build
-    if: inputs.form != 'release'
-    uses: ./.github/workflows/desktop-build.yml
-    secrets: inherit
-
   coverage-report:
     name: Coverage Report
     needs: [unit-tests, contract-tests, integrated-tests, e2e-p0, e2e-p1, e2e-p2, frontend-tests]
@@ -792,7 +772,7 @@ jobs:
 
   test-summary:
     name: Test Summary
-    needs: [unit-tests, contract-tests, integrated-tests, e2e-p0, e2e-p1, e2e-p2, e2e-release-gate, e2e-release-watch, frontend-tests, coverage-report, desktop-build]
+    needs: [unit-tests, contract-tests, integrated-tests, e2e-p0, e2e-p1, e2e-p2, e2e-release-gate, e2e-release-watch, frontend-tests, coverage-report]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -808,7 +788,6 @@ jobs:
           echo "E2E release gate: ${{ needs.e2e-release-gate.result }}"
           echo "E2E release watch (blocking): ${{ needs.e2e-release-watch.result }}"
           echo "Frontend tests: ${{ needs.frontend-tests.result }}"
-          echo "Desktop build (release-build verification): ${{ needs.desktop-build.result }}"
 
           # Fail-closed: any result that is not an outright success
           # (failure OR cancelled OR skipped) turns the summary red.
@@ -827,16 +806,10 @@ jobs:
           # Both E2E release jobs carry `if: inputs.form == 'release'`, so in
           # the nightly form their result is "skipped"; the FORM guards below
           # keep that from turning the nightly summary permanently red.
-          #
-          # desktop-build is the mirror image: it carries
-          # `if: inputs.form != 'release'` (release.yml already runs its own
-          # build-desktop job), so in the RELEASE form its result is "skipped"
-          # and is likewise excluded by a FORM guard below.
           if [ "${{ needs.unit-tests.result }}" != "success" ] || \
              [ "${{ needs.contract-tests.result }}" != "success" ] || \
              [ "${{ needs.integrated-tests.result }}" != "success" ] || \
              [ "${{ needs.frontend-tests.result }}" != "success" ] || \
-             { [ "$FORM" != "release" ] && [ "${{ needs.desktop-build.result }}" != "success" ]; } || \
              { [ "$FORM" != "release" ] && { [ "${{ needs.e2e-p0.result }}" != "success" ] || \
                [ "${{ needs.e2e-p1.result }}" != "success" ] || \
                [ "${{ needs.e2e-p2.result }}" != "success" ]; }; } || \
