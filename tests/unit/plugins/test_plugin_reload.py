@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import importlib.util
+import logging
 import os
 import py_compile
 import shutil
@@ -50,6 +52,194 @@ def _write_plugin(
     if extra_py is not None:
         (root / "helper.py").write_text(extra_py, encoding="utf-8")
     return root
+
+
+async def test_reload_warns_when_a_retained_tool_is_rejected(tmp_path, caplog):
+    from qwenpaw.agents import tools
+    from qwenpaw.plugins._identity import request_identity
+    from qwenpaw.plugins.context import RequestContext
+    from qwenpaw.plugins.errors import StaleContextError
+    from qwenpaw.plugins.testing import PluginTestHost
+    from .sdk_author_fixture import make_plugin
+
+    source = make_plugin(
+        tmp_path,
+        """
+from qwenpaw.plugins.tools import ToolResult, ToolSpec
+
+
+class Plugin:
+    def register(self, ctx):
+        async def echo(call, arguments):
+            return ToolResult.text(arguments["text"])
+
+        ctx.register_tool(ToolSpec(
+            "reload_echo", "Echo text", {"type": "object"}, echo, enabled=True,
+        ))
+
+
+plugin = Plugin()
+""",
+        ["tools"],
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        old_context = await host.load(source)
+        plugin_id = old_context.plugin_id
+        old_tool = tools.reload_echo
+        report = await host.reload(plugin_id)
+        assert report.ok and not report.unchanged
+        new_context = host.context(plugin_id)
+        assert new_context.generation > old_context.generation
+        assert tools.reload_echo is not old_tool
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="qwenpaw.plugins.sdk"):
+            token = request_identity.set(
+                RequestContext("test-agent", "private-session"),
+            )
+            try:
+                with pytest.raises(StaleContextError) as rejected:
+                    await anext(old_tool(text="private-argument"))
+            finally:
+                request_identity.reset(token)
+            result = await host.call_tool("reload_echo", {"text": "fresh"})
+
+        assert str(rejected.value) == (
+            f"Plugin {plugin_id!r} generation {old_context.generation} "
+            "is no longer active"
+        )
+        assert result.content[0].text == "fresh"
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "qwenpaw.plugins.sdk"
+            and record.levelno == logging.WARNING
+        ] == [
+            f"Rejected stale plugin tool call: tool='reload_echo' "
+            f"plugin_id={plugin_id!r} "
+            f"expected_generation={old_context.generation} "
+            f"current_generation={new_context.generation} agent_id='test-agent'",
+        ]
+
+
+async def test_reload_call_context_preserves_cleanup_and_stale_warning(
+    tmp_path,
+    caplog,
+):
+    from qwenpaw.agents import tools
+    from qwenpaw.plugins._identity import request_identity
+    from qwenpaw.plugins.context import RequestContext
+    from qwenpaw.plugins.errors import StaleContextError
+    from qwenpaw.plugins.testing import PluginTestHost
+    from qwenpaw.tool_calls import (
+        ToolCallContext,
+        reset_call_context,
+        set_call_context,
+    )
+    from .sdk_author_fixture import make_plugin
+
+    source = make_plugin(
+        tmp_path,
+        """
+import asyncio
+from pathlib import Path
+from qwenpaw.plugins.messages import ContentBlock
+from qwenpaw.plugins.tools import ToolEvent, ToolSpec
+
+
+class Plugin:
+    def register(self, ctx):
+        async def wait_tool(call, arguments):
+            try:
+                yield ToolEvent("delta", content=(ContentBlock(text="started"),))
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0.05)
+                Path(arguments["marker"]).write_text(
+                    "cleaned",
+                    encoding="utf-8",
+                )
+
+        ctx.register_tool(
+            ToolSpec(
+                "reload_wait",
+                "Wait until cancelled",
+                {"type": "object"},
+                wait_tool,
+                enabled=True,
+            ),
+        )
+
+
+plugin = Plugin()
+""",
+        ["tools"],
+    )
+    stale_marker = tmp_path / "stale-cleaned.txt"
+    live_marker = tmp_path / "live-cleaned.txt"
+    async with PluginTestHost(tmp_path / "host") as host:
+        old_context = await host.load(source)
+        plugin_id = old_context.plugin_id
+        old_tool = tools.reload_wait
+        report = await host.reload(plugin_id)
+        assert report.ok and not report.unchanged
+        new_context = host.context(plugin_id)
+        new_tool = tools.reload_wait
+        assert new_tool is not old_tool
+
+        call_context = ToolCallContext(
+            tool_call_id="tc-reload-wait",
+            tool_name="reload_wait",
+            session_id="private-session",
+            agent_id="test-agent",
+            root_session_id="private-session",
+            started_at=0.0,
+            offload_deadline=None,
+            cancel_event=asyncio.Event(),
+        )
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="qwenpaw.plugins.sdk"):
+            identity_token = request_identity.set(
+                RequestContext("test-agent", "private-session"),
+            )
+            call_token = set_call_context(call_context)
+            try:
+                with pytest.raises(StaleContextError):
+                    await anext(old_tool(marker=str(stale_marker)))
+
+                started = asyncio.Event()
+
+                async def consume_live():
+                    stream = new_tool(marker=str(live_marker))
+                    try:
+                        await anext(stream)
+                        started.set()
+                        await anext(stream)
+                    finally:
+                        await stream.aclose()
+
+                task = asyncio.create_task(consume_live())
+                await asyncio.wait_for(started.wait(), 5)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            finally:
+                reset_call_context(call_token)
+                request_identity.reset(identity_token)
+
+        assert not stale_marker.exists()
+        assert live_marker.read_text(encoding="utf-8") == "cleaned"
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "qwenpaw.plugins.sdk"
+            and record.levelno == logging.WARNING
+        ] == [
+            f"Rejected stale plugin tool call: tool='reload_wait' "
+            f"plugin_id={plugin_id!r} "
+            f"expected_generation={old_context.generation} "
+            f"current_generation={new_context.generation} agent_id='test-agent'",
+        ]
 
 
 def _link_cached_sources(root, linked_source, entry, helper):

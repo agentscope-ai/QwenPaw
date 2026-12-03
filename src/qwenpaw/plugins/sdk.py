@@ -452,6 +452,7 @@ class PluginContext:  # pylint: disable=protected-access
         deadline=None,
         resources=None,
         wait_for_cleanup=False,
+        on_stale_admission=None,
     ):
         """A producer owns the complete stream, including suspended yields."""
         from .custody import stop_task
@@ -476,7 +477,12 @@ class PluginContext:  # pylint: disable=protected-access
         owned = current_run_streams.get()
         if owned is not None and owned.closing:
             raise SDKError("The owning app run is closing")
-        producer = (resources or self.resources).task(produce(), label)
+        try:
+            producer = (resources or self.resources).task(produce(), label)
+        except StaleContextError:
+            if on_stale_admission is not None:
+                on_stale_admission()
+            raise
         if owned is not None:
             owned.tasks.add(producer)
             producer.add_done_callback(owned.tasks.discard)
@@ -542,6 +548,23 @@ class PluginContext:  # pylint: disable=protected-access
             if timeout is None
             else asyncio.get_running_loop().time() + timeout
         )
+
+        def warn_stale_admission():
+            current = self._loader.lifecycle.get_instance(self.plugin_id)
+            current_generation = (
+                current.generation if current is not None else None
+            )
+            agent = f" agent_id={workspace_id!r}" if workspace_id else ""
+            logger.warning(
+                "Rejected stale plugin tool call: tool=%r plugin_id=%r "
+                "expected_generation=%s current_generation=%s%s",
+                name,
+                self.plugin_id,
+                self.generation,
+                current_generation,
+                agent,
+            )
+
         stream = self._managed_stream(
             lambda: self._produce_tool(
                 name,
@@ -555,6 +578,7 @@ class PluginContext:  # pylint: disable=protected-access
             deadline=deadline,
             wait_for_cleanup=call_context is not None
             and current_run_streams.get() is None,
+            on_stale_admission=warn_stale_admission,
         )
         try:
             async for event in stream:
