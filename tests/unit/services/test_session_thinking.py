@@ -23,6 +23,7 @@ from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.exceptions import ProviderError
 from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider import ModelInfo
 from qwenpaw.providers.thinking import ThinkingControl, ThinkingPreference
@@ -967,3 +968,72 @@ async def test_apply_chat_model_settings_uses_fallback_key_for_disabled_agent(
         resolved = await apply_chat_model_settings(config, meta)
 
     assert resolved.thinking_level == f"high"
+
+
+@pytest.mark.asyncio
+async def test_set_chat_model_propagates_hub_directory_timeout(
+    tmp_path,
+    monkeypatch,
+):
+    """Hub catalog timeouts must propagate instead of becoming 422."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
+    chat = await manager.create_chat(ChatSpec(session_id=f"s", user_id=f"u"))
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.providers.hub_managed.directory",
+            side_effect=ProviderError(
+                message=(
+                    f"Organization model directory unavailable; contact admin"
+                ),
+            ),
+        ),
+    ):
+        with pytest.raises(
+            ProviderError,
+            match=f"Organization model directory unavailable",
+        ):
+            await set_chat_model(
+                chat.id,
+                ModelSlotConfig(provider_id=f"hub-managed", model=f"org"),
+                manager,
+                SimpleNamespace(agent_id=f"agent"),
+            )
+
+
+@pytest.mark.asyncio
+async def test_set_chat_model_returns_422_for_removed_hub_model(
+    tmp_path,
+    monkeypatch,
+):
+    """A Hub model missing from a healthy catalog still returns 422."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
+    chat = await manager.create_chat(ChatSpec(session_id=f"s", user_id=f"u"))
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.providers.hub_managed.directory",
+            return_value={f"models": []},
+        ),
+    ):
+        with pytest.raises(HTTPException) as failure:
+            await set_chat_model(
+                chat.id,
+                ModelSlotConfig(provider_id=f"hub-managed", model=f"removed"),
+                manager,
+                SimpleNamespace(agent_id=f"agent"),
+            )
+    assert failure.value.status_code == 422
+    assert not (await manager.get_chat(chat.id)).meta.get(f"runtime_context")

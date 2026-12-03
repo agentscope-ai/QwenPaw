@@ -204,6 +204,83 @@ class TestShowCurrentModel:
             )
         assert "No Active Model" in result
 
+    async def test_disabled_agent_model_shows_global_default_fallback(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        providers = {
+            f"disabled": SimpleNamespace(enabled=False),
+            f"personal": SimpleNamespace(enabled=True),
+        }
+        global_slot = SimpleNamespace(
+            provider_id=f"personal",
+            model=f"global",
+        )
+        manager = SimpleNamespace(
+            get_provider=providers.get,
+            get_active_model=lambda: global_slot,
+        )
+        with patch(
+            f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+            return_value=manager,
+        ):
+            result = await handler._show_current_model(
+                _context(
+                    active_model=SimpleNamespace(
+                        provider_id=f"disabled",
+                        model=f"old",
+                    ),
+                ),
+            )
+        assert f"global default" in result
+        assert f"`personal`" in result
+        assert f"`global` ✓" in result
+        assert f"disabled" not in result
+
+    async def test_disabled_agent_model_without_usable_default_shows_none(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        manager = SimpleNamespace(
+            get_provider=lambda _pid: SimpleNamespace(enabled=False),
+            get_active_model=lambda: None,
+        )
+        with patch(
+            f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+            return_value=manager,
+        ):
+            result = await handler._show_current_model(
+                _context(
+                    active_model=SimpleNamespace(
+                        provider_id=f"disabled",
+                        model=f"old",
+                    ),
+                ),
+            )
+        assert f"No Active Model" in result
+
+    async def test_request_override_on_disabled_provider_is_preserved(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        ctx = _context(
+            active_model=SimpleNamespace(
+                provider_id=f"personal",
+                model=f"global",
+            ),
+        )
+        ctx.payload = {f"model_slot_override": f"disabled:explicit"}
+        result = await handler._show_current_model(ctx)
+        assert f"request override" in result
+        assert f"`disabled`" in result
+        assert f"`explicit` ✓" in result
+
 
 # ---------------------------------------------------------------------------
 # _list_models

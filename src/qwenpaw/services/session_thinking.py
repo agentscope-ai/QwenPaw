@@ -2,7 +2,6 @@
 """Resolve conversation model and thinking without mutating agent defaults."""
 
 from ..config.config import ModelSlotConfig, load_agent_config
-from ..exceptions import ProviderError
 from ..providers.provider_manager import ProviderManager
 from ..providers.provider import Provider
 from ..providers.model_selection import (
@@ -22,6 +21,7 @@ from ..providers.adapters.anthropic import (
 )
 from ..providers.hub_managed import (
     PROVIDER_ID,
+    HubModelUnavailableError,
     hub_mode,
     managed_provider,
     managed_slot,
@@ -182,7 +182,7 @@ def _resolve_hub_slot_and_provider(slot, *, explicit: bool):
     """Resolve a Hub-managed slot and provider, returning ``(None, None)``."""
     try:
         resolved, catalog = managed_slot(slot, explicit=explicit)
-    except ProviderError:
+    except HubModelUnavailableError:
         return None, None
     if resolved is None:
         return None, None

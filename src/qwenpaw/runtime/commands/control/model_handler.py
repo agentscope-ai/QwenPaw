@@ -11,7 +11,12 @@ import logging
 from typing import Any
 
 from ....exceptions import ProviderError
-from ....providers.model_selection import request_model_override
+from ....providers.hub_managed import PROVIDER_ID, hub_mode
+from ....providers.model_selection import (
+    global_default_model_slot,
+    request_model_override,
+    resolve_disabled_provider_fallback,
+)
 from ....services.session_thinking import (
     get_session_chat,
     select_chat_model,
@@ -124,14 +129,34 @@ class ModelCommandHandler(BaseControlCommandHandler):
         if selected:
             return selected, source
         active = context.workspace.config.active_model
-        if active and active.provider_id:
-            return active, "agent-specific"
         from ....providers.provider_manager import ProviderManager
 
-        active = await run_sync_io(
-            ProviderManager.get_instance().get_active_model,
-        )
-        return active, "global default"
+        def _resolve_agent_or_global():
+            manager = ProviderManager.get_instance()
+            is_hub = hub_mode()
+            if active and active.provider_id:
+                if is_hub and active.provider_id == PROVIDER_ID:
+                    return active, f"agent-specific"
+                get_provider = getattr(manager, f"get_provider", None)
+                provider = (
+                    get_provider(active.provider_id)
+                    if callable(get_provider)
+                    else None
+                )
+                if provider is not None and not provider.enabled:
+                    fallback_slot, _ = resolve_disabled_provider_fallback(
+                        manager,
+                        is_hub=is_hub,
+                        hub_provider_id=PROVIDER_ID,
+                    )
+                    return fallback_slot, f"global default"
+                return active, f"agent-specific"
+            return (
+                global_default_model_slot(manager, is_hub=is_hub),
+                f"global default",
+            )
+
+        return await run_sync_io(_resolve_agent_or_global)
 
     async def _override_notice(self, context: ControlContext) -> str:
         """Explain why an agent-default update cannot replace an override."""
