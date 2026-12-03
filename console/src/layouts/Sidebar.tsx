@@ -485,14 +485,17 @@ export default function Sidebar({
 
   useLayoutEffect(() => {
     const intent = useSessionSwitchStore.getState().intent;
-    if (!intent || intent.sourcePath === location.pathname) return;
+    if (!intent) return;
     const routeId = getSessionIdFromPath(location.pathname);
-    if (
-      intent.phase === "handoff" &&
-      routeId &&
-      sessionApi.getEffectiveSessionId(routeId) === intent.targetId
-    )
+    if (intent.phase === "handoff") {
+      if (
+        routeId &&
+        sessionApi.getEffectiveSessionId(routeId) === intent.targetId
+      )
+        return;
+    } else if (intent.sourcePath === location.pathname) {
       return;
+    }
     cancelSidebarSwitch();
   }, [location.pathname, cancelSidebarSwitch]);
   useEffect(() => cancelSidebarSwitch, [cancelSidebarSwitch]);

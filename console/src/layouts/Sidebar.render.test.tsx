@@ -17,7 +17,7 @@ import {
 import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { renderWithProviders } from "@/test/common_setup";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   sessionSwitch,
   useSessionSwitchStore,
@@ -306,6 +306,15 @@ function LocationProbe() {
       {location.pathname}
       {location.search}
     </div>
+  );
+}
+
+function HistoryBackProbe() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Browser back
+    </button>
   );
 }
 
@@ -682,6 +691,43 @@ describe("Sidebar", () => {
     });
     expect(mocks.getEffectiveSessionId).toHaveBeenCalledWith("s-1", "uuid-1");
     expect(mocks.finishSessionSwitch).toHaveBeenCalled();
+  });
+
+  it("cancels a handed-off switch when browser back returns to its source", async () => {
+    renderWithProviders(
+      <>
+        <Sidebar selectedKey="core.chat" />
+        <LocationProbe />
+        <HistoryBackProbe />
+      </>,
+      { initialEntries: ["/chat/a"] },
+    );
+
+    fireEvent.click(await screen.findByTestId("sl-click"));
+    await waitFor(() => {
+      expect(screen.getByTestId("probe-path")).toHaveTextContent(
+        "/chat/real-s-1",
+      );
+      expect(useSessionSwitchStore.getState().intent?.phase).toBe("handoff");
+    });
+    const handedOffIntent = useSessionSwitchStore.getState().intent!;
+
+    fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("probe-path")).toHaveTextContent("/chat/a");
+      expect(useSessionSwitchStore.getState().intent).toBeNull();
+    });
+    expect(handedOffIntent.controller.signal.aborted).toBe(true);
+    expect(sessionSwitch.canSubmit()).toBe(true);
+
+    fireEvent.click(screen.getByTestId("sl-click"));
+    await waitFor(() => {
+      expect(mocks.preloadSession).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("probe-path")).toHaveTextContent(
+        "/chat/real-s-1",
+      );
+    });
   });
 
   it("clears the sidebar switch on an identity abort without navigating", async () => {
