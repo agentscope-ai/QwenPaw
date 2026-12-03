@@ -5,32 +5,40 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
+import threading
+from typing import Any
 
 import pytest
 from PIL import Image
 
 from api.file_asset_routes import _AssetInput, _ingest_many_sync
+from domain.enums import TaskKind, TaskStatus
 from services.file_agent_runtime import (
     AgentModelConfigurationError,
     AgentModelTurn,
     AgentRunStatus,
     AgentToolCall,
     CallbackAgentChatClient,
-    FileCreatorAgentRuntime,
     FileAgentRuntimeError,
+    FileCreatorAgentRuntime,
+)
+from services.file_agent_runtime import driver as driver_module
+from services.file_agent_runtime import (
+    media_vault,
 )
 from services.file_agent_runtime.driver import (
-    _ToolArgumentProgressReporter,
     _live_operation_editing_context,
     _remove_live_operation_scratch,
     _require_actionable_takes,
     _specialist_tool_recovery,
     _tool_call_transport_metadata,
+    _ToolArgumentProgressReporter,
 )
-from services.file_agent_runtime import driver as driver_module
+from services.file_agent_runtime.model_client import ModelContextUnfitError
 from services.file_agent_runtime.prompts import render_creator_system_prompt
 from services.file_agent_runtime.work_graph import (
     WorkGraph,
@@ -40,8 +48,9 @@ from services.file_agent_runtime.work_graph import (
 from services.media_files.live_operation import (
     LiveOperationError,
     LiveOperationRun,
+    RecordedTake,
+    TakeManifest,
 )
-from services.media_files.live_operation import RecordedTake, TakeManifest
 from services.observability import read_trace_records
 from services.project_files.facade import CreatorFileServices
 from services.project_files.models import (
@@ -51,17 +60,19 @@ from services.project_files.models import (
 )
 from services.project_files.review import ReviewDecisionItem
 from services.runtime_files.atomic_store import AtomicJsonRecordStore
+from services.runtime_files.execution_models import (
+    TaskRecord,
+    ExecutionAuthorizationStatus,
+)
 from services.runtime_files.models import (
     CreatorMessageRecord,
     MessageChannel,
     MessageClassification,
-    RuntimeProjectState,
     ReviewBoundary,
-)
-from services.runtime_files.execution_models import (
-    ExecutionAuthorizationStatus,
+    RuntimeProjectState,
 )
 from services.specialist_tools import SpecialistToolResult
+from services.workspace.content_store import ContentStore
 
 pytestmark = pytest.mark.unit
 
@@ -72,9 +83,18 @@ CONVERSATION_ID = "conversation-1"
 GOAL_ID = "goal-1"
 
 
-def _png_bytes_for_grounding() -> bytes:
+def _png_bytes_for_grounding(variant: int = 0) -> bytes:
+    """One tiny valid PNG. ``variant`` changes the bytes.
+
+    Ingest deduplicates by content, so a batch that is supposed to represent
+    several distinct uploads must not reuse one payload.
+    """
+
     output = io.BytesIO()
-    Image.new("RGB", (16, 12), color="white").save(output, format="PNG")
+    Image.new("RGB", (16 + variant, 12), color="white").save(
+        output,
+        format="PNG",
+    )
     return output.getvalue()
 
 
@@ -162,8 +182,8 @@ def test_stale_project_snapshots_are_elided_from_the_continuation() -> None:
     A 50-element production run accumulated 18 full project.json echoes
     (2.09MB) in one Conversation and every model call failed with an
     input-length 400. Older echoes carry no information the model cannot
-    get from the latest snapshot, so they collapse to change receipts;
-    durable history keeps every byte.
+    get from the latest snapshot, so the next model turn receives change
+    receipts for the older snapshots.
     """
 
     from services.file_agent_runtime.driver import _continuation_message_text
@@ -248,7 +268,12 @@ def test_ai_edit_idempotency_can_be_scoped_to_one_model_tool_call() -> None:
     assert "file_id=null" in _specialist_tool_recovery("ai_edit")
 
 
-def _create_project(tmp_path, *, initial_goal: str | None):
+def _create_project(
+    tmp_path,
+    *,
+    initial_goal: str | None,
+    historical_media_tasks: int = 0,
+):
     services = CreatorFileServices.create(tmp_path.resolve())
 
     def initialize(staged_root) -> None:
@@ -266,6 +291,20 @@ def _create_project(tmp_path, *, initial_goal: str | None):
                 "client-initial" if initial_goal is not None else None
             ),
         )
+        for index in range(historical_media_tasks):
+            task = TaskRecord(
+                task_id=f"historical-media-{index}",
+                project_id=PROJECT_ID,
+                kind=TaskKind.IMAGE_GENERATION,
+                status=TaskStatus.SUCCEEDED,
+                request_fingerprint=f"historical-{index}",
+            )
+            task_root = staged_root / "runtime" / "tasks" / task.task_id
+            task_root.mkdir(parents=True)
+            (task_root / "task.json").write_text(
+                task.model_dump_json(),
+                encoding="utf-8",
+            )
 
     project = Project.new(project_id=PROJECT_ID, name="Initial")
     project.visual.entities.items["hero"] = VisualEntity(
@@ -286,6 +325,7 @@ def _create_project(tmp_path, *, initial_goal: str | None):
 def test_live_operation_context_gives_edit_director_verified_action_facts(
     tmp_path,
     monkeypatch,
+    patch_attributes,
 ) -> None:
     project = Project.new(project_id=PROJECT_ID, name="Tutorial")
     version = SourceAssetVersion(
@@ -357,16 +397,13 @@ def test_live_operation_context_gives_edit_director_verified_action_facts(
         },
     )
     project.assets.source_versions_by_id[second.version_id] = second
-    monkeypatch.setattr(driver_module, "_LIVE_EDIT_CONTEXT_MAX_FACTS", 1)
-    monkeypatch.setattr(driver_module, "_LIVE_EDIT_CONTEXT_MAX_RAW_FACTS", 10)
-    monkeypatch.setattr(
+    patch_attributes(
         driver_module,
-        "read_take_manifest",
-        lambda *_args, **_kwargs: {
+        _LIVE_EDIT_CONTEXT_MAX_FACTS=1,
+        _LIVE_EDIT_CONTEXT_MAX_RAW_FACTS=10,
+        read_take_manifest=lambda *_args, **_kwargs: {
             "video": {"duration_ms": 1000},
-            "facts": [
-                {"op": "click", "t_start_ms": 0, "t_end_ms": 1},
-            ],
+            "facts": [{"op": "click", "t_start_ms": 0, "t_end_ms": 1}],
         },
     )
     outer_bounded = _live_operation_editing_context(project, tmp_path)
@@ -428,7 +465,7 @@ def _browser_runtime(tmp_path, monkeypatch, runner):
     return services, runtime
 
 
-def test_tool_manifest_gates_live_operation_on_config(monkeypatch):
+def test_tool_manifest_gates_live_operation_on_config(patch_attributes):
     """Disabling live operation must unregister its tools entirely."""
 
     def _names():
@@ -437,27 +474,17 @@ def test_tool_manifest_gates_live_operation_on_config(monkeypatch):
             for entry in driver_module._creator_agent_tool_manifest()
         }
 
-    monkeypatch.setattr(
+    patch_attributes(
         driver_module,
-        "get_live_operation_enabled",
-        lambda: False,
-    )
-    monkeypatch.setattr(
-        driver_module,
-        "get_computer_use_enabled",
-        lambda: False,
+        get_live_operation_enabled=lambda: False,
+        get_computer_use_enabled=lambda: False,
     )
     assert not {"browser_use", "computer_use"} & _names()
 
-    monkeypatch.setattr(
+    patch_attributes(
         driver_module,
-        "get_live_operation_enabled",
-        lambda: True,
-    )
-    monkeypatch.setattr(
-        driver_module,
-        "get_computer_use_enabled",
-        lambda: True,
+        get_live_operation_enabled=lambda: True,
+        get_computer_use_enabled=lambda: True,
     )
     assert {"browser_use", "computer_use"} <= _names()
 
@@ -591,13 +618,17 @@ def _edit_client(*, description: str):
 
     async def callback(messages, tools):
         nonlocal turn
-        assert {item["function"]["name"] for item in tools} == {
+        assert {item["function"]["name"] for item in tools} - {
+            "confirm_prompt_sync",
+        } == {
             "read_project",
             "read_project_file",
             "jq_project",
             "patch_project",
             "ground_prompt_context",
             "ground_image_objects",
+            "recall_media",
+            "recall_history",
             "browser_use",
             "elements_at",
             "import_script_asset",
@@ -868,65 +899,63 @@ async def _wait_for(predicate, *, timeout: float = 30.0) -> None:
         await asyncio.sleep(0.01)
 
 
-def test_specialist_model_turn_has_a_wall_clock_timeout(tmp_path) -> None:
-    parent_turn = 0
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("timeout", "model turn exceeded 5 seconds"),
+        ("multi-tool", "returned more than one tool call in one turn"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_specialist_rejects_invalid_model_turns(tmp_path, kind, reason):
+    delegated = False
     specialist_started = asyncio.Event()
-    # The hanging specialist never returns, so any finite budget trips
-    # its wall-clock guard; keep the budget generous enough that normal
-    # parent turns survive even on heavily loaded CI runners (a 0.02s
-    # budget was flaky there — parent turns got killed as collateral).
-    turn_timeout = 5.0
 
     async def callback(_messages, tools):
-        nonlocal parent_turn
-        names = {item["function"]["name"] for item in tools}
-        if "delegate_to_agent" not in names:
-            specialist_started.set()
-            await asyncio.Event().wait()
-        parent_turn += 1
-        if parent_turn == 1:
-            return _tool_turn(
-                call_id="delegate-hanging-editing",
-                name="delegate_to_agent",
-                arguments={
-                    "role": "ai_editing_director",
-                    "target_refs": ["timeline:timeline:main"],
-                    "task": "编排 Timeline 选段",
-                },
+        nonlocal delegated
+        names = [item["function"]["name"] for item in tools]
+        if "delegate_to_agent" in names:
+            if delegated:
+                return AgentModelTurn(content="当前运行已结束。")
+            delegated = True
+            return _delegate_call(
+                "delegate-editing",
+                role="ai_editing_director",
+                target_refs=["timeline:timeline:main"],
+                task="编排 Timeline 选段",
             )
-        return AgentModelTurn(content="剪辑模型超时，当前运行已结束。")
 
-    async def scenario():
-        services, _snapshot = _create_project(
-            tmp_path,
-            initial_goal="生成角色图",
-        )
-        driver = _driver(
-            services,
-            callback,
-            model_turn_timeout_seconds=turn_timeout,
-        )
-        await driver.start()
-        driver.notify(PROJECT_ID)
-        await asyncio.wait_for(specialist_started.wait(), timeout=2.0)
-        await _wait_consumed(services)
-        # The specialist is detached: its wall-clock guard trips well after
-        # the mainline run has already gone idle.
-        await _wait_for(
-            lambda: (
-                (runs := driver.executions.list_specialist_runs(PROJECT_ID))
-                and runs[0].status.value == "FAILED"
+        specialist_started.set()
+        if kind == "timeout":
+            await asyncio.Event().wait()
+        return AgentModelTurn(
+            tool_calls=tuple(
+                AgentToolCall(
+                    call_id=f"multi-{index}",
+                    name=name,
+                    arguments={},
+                )
+                for index, name in enumerate(names[:2], start=1)
             ),
         )
-        specialist = driver.executions.list_specialist_runs(PROJECT_ID)[0]
-        await driver.stop()
-        return specialist
 
-    specialist = asyncio.run(scenario())
-    assert specialist.status.value == "FAILED"
-    assert f"model turn exceeded {turn_timeout:g} seconds" in (
-        specialist.final_summary_text or ""
-    )
+    services, _snapshot = _create_project(tmp_path, initial_goal="生成角色图")
+    # Keep normal parent turns outside the timeout even when CI is busy.
+    driver = _driver(services, callback, model_turn_timeout_seconds=5.0)
+    await driver.start()
+    try:
+        driver.notify(PROJECT_ID)
+        await asyncio.wait_for(specialist_started.wait(), timeout=2)
+
+        def runs():
+            return driver.executions.list_specialist_runs(PROJECT_ID)
+
+        await _wait_for(lambda: runs() and runs()[0].status.value == "FAILED")
+        await _wait_consumed(services)
+        await driver.wait_until_idle(PROJECT_ID)
+        assert reason in (runs()[0].final_summary_text or "")
+    finally:
+        await driver.stop()
 
 
 def test_run_review_feedback_allows_one_successful_repair_delegation(
@@ -1295,6 +1324,57 @@ def test_repeated_malformed_jq_project_arguments_stop_after_two_retries(
         True,
     ]
     assert "Do not resend it" in errors[-1]["recovery"]
+
+
+def test_a_proven_unfittable_input_is_not_resumed_automatically(
+    tmp_path,
+) -> None:
+    """An input the client proved it cannot shrink waits for a human.
+
+    The resume fuse bounds how often a parked run is re-entered, not whether
+    it is worth trying: re-sending bytes the same window already refused buys
+    a second copy of one error message at the price of a full model call, at
+    3am, unattended. Every other model fault keeps the retry a transient fault
+    can still profit from.
+    """
+    calls: list[int] = []
+
+    async def callback(_messages, _tools):
+        calls.append(1)
+        raise ModelContextUnfitError(
+            "模型必要输入仍超过单次上下文预算；真人附件未移动。",
+        )
+
+    async def scenario():
+        services, _snapshot = _create_project(
+            tmp_path,
+            initial_goal="Create the project plan",
+        )
+        driver = _driver(services, callback)
+        resumes: list[bool] = []
+        original_resume = driver._queue_yolo_completion_resume
+
+        async def record_resume(*args, **kwargs):
+            resumes.append(bool(kwargs.get("after_failure")))
+            return await original_resume(*args, **kwargs)
+
+        driver._queue_yolo_completion_resume = record_resume
+        await _run_to_idle(driver, services, error=True)
+        session = services.sessions.get_project_session(PROJECT_ID)
+        runs = driver.runs.list(PROJECT_ID)
+        await driver.stop()
+        return session, runs, resumes
+
+    session, runs, resumes = asyncio.run(scenario())
+
+    assert calls == [1]
+    assert session.error is not None
+    assert session.error["code"] == "MODEL_CONTEXT_UNFIT"
+    assert session.error["retryable"] is False
+    assert "真人附件未移动" in session.error["message"]
+    # The failure path never asked for a resume, so nothing re-enters the run.
+    assert resumes == []
+    assert [run.status.value for run in runs] == ["FAILED"]
 
 
 def test_initial_creation_runs_auto_fix_tool_loop_without_review(
@@ -2135,17 +2215,13 @@ def test_specialist_cancel_emits_terminal_event(
     monkeypatch,
     cancel_phase,
 ) -> None:
-    """A specialist run cancelled mid-flight must emit a terminal
-    ``subagent.failed`` event, both from RUNNING_MODEL and from
-    WAITING_RUNTIME (a long-running tool mid-invoke).
-
-    Regression note for the WAITING_RUNTIME case: the run reaches the
-    cancel-except only after the invoke-finally bridges WAITING_RUNTIME back
-    to RUNNING_MODEL, so the on-disk transition succeeds — but the terminal
-    event was still missing.  Locks in that the event fires on this path too.
-    """
+    """Cancellation must emit a terminal event from either specialist phase."""
     if cancel_phase == "waiting_runtime":
         _authorization_gate_modes(monkeypatch, authorization="allow_all")
+        monkeypatch.setattr(
+            "services.specialist_tools.is_tts_configured",
+            lambda: True,
+        )
 
     async def scenario():
         services, _snapshot = _create_project(
@@ -2154,6 +2230,7 @@ def test_specialist_cancel_emits_terminal_event(
         )
         blocked = asyncio.Event()
         cancel_entered = asyncio.Event()
+        delegated = False
 
         async def _block_until_cancelled() -> None:
             blocked.set()
@@ -2164,8 +2241,12 @@ def test_specialist_cancel_emits_terminal_event(
                 raise
 
         async def callback(messages, tools):
+            nonlocal delegated
             names = {item["function"]["name"] for item in tools}
             if "delegate_to_agent" in names:
+                if delegated:
+                    await asyncio.Event().wait()
+                delegated = True
                 return _delegate_call(
                     "delegate-editing",
                     role="ai_editing_director",
@@ -2173,14 +2254,12 @@ def test_specialist_cancel_emits_terminal_event(
                     task="角色声音设计",
                 )
             if cancel_phase == "waiting_runtime":
-                # Specialist turn: park the run in a long-running tool.
                 return _media_call(
                     "gen-1",
                     name="tts_generation",
                     target_ref="asset:hero",
                     arguments={"text": "测试取消中的长任务。"},
                 )
-            # Specialist turn: block forever until the parent is interrupted.
             await _block_until_cancelled()
 
         async def blocking_invoke(**_kwargs):
@@ -2189,18 +2268,37 @@ def test_specialist_cancel_emits_terminal_event(
         driver = _driver(services, callback)
         if cancel_phase == "waiting_runtime":
             driver.specialist_tools.invoke = blocking_invoke  # type: ignore[method-assign]
-        await driver.start()
-        driver.notify(PROJECT_ID)
-        # Poll via the shared helper instead of a raw 2s budget: the full
-        # suite needs ~7min on the Windows CI runner, and that load has been
-        # enough to lose this race there.
-        await _wait_for(blocked.is_set)
-        interrupted = await driver.interrupt(PROJECT_ID, reason="test-stop")
-        await driver.wait_until_idle(PROJECT_ID)
-        specialist_runs = driver.executions.list_specialist_runs(PROJECT_ID)
-        events = services.sessions.list_events(PROJECT_ID, SESSION_ID)
-        await driver.stop()
-        return interrupted, specialist_runs, events, cancel_entered
+        try:
+            await driver.start()
+            driver.notify(PROJECT_ID)
+            # Readiness includes durable I/O, not just model/tool latency.
+            await asyncio.wait_for(blocked.wait(), timeout=30.0)
+            runs = driver.executions.list_specialist_runs(PROJECT_ID)
+            assert len(runs) == 1
+            assert runs[0].status.value == cancel_phase.upper()
+            specialist_task = driver._specialist_tasks[PROJECT_ID][
+                runs[0].run_id
+            ].task
+            assert specialist_task is not None
+            interrupted = await driver.interrupt(
+                PROJECT_ID,
+                reason="test-stop",
+            )
+            # Mainline idleness does not join detached specialists.
+            done, _pending = await asyncio.wait(
+                {specialist_task},
+                timeout=30.0,
+            )
+            assert specialist_task in done
+            assert specialist_task.cancelled()
+            await driver.wait_until_idle(PROJECT_ID, timeout_seconds=30.0)
+            specialist_runs = driver.executions.list_specialist_runs(
+                PROJECT_ID,
+            )
+            events = services.sessions.list_events(PROJECT_ID, SESSION_ID)
+            return interrupted, specialist_runs, events, cancel_entered
+        finally:
+            await driver.stop()
 
     interrupted, specialist_runs, events, cancel_entered = asyncio.run(
         scenario(),
@@ -2227,6 +2325,615 @@ def test_specialist_cancel_emits_terminal_event(
     cancelled_event = terminal[-1]
     assert cancelled_event.event_type == "subagent.failed"
     assert cancelled_event.payload.get("cancelled") is True
+
+
+def test_cancel_specialist_run_signals_only_a_live_owner(
+    tmp_path,
+) -> None:
+    from services.file_agent_runtime.driver import _SpecialistHandle
+
+    async def scenario() -> None:
+        services, _snapshot = _create_project(tmp_path, initial_goal="素材")
+        driver = _driver(services, lambda _m, _t: AgentModelTurn())
+
+        async def _hang() -> None:
+            await asyncio.Event().wait()
+
+        # No live handle: the caller must fall back to durable settlement
+        # instead of assuming someone else will emit the terminal event.
+        assert (
+            driver.cancel_specialist_run(
+                PROJECT_ID,
+                "spec-missing",
+                reason="source_asset_deleted",
+            )
+            is False
+        )
+
+        task = asyncio.create_task(_hang())
+        handle = _SpecialistHandle(
+            project_id=PROJECT_ID,
+            specialist_run_id="spec-live",
+        )
+        handle.task = task
+        driver._specialist_tasks.setdefault(PROJECT_ID, {})[
+            "spec-live"
+        ] = handle
+        assert (
+            driver.cancel_specialist_run(
+                PROJECT_ID,
+                "spec-live",
+                reason="source_asset_deleted",
+            )
+            is True
+        ), "a live worker owns the run and must be signalled"
+        assert handle.cancel_reason == "source_asset_deleted"
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # An already-finished task no longer owns anything: report False so
+        # the caller still settles the durable record.
+        finished = asyncio.create_task(_hang())
+        finished.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await finished
+        stale = _SpecialistHandle(
+            project_id=PROJECT_ID,
+            specialist_run_id="spec-done",
+        )
+        stale.task = finished
+        driver._specialist_tasks[PROJECT_ID]["spec-done"] = stale
+        assert (
+            driver.cancel_specialist_run(
+                PROJECT_ID,
+                "spec-done",
+                reason="source_asset_deleted",
+            )
+            is False
+        )
+
+        # Registered but not yet spawned (admission is still inside its
+        # awaits): the handle owns the run and settles the revocation
+        # itself, so a concurrent durable CAS would only race it.
+        registering = _SpecialistHandle(
+            project_id=PROJECT_ID,
+            specialist_run_id="spec-registering",
+        )
+        driver._specialist_tasks[PROJECT_ID]["spec-registering"] = registering
+        assert (
+            driver.cancel_specialist_run(
+                PROJECT_ID,
+                "spec-registering",
+                reason="source_asset_deleted",
+            )
+            is True
+        ), "admission in flight owns the run even before the worker exists"
+        assert registering.cancel_reason == "source_asset_deleted"
+        # A repeated signal still reports this process as the owner (its
+        # cleanup emits the terminal event), but it neither rewrites the
+        # first reason nor claims the run for somebody else.
+        assert (
+            driver.cancel_specialist_run(
+                PROJECT_ID,
+                "spec-registering",
+                reason="project_deleted",
+            )
+            is True
+        )
+        assert registering.cancel_reason == "source_asset_deleted"
+
+    asyncio.run(scenario())
+
+
+def _upload_one_asset(services, *, scope: str) -> str:
+    """Publish one local image Asset and return its delegation target."""
+
+    ingested, _replayed = _ingest_many_sync(
+        services,
+        project_id=PROJECT_ID,
+        key=f"{scope}-upload",
+        inputs=[
+            _AssetInput(
+                name="lulu.png",
+                content=_png_bytes_for_grounding(),
+                media_type="image/png",
+            ),
+        ],
+        attach_source=False,
+        scope=scope,
+    )
+    return f"asset:{ingested['items'][0]['assetId']}"
+
+
+def _delegating_callback(
+    *,
+    role: str,
+    call_id: str,
+    target_ref: str,
+    specialist_started: asyncio.Event | None = None,
+):
+    """Delegate once from the mainline; the specialist may hang its turn.
+
+    Both roles share one model client, so the tool manifest tells them
+    apart: only the mainline is offered ``delegate_to_agent``.
+    """
+
+    turns = {"specialist": 0}
+    delegations = {"count": 0}
+
+    async def callback(_messages, tools):
+        names = {item["function"]["name"] for item in tools}
+        if "delegate_to_agent" not in names:
+            turns["specialist"] += 1
+            if specialist_started is not None:
+                specialist_started.set()
+                await asyncio.Event().wait()
+            return AgentModelTurn(content="[SUCCESS] 观察完成。")
+        delegations["count"] += 1
+        if delegations["count"] == 1:
+            return _delegate_call(
+                call_id,
+                role=role,
+                target_refs=[target_ref],
+                task="理解上传的素材",
+            )
+        return AgentModelTurn(content="收到。")
+
+    return callback, turns
+
+
+def _only_specialist_run(driver):
+    runs = driver.executions.list_specialist_runs(PROJECT_ID)
+    assert len(runs) == 1, runs
+    return runs[0]
+
+
+def _subagent_lifecycle(events, run_id: str):
+    return [
+        item
+        for item in events
+        if item.event_type.startswith("subagent.")
+        and item.payload.get("runId") == run_id
+    ]
+
+
+def test_cancel_during_source_preparation_still_terminalizes_once(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Revocation inside material preparation must still reach a terminal.
+
+    ``source_intelligence_content_parts`` runs before the inner specialist
+    try-block, so a stop landing there used to unwind the worker without
+    persisting CANCELLED and without ``subagent.failed{cancelled}`` — the
+    Agent status bar kept showing “素材理解中” forever, exactly the report
+    this whole change is about.
+    """
+
+    preparation_started = asyncio.Event()
+
+    async def hanging_preparation(_services, **_kwargs):
+        preparation_started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("preparation must never resume")
+
+    monkeypatch.setattr(
+        driver_module,
+        "source_intelligence_content_parts",
+        hanging_preparation,
+    )
+
+    async def scenario():
+        services, _snapshot = _create_project(
+            tmp_path,
+            initial_goal="理解这个素材",
+        )
+        target_ref = _upload_one_asset(
+            services,
+            scope="delegate-prep-cancel",
+        )
+        callback, turns = _delegating_callback(
+            role="source_intelligence_agent",
+            call_id="delegate-prep-cancel",
+            target_ref=target_ref,
+        )
+        driver = _driver(services, callback)
+        await driver.start()
+        try:
+            driver.notify(PROJECT_ID)
+            await asyncio.wait_for(preparation_started.wait(), timeout=30.0)
+            run = _only_specialist_run(driver)
+            assert run.status.value == "RUNNING_MODEL"
+            worker = driver._specialist_tasks[PROJECT_ID][run.run_id].task
+            assert worker is not None
+            claimed = driver.cancel_specialist_run(
+                PROJECT_ID,
+                run.run_id,
+                reason="source_asset_deleted",
+            )
+            done, _pending = await asyncio.wait({worker}, timeout=30.0)
+            assert worker in done
+            assert worker.cancelled()
+            await _wait_for(
+                lambda: driver.executions.get_specialist_run(
+                    PROJECT_ID,
+                    run.run_id,
+                ).status.value
+                == "CANCELLED",
+            )
+            await _wait_consumed(services, 1)
+            await driver.wait_until_idle(PROJECT_ID, timeout_seconds=30.0)
+            return (
+                claimed,
+                driver.executions.get_specialist_run(
+                    PROJECT_ID,
+                    run.run_id,
+                ),
+                services.sessions.list_events(PROJECT_ID, SESSION_ID),
+                run.run_id,
+                turns,
+            )
+        finally:
+            await driver.stop()
+
+    claimed, run, events, run_id, turns = asyncio.run(scenario())
+
+    assert claimed is True
+    assert run.status.value == "CANCELLED"
+    assert turns["specialist"] == 0, "a stopped run may not pay for a turn"
+    lifecycle = _subagent_lifecycle(events, run_id)
+    assert [item.event_type for item in lifecycle] == [
+        "subagent.accepted",
+        "subagent.started",
+        "subagent.failed",
+    ]
+    # `task` stays reserved for TaskView rows; the delegation brief must
+    # never reuse that key or the task view store drops it as a bad row.
+    accepted = lifecycle[0]
+    assert accepted.payload.get("delegationText")
+    assert "task" not in accepted.payload
+    assert lifecycle[-1].payload.get("cancelled") is True
+
+
+def test_cancel_before_registration_terminates_admission_without_model_call(
+    tmp_path,
+) -> None:
+    """A stop inside the admission awaits must not reach the model.
+
+    The handle is registered before the durable record exists, so
+    ``cancel_specialist_run`` can claim a run whose worker was never
+    spawned; admission then settles the revocation itself at its next
+    check instead of paying for work a human already cancelled.
+    """
+
+    started_parked = asyncio.Event()
+    release = asyncio.Event()
+
+    async def scenario():
+        services, _snapshot = _create_project(
+            tmp_path,
+            initial_goal="理解这个素材",
+        )
+        target_ref = _upload_one_asset(
+            services,
+            scope="delegate-admission-cancel",
+        )
+        callback, turns = _delegating_callback(
+            role="source_intelligence_agent",
+            call_id="delegate-admission-cancel",
+            target_ref=target_ref,
+        )
+        driver = _driver(services, callback)
+        append_event = driver._event
+
+        async def parked_event(*args, **kwargs):
+            await append_event(*args, **kwargs)
+            event_type = kwargs.get("event_type") or (
+                args[2] if len(args) > 2 else ""
+            )
+            if event_type == "subagent.started":
+                started_parked.set()
+                await asyncio.wait_for(release.wait(), timeout=30.0)
+
+        driver._event = parked_event  # type: ignore[method-assign]
+        await driver.start()
+        try:
+            driver.notify(PROJECT_ID)
+            await asyncio.wait_for(started_parked.wait(), timeout=30.0)
+            run = _only_specialist_run(driver)
+            handle = driver._specialist_tasks[PROJECT_ID][run.run_id]
+            assert handle.task is None, "the worker must not exist yet"
+            claimed = driver.cancel_specialist_run(
+                PROJECT_ID,
+                run.run_id,
+                reason="source_asset_deleted",
+            )
+            release.set()
+            await _wait_for(
+                lambda: driver.executions.get_specialist_run(
+                    PROJECT_ID,
+                    run.run_id,
+                ).status.value
+                == "CANCELLED",
+            )
+            # Admission settled the revocation, so the registration is gone:
+            # a leftover handle would make every later DELETE claim a run
+            # that no longer exists in this process.
+            await _wait_for(
+                lambda: run.run_id
+                not in driver._specialist_tasks.get(PROJECT_ID, {}),
+            )
+            await _wait_consumed(services, 1)
+            await driver.wait_until_idle(PROJECT_ID, timeout_seconds=30.0)
+            return (
+                claimed,
+                driver.executions.get_specialist_run(
+                    PROJECT_ID,
+                    run.run_id,
+                ),
+                services.sessions.list_events(PROJECT_ID, SESSION_ID),
+                run.run_id,
+                turns,
+            )
+        finally:
+            release.set()
+            await driver.stop()
+
+    claimed, run, events, run_id, turns = asyncio.run(scenario())
+
+    assert claimed is True
+    assert run.status.value == "CANCELLED"
+    assert turns["specialist"] == 0, "admission must refuse the model turn"
+    lifecycle = _subagent_lifecycle(events, run_id)
+    assert [item.event_type for item in lifecycle] == [
+        "subagent.accepted",
+        "subagent.started",
+        "subagent.failed",
+    ]
+    assert lifecycle[-1].payload.get("cancelled") is True
+
+
+@pytest.mark.parametrize(
+    ("exit_mode", "expected_status"),
+    [
+        ("await-raises", "CANCELLED"),
+        ("await-cancelled", "CANCELLED"),
+        ("mainline-interrupt", "CANCELLED"),
+        ("runtime-stop", "CANCELLED"),
+        ("broken-unrevoked", "FAILED"),
+    ],
+)
+def test_admission_abandons_ownership_only_after_terminalizing(
+    tmp_path,
+    exit_mode: str,
+    expected_status: str,
+) -> None:
+    """An abnormal registration exit must still settle the durable run.
+
+    The DELETE claims the run through the pre-spawn handle and therefore skips
+    its own durable fallback. If admission then breaks inside one of its awaits
+    and only drops the registration, the record stays RUNNING_MODEL with no
+    in-process owner, no cleanup task and no terminal lifecycle event.
+
+    A revocation already in force owns the outcome, so a registration that
+    breaks afterwards still settles CANCELLED; without a revocation the same
+    breakdown must close the record as FAILED rather than leave it running.
+    """
+
+    # A real interrupt/stop races with the parked await below: depending on
+    # when the cancellation is delivered, registration exits through the
+    # CancelledError branch or through its own lock-wait timeout. Both are
+    # abnormal exits and both must reach the same terminal state, so the
+    # simulated lock budget stays short.
+    lock_wait_budget = 2.0
+    started_parked = asyncio.Event()
+    proceed = asyncio.Event()
+    release = asyncio.Event()
+
+    async def scenario():
+        services, _snapshot = _create_project(
+            tmp_path,
+            initial_goal="理解这个素材",
+        )
+        target_ref = _upload_one_asset(
+            services,
+            scope=f"delegate-admission-{exit_mode}",
+        )
+        callback, turns = _delegating_callback(
+            role="source_intelligence_agent",
+            call_id=f"delegate-admission-{exit_mode}",
+            target_ref=target_ref,
+        )
+        driver = _driver(services, callback)
+        append_event = driver._event
+
+        async def parked_event(*args, **kwargs):
+            await append_event(*args, **kwargs)
+            event_type = kwargs.get("event_type") or (
+                args[2] if len(args) > 2 else ""
+            )
+            if event_type != "subagent.started":
+                return
+            started_parked.set()
+            # Hold admission inside its await until the caller has claimed the
+            # cancellation, then force the requested exit at that await.
+            await asyncio.wait_for(proceed.wait(), timeout=30.0)
+            if exit_mode in {"await-raises", "broken-unrevoked"}:
+                raise asyncio.TimeoutError("project lock wait timed out")
+            if exit_mode == "await-cancelled":
+                raise asyncio.CancelledError()
+            await asyncio.wait_for(release.wait(), timeout=lock_wait_budget)
+
+        driver._event = parked_event  # type: ignore[method-assign]
+        await driver.start()
+        stopped = False
+        try:
+            driver.notify(PROJECT_ID)
+            await asyncio.wait_for(started_parked.wait(), timeout=30.0)
+            run = _only_specialist_run(driver)
+            handle = driver._specialist_tasks[PROJECT_ID][run.run_id]
+            assert handle.task is None, "the worker must not exist yet"
+            claimed = (
+                None
+                if exit_mode == "broken-unrevoked"
+                else driver.cancel_specialist_run(
+                    PROJECT_ID,
+                    run.run_id,
+                    reason="source_asset_deleted",
+                )
+            )
+            proceed.set()
+            if exit_mode == "mainline-interrupt":
+                await driver.interrupt(PROJECT_ID, reason="user_interrupt")
+            elif exit_mode == "runtime-stop":
+                # Stop has to drain the settlement its unwinding tasks spawn
+                # instead of returning with a live RUNNING_MODEL row.
+                await driver.stop()
+                stopped = True
+            await _wait_for(
+                lambda: driver.executions.get_specialist_run(
+                    PROJECT_ID,
+                    run.run_id,
+                ).status.value
+                == expected_status,
+                timeout=20.0,
+            )
+            await _wait_for(
+                lambda: run.run_id
+                not in driver._specialist_tasks.get(PROJECT_ID, {}),
+            )
+            events = services.sessions.list_events(PROJECT_ID, SESSION_ID)
+            return (
+                claimed,
+                driver.executions.get_specialist_run(
+                    PROJECT_ID,
+                    run.run_id,
+                ),
+                events,
+                run.run_id,
+                turns,
+            )
+        finally:
+            release.set()
+            if not stopped:
+                await driver.stop()
+
+    claimed, run, events, run_id, turns = asyncio.run(scenario())
+
+    if exit_mode != "broken-unrevoked":
+        assert claimed is True
+    assert run.status.value == expected_status
+    assert turns["specialist"] == 0, "an abandoned admission may not pay"
+    lifecycle = _subagent_lifecycle(events, run_id)
+    assert (
+        lifecycle[-1].event_type == "subagent.failed"
+    ), "the run must disarm the activity it announced"
+    if expected_status == "CANCELLED":
+        assert lifecycle[-1].payload.get("cancelled") is True
+    else:
+        assert "TimeoutError" in str(lifecycle[-1].payload.get("error"))
+
+
+def test_second_cancel_does_not_interrupt_cancellation_cleanup(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """A repeated signal must not abort the cleanup that owns the terminal.
+
+    ``interrupt`` already claimed the cancellation, so an asset DELETE
+    arriving while the cleanup is still reading the record has to leave the
+    worker alone: a second ``task.cancel()`` used to kill the finalizer
+    itself and strand the run in RUNNING_MODEL.
+    """
+
+    specialist_started = asyncio.Event()
+    cleanup_read = threading.Event()
+    release_read = threading.Event()
+    captured: dict[str, Any] = {}
+
+    async def scenario():
+        services, _snapshot = _create_project(
+            tmp_path,
+            initial_goal="把主线剪成竖屏",
+        )
+        callback, turns = _delegating_callback(
+            role="ai_editing_director",
+            call_id="delegate-second-cancel",
+            target_ref="timeline:timeline:main",
+            specialist_started=specialist_started,
+        )
+        driver = _driver(services, callback)
+        real_get = driver.executions.get_specialist_run
+        parked = {"done": False}
+
+        def traced_get(project_id, run_id, *args, **kwargs):
+            if (
+                not parked["done"]
+                and run_id == captured.get("run_id")
+                and captured.get("interrupted")
+            ):
+                parked["done"] = True
+                cleanup_read.set()
+                assert release_read.wait(30.0), "cleanup read was never freed"
+            return real_get(project_id, run_id, *args, **kwargs)
+
+        monkeypatch.setattr(
+            driver.executions,
+            "get_specialist_run",
+            traced_get,
+        )
+        await driver.start()
+        try:
+            driver.notify(PROJECT_ID)
+            await asyncio.wait_for(specialist_started.wait(), timeout=30.0)
+            run = _only_specialist_run(driver)
+            captured["run_id"] = run.run_id
+            handle = driver._specialist_tasks[PROJECT_ID][run.run_id]
+            worker = handle.task
+            assert worker is not None
+            captured["interrupted"] = True
+            await driver.interrupt(PROJECT_ID, reason="user_interrupt")
+            await _wait_for(cleanup_read.is_set)
+            cancelling_before = worker.cancelling()
+            assert cancelling_before >= 1
+            assert handle.cancel_reason == "user_interrupt"
+            second = driver.cancel_specialist_run(
+                PROJECT_ID,
+                run.run_id,
+                reason="source_asset_deleted",
+            )
+            assert second is True, (
+                "the in-process cleanup owns the terminal event, so the "
+                "route must not race it with a durable CAS"
+            )
+            assert worker.cancelling() == cancelling_before
+            assert handle.cancel_reason == "user_interrupt"
+            assert not worker.done()
+            release_read.set()
+            await _wait_for(
+                lambda: real_get(PROJECT_ID, run.run_id).status.value
+                == "CANCELLED",
+            )
+            await driver.wait_until_idle(PROJECT_ID, timeout_seconds=30.0)
+            return (
+                run.run_id,
+                services.sessions.list_events(PROJECT_ID, SESSION_ID),
+                turns,
+            )
+        finally:
+            release_read.set()
+            await driver.stop()
+
+    run_id, events, turns = asyncio.run(scenario())
+
+    assert turns["specialist"] == 1
+    lifecycle = _subagent_lifecycle(events, run_id)
+    assert [item.event_type for item in lifecycle] == [
+        "subagent.accepted",
+        "subagent.started",
+        "subagent.failed",
+    ]
+    assert lifecycle[-1].payload.get("cancelled") is True
 
 
 def test_durable_interrupt_stops_owner_without_restarting_message(
@@ -2440,84 +3147,46 @@ def test_costly_specialist_tool_waits_for_file_authorization(
     assert "execution.authorization_decided" in event_types
 
 
-def test_retired_r2v_specialist_cannot_request_paid_authorization(
+@pytest.mark.parametrize(
+    ("role", "target_ref"),
+    [
+        ("r2v_generation_director", "element:ep1"),
+        ("visual_development_agent", "asset:char:hero"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_retired_specialists_cannot_delegate_or_charge(
     tmp_path,
     monkeypatch,
-) -> None:
-    """The removed R2V delegation surface cannot reach a paid tool."""
+    role,
+    target_ref,
+):
     _authorization_gate_modes(monkeypatch, authorization="required")
-    parent_turn = 0
+    delegated = False
 
     async def callback(_messages, tools):
-        nonlocal parent_turn
-        names = {item["function"]["name"] for item in tools}
-        assert "r2v_generation" not in names
-        parent_turn += 1
-        if parent_turn == 1:
-            return _delegate_call(
-                "delegate-ep1-video",
-                role="r2v_generation_director",
-                target_refs=["element:ep1"],
-                task="生成 ep1 视频",
-            )
-        return AgentModelTurn(content="R2V prompt 改由主 Agent 直接负责。")
-
-    async def scenario():
-        services, _snapshot = _create_project(
-            tmp_path,
-            initial_goal="生成视频",
+        nonlocal delegated
+        assert all(
+            item["function"]["name"] != "r2v_generation" for item in tools
         )
-        driver = _driver(services, callback)
+        if delegated:
+            return AgentModelTurn(content="由主 Agent 直接编写提示词。")
+        delegated = True
+        return _delegate_call(
+            "retired-specialist",
+            role=role,
+            target_refs=[target_ref],
+            task="生成素材",
+        )
 
+    services, _snapshot = _create_project(tmp_path, initial_goal="生成素材")
+    driver = _driver(services, callback)
+    try:
         await _run_to_idle(driver, services)
-        authorizations = driver.executions.list_execution_authorizations(
-            PROJECT_ID,
-        )
-        specialists = driver.executions.list_specialist_runs(PROJECT_ID)
+        assert not driver.executions.list_execution_authorizations(PROJECT_ID)
+        assert not driver.executions.list_specialist_runs(PROJECT_ID)
+    finally:
         await driver.stop()
-        return authorizations, specialists
-
-    authorizations, specialists = asyncio.run(scenario())
-    assert authorizations == []
-    assert specialists == []
-
-
-def test_retired_visual_specialist_cannot_be_delegated(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    """The removed visual development surface rejects new delegations."""
-    _authorization_gate_modes(monkeypatch, authorization="required")
-    parent_turn = 0
-
-    async def callback(_messages, tools):
-        nonlocal parent_turn
-        parent_turn += 1
-        if parent_turn == 1:
-            return _delegate_call(
-                "delegate-hero-design",
-                role="visual_development_agent",
-                target_refs=["asset:char:hero"],
-                task="为角色生成设计图",
-            )
-        return AgentModelTurn(
-            content="视觉资产 prompt 改由主 Agent 直接编写。",
-        )
-
-    async def scenario():
-        services, _snapshot = _create_project(
-            tmp_path,
-            initial_goal="生成角色图",
-        )
-        driver = _driver(services, callback)
-
-        await _run_to_idle(driver, services)
-        specialists = driver.executions.list_specialist_runs(PROJECT_ID)
-        await driver.stop()
-        return specialists
-
-    specialists = asyncio.run(scenario())
-    assert specialists == []
 
 
 def test_mainline_character_voice_waits_for_authorization(
@@ -2647,6 +3316,7 @@ def test_mainline_character_voice_waits_for_authorization(
 def test_manual_prompt_repair_respects_review_and_never_dispatches_media(
     tmp_path,
     monkeypatch,
+    patch_attributes,
     review_state,
     after_failure,
     gap,
@@ -2699,15 +3369,10 @@ def test_manual_prompt_repair_respects_review_and_never_dispatches_media(
         missing=(reason,),
         authored_text_gap=gap,
     )
-    monkeypatch.setattr(
+    patch_attributes(
         driver_module,
-        "get_media_review_mode",
-        lambda: "manual",
-    )
-    monkeypatch.setattr(
-        driver_module,
-        "derive_work_graph",
-        lambda _project, tasks, *, media_models=None: WorkGraph(
+        get_media_review_mode=lambda: "manual",
+        derive_work_graph=lambda _project, tasks, *, media_models=None: WorkGraph(
             nodes=(node,),
             generation=1,
         ),
@@ -2743,7 +3408,7 @@ def test_manual_prompt_repair_respects_review_and_never_dispatches_media(
 @pytest.mark.parametrize("review_mode", ["required", "auto_approve"])
 def test_completion_resume_preserves_manual_regeneration_pause(
     tmp_path,
-    monkeypatch,
+    patch_attributes,
     after_failure,
     review_mode,
 ) -> None:
@@ -2771,15 +3436,13 @@ def test_completion_resume_preserves_manual_regeneration_pause(
     holds = ManualRegenerationHoldStore(services.root)
     operation = holds.begin(PROJECT_ID, upstream, (upstream, downstream))
     holds.admitted(operation)
-    monkeypatch.setattr(
+    patch_attributes(
         driver_module,
-        "get_media_review_mode",
-        lambda: review_mode,
-    )
-    monkeypatch.setattr(
-        driver_module,
-        "derive_work_graph",
-        lambda *_args, **_kwargs: WorkGraph(nodes=(downstream,), generation=1),
+        get_media_review_mode=lambda: review_mode,
+        derive_work_graph=lambda *_args, **_kwargs: WorkGraph(
+            nodes=(downstream,),
+            generation=1,
+        ),
     )
     before = len(services.sessions.list_messages(PROJECT_ID, SESSION_ID))
 
@@ -2983,7 +3646,7 @@ def test_workspace_commits_wake_the_media_scheduler(tmp_path) -> None:
 
 def test_yolo_resume_carries_quiet_digest_and_respects_fuse(
     tmp_path,
-    monkeypatch,
+    patch_attributes,
 ) -> None:
     """Pending quiet progress rides along with the end-of-run resume, and
     interleaved notifications neither spend nor reset the resume fuse."""
@@ -3003,15 +3666,10 @@ def test_yolo_resume_carries_quiet_digest_and_respects_fuse(
         missing=("video_prompt 缺失",),
         authored_text_gap=True,
     )
-    monkeypatch.setattr(
+    patch_attributes(
         driver_module,
-        "get_media_review_mode",
-        lambda: "manual",
-    )
-    monkeypatch.setattr(
-        driver_module,
-        "derive_work_graph",
-        lambda _project, tasks, *, media_models=None: WorkGraph(
+        get_media_review_mode=lambda: "manual",
+        derive_work_graph=lambda _project, tasks, *, media_models=None: WorkGraph(
             nodes=(node,),
             generation=1,
         ),
@@ -3129,86 +3787,13 @@ def test_yolo_resume_carries_quiet_digest_and_respects_fuse(
 
 
 @pytest.mark.parametrize(
-    "reason",
-    ["no_committed_progress", "media_budget_exhausted"],
-)
-def test_yolo_pause_reasons_are_durable_not_new_model_requests(
-    tmp_path,
-    monkeypatch,
-    reason,
-):
-    services, snapshot = _create_project(tmp_path, initial_goal="完成短剧")
-    driver = _driver(services, lambda *_args: AgentModelTurn())
-    node = WorkNode(
-        node_id="visual:hero",
-        kind="visual",
-        label="角色状态图",
-        status=WorkNodeStatus.FAILED,
-        error="请修改输入文本",
-    )
-    monkeypatch.setattr(
-        driver_module,
-        "get_media_review_mode",
-        lambda: "auto_approve",
-    )
-    monkeypatch.setattr(
-        driver_module,
-        "derive_work_graph",
-        lambda *_a, **_kw: WorkGraph(
-            nodes=(node,),
-            generation=snapshot.generation,
-        ),
-    )
-    monkeypatch.setattr(
-        driver.work_scheduler,
-        "wake",
-        lambda _project_id: None,
-    )
-    if reason == "no_committed_progress":
-        services.sessions.append_message(
-            PROJECT_ID,
-            SESSION_ID,
-            CONVERSATION_ID,
-            role="user",
-            source=driver.YOLO_RESUME_SOURCE,
-            content_parts=[{"type": "text", "text": "修正输入文本"}],
-            metadata={"projectGeneration": snapshot.generation},
-        )
-    else:
-
-        def exhausted(*_args):
-            raise driver_module.MediaCallBudgetExhausted("used budget")
-
-        monkeypatch.setattr(
-            driver_module,
-            "ensure_media_call_budget",
-            exhausted,
-        )
-    before = services.sessions.list_messages(PROJECT_ID, SESSION_ID)
-    asyncio.run(
-        driver._queue_yolo_completion_resume(
-            project_id=PROJECT_ID,
-            session_id=SESSION_ID,
-            conversation_id=CONVERSATION_ID,
-            run_id="paused-run",
-        ),
-    )
-    after = services.sessions.list_messages(PROJECT_ID, SESSION_ID)
-    assert [m.message_id for m in before if m.role == "user"] == [
-        m.message_id for m in after if m.role == "user"
-    ]
-    assert after[-1].source == "creator_execution_notice"
-    assert after[-1].metadata["executionPause"]["reason"] == reason
-    assert not driver._wake.is_set()
-
-
-@pytest.mark.parametrize(
     "status",
     [WorkNodeStatus.READY, WorkNodeStatus.RUNNING, WorkNodeStatus.STALE],
 )
 def test_yolo_does_not_resume_while_scheduler_owns_remaining_work(
     tmp_path,
     monkeypatch,
+    patch_attributes,
     status,
 ):
     services, snapshot = _create_project(tmp_path, initial_goal="完成短剧")
@@ -3224,15 +3809,10 @@ def test_yolo_does_not_resume_while_scheduler_owns_remaining_work(
         if status is WorkNodeStatus.STALE
         else None,
     )
-    monkeypatch.setattr(
+    patch_attributes(
         driver_module,
-        "get_media_review_mode",
-        lambda: "auto_approve",
-    )
-    monkeypatch.setattr(
-        driver_module,
-        "derive_work_graph",
-        lambda *_a, **_kw: WorkGraph(
+        get_media_review_mode=lambda: "auto_approve",
+        derive_work_graph=lambda *_a, **_kw: WorkGraph(
             nodes=(node,),
             generation=snapshot.generation,
         ),
@@ -3251,6 +3831,74 @@ def test_yolo_does_not_resume_while_scheduler_owns_remaining_work(
     )
     assert woke == [PROJECT_ID]
     assert services.sessions.list_messages(PROJECT_ID, SESSION_ID) == before
+
+
+def test_automatic_goal_completes_only_after_the_render(
+    tmp_path,
+    monkeypatch,
+):
+    status = WorkNodeStatus.RUNNING
+
+    async def callback(_messages, _tools):
+        return AgentModelTurn(content="方案已保存")
+
+    def derive(_project, **_kwargs):
+        return WorkGraph(
+            nodes=(
+                WorkNode(
+                    node_id="compose:timeline:main",
+                    kind="compose",
+                    label="成片",
+                    status=status,
+                ),
+            ),
+            generation=1,
+        )
+
+    async def scenario():
+        nonlocal status
+        services, _ = _create_project(tmp_path, initial_goal="生成并导出成片")
+        driver = _driver(services, callback)
+        monkeypatch.setattr(driver_module, "derive_work_graph", derive)
+        monkeypatch.setattr(
+            driver_module,
+            "get_media_review_mode",
+            lambda: "auto_approve",
+        )
+        monkeypatch.setattr(driver.work_scheduler, "enabled", lambda: True)
+        monkeypatch.setattr(driver.work_scheduler, "wake", lambda _: None)
+        await _run_to_idle(driver, services)
+        try:
+            assert (
+                services.sessions.get_goal(
+                    PROJECT_ID,
+                    GOAL_ID,
+                ).status.value
+                == "ACTIVE"
+            )
+
+            status = WorkNodeStatus.DONE
+            session = services.sessions.get_project_session_snapshot(
+                PROJECT_ID,
+            )
+            await driver._maybe_wake_for_unfinished_work(PROJECT_ID, session)
+            assert (
+                services.sessions.get_goal(
+                    PROJECT_ID,
+                    GOAL_ID,
+                ).status.value
+                == "COMPLETED"
+            )
+            assert (
+                services.sessions.get_project_session_snapshot(
+                    PROJECT_ID,
+                ).active_goal_id
+                == GOAL_ID
+            )
+        finally:
+            await driver.stop()
+
+    asyncio.run(scenario())
 
 
 def test_idle_session_flushes_parked_notification_and_consumes_it(
@@ -3336,6 +3984,69 @@ def test_idle_session_flushes_parked_notification_and_consumes_it(
         if "Runtime 通知" in text and "TTS 服务不可用" in text
     ]
     assert flush_inputs, "the model must see the flushed notification"
+
+
+def test_prompt_sync_deadlock_notification_states_the_next_step_once(
+    tmp_path,
+) -> None:
+    """A run ending on prompt-sync gated shots must tell the user where to
+    unblock it, and repeated reconcile ticks must not spam the same gate."""
+
+    from types import SimpleNamespace
+
+    async def scenario():
+        services, _snapshot = _create_project(tmp_path, initial_goal=None)
+        driver = _driver(services, lambda *_: AgentModelTurn(content="收到。"))
+        nodes = [
+            SimpleNamespace(
+                node_id="video:e1",
+                label="第 1 镜头 · 视频",
+                dispatch_fingerprint="fp-1",
+            ),
+            SimpleNamespace(
+                node_id="video:e2",
+                label="第 2 镜头 · 视频",
+                dispatch_fingerprint="fp-2",
+            ),
+        ]
+        before = services.sessions.list_messages(
+            PROJECT_ID,
+            SESSION_ID,
+            after_seq=0,
+            limit=None,
+        )
+        await driver._notify_prompt_sync_deadlock(PROJECT_ID, [])
+        unchanged = services.sessions.list_messages(
+            PROJECT_ID,
+            SESSION_ID,
+            after_seq=0,
+            limit=None,
+        )
+        await driver._notify_prompt_sync_deadlock(PROJECT_ID, nodes)
+        await driver._notify_prompt_sync_deadlock(PROJECT_ID, nodes)
+        after = services.sessions.list_messages(
+            PROJECT_ID,
+            SESSION_ID,
+            after_seq=0,
+            limit=None,
+        )
+        await driver.stop()
+        return before, unchanged, after
+
+    before, unchanged, after = asyncio.run(scenario())
+    assert len(unchanged) == len(before)
+    fresh = after[len(before) :]
+    assert len(fresh) == 1, "the same gate must not be announced twice"
+    message = fresh[0]
+    assert message.role == "user"
+    assert message.source == "runtime_notification"
+    assert message.metadata["gate"] == "prompt_sync"
+    assert message.metadata["requestId"].startswith("prompt-sync-deadlock-")
+    assert message.metadata["nodeIds"] == ["video:e1", "video:e2"]
+    text = "".join(part.text for part in message.content_parts)
+    assert "提示词待同步" in text
+    assert "第 1 镜头 · 视频" in text
+    assert "保留现有内容并继续" in text
 
 
 def test_mainline_resume_message_carries_quiet_digest_prefix(
@@ -4539,237 +5250,358 @@ def test_review_gate_read_failure_holds_queued_message(tmp_path) -> None:
     assert turns["count"] >= 1, "recovery must consume the message normally"
 
 
-def test_uploaded_image_understanding_starts_before_first_planning_turn(
+@pytest.mark.parametrize(
+    ("arrival", "count"),
+    [("initial", 1), ("batched", 3), ("running", 1), ("running", 2)],
+)
+@pytest.mark.asyncio
+async def test_uploads_start_one_understanding_run_per_asset(
     tmp_path,
     monkeypatch,
+    arrival,
+    count,
 ):
-    async def scenario():
-        services, _ = _create_project(tmp_path, initial_goal=None)
-        ingested, _ = _ingest_many_sync(
-            services,
-            project_id=PROJECT_ID,
-            key="source-bootstrap-image",
-            inputs=[
-                _AssetInput(
-                    name="lulu.png",
-                    content=_png_bytes_for_grounding(),
-                    media_type="image/png",
-                ),
-            ],
-            attach_source=False,
-            scope="source-bootstrap-test",
-        )
-        version_id = ingested["items"][0]["assetVersionId"]
-        _append_initial_request(
-            services,
-            content_parts=[{"type": "text", "text": "按上传形象创作"}],
-            intent="制作",
-            metadata={"assetVersionRefs": [f"asset-version:{version_id}"]},
-        )
-        calls = []
-
-        async def delegate(**kwargs):
-            calls.append(kwargs["arguments"])
-            return {
-                "status": "ACCEPTED",
-                "targetRefs": kwargs["arguments"]["target_refs"],
-            }
-
-        async def model(messages, _tools):
-            assert len(calls) == 1
-            source = next(
-                iter(
-                    services.projects.read(
-                        PROJECT_ID,
-                    ).project.sources.sources.items.values(),
-                ),
+    services, _ = _create_project(
+        tmp_path,
+        initial_goal="制作噜噜视频" if arrival == "running" else None,
+    )
+    ingested, _ = _ingest_many_sync(
+        services,
+        project_id=PROJECT_ID,
+        key="uploaded-images",
+        inputs=[
+            _AssetInput(
+                name=f"reference-{index}.png",
+                content=_png_bytes_for_grounding(index),
+                media_type="image/png",
             )
-            assert source.selected_asset_version_id == version_id
-            assert "理解已启动" in str(messages)
-            return AgentModelTurn(content="先规划内容，等待素材理解结果。")
+            for index in range(count)
+        ],
+        attach_source=False,
+        scope="upload-understanding-test",
+    )
+    items = ingested["items"]
+    refs = [f"asset-version:{item['assetVersionId']}" for item in items]
+    targets = [[f"asset:{item['assetId']}"] for item in items]
+    dispatched = []
+    received = []
 
-        driver = _driver(services, model)
-        monkeypatch.setattr(driver, "_run_subagent", delegate)
-        await driver.start()
-        try:
-            driver.notify(PROJECT_ID)
-            await _wait_consumed(services, 1)
-            await driver.wait_until_idle(PROJECT_ID)
-            assert (
-                driver.runs.list(PROJECT_ID)[0].status
-                is AgentRunStatus.SUCCEEDED
-            )
-        finally:
-            await driver.stop()
-
-    asyncio.run(scenario())
-
-
-def test_batched_upload_refs_delegate_one_run_per_target(
-    tmp_path,
-    monkeypatch,
-):
-    """Refs across a batched run fan out into single-target delegations.
-
-    Chat uploads land as one runtime notification per request; consecutive
-    notifications batch into one run whose head is only the first message.
-    Every batched ref must still start understanding, and each target gets
-    its own specialist run so uploads are understood in parallel.
-    """
-
-    async def scenario():
-        services, _ = _create_project(tmp_path, initial_goal=None)
-        ingested, _ = _ingest_many_sync(
-            services,
-            project_id=PROJECT_ID,
-            key="source-batch-images",
-            inputs=[
-                _AssetInput(
-                    name=f"img-{index}.png",
-                    content=_png_bytes_for_grounding(),
-                    media_type="image/png",
-                )
-                for index in range(3)
-            ],
-            attach_source=False,
-            scope="source-batch-test",
+    def append_upload(new_refs, *, source):
+        services.sessions.append_message(
+            PROJECT_ID,
+            SESSION_ID,
+            CONVERSATION_ID,
+            role="user",
+            content_parts=[{"type": "text", "text": "又补了参考素材"}],
+            source=source,
+            channel=MessageChannel.AGENTDOCK,
+            metadata={"assetVersionRefs": new_refs},
         )
-        refs = [
-            f"asset-version:{item['assetVersionId']}"
-            for item in ingested["items"]
-        ]
-        expected_targets = {
-            f"asset:{item['assetId']}" for item in ingested["items"]
-        }
+
+    if arrival != "running":
         _append_initial_request(
             services,
             content_parts=[{"type": "text", "text": "按上传素材创作"}],
             intent="制作",
             metadata={"assetVersionRefs": refs[:2]},
         )
-        services.sessions.append_message(
+        if arrival == "batched":
+            append_upload(refs[2:], source="runtime")
+
+    async def delegate(**kwargs):
+        target_refs = kwargs["arguments"]["target_refs"]
+        dispatched.append(target_refs)
+        return {"status": "ACCEPTED", "targetRefs": target_refs}
+
+    async def model(messages, _tools):
+        received.append(messages.copy())
+        if arrival == "running" and len(received) == 1:
+            for ref in refs:
+                append_upload([ref], source="user")
+            return _read_call("read-before-upload")
+        if arrival == "initial":
+            assert dispatched == targets
+            sources = services.projects.read(
+                PROJECT_ID,
+            ).project.sources.sources.items
+            assert (
+                next(iter(sources.values())).selected_asset_version_id
+                == items[0]["assetVersionId"]
+            )
+            assert "理解已启动" in str(messages)
+        return AgentModelTurn(content="先规划内容，等待素材理解结果。")
+
+    driver = _driver(services, model)
+    monkeypatch.setattr(driver, "_run_subagent", delegate)
+    last_seq = {"initial": 1, "batched": 2, "running": 1 + count}[arrival]
+    try:
+        await _run_to_idle(driver, services, seq=last_seq)
+        if arrival == "batched":
+            assert sorted(dispatched) == sorted(targets)
+        else:
+            assert dispatched == targets
+        if arrival == "initial":
+            assert (
+                driver.runs.list(PROJECT_ID)[0].status
+                is AgentRunStatus.SUCCEEDED
+            )
+        if arrival == "running":
+            assert any(
+                "本轮上传素材的理解已启动" in str(message.get("content") or "")
+                for message in received[-1]
+            )
+    finally:
+        await driver.stop()
+
+
+@pytest.mark.parametrize(
+    "specialist",
+    [False, True],
+    ids=["creator", "editing"],
+)
+def test_recalled_media_arrives_after_its_own_tool_group(
+    tmp_path,
+    monkeypatch,
+    specialist,
+):
+    """The recalled bytes ride behind the tool result, never inside its group.
+
+    ``recall_media`` answers with JSON text, so the restored payload has to
+    reach the provider as native media on a user turn. The loop publishes that
+    turn after the whole assistant turn has been answered: a user row placed
+    before a tool result leaves the provider an unanswered tool_calls message,
+    and compaction can then never pair the group up to drop it again.
+    """
+    monkeypatch.setenv("CREATOR_DATA_ROOT", str(tmp_path.resolve()))
+    payload = _png_bytes_for_grounding()
+    digest = media_vault.store_data_url(
+        "data:image/png;base64," + base64.b64encode(payload).decode(),
+        store=ContentStore(tmp_path.resolve()),
+    )
+
+    seen: list[list[dict]] = []
+    turn = 0
+    delegated = False
+
+    async def callback(messages, tools):
+        nonlocal turn, delegated
+        names = {item["function"]["name"] for item in tools}
+        if specialist and "delegate_to_agent" in names:
+            if delegated:
+                return AgentModelTurn(content="已收到剪辑结果。")
+            delegated = True
+            return _delegate_call(
+                "delegate-recall",
+                role="ai_editing_director",
+                target_refs=["timeline:timeline:main"],
+                task="取回之前移出的参考图",
+            )
+        assert {"recall_media", "recall_history"} <= names
+        turn += 1
+        seen.append([dict(item) for item in messages])
+        if turn == 1:
+            return _tool_turn(
+                call_id="recall-1",
+                name="recall_media",
+                arguments={"projectId": PROJECT_ID, "handles": [digest]},
+            )
+        if turn == 2:
+            return _tool_turn(
+                call_id="recall-text",
+                name="recall_history",
+                arguments={
+                    "projectId": PROJECT_ID,
+                    "op": "expand",
+                    "lo": 1,
+                    "hi": 1,
+                },
+            )
+        return AgentModelTurn(content="[SUCCESS] 已取回参考图。")
+
+    async def scenario():
+        services, _snapshot = _create_project(
+            tmp_path,
+            initial_goal="取回之前移出的参考图，然后继续。",
+        )
+        driver = _driver(services, CallbackAgentChatClient(callback))
+        try:
+            await _run_to_idle(driver, services)
+            await _wait_for(lambda: turn == 3)
+        finally:
+            await driver.stop()
+
+    asyncio.run(scenario())
+
+    assert turn == 3
+    # The recalled user row follows the tool result it belongs to; it is never
+    # published before that result, and never held back past the next turn.
+    assert [item["role"] for item in seen[1]][-3:] == [
+        "assistant",
+        "tool",
+        "user",
+    ]
+    assert [item["role"] for item in seen[2]][-5:] == [
+        "assistant",
+        "tool",
+        "user",
+        "assistant",
+        "tool",
+    ]
+    recalled = seen[1][-1]
+    expected_source = (
+        driver_module.MEDIA_OBSERVATION_SOURCE
+        if specialist
+        else driver_module.MEDIA_RECALL_SOURCE
+    )
+    assert recalled["source"] == expected_source
+    assert [part["type"] for part in recalled["content"]][-1] == "image_url"
+    restored = recalled["content"][-1]["image_url"]["url"]
+    assert base64.b64decode(restored.split(";base64,", 1)[1]) == payload
+    history = json.loads(seen[2][-1]["content"])
+    assert [entry["messageSeq"] for entry in history["entries"]] == [1]
+
+
+def test_the_next_turn_resumes_from_the_shape_that_was_sent(tmp_path):
+    """A recovery rewrites the request, and the run has to remember that.
+
+    The demotion ladder moves media out of the message list it was handed and
+    answers from the rewritten one. Left holding the original, the next turn of
+    the same run puts the refused bytes straight back and pays for the refusal
+    again, which is how one oversized upload turned into a loop of them.
+
+    The durable record is deliberately not what is asserted here: a person's
+    upload stays on disk exactly as sent, and only the ephemeral wire context
+    follows what the model actually read.
+    """
+    seen: list[list[dict]] = []
+    turn = 0
+    sent_shape = [
+        {"role": "system", "content": "本轮实际发送的上下文"},
+        {
+            "role": "user",
+            "source": "user",
+            "messageSeq": 3,
+            "content": [{"type": "text", "text": "句柄取代了内联图片"}],
+        },
+    ]
+
+    async def callback(messages, tools):
+        del tools
+        nonlocal turn
+        turn += 1
+        seen.append([dict(item) for item in messages])
+        if turn == 1:
+            return AgentModelTurn(
+                tool_calls=(
+                    AgentToolCall(
+                        call_id="read-1",
+                        name="read_project",
+                        arguments={"projectId": PROJECT_ID},
+                    ),
+                ),
+                sent_messages=list(sent_shape),
+            )
+        return AgentModelTurn(content="已按降级后的上下文继续。")
+
+    async def scenario():
+        services, _snapshot = _create_project(
+            tmp_path,
+            initial_goal="按这张参考图改分镜。",
+        )
+        driver = _driver(services, CallbackAgentChatClient(callback))
+        await _run_to_idle(driver, services)
+        await driver.stop()
+
+    asyncio.run(scenario())
+
+    assert turn == 2
+    # The second turn starts from the request the client answered, not from the
+    # one the run assembled before the refusal.
+    assert [item["content"] for item in seen[1]][:2] == [
+        sent_shape[0]["content"],
+        sent_shape[1]["content"],
+    ]
+    # and it still carries the tool exchange this turn produced.
+    assert [item["role"] for item in seen[1]][-2:] == ["assistant", "tool"]
+
+
+@pytest.mark.parametrize("summary_result", ["valid", "malformed", "error"])
+def test_creator_receives_continuation_summary_only_when_usable(
+    tmp_path,
+    monkeypatch,
+    summary_result,
+) -> None:
+    if not driver_module._HOST_CONTINUATION_SUMMARY_AVAILABLE:
+        pytest.skip("host continuation_summary library not importable")
+    monkeypatch.delenv("CREATOR_CONTINUATION_SUMMARY_ENABLED", raising=False)
+
+    archived_note = "Review approved the vertical format."
+    markdown = (
+        "## Active Task\nContinue the episode plan.\nStatus: in_progress\n\n"
+        "## Current State\n- Six episodes are locked.\n\n"
+        "## Constraints\n- Keep all dialogue.\n\n"
+        "## Decisions\n- Use the vertical format.\n\n"
+        "## Open Work\n- Render the title card.\n"
+    )
+    calls: list[tuple[bool, str]] = []
+
+    async def complete(messages, tools):
+        calls.append((bool(tools), messages[-1]["content"]))
+        if tools:
+            return AgentModelTurn(content="已继续分集计划。")
+        if summary_result == "error":
+            raise RuntimeError("summary provider unavailable")
+        return AgentModelTurn(
+            content=markdown if summary_result == "valid" else "too short",
+        )
+
+    async def scenario():
+        services, _snapshot = _create_project(
+            tmp_path,
+            initial_goal="制定分集计划。",
+        )
+        services.sessions.mark_messages_consumed(
+            PROJECT_ID,
+            SESSION_ID,
+            through_seq=1,
+        )
+        archived = services.sessions.append_message(
+            PROJECT_ID,
+            SESSION_ID,
+            CONVERSATION_ID,
+            role="tool",
+            source="runtime_action_result",
+            content_parts=[
+                {"type": "text", "text": archived_note + "z" * (140 * 1024)},
+            ],
+        ).message
+        request = services.sessions.append_message(
             PROJECT_ID,
             SESSION_ID,
             CONVERSATION_ID,
             role="user",
-            content_parts=[{"type": "text", "text": "又补了一张图"}],
+            source="user",
+            content_parts=[{"type": "text", "text": "继续分集计划。"}],
             channel=MessageChannel.AGENTDOCK,
-            metadata={"assetVersionRefs": refs[2:]},
-        )
-        calls = []
-
-        async def delegate(**kwargs):
-            calls.append(kwargs["arguments"])
-            return {
-                "status": "ACCEPTED",
-                "targetRefs": kwargs["arguments"]["target_refs"],
-            }
-
-        async def model(_messages, _tools):
-            return AgentModelTurn(content="先规划内容，等待素材理解结果。")
-
-        driver = _driver(services, model)
-        monkeypatch.setattr(driver, "_run_subagent", delegate)
-        await driver.start()
+        ).message
+        driver = _driver(services, complete)
         try:
-            driver.notify(PROJECT_ID)
-            await _wait_consumed(services, 2)
-            await driver.wait_until_idle(PROJECT_ID)
+            await _run_to_idle(driver, services, seq=request.message_seq)
         finally:
             await driver.stop()
-        return calls, expected_targets
+        return archived.message_seq
 
-    calls, expected_targets = asyncio.run(scenario())
-
-    assert [len(call["target_refs"]) for call in calls] == [1, 1, 1]
-    assert {call["target_refs"][0] for call in calls} == expected_targets
-
-
-@pytest.mark.parametrize("upload_count", [1, 2])
-def test_upload_joining_a_live_run_starts_understanding(
-    tmp_path,
-    monkeypatch,
-    upload_count,
-):
-    """Refs on a message that joins a running turn loop must still fan out.
-
-    Field run 2026-09-11 (project-3c08b43d): a video uploaded from the
-    composer while the agent was planning joined the live run, yet no
-    source_intelligence run was ever created and the started-notice lied.
-    """
-
-    calls = []
-    received = []
-
-    async def scenario():
-        services, _ = _create_project(tmp_path, initial_goal="制作噜噜视频")
-        ingested, _ = _ingest_many_sync(
-            services,
-            project_id=PROJECT_ID,
-            key="mid-run-upload",
-            inputs=[
-                _AssetInput(
-                    name=f"voice-ref-{index}.png",
-                    content=_png_bytes_for_grounding(),
-                    media_type="image/png",
-                )
-                for index in range(upload_count)
-            ],
-            attach_source=False,
-            scope="mid-run-upload-test",
-        )
-        items = ingested["items"]
-
-        async def delegate(**kwargs):
-            calls.append(kwargs["arguments"])
-            return {
-                "status": "ACCEPTED",
-                "targetRefs": kwargs["arguments"]["target_refs"],
-            }
-
-        async def model(messages, _tools):
-            received.append([dict(entry) for entry in messages])
-            if len(received) == 1:
-                for item in items:
-                    services.sessions.append_message(
-                        PROJECT_ID,
-                        SESSION_ID,
-                        CONVERSATION_ID,
-                        role="user",
-                        content_parts=[
-                            {"type": "text", "text": "我刚上传了噜噜的参考素材"},
-                        ],
-                        source="user",
-                        channel=MessageChannel.AGENTDOCK,
-                        metadata={
-                            "assetVersionRefs": [
-                                f"asset-version:{item['assetVersionId']}",
-                            ],
-                        },
-                    )
-                return _read_call("read-before-upload")
-            return AgentModelTurn(content="收到素材，理解进行中。")
-
-        driver = _driver(services, model)
-        monkeypatch.setattr(driver, "_run_subagent", delegate)
-        await driver.start()
-        try:
-            driver.notify(PROJECT_ID)
-            await _wait_consumed(services, 1 + upload_count)
-            await driver.wait_until_idle(PROJECT_ID)
-        finally:
-            await driver.stop()
-        return items
-
-    items = asyncio.run(scenario())
-
-    assert [call["target_refs"] for call in calls] == [
-        [f"asset:{item['assetId']}"] for item in items
-    ]
-    # The joined turn must carry the started-notice so the agent neither
-    # re-delegates nor believes understanding is running when it is not.
-    joined_turn = received[-1]
-    assert any(
-        "本轮上传素材的理解已启动" in str(entry.get("content") or "")
-        for entry in joined_turn
-    )
+    archived_seq = asyncio.run(scenario())
+    assert [has_tools for has_tools, _content in calls] == [False, True]
+    assert archived_note in calls[0][1]
+    context, request_text = calls[1][1].split("\n\nCURRENT_USER_REQUEST=\n", 1)
+    history = json.loads(context.split("CONVERSATION_HISTORY_JSON=", 1)[1])
+    marker = history[0]
+    assert marker["source"] == "context_compaction"
+    assert marker["recoverableSeqRange"] == [archived_seq, archived_seq]
+    assert "recall_history" in marker["archivedHistoryMap"]
+    assert "继续分集计划。" in request_text
+    if summary_result == "valid":
+        assert "Continue the episode plan." in marker["continuationSummary"]
+    else:
+        assert "continuationSummary" not in marker

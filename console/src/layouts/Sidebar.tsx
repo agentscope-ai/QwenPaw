@@ -13,6 +13,11 @@ import {
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { usePlatformIdentity } from "../features/platform-access/usePlatformIdentity";
+import {
+  isPlatformWebApp,
+  useWebWorkspace,
+} from "../features/platform-web/client";
 import {
   Check,
   Grid2X2,
@@ -43,10 +48,6 @@ import SidebarSettingsPanel from "./SidebarSettingsPanel";
 import { clearAuthToken, getApiToken } from "../api/config";
 import { authApi } from "../api/modules/auth";
 import api from "../api";
-import {
-  syncSessionsGlobal,
-  type ExtendedSession,
-} from "../stores/sessionListStore";
 import { useSidebarStore } from "../stores/sidebarStore";
 import { buildChatPath } from "../utils/sessionRoute";
 import { addRouterBasename, getOsRootHref } from "../utils/navigationMode";
@@ -127,6 +128,8 @@ export default function Sidebar({
   const navigate = useNavigate();
   const location = useLocation();
   const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const { account: cloudAccount, target: webTarget } = useWebWorkspace();
   const localAvatar = useLocalAvatar((state) =>
     state.selected ? state.images[state.selected] : undefined,
   );
@@ -146,13 +149,13 @@ export default function Sidebar({
     window.addEventListener("qwenpaw:auth-changed", reload);
     return () => window.removeEventListener("qwenpaw:auth-changed", reload);
   }, []);
-  const language = i18n.resolvedLanguage ?? i18n.language;
   const { message } = useAppMessage();
   const { isDark } = useTheme();
   const [authEnabled, setAuthEnabled] = useState(false);
   const [hubAdmin, setHubAdmin] = useState(false);
   const [hubUsername, setHubUsername] = useState("");
   const [authUsername, setAuthUsername] = useState("");
+  usePlatformIdentity({ hubMode, localAccount: hubUsername || authUsername });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [accountLoading, setAccountLoading] = useState(false);
   const [runtimeRestarting, setRuntimeRestarting] = useState(false);
@@ -300,6 +303,7 @@ export default function Sidebar({
   }, []);
 
   useEffect(() => {
+    if (isPlatformWebApp) return;
     authApi
       .getStatus()
       .then(async (res) => {
@@ -397,33 +401,6 @@ export default function Sidebar({
       cancelled = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
-
-  // ── Pre-fetch sessions on mount ───────────────────────────────────────────
-  // On mobile the sidebar starts collapsed so SidebarSessionList is unmounted
-  // and never fetches.  When the user expands the sidebar the list mounts fresh
-  // but the Zustand store may still be empty (ChatSessionInitializer may not
-  // have synced yet).  Proactively fetch sessions into the store so the data
-  // is ready the moment the user expands.  Fire on mount regardless of
-  // sidebar is expanded.
-  // Uses sessionApi.getSessionList() instead of raw api.listChats() to ensure
-  // the same data processing pipeline (dedup, realId, generating state) as
-  // the shared conversation-history list.
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const list = await sessionApi.getSessionList();
-        if (!cancelled && list.length > 0) {
-          syncSessionsGlobal(list as ExtendedSession[]);
-        }
-      } catch {
-        // Best-effort: let SidebarSessionList retry on its own.
-      }
-    })();
-    return () => {
-      cancelled = true;
     };
   }, []);
 
@@ -1126,14 +1103,17 @@ export default function Sidebar({
                   </span>
                   <span className={skin.identityText}>
                     <strong>
-                      {authUsername || t("sidebar.localWorkspace")}
+                      {webTarget?.name ||
+                        authUsername ||
+                        t("sidebar.localWorkspace")}
                     </strong>
                     <small>
-                      {hubUsername
-                        ? "QwenPaw Hub"
-                        : authEnabled
-                        ? t("sidebar.consoleAccount")
-                        : t("sidebar.localMode")}
+                      {cloudAccount?.display_name ||
+                        (hubUsername
+                          ? "QwenPaw Hub"
+                          : authEnabled
+                          ? t("sidebar.consoleAccount")
+                          : t("sidebar.localMode"))}
                     </small>
                   </span>
                   <SlidersHorizontal size={17} />

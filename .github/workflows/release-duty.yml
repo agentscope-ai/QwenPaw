@@ -212,6 +212,17 @@ jobs:
               stable: 'Stable',
             }[releaseType] || releaseType;
 
+            const title = `[Release Duty] QwenPaw ${tag} (${typeBadge}) — Installation Verification`;
+            for await (const page of github.paginate.iterator(github.rest.issues.listForRepo, {
+              ...context.repo, labels: 'release-duty', state: 'all', per_page: 100,
+            })) {
+              const existing = page.data.find(issue => !issue.pull_request && issue.title === title);
+              if (existing) {
+                core.info(`Release duty issue already exists: ${existing.html_url}`);
+                return;
+              }
+            }
+
             const mention = (platform) => {
               const gh = assignees[platform]?.github;
               return gh ? `@${gh}` : '_TBD_';
@@ -245,11 +256,11 @@ jobs:
             python -m venv /tmp/qwenpaw-test && source /tmp/qwenpaw-test/bin/activate
             python -m pip install --upgrade "pip>=26.2.2"
             python -m pip install qwenpaw==${version} "certifi>=2026.10.19"
-            qwenpaw
+            qwenpaw app
             \`\`\`
 
             - [ ] Install succeeds (\`pip install\` exits cleanly)
-            - [ ] Launch succeeds (\`qwenpaw\` starts, browser UI reachable)
+            - [ ] Launch succeeds (\`qwenpaw app\` starts, browser UI reachable)
             - [ ] Model configured (API key + model saved without error)
             - [ ] Basic chat works (message sent, normal reply received)
 
@@ -321,7 +332,7 @@ jobs:
             const { data: issue } = await github.rest.issues.create({
               owner: context.repo.owner,
               repo:  context.repo.repo,
-              title: `[Release Duty] QwenPaw ${tag} (${typeBadge}) — Installation Verification`,
+              title,
               body:  body,
               labels: ['release-duty', releaseType === 'stable' || releaseType === 'post'
                 ? 'stable'

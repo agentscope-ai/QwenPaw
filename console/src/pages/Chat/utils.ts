@@ -9,12 +9,17 @@ export type CopyableContent = {
 };
 
 export type CopyableMessage = {
+  id?: string;
   role?: string;
   type?: string;
   content?: string | CopyableContent[];
+  metadata?: Record<string, unknown> | null;
 };
 
 export type CopyableResponse = {
+  id?: string;
+  status?: string;
+  metadata?: Record<string, unknown>;
   output?: CopyableMessage[];
 };
 
@@ -59,6 +64,25 @@ export function extractCopyableText(response: CopyableResponse): string {
   });
 
   return chunks.filter(Boolean).join("\n\n").trim();
+}
+
+/** Return the durable turn represented by one historical response card. */
+export function extractTranscriptTurnId(
+  response: CopyableResponse,
+): string | undefined {
+  const turnId = response.metadata?.turn_id;
+  if (typeof turnId === "string" && turnId) return turnId;
+  const responsePrefix = "history-response:";
+  if (response.id?.startsWith(responsePrefix)) {
+    return response.id.slice(responsePrefix.length) || undefined;
+  }
+  for (const output of [...(response.output || [])].reverse()) {
+    const position = output.metadata?.qwenpaw_transcript_position;
+    if (!position || typeof position !== "object") continue;
+    const turnId = (position as Record<string, unknown>).turn_id;
+    if (typeof turnId === "string" && turnId) return turnId;
+  }
+  return undefined;
 }
 
 /** Extract plain text from user message content. */
@@ -192,6 +216,49 @@ export function toDisplayUrl(url: string | undefined): string {
   if (url.startsWith("data:")) return url;
   if (url.startsWith("file://")) url = url.replace("file://", "");
   return chatApi.filePreviewUrl(url.startsWith("/") ? url : `/${url}`);
+}
+
+function resolveContentItemUrl(
+  c: Record<string, unknown>,
+): Record<string, unknown> {
+  if (c.type === "image" && c.image_url) {
+    return { ...c, image_url: toDisplayUrl(c.image_url as string) };
+  }
+  if (c.type === "audio" && c.data) {
+    return { ...c, data: toDisplayUrl(c.data as string) };
+  }
+  if (c.type === "video" && c.video_url) {
+    return { ...c, video_url: toDisplayUrl(c.video_url as string) };
+  }
+  if (c.type === "file" && (c.file_url || c.file_id)) {
+    return {
+      ...c,
+      file_url: toDisplayUrl((c.file_url as string) || (c.file_id as string)),
+      file_name: (c.filename as string) || (c.file_name as string) || "file",
+    };
+  }
+  return c;
+}
+
+/** Map backend message content to request card content (text + image + file). */
+export function contentToRequestParts(
+  content: unknown,
+): Array<Record<string, unknown>> {
+  if (typeof content === "string") {
+    return [{ type: "text", text: content, status: "created" }];
+  }
+  if (!Array.isArray(content)) {
+    return [{ type: "text", text: String(content || ""), status: "created" }];
+  }
+  const parts = (content as Array<Record<string, unknown>>)
+    .map(resolveContentItemUrl)
+    .map((c) => ({ ...c, status: "created" }));
+
+  if (parts.length === 0) {
+    return [{ type: "text", text: "", status: "created" }];
+  }
+
+  return parts;
 }
 
 // ---------------------------------------------------------------------------
