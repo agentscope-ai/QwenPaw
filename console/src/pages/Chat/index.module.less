@@ -429,6 +429,11 @@
   overflow-y: auto;
   overflow-x: hidden;
 
+  :global(.qwenpaw-bubble-list-scroll):focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: calc(-1 * var(--app-focus-ring-width));
+  }
+
   :global {
     [class*="chat-anywhere-message-list-bubble-scroll"][class*="bubble-list-order-desc"] {
       overflow-anchor: none;
@@ -836,6 +841,25 @@
   [class*="bubble-assistant"] .x-markdown table {
     max-width: 100%;
     overflow-x: auto;
+  }
+
+  /* Scroll wide tables instead of breaking inline commands into tall rows. */
+  .x-markdown [data-chat-scroll-table] :is(th, td) code:not(pre code) {
+    white-space: pre;
+  }
+
+  .x-markdown [data-chat-windowed-table-scroll] {
+    max-width: 100%;
+    overflow-x: auto;
+    margin: var(--table-margin);
+
+    &:first-child {
+      margin-block-start: 0;
+    }
+
+    &:last-child {
+      margin-block-end: 0;
+    }
   }
 
   [class*="bubble-start"] .x-markdown pre,
