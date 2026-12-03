@@ -981,6 +981,10 @@ async def _validate_section_connectivity(
     if (
         section in ("asr", "tts", "s2v", "image", "video")
         and item.get("reuse_llm_key")
+        and (
+            section != "video"
+            or _video_backend_for_protocol(item.get("protocol", "")) == "wan"
+        )
         and not api_key
     ):
         api_key = config.get("llm", {}).get("api_key", "")
@@ -2977,6 +2981,11 @@ async def test_model_connection(
     if (
         body.type in ("asr", "tts", "s2v", "image", "video")
         and getattr(item, "reuse_llm_key", False)
+        and (
+            body.type != "video"
+            or _video_backend_for_protocol(body.protocol or item.protocol)
+            == "wan"
+        )
         and not fallback_api_key
     ):
         fallback_api_key = loaded.llm.api_key
