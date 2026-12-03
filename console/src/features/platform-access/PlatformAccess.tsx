@@ -22,6 +22,10 @@ import { usePlatformAccess } from "./store";
 import styles from "./platformAccess.module.less";
 import { isPlatformWebApp } from "../platform-web/client";
 import { WorkspaceSwitcher } from "../platform-web/WorkspaceSwitcher";
+import {
+  openExternalAuthorization,
+  reserveExternalPopup,
+} from "../../utils/openExternalLink";
 
 function failure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -204,12 +208,11 @@ function PlatformAccessDialog() {
 
   const login = () =>
     action(async () => {
-      const popup = window.open(
-        "about:blank",
+      const popup = reserveExternalPopup(
         "qwenpaw-platform",
         "popup,width=760,height=760",
+        t("platformAccess.popupBlocked"),
       );
-      if (popup) popup.opener = null;
       try {
         const value = await platformAccessApi.login(
           localAccount
@@ -217,8 +220,7 @@ function PlatformAccessDialog() {
             : window.location.hostname,
         );
         if (value.authorization_url) {
-          if (popup) popup.location.href = value.authorization_url;
-          else throw new Error(t("platformAccess.popupBlocked"));
+          await openExternalAuthorization(value.authorization_url, popup);
         }
         await refresh();
       } catch (error) {
