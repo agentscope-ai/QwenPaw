@@ -16,6 +16,7 @@ import { reloadFrontendPlugin } from "@/plugins/usePluginLoader";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { useAgentStore } from "@/stores/agentStore";
 import { resumePendingPluginInstalls } from "./dependencyUpgrade";
+import { openExternalLink } from "@/utils/openExternalLink";
 
 export default function PluginManagerPage() {
   const { t } = useTranslation();
@@ -146,7 +147,7 @@ export default function PluginManagerPage() {
             <Button
               icon={<ExternalLink size={16} />}
               onClick={() =>
-                window.open("https://platform.agentscope.io/plugins", "_blank")
+                openExternalLink("https://platform.agentscope.io/plugins")
               }
             >
               {t("pluginManager.publishBtn")}
