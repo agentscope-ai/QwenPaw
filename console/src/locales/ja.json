@@ -3365,6 +3365,8 @@
     "forkUnavailable": "このターンからは分岐できません",
     "forkUnsupported": "このエージェントのバックエンドは分岐に対応していません",
     "forkBoundaryMissing": "このターンには完了済みのネイティブ分岐境界がないため、まだ分岐できません",
+    "openingConversation": "{{name}} を開いています…",
+    "openingConversationShort": "読み込み中…",
     "sessionLoadFailed": "会話を読み込めませんでした。もう一度開いてください。",
     "longTextPaste": {
       "title": "長いテキストを貼り付け",

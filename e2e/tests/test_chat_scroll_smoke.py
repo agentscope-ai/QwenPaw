@@ -215,3 +215,270 @@ def test_old_history_bottom_keeps_return_to_latest_visible(
     expect(return_to_latest).to_be_visible()
     return_to_latest.click()
     expect(page.locator("#history-1")).to_be_in_viewport()
+
+
+SWITCH_B = "88888888-8888-4888-8888-888888888889"
+SWITCH_C = "88888888-8888-4888-8888-888888888890"
+
+
+def _switch_fixture(page: Page, running=False, failures=0):
+    _register_api_mocks(page)
+    _register_chat_routes(page)
+    held = []
+    submissions = []
+    chats = [
+        {
+            "id": chat_id,
+            "session_id": chat_id,
+            "user_id": "admin",
+            "channel": "console",
+            "name": name,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "status": "running" if running and chat_id == SWITCH_B else "idle",
+        }
+        for chat_id, name in (
+            (CHAT_ID, "Switch source A"),
+            (SWITCH_B, "Switch target B"),
+            (SWITCH_C, "Switch target C"),
+        )
+    ]
+
+    def history(chat_id):
+        return {
+            "messages": [
+                {
+                    "id": f"message-{chat_id}",
+                    "role": "user",
+                    "content": f"History for {chat_id}",
+                }
+            ],
+            "status": next(c["status"] for c in chats if c["id"] == chat_id),
+        }
+
+    def handle(route):
+        nonlocal failures
+        parsed = urlsplit(route.request.url)
+        path = parsed.path
+        if route.request.method == "POST":
+            body = route.request.post_data_json
+            if not body.get("reconnect"):
+                submissions.append(body)
+            route.fulfill(content_type="text/event-stream", body="")
+        elif path == "/api/chats":
+            route.fulfill(json=chats)
+        elif path == "/api/chats/resolve":
+            ref = parse_qs(parsed.query)["chat_id"][0]
+            chat = next(c for c in chats if c["id"] == ref)
+            route.fulfill(json={"agent_id": "default", "chat": chat})
+        elif path == f"/api/chats/{SWITCH_B}":
+            if failures:
+                if failures == 1:
+                    failures = 0
+                route.fulfill(status=500, json={"detail": "Mock failure"})
+            else:
+                held.append(route)
+                page.evaluate(
+                    "window.__heldSwitchCount = "
+                    "(window.__heldSwitchCount || 0) + 1"
+                )
+        elif (
+            path.endswith("/thinking") or path == "/api/chats/thinking-default"
+        ):
+            route.fulfill(
+                json={
+                    "model": "gpt-4",
+                    "provider_id": "openai",
+                    "control": {
+                        "kind": "unsupported",
+                        "efforts": [],
+                        "supports_off": False,
+                    },
+                    "value": {"level": "inherit"},
+                    "effective": {"level": "inherit"},
+                    "source": "agent",
+                    "reason": None,
+                }
+            )
+        elif path.endswith("/project-dirs"):
+            route.fulfill(
+                json={
+                    "project_dirs": [
+                        {
+                            "path": "/workspace/default",
+                            "label": "Workspace",
+                            "exists": True,
+                            "nested_with": None,
+                            "is_workspace": True,
+                        }
+                    ],
+                    "source": "agent",
+                    "agent_project_dir": "/workspace/default",
+                }
+            )
+        elif path.endswith("/steer"):
+            route.fulfill(
+                json={
+                    "scope": "default",
+                    "turn_id": None,
+                    "can_steer": False,
+                    "needs_sync": False,
+                    "receipts": [],
+                }
+            )
+        elif path.endswith("/user-messages"):
+            route.fulfill(json={"items": [], "total": 1, "has_more": False})
+        elif path.endswith("/messages"):
+            route.fulfill(json={"messages": [], "has_more": False})
+        elif path in (f"/api/chats/{CHAT_ID}", f"/api/chats/{SWITCH_C}"):
+            route.fulfill(json=history(path.rsplit("/", 1)[-1]))
+        elif path.endswith("/status"):
+            route.fulfill(json={"status": "idle"})
+        else:
+            route.fallback()
+
+    page.route("**/api/chats**", handle)
+    page.route("**/api/console/chat**", handle)
+    return held, submissions, history
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("compact", [False, True])
+def test_session_switch_pending_feedback_and_cancel(page, running, compact):
+    page.set_viewport_size({"width": 390 if compact else 1280, "height": 844})
+    held, submissions, history = _switch_fixture(page, running)
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'switch-smoke-token');"
+        "localStorage.setItem('qwenpaw_sidebar_collapsed', "
+        f"'{str(compact).lower()}');"
+    )
+    page.goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    composer = page.locator(ChatPage.CHAT_INPUT).first
+    expect(composer).to_be_editable()
+    composer.fill("Keep draft A")
+    if compact:
+        page.get_by_role("button", name="Chat history", exact=True).click()
+    page.get_by_role("button", name="Switch target B", exact=True).click()
+    page.wait_for_function("location.pathname.includes('88888888')")
+    expect(
+        page.get_by_role("status").filter(has_text="Switch target B")
+    ).to_be_visible()
+    assert page.url.endswith(CHAT_ID)
+    assert held
+    assert composer.evaluate("el => !!el.closest('[inert]')")
+    page.keyboard.press("Enter")
+    page.locator(ChatPage.SEND_BTN).first.evaluate("el => el.click()")
+    assert submissions == []
+    if compact:
+        page.get_by_role("button", name="Chat history", exact=True).click()
+    source = page.locator('[role="button"][aria-label="Switch source A"]')
+    expect(source).to_have_attribute("aria-current", "page")
+    source.click()
+    expect(composer).to_be_editable()
+    assert not composer.evaluate("el => !!el.closest('[inert]')")
+    expect(composer).to_have_text("Keep draft A")
+    for route in held:
+        route.fulfill(json=history(SWITCH_B))
+    expect(page).to_have_url(re.compile(f"/chat/{CHAT_ID}$"))
+    expect(
+        page.get_by_role("status").filter(has_text="Switch target B")
+    ).to_have_count(0)
+    with page.expect_response(
+        lambda response: "/api/console/chat" in response.url
+        and response.request.method == "POST"
+    ):
+        composer.press("Enter")
+    assert len(submissions) == 1
+    assert submissions[0]["session_id"] == CHAT_ID
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.parametrize("failures", [0, 1, 2])
+@pytest.mark.parametrize("running", [False, True])
+def test_session_switch_success_fallback_and_retry(page, failures, running):
+    page.set_viewport_size({"width": 1280, "height": 844})
+    held, submissions, history = _switch_fixture(page, running, failures)
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'switch-smoke-token');"
+        "localStorage.setItem('qwenpaw_sidebar_collapsed', 'false');"
+    )
+    page.goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    composer = page.locator(ChatPage.CHAT_INPUT).first
+    expect(composer).to_be_editable()
+    page.get_by_role("button", name="Switch target B", exact=True).click()
+    if failures == 2:
+        expect(page.get_by_role("alert")).to_be_visible()
+    else:
+        page.wait_for_function("window.__heldSwitchCount >= 1")
+
+    def recover(route):
+        if failures == 2 and not page.evaluate(
+            "Boolean(window.__switchRecover)"
+        ):
+            route.fulfill(status=500, json={"detail": "Mock failure"})
+        else:
+            route.fulfill(json=history(SWITCH_B))
+
+    if failures == 2:
+        page.evaluate("""() => {
+            document.addEventListener('click', event => {
+                if (event.target.closest('button')?.textContent === 'Retry')
+                    window.__switchRecover = true;
+            }, true);
+        }""")
+    page.route(re.compile(rf"/api/chats/{SWITCH_B}(?:\?|$)"), recover)
+    if failures == 2:
+        page.get_by_role("button", name="Retry", exact=True).click()
+    for route in held:
+        route.fulfill(json=history(SWITCH_B))
+    expect(page).to_have_url(re.compile(f"/chat/{SWITCH_B}$"))
+    expect(
+        page.get_by_text(f"History for {SWITCH_B}", exact=True)
+    ).to_be_visible()
+    page.wait_for_function(
+        "!document.querySelector('[class*=ChatSessionTransition] [inert]')"
+    )
+    expect(composer).to_be_editable()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    composer.fill("Only send to B")
+    with page.expect_request(
+        lambda req: "/api/console/chat" in req.url and req.method == "POST"
+    ) as sent:
+        composer.press("Enter")
+    assert sent.value.post_data_json["session_id"] == SWITCH_B
+    assert all(item["session_id"] == SWITCH_B for item in submissions)
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+@pytest.mark.parametrize("destination", ["c", "new", "settings"])
+def test_session_switch_abandoned_target_cannot_navigate(page, destination):
+    page.set_viewport_size({"width": 1280, "height": 844})
+    held, _, history = _switch_fixture(page)
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'switch-smoke-token');"
+        "localStorage.setItem('qwenpaw_sidebar_collapsed', 'false');"
+    )
+    page.goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    expect(page.locator(ChatPage.CHAT_INPUT).first).to_be_editable()
+    page.get_by_role("button", name="Switch target B", exact=True).click()
+    page.wait_for_function("window.__heldSwitchCount >= 1")
+    if destination == "c":
+        page.get_by_role("button", name="Switch target C", exact=True).click()
+        expected = f"/chat/{SWITCH_C}"
+    elif destination == "new":
+        page.get_by_role("button", name="New task", exact=True).first.click()
+        expected = "/chat"
+    else:
+        page.evaluate(
+            "history.pushState({}, '', '/settings/general'); "
+            "window.dispatchEvent(new PopStateEvent('popstate'))"
+        )
+        expected = "/settings/general"
+    expect(page).to_have_url(re.compile(f"{expected}$"))
+    for route in held:
+        route.fulfill(json=history(SWITCH_B))
+    expect(page).to_have_url(re.compile(f"{expected}$"))

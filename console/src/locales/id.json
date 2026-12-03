@@ -1189,6 +1189,8 @@
     "forkUnavailable": "Giliran ini tidak dapat dicabangkan",
     "forkUnsupported": "Backend agen ini tidak mendukung percabangan",
     "forkBoundaryMissing": "Giliran ini belum memiliki batas percabangan native yang selesai dan belum dapat dicabangkan",
+    "openingConversation": "Membuka {{name}}…",
+    "openingConversationShort": "Membuka…",
     "sessionLoadFailed": "Percakapan tidak dapat dimuat. Silakan buka kembali.",
     "longTextPaste": {
       "title": "Tempel teks panjang",

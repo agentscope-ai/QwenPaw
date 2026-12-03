@@ -24,6 +24,8 @@ import { stopBackgroundQueue } from "./backgroundQueueRegistry";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
 import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
+import { sessionSwitch } from "@/stores/sessionSwitchStore";
+import { getDraftStorageKey } from "./chatInputDraft";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks
@@ -1641,6 +1643,104 @@ describe("ChatPage coverage", () => {
     await waitFor(() => {
       expect(mockCopyText).toHaveBeenCalledWith("copyable text");
     });
+  });
+
+  it.each([
+    [false, false, "idle"],
+    [false, true, "idle"],
+    [false, false, "running"],
+    [false, true, "running"],
+    [true, false, "idle"],
+    [true, true, "idle"],
+    [true, false, "running"],
+    [true, true, "running"],
+  ] as const)(
+    "侧栏切换使挂起提交失效：queue=%s cancel=%s status=%s",
+    async (queue, cancel, status) => {
+      queueFeature.MESSAGE_QUEUE_ENABLED = queue;
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      await act(async () => {});
+      let resolve!: (value: { status: string }) => void;
+      mockGetChatStatus.mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      );
+      const enqueue = vi.spyOn(useMessageQueueStore.getState(), "enqueue");
+      const draftKey = getDraftStorageKey("default", "test-session");
+      localStorage.setItem(draftKey, "Keep draft A");
+      const attachments = [
+        {
+          uid: "file-a",
+          name: "notes.txt",
+          url: "/media/notes.txt",
+          status: "done",
+        },
+      ];
+      const request = capturedOptions.sender.beforeSubmit({
+        query: "Keep draft A",
+        session_id: "test-session",
+        attachments,
+      });
+      expect(resolve).toBeTypeOf("function");
+      act(() => {
+        const intent = sessionSwitch.begin({
+          owner: { agentId: "default", generation: 1 },
+          sourcePath: "/chat/test-session",
+          targetId: "b",
+          targetName: "B",
+          controller: new AbortController(),
+        });
+        if (cancel) sessionSwitch.cancel(intent.requestId);
+      });
+      let result: unknown;
+      await act(async () => {
+        resolve({ status });
+        result = await request;
+      });
+      act(() => sessionSwitch.cancel());
+      expect(result).toBe(false);
+      expect(localStorage.getItem(draftKey)).toBe("Keep draft A");
+      expect(attachments).toEqual([
+        {
+          uid: "file-a",
+          name: "notes.txt",
+          url: "/media/notes.txt",
+          status: "done",
+        },
+      ]);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+      localStorage.removeItem(draftKey);
+      enqueue.mockRestore();
+    },
+  );
+
+  it("预加载开始后旧 render 的提交回调也同步拒绝发送", async () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    const submit = capturedOptions.sender.beforeSubmit;
+    let result: unknown;
+    await act(async () => {
+      sessionSwitch.begin({
+        owner: { agentId: "default", generation: 1 },
+        sourcePath: "/chat/test-session",
+        targetId: "b",
+        targetName: "B",
+        controller: new AbortController(),
+      });
+      result = await submit({ query: "unsent", session_id: "test-session" });
+    });
+    act(() => sessionSwitch.cancel());
+    expect(result).toBe(false);
   });
 
   it("freezes stored queues while idle submissions and attachments still work", async () => {

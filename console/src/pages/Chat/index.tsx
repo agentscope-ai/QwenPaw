@@ -1,4 +1,8 @@
 import { TurnForkAction } from "./TurnForkAction";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../../stores/sessionSwitchStore";
 import { MESSAGE_QUEUE_ENABLED, STEER_SUBMIT_QUEUE } from "./chatFeatures";
 import { useSteerSender } from "./useSteerSender";
 import { useMessageHistoryNavigation } from "./useMessageHistoryNavigation";
@@ -2726,6 +2730,9 @@ export default function ChatPage() {
   useEffect(() => {
     if (!isChatActivePage) return;
     const binding = bindChatSubmit(async (input) => {
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion))
+        throw new Error(t("chat.pluginSubmission.staleConversation"));
       if (!MESSAGE_QUEUE_ENABLED) {
         const identity = sessionApi.getSessionIdentity(chatIdRef.current || "");
         const requested = sessionApi.getSessionIdentity(input.sessionId);
@@ -2750,6 +2757,7 @@ export default function ChatPage() {
         }
         if (
           originalChat !== chatIdRef.current ||
+          !sessionSwitch.canSubmit(switchVersion) ||
           selectedAgent !== selectedAgentRef.current
         ) {
           throw new Error(t("chat.pluginSubmission.staleConversation"));
@@ -2896,12 +2904,18 @@ export default function ChatPage() {
 
   const handleQueueInterruptAndSend = useCallback(
     (item: QueueItem) => {
-      if (!isOwnerRef.current) return;
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion) || !isOwnerRef.current)
+        return;
       const signal = queueExecutionScopeRef.current.signal;
       const agentId = item.agentId || selectedAgent;
       const sessionId = chatIdRef.current;
       void withSendLock(queueKey, async () => {
-        if (signal.aborted || queueSessionIdRef.current !== queueSessionId)
+        if (
+          !sessionSwitch.canSubmit(switchVersion) ||
+          signal.aborted ||
+          queueSessionIdRef.current !== queueSessionId
+        )
           return;
         try {
           if (sessionId) {
@@ -2917,7 +2931,7 @@ export default function ChatPage() {
               await chatApi.stopChat(resolvedId, agentId);
             }
           }
-          if (signal.aborted) return;
+          if (signal.aborted || !sessionSwitch.canSubmit(switchVersion)) return;
           const store = useMessageQueueStore.getState();
           const current = store
             .getQueue(queueKey)
@@ -2957,6 +2971,7 @@ export default function ChatPage() {
   }, [queueSessionId, queueKey]);
 
   const handleQueuePauseResume = useCallback(() => {
+    if (!sessionSwitch.canSubmit()) return;
     const current = useMessageQueueStore.getState().getRunState(queueKey);
     if (current === "paused" || current === "error") {
       const store = useMessageQueueStore.getState();
@@ -2981,6 +2996,7 @@ export default function ChatPage() {
 
   const handleQueueRetry = useCallback(
     (id: string) => {
+      if (!sessionSwitch.canSubmit()) return;
       useMessageQueueStore.getState().setItemStatus(queueKey, id, "pending");
       useMessageQueueStore.getState().setRunState(queueKey, "running");
       // Trigger send if idle
@@ -2998,6 +3014,7 @@ export default function ChatPage() {
 
   const handleQueueSkip = useCallback(
     (id: string) => {
+      if (!sessionSwitch.canSubmit()) return;
       const store = useMessageQueueStore.getState();
       const skipped = store.getQueue(queueKey).find((item) => item.id === id);
       store.remove(queueKey, id);
@@ -4750,7 +4767,8 @@ export default function ChatPage() {
     ): Promise<boolean | IAgentScopeRuntimeWebUISenderBeforeSubmitResult> => {
       if (
         isComposingRef.current ||
-        isSessionTransition ||
+        isSessionTransitionRef.current ||
+        !sessionSwitch.canSubmit() ||
         !sdkSessionAdapter.isReady(chatIdRef.current)
       )
         return false;
@@ -4758,6 +4776,7 @@ export default function ChatPage() {
       // Capture the original route and input before checking backend status.
       // SDK 1.2 owns submission cancellation; the host owns queued snapshots.
       const admissionVisit = queueVisitRef.current;
+      const switchVersion = useSessionSwitchStore.getState().version;
       const enqueueIdentity = sessionApi.getSessionIdentity(
         data.session_id ||
           chatIdRef.current ||
@@ -4802,6 +4821,8 @@ export default function ChatPage() {
           }
         }
       }
+      // 预加载不改变路由；意图版本也能识别切换后又取消回原会话。
+      if (!sessionSwitch.canSubmit(switchVersion)) return false;
       const sameVisit = queueVisitRef.current === admissionVisit;
       // Keep the render-time busy state: an in-flight submission must not
       // fall through to SDK enqueue if the run ends during the status check.

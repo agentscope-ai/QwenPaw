@@ -38,6 +38,7 @@ import {
   syncSessionsGlobal,
   useSessionListStore,
 } from "../../../stores/sessionListStore";
+import { sessionSwitch } from "../../../stores/sessionSwitchStore";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1560,7 +1561,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       // A stale completion must look like an abort on the error path too:
       // a plain network/backend rejection would otherwise be handled as a
       // failure of the CURRENT switch and select the old agent's session.
-      if (!this.isActiveOwner(owner)) {
+      if (signal?.aborted || !this.isActiveOwner(owner)) {
         throw new DOMException("Aborted", "AbortError");
       }
       // Don't reset switching state on abort — the new switch owns the lock
@@ -1573,7 +1574,8 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   }
 
   /** Called when a switch completes (or is superseded). */
-  finishSessionSwitch(): void {
+  finishSessionSwitch(controller?: AbortController): void {
+    if (controller && this.switchAbortController !== controller) return;
     this.switchAbortController?.abort();
     this.isSessionSwitching = false;
     this.switchAbortController = null;
@@ -1713,6 +1715,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
    */
   setActiveAgent(agentId: string): SessionOwnerToken {
     if (this.activeOwner.agentId === agentId) return this.activeOwner;
+    sessionSwitch.cancel();
     this.activeOwner = { agentId, generation: this.activeOwner.generation + 1 };
     // Drop shared in-flight work and short-lived caches from the previous
     // epoch so the new agent never awaits or reuses them. The underlying
@@ -1832,6 +1835,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
    * pristine page-load state so tests cannot leak state into each other.
    */
   resetForTests(): void {
+    sessionSwitch.cancel();
     this.visibleSessionId = undefined;
     this.activeOwner = { agentId: "", generation: 0 };
     this.setResolvedRouteSession(null);

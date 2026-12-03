@@ -4335,6 +4335,8 @@
     "forkUnavailable": "This turn cannot be forked",
     "forkUnsupported": "This agent backend does not support forking",
     "forkBoundaryMissing": "This turn has no completed native fork boundary and cannot be forked yet",
+    "openingConversation": "Opening {{name}}…",
+    "openingConversationShort": "Opening…",
     "sessionLoadFailed": "Could not load this conversation. Please reopen it.",
     "quoteFollowUp": "Quote to follow-up",
     "longTextPaste": {
