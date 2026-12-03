@@ -25,6 +25,7 @@ from .adapters.usage import (
 from .completion_reason import CompletionReasonMixin
 
 from .tool_tag_parser import (
+    TOOL_CALL_START,
     parse_tool_calls_from_text,
     text_contains_tool_call_tag,
 )
@@ -41,6 +42,21 @@ def _battr(block: Any, key: str, default: Any = None) -> Any:
     if isinstance(block, dict):
         return block.get(key, default)
     return getattr(block, key, default)
+
+
+def _longest_tool_call_prefix_suffix(text: str) -> str:
+    """Longest suffix of *text* that is a proper prefix of ``<tool_call>``.
+
+    Streaming deltas can split the opening tag anywhere (down to one
+    character per delta); a suffix that starts the tag must be held back
+    from the visible reply until the next delta resolves it.
+    """
+    best = ""
+    for length in range(1, len(TOOL_CALL_START)):
+        candidate = TOOL_CALL_START[:length]
+        if text.endswith(candidate):
+            best = candidate
+    return best
 
 
 def _bset(block: Any, key: str, value: Any) -> None:
@@ -974,6 +990,16 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         sanitized_response = _SanitizedStream(response)
         next_think_tool_call_id = 0
         next_text_tool_call_id = 0
+        # A ``<tool_call>`` block split across deltas cannot be parsed until
+        # its closing tag arrives. Without buffering, the delta holding the
+        # opening tag drops the partial markup and every later delta streams
+        # its fragments as plain text (issue #9004): a tool-call-only reply
+        # leaked its whole markup and the tool never ran. Hold the tail
+        # after an unclosed tag and re-parse it joined with the next delta.
+        pending_text_tail = ""
+        pending_text_probe = ""
+        text_tail_active = False
+        pending_think_tail = ""
 
         async for parsed in super()._parse_stream_response(
             start_datetime=start_datetime,
@@ -1059,10 +1085,30 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     if btype != "thinking":
                         continue
                     thinking_text = _battr(block, "thinking") or ""
+                    if pending_think_tail:
+                        thinking_text = (
+                            f"{TOOL_CALL_START}{pending_think_tail}"
+                            f"{thinking_text}"
+                        )
+                        pending_think_tail = ""
                     if not text_contains_tool_call_tag(thinking_text):
                         continue
 
                     think_parsed = parse_tool_calls_from_text(thinking_text)
+                    if think_parsed.has_open_tag:
+                        pending_think_tail = (
+                            think_parsed.partial_tool_text
+                        ) or thinking_text[
+                            thinking_text.rfind(TOOL_CALL_START)
+                            + len(TOOL_CALL_START) :
+                        ]
+                        _bset(
+                            block,
+                            "thinking",
+                            think_parsed.text_before.strip(),
+                        )
+                        continue
+
                     if not think_parsed.tool_calls:
                         continue
 
@@ -1084,10 +1130,61 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     if _battr(block, "type") != "text":
                         continue
                     text = _battr(block, "text") or ""
+                    if text_tail_active:
+                        text = f"{TOOL_CALL_START}{pending_text_tail}{text}"
+                    elif pending_text_probe:
+                        text = f"{pending_text_probe}{text}"
+                        pending_text_probe = ""
                     if not text_contains_tool_call_tag(text):
+                        if text_tail_active:
+                            # The closing tag still has not arrived; hold
+                            # everything from the opening tag on.
+                            pending_text_tail = text[
+                                text.rfind(TOOL_CALL_START)
+                                + len(TOOL_CALL_START) :
+                            ]
+                            _bset(block, "text", "")
+                            if new_content is None:
+                                new_content = list(parsed.content)
+                            new_content[i] = None  # type: ignore[index]
+                        else:
+                            # Hold a trailing partial ``<tool_call`` prefix
+                            # so a tag split across single-character deltas
+                            # is not streamed as reply text (issue #9004).
+                            # It re-joins the next delta; a probe still open
+                            # at stream end stays held rather than leaking
+                            # markup.
+                            held = _longest_tool_call_prefix_suffix(text)
+                            if held:
+                                pending_text_probe = held
+                                kept = text[: len(text) - len(held)]
+                                _bset(block, "text", kept)
+                                if not kept:
+                                    if new_content is None:
+                                        new_content = list(parsed.content)
+                                    new_content[i] = None  # type: ignore[index]
                         continue
 
                     text_parsed = parse_tool_calls_from_text(text)
+                    text_tail_active = text_parsed.has_open_tag
+                    if text_tail_active:
+                        # Hold everything from the opening tag on; the text
+                        # before it streams as usual and the tail rejoins
+                        # the next delta for a combined parse.
+                        pending_text_tail = (
+                            text_parsed.partial_tool_text
+                        ) or text[
+                            text.rfind(TOOL_CALL_START)
+                            + len(TOOL_CALL_START) :
+                        ]
+                        clean_text = text_parsed.text_before.strip()
+                        _bset(block, "text", clean_text)
+                        if not clean_text:
+                            if new_content is None:
+                                new_content = list(parsed.content)
+                            new_content[i] = None  # type: ignore[index]
+                        continue
+
                     clean_text = text_parsed.text_before.strip()
                     _bset(block, "text", clean_text)
 
@@ -1115,5 +1212,7 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     parsed.content = (
                         list(parsed.content) + recovered_tool_calls
                     )
+                # A tail still open at stream end is a truncated tool call;
+                # it stays held rather than leaking markup as reply text.
 
             yield parsed

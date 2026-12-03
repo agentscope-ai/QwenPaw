@@ -429,3 +429,119 @@ async def test_multiple_tagged_tool_calls_have_unique_ids() -> None:
     ]
     assert [block.name for block in tool_blocks] == ["first", "second"]
     assert len({block.id for block in tool_blocks}) == 2
+
+
+# ---------------------------------------------------------------------------
+# Split-delta recovery (issue #9004): a <tool_call> block straddling
+# streaming deltas must be recovered, never streamed as reply text.
+# ---------------------------------------------------------------------------
+
+_SPLIT_MARKUP = (
+    '<tool_call>\n{"name": "web_search", "arguments": {"query": "x"}}\n'
+    "</tool_call>"
+)
+
+
+def _recovered_names(responses: list[Any]) -> list[str]:
+    return [
+        block.name
+        for response in responses
+        for block in response.content
+        if isinstance(block, ToolCallBlock)
+    ]
+
+
+def _leaked_texts(responses: list[Any]) -> list[str]:
+    leaked = []
+    for response in responses:
+        for block in response.content:
+            text = getattr(block, "text", None)
+            if isinstance(block, ToolCallBlock) or not text:
+                continue
+            leaked.append(text)
+    return leaked
+
+
+async def test_tool_call_only_split_across_deltas_is_recovered() -> None:
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(content=part)
+                for part in (
+                    "<tool_call>\n",
+                    '{"name": "web_search",',
+                    ' "arguments": {"query": "x"}}',
+                    "\n</tool_call>",
+                )
+            ],
+        ),
+    )
+
+    assert _recovered_names(responses) == ["web_search"]
+    for leaked in _leaked_texts(responses):
+        assert "<tool_call" not in leaked
+        assert '"name": "web_search"' not in leaked
+
+
+async def test_text_then_split_tool_call_keeps_text_and_recovers() -> None:
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(content=part)
+                for part in (
+                    "Let me check.\n<tool_call>\n",
+                    '{"name": "web_search",',
+                    ' "arguments": {"query": "x"}}',
+                    "\n</tool_call>",
+                )
+            ],
+        ),
+    )
+
+    assert _recovered_names(responses) == ["web_search"]
+    texts = [
+        text
+        for leaked in _leaked_texts(responses)
+        for text in [leaked]
+        if text.strip()
+    ]
+    assert texts == ["Let me check."]
+
+
+async def test_tool_call_split_single_char_deltas_never_leaks() -> None:
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream([_make_chunk(content=ch) for ch in _SPLIT_MARKUP]),
+    )
+
+    assert _recovered_names(responses) == ["web_search"]
+    assert _leaked_texts(responses) == []
