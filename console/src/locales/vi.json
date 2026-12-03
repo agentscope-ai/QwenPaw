@@ -1,4 +1,34 @@
 {
+  "platformAccess": {
+    "account": "Tài khoản Platform",
+    "bind": "Kết nối với Platform",
+    "signIn": "Đăng nhập vào Platform",
+    "signInAgain": "Đăng nhập lại vào Platform",
+    "signOut": "Đăng xuất khỏi Platform",
+    "localIdentity": "Tài khoản cục bộ",
+    "addToPhone": "Thêm vào điện thoại",
+    "notSignedIn": "Chưa đăng nhập",
+    "connection": "Nút cục bộ",
+    "online": "Trực tuyến",
+    "offline": "Ngoại tuyến",
+    "nodeOffline": "Nút cục bộ đang ngoại tuyến",
+    "offlineHint": "Bạn vẫn có thể quét mã QR. Nút này sẽ truy cập được khi trực tuyến.",
+    "retryBind": "Thử kết nối lại",
+    "bindingExpired": "Liên kết với nút này không còn hiệu lực. Hãy hủy liên kết rồi kết nối lại.",
+    "disconnect": "Hủy liên kết nút",
+    "disconnectConfirm": "Hủy liên kết QwenPaw này với Platform?",
+    "remoteCleanupUnconfirmed": "Đã dừng truy cập từ xa trên thiết bị này. Chưa xác nhận được việc dọn dẹp trên đám mây.",
+    "waitingLogin": "Hoàn tất đăng nhập và cấp quyền Platform trong cửa sổ mới.",
+    "popupBlocked": "Cho phép cửa sổ bật lên rồi đăng nhập lại.",
+    "qrDetails": "Quyền truy cập qua mã QR",
+    "mobileHelp": "Sử dụng QwenPaw trên điện thoại. Quét mã QR để đăng nhập vào cùng tài khoản Platform và truy cập QwenPaw này, các không gian làm việc trên đám mây và các nút khác đã liên kết.",
+    "verifyPhone": "Đối chiếu các số trên điện thoại rồi xác nhận đăng nhập.",
+    "confirmPhone": "Xác nhận điện thoại này",
+    "phoneConnected": "Đã đăng nhập trên điện thoại",
+    "installOnPhone": "Tiếp tục trên điện thoại để thêm ứng dụng vào màn hình chính.",
+    "expired": "Mã QR không còn hiệu lực",
+    "refreshQr": "Làm mới mã QR"
+  },
   "accessibility": {
     "skipToContent": "Chuyển đến nội dung chính"
   },
@@ -87,6 +117,7 @@
     "genericTitle": "Đã xảy ra lỗi",
     "genericSubTitle": "Có lỗi không mong muốn khi hiển thị trang này.",
     "reload": "Tải lại",
+    "reloadFailed": "Không thể tải lại bảng điều khiển. Hãy thử lại.",
     "details": "Xem chi tiết lỗi",
     "copy": "Sao chép thông tin lỗi",
     "copied": "Đã sao chép thông tin lỗi",
@@ -1165,6 +1196,16 @@
     "runtimeRestartFailed": "Không thể khởi động lại môi trường"
   },
   "chat": {
+    "fork": "Tạo nhánh",
+    "forkTitle": "Tạo nhánh từ lượt này?",
+    "forkDescription": "Cuộc trò chuyện độc lập mới sẽ bao gồm lượt này và tất cả các lượt trước đó.",
+    "forkCreated": "Đã tạo nhánh",
+    "forkFailed": "Không thể tạo nhánh cuộc trò chuyện",
+    "forkPreparing": "Đang chuẩn bị nhánh",
+    "forkUnavailable": "Không thể tạo nhánh từ lượt này",
+    "forkUnsupported": "Backend của tác nhân này không hỗ trợ tạo nhánh",
+    "forkBoundaryMissing": "Lượt này chưa có ranh giới tạo nhánh gốc đã hoàn tất nên chưa thể tạo nhánh",
+    "sessionLoadFailed": "Không thể tải cuộc trò chuyện. Vui lòng mở lại.",
     "longTextPaste": {
       "title": "Dán văn bản dài",
       "asText": "Dán dưới dạng văn bản",
@@ -1185,6 +1226,13 @@
     },
     "modelSelectTooltip": "Chọn mô hình",
     "chatHistoryTooltip": "Lịch sử trò chuyện",
+    "olderHistoryLoadFailed": "Không thể tải các tin nhắn trước đó",
+    "messageNavigation": {
+      "title": "Điều hướng ({{count}})",
+      "locate": "Tìm tin nhắn hiện tại trong danh sách",
+      "userMessage": "Tin nhắn người dùng",
+      "bottom": "Cuộn xuống cuối"
+    },
     "messageDisplay": {
       "stepsRunning": "Đang chạy… · {{count}} bước",
       "stepsCanceled": "Đã hủy · {{count}} bước",
@@ -1303,6 +1351,7 @@
     },
     "regenerate": "Tạo lại",
     "regenerateUnavailable": "Lượt cũ này không có mã yêu cầu. Hãy gửi tin nhắn mới để tiếp tục.",
+    "canceledWithoutReply": "Người dùng đã hủy, không có phản hồi",
     "turnCanceled": "Đã dừng",
     "outputTruncated": "Mô hình đã đạt giới hạn đầu ra. Câu trả lời này chưa đầy đủ. Hãy yêu cầu mô hình tiếp tục hoặc tăng giới hạn đầu ra."
   },

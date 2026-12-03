@@ -20,7 +20,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from qwenpaw.app.multi_agent_manager import MultiAgentManager
+from qwenpaw.app.multi_agent_manager import (
+    AgentRestoringError,
+    MultiAgentManager,
+)
 from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.exceptions import ConfigurationException
 
@@ -564,3 +567,75 @@ async def test_cancelled_stop_caller_keeps_retired_cleanup_owned(monkeypatch):
     finally:
         release.set()
         await mgr.cancel_all_cleanup_tasks()
+
+
+async def test_restore_guard_blocks_only_target_until_global_mode():
+    """Targeted restore gates one agent; global restore gates all agents."""
+    mgr = MultiAgentManager()
+    agent_ws = _fake_workspace(f"agent")
+    other_ws = _fake_workspace(f"other")
+    mgr.agents[f"agent"] = agent_ws
+    mgr.agents[f"other"] = other_ws
+
+    with mgr.restore_guard([f"agent"]):
+        with pytest.raises(AgentRestoringError):
+            await mgr.get_agent(f"agent")
+        with pytest.raises(AgentRestoringError):
+            await mgr.reload_agent(f"agent")
+        with pytest.raises(AgentRestoringError):
+            mgr.schedule_reload(f"agent")
+        assert await mgr.schedule_agent_startup(f"agent") is False
+        # Unrelated agent stays accessible during targeted restore.
+        assert await mgr.get_agent(f"other") is other_ws
+
+    assert await mgr.get_agent(f"agent") is agent_ws
+
+    with mgr.restore_guard(all_agents=True):
+        with pytest.raises(AgentRestoringError):
+            await mgr.get_agent(f"other")
+        assert await mgr.schedule_agent_startup(f"other") is False
+
+    assert await mgr.get_agent(f"other") is other_ws
+
+
+async def test_restore_guard_aborts_in_flight_reload_before_stop(manager):
+    """An in-flight reload must discard its candidate once restore starts."""
+    mgr, old_instance = manager
+    new_instance = _fake_workspace()
+    build_entered = asyncio.Event()
+    build_release = asyncio.Event()
+
+    mgr._create_workspace = lambda agent_id, workspace_dir: new_instance
+
+    async def gated_start() -> None:
+        build_entered.set()
+        await build_release.wait()
+
+    new_instance.start = gated_start
+
+    reload_task = asyncio.create_task(mgr.reload_agent(f"agent"))
+    await asyncio.wait_for(build_entered.wait(), 1)
+
+    with mgr.restore_guard([f"agent"]):
+        stop_task = asyncio.create_task(mgr.stop_agent(f"agent"))
+        build_release.set()
+        assert await reload_task is False
+        assert await stop_task is True
+        assert f"agent" not in mgr.agents
+        new_instance.stop.assert_awaited_once_with(
+            final=True,
+            preserve_reused=True,
+        )
+        old_instance.stop.assert_awaited_once_with()
+
+
+async def test_stop_agent_drains_retired_instance_when_agent_unloaded():
+    """Stopping an unloaded agent still closes lingering retired instances."""
+    mgr = MultiAgentManager()
+    retired = _fake_workspace(f"agent")
+    mgr._retired_instances[id(retired)] = retired
+
+    assert mgr.list_active_agent_ids() == [f"agent"]
+    assert await mgr.stop_agent(f"agent") is True
+    assert not mgr._retired_instances
+    retired.stop.assert_awaited_once_with(final=False)

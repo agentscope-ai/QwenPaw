@@ -332,12 +332,14 @@ def test_real_harness_archives_contain_own_entries_and_frontends(
 
     assert not failed
     expected = {"codex", "qoder"}
-    assert set(index["platforms"]["harness"]["versions"]) == {
-        f"qwenpaw-harness-{vendor}-1.0.0" for vendor in expected
-    }
+    expected_versions = set()
     for vendor in expected:
         plugin_id = f"qwenpaw-harness-{vendor}"
-        archive_path = dist / "harness" / plugin_id / f"{plugin_id}-1.0.0.zip"
+        manifest_path = plugins_root / "harness" / vendor / "plugin.json"
+        version = json.loads(manifest_path.read_text())["version"]
+        release_id = f"{plugin_id}-{version}"
+        expected_versions.add(release_id)
+        archive_path = dist / "harness" / plugin_id / f"{release_id}.zip"
         with zipfile.ZipFile(archive_path) as archive:
             names = set(archive.namelist())
             requirements = archive.read(
@@ -361,7 +363,8 @@ def test_real_harness_archives_contain_own_entries_and_frontends(
         other = (expected - {vendor}).pop()
         assert not any(other in name for name in names)
         assert other not in requirements
-        assert index["files"][f"{plugin_id}-1.0.0"]["platform"] == "harness"
+        assert index["files"][release_id]["platform"] == "harness"
+    assert set(index["platforms"]["harness"]["versions"]) == expected_versions
 
 
 def test_channel_template_packages_named_dependencies_and_public_entry(

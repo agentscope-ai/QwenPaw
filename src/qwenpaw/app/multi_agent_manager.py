@@ -8,8 +8,13 @@ including lazy loading, lifecycle management, and hot reloading.
 import asyncio
 import logging
 import time
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
-from typing import Callable, Dict, Set
+from contextlib import (
+    AsyncExitStack,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
+from typing import Callable, Dict, Iterable, Iterator, Set
 
 from qwenpaw.exceptions import (
     ConfigurationException,
@@ -45,6 +50,10 @@ _AGENT_PUBLISH_READY_TIMEOUT_SECONDS = 180.0
 _DRIVER_RELOAD_PREPARE_TIMEOUT = 120.0
 
 
+class AgentRestoringError(RuntimeError):
+    """Raised when an agent cannot start or serve during backup restore."""
+
+
 class MultiAgentManager:
     """Manages multiple agent workspaces.
 
@@ -78,6 +87,8 @@ class MultiAgentManager:
         self._uncommitted_cleanup_instances: Set[int] = set()
         self._retired_stop_tasks: Dict[int, asyncio.Task] = {}
         self._uninstalling_agents: Set[str] = set()
+        self._restoring_agents: Dict[str, int] = {}
+        self._restoring_all_count: int = 0
         self._agent_stop_tasks: Dict[int, asyncio.Task] = {}
         self._unloaded_stop_tasks: Dict[str, asyncio.Task] = {}
         self._reloading_agents: Dict[str, int] = {}
@@ -139,6 +150,7 @@ class MultiAgentManager:
         return (
             self._draining_instances.get(id(workspace)) is workspace
             and not self._closing
+            and not self.is_agent_restoring(workspace.agent_id)
             and workspace.agent_id not in self._uninstalling_agents
             and id(self.agents.get(workspace.agent_id))
             not in self._agent_stop_tasks
@@ -703,6 +715,7 @@ class MultiAgentManager:
         if (
             self._closing
             or self.agents.get(workspace.agent_id) is not workspace
+            or self.is_agent_restoring(workspace.agent_id)
             or workspace.agent_id in self._uninstalling_agents
             or id(workspace) in self._agent_stop_tasks
         ):
@@ -721,7 +734,8 @@ class MultiAgentManager:
             self._fail_workspace_startup(workspace)
             owns_current = self.agents.get(agent_id) is workspace
             stopping = (
-                agent_id in self._uninstalling_agents
+                self.is_agent_restoring(agent_id)
+                or agent_id in self._uninstalling_agents
                 or id(workspace) in self._agent_stop_tasks
             )
             if owns_current and not stopping:
@@ -1005,10 +1019,17 @@ class MultiAgentManager:
             f"Old instance cleanup scheduled in background.",
         )
 
+    def is_agent_restoring(self, agent_id: str) -> bool:
+        """Return whether backup restore is currently blocking *agent_id*."""
+        return (
+            self._restoring_all_count > 0
+            or self._restoring_agents.get(agent_id, 0) > 0
+        )
+
     def assert_agent_available(self, agent_id: str) -> None:
-        if agent_id in self._history_transition_agents:
-            raise RuntimeError(
-                f"Agent '{agent_id}' is switching to Scroll history",
+        if self.is_agent_restoring(agent_id):
+            raise AgentRestoringError(
+                f"Agent '{agent_id}' is being restored",
             )
         if agent_id in self._uninstalling_agents:
             raise RuntimeError(f"Agent '{agent_id}' is being uninstalled")
@@ -1017,6 +1038,64 @@ class MultiAgentManager:
         instance = self.agents.get(agent_id)
         if instance is not None and id(instance) in self._agent_stop_tasks:
             raise RuntimeError(f"Agent '{agent_id}' is stopping")
+
+    def reserve_agent_restore(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> None:
+        """Block agent starts and reloads while backup restore runs."""
+        unique_ids = tuple(dict.fromkeys(agent_ids))
+        if all_agents:
+            self._restoring_all_count += 1
+            target_ids = set(self.list_active_agent_ids())
+            target_ids.update(self._driver_preparations)
+        else:
+            for agent_id in unique_ids:
+                self._restoring_agents[agent_id] = (
+                    self._restoring_agents.get(agent_id, 0) + 1
+                )
+            target_ids = set(unique_ids)
+
+        for agent_id in target_ids:
+            if preparing := self._driver_preparations.get(agent_id):
+                self.note_agent_config_changed(agent_id)
+                preparing.cancel()
+            self._fail_workspace_startup(self.agents.get(agent_id))
+
+    def release_agent_restore(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> None:
+        """Lift a previously reserved backup restore gate."""
+        if all_agents:
+            if self._restoring_all_count > 0:
+                self._restoring_all_count -= 1
+            return
+        for agent_id in dict.fromkeys(agent_ids):
+            remaining = self._restoring_agents.get(agent_id, 0) - 1
+            if remaining > 0:
+                self._restoring_agents[agent_id] = remaining
+            else:
+                self._restoring_agents.pop(agent_id, None)
+
+    @contextmanager
+    def restore_guard(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> Iterator[None]:
+        """Keep *agent_ids* (or all agents) blocked for a restore window."""
+        unique_ids = tuple(dict.fromkeys(agent_ids))
+        self.reserve_agent_restore(unique_ids, all_agents=all_agents)
+        try:
+            yield
+        finally:
+            self.release_agent_restore(unique_ids, all_agents=all_agents)
 
     def reserve_agent_uninstall(self, agent_ids) -> None:
         """Block new requests while plugin-owned agents are removed."""
@@ -1089,25 +1168,42 @@ class MultiAgentManager:
             ):
                 return False
             if agent_id not in self.agents:
-                logger.warning(
-                    f"Agent not running: {sanitize_log_value(agent_id)}",
+                has_retired = any(
+                    retired.agent_id == agent_id
+                    for retired in self._retired_instances.values()
                 )
-                return False
-
-            instance = self.agents[agent_id]
-            key = id(instance)
-            task = self._agent_stop_tasks.get(key)
-            if task is None or task.done():
-                task = asyncio.create_task(
-                    self._stop_agent_instance(agent_id, instance),
+                if not has_retired:
+                    logger.warning(
+                        f"Agent not running: {sanitize_log_value(agent_id)}",
+                    )
+                    return False
+                instance = None
+                task = None
+            else:
+                instance = self.agents[agent_id]
+                key = id(instance)
+                task = self._agent_stop_tasks.get(key)
+                if task is None or task.done():
+                    task = asyncio.create_task(
+                        self._stop_agent_instance(agent_id, instance),
+                    )
+                    self._agent_stop_tasks[key] = task
+                    # A cancelled caller must not lose the worker's exception.
+                    task.add_done_callback(
+                        lambda done: (
+                            None if done.cancelled() else done.exception()
+                        ),
+                    )
+        if task is None:
+            await self._cancel_cleanup_tasks(agent_id)
+            if any(
+                retired.agent_id == agent_id
+                for retired in self._retired_instances.values()
+            ):
+                raise RuntimeError(
+                    f"Agent '{agent_id}' cleanup is incomplete",
                 )
-                self._agent_stop_tasks[key] = task
-                # A cancelled caller must not lose the worker's exception.
-                task.add_done_callback(
-                    lambda done: (
-                        None if done.cancelled() else done.exception()
-                    ),
-                )
+            return True
         return await asyncio.shield(task)
 
     async def _stop_agent_instance(
@@ -1355,6 +1451,7 @@ class MultiAgentManager:
                     not self._closing
                     and self.agents.get(agent_id) is old_instance
                     and self._config_generations.get(agent_id, 0) == generation
+                    and not self.is_agent_restoring(agent_id)
                     and agent_id not in self._uninstalling_agents
                     and id(old_instance) not in self._agent_stop_tasks
                 )
@@ -1371,11 +1468,12 @@ class MultiAgentManager:
             if (
                 self.agents.get(agent_id) is not old_instance
                 or self._config_generations.get(agent_id, 0) != generation
+                or self.is_agent_restoring(agent_id)
             ):
                 await self._discard_reload_candidate(
                     new_instance,
                     agent_id,
-                    "stale",
+                    f"stale",
                 )
                 return False
             delivery_lock = self._channel_delivery_locks.setdefault(
@@ -1419,10 +1517,11 @@ class MultiAgentManager:
             discard_reason = None
             async with self._lock:
                 if (
-                    agent_id in self._uninstalling_agents
+                    self.is_agent_restoring(agent_id)
+                    or agent_id in self._uninstalling_agents
                     or id(self.agents.get(agent_id)) in self._agent_stop_tasks
                 ):
-                    discard_reason = "stopping"
+                    discard_reason = f"stopping"
                 elif agent_id not in self.agents:
                     discard_reason = "removed"
                 elif not owns_preparation():
@@ -1699,6 +1798,25 @@ class MultiAgentManager:
         """
         return list(self.agents.keys())
 
+    def list_active_agent_ids(self) -> list[str]:
+        """List agent IDs with loaded, starting, reloading, or retired work."""
+        active: list[str] = []
+        seen: set[str] = set()
+        candidates = (
+            *self.agents.keys(),
+            *self._pending_starts.keys(),
+            *self._reloading_agents.keys(),
+            *(
+                retired.agent_id
+                for retired in self._retired_instances.values()
+            ),
+        )
+        for agent_id in candidates:
+            if agent_id not in seen:
+                seen.add(agent_id)
+                active.append(agent_id)
+        return active
+
     def is_agent_loaded(self, agent_id: str) -> bool:
         """Check if agent is currently loaded.
 
@@ -1776,6 +1894,16 @@ class MultiAgentManager:
 
     def schedule_agent_startup(self, agent_id: str) -> asyncio.Task[bool]:
         """Queue one custom agent through the shared startup limit."""
+        if self.is_agent_restoring(agent_id):
+
+            async def _restore_blocked() -> bool:
+                return False
+
+            return asyncio.create_task(
+                _restore_blocked(),
+                name=f"agent-startup:{agent_id}",
+            )
+
         existing_task = self._agent_startup_tasks.get(agent_id)
         if existing_task is not None and not existing_task.done():
             return existing_task
@@ -1802,9 +1930,13 @@ class MultiAgentManager:
 
     async def _start_agent_with_limit(self, agent_id: str) -> bool:
         """Start one custom agent inside the process-wide startup bound."""
+        if self.is_agent_restoring(agent_id):
+            return False
         if agent_id in self.agents:
             return not self._has_failed_owner(agent_id)
         async with self._custom_startup_semaphore:
+            if self.is_agent_restoring(agent_id):
+                return False
             return await self.preload_agent(agent_id)
 
     async def cancel_all_startup_tasks(self) -> None:

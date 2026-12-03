@@ -1,4 +1,34 @@
 {
+  "platformAccess": {
+    "account": "Conta da Platform",
+    "bind": "Conectar à Platform",
+    "signIn": "Entrar na Platform",
+    "signInAgain": "Entrar novamente na Platform",
+    "signOut": "Sair da Platform",
+    "localIdentity": "Conta local",
+    "addToPhone": "Adicionar ao celular",
+    "notSignedIn": "Sessão não iniciada",
+    "connection": "Nó local",
+    "online": "Online",
+    "offline": "Offline",
+    "nodeOffline": "Nó local offline",
+    "offlineHint": "Você ainda pode ler o código QR. O nó ficará acessível quando estiver online.",
+    "retryBind": "Tentar conectar novamente",
+    "bindingExpired": "O vínculo com este nó não é mais válido. Desconecte-o e tente conectar novamente.",
+    "disconnect": "Desconectar nó",
+    "disconnectConfirm": "Desconectar este QwenPaw da Platform?",
+    "remoteCleanupUnconfirmed": "O acesso remoto foi desativado neste dispositivo. Não foi possível confirmar a limpeza na nuvem.",
+    "waitingLogin": "Conclua o login e a autorização da Platform na nova janela.",
+    "popupBlocked": "Permita a abertura de janelas pop-up e entre novamente.",
+    "qrDetails": "Acesso por código QR",
+    "mobileHelp": "Use o QwenPaw no celular. Leia o código QR para entrar na mesma conta da Platform e acessar este QwenPaw, seus espaços de trabalho na nuvem e outros nós conectados.",
+    "verifyPhone": "Confira os números no celular e confirme o login.",
+    "confirmPhone": "Confirmar este celular",
+    "phoneConnected": "Login concluído no celular",
+    "installOnPhone": "Continue no celular para adicionar o aplicativo à tela inicial.",
+    "expired": "Código QR inválido",
+    "refreshQr": "Atualizar código QR"
+  },
   "accessibility": {
     "skipToContent": "Pular para o conteúdo"
   },
@@ -86,6 +116,7 @@
     "genericTitle": "Algo deu errado",
     "genericSubTitle": "Ocorreu um erro inesperado ao renderizar esta página.",
     "reload": "Recarregar",
+    "reloadFailed": "Não foi possível recarregar o Console. Tente novamente.",
     "details": "Ver detalhes do erro",
     "copy": "Copiar informações do erro",
     "copied": "Informações do erro copiadas",
@@ -3605,6 +3636,16 @@
     "sidebarPreview": "Itens visíveis"
   },
   "chat": {
+    "fork": "Criar ramificação",
+    "forkTitle": "Criar ramificação a partir deste turno?",
+    "forkDescription": "Uma nova conversa independente incluirá este turno e todos os anteriores.",
+    "forkCreated": "Ramificação criada",
+    "forkFailed": "Falha ao criar ramificação da conversa",
+    "forkPreparing": "Preparando ramificação",
+    "forkUnavailable": "Não é possível criar uma ramificação deste turno",
+    "forkUnsupported": "O backend deste agente não oferece suporte a ramificações",
+    "forkBoundaryMissing": "Este turno ainda não tem um limite de ramificação nativo concluído e não pode ser ramificado",
+    "sessionLoadFailed": "Não foi possível carregar a conversa. Abra-a novamente.",
     "longTextPaste": {
       "title": "Colar texto longo",
       "asText": "Colar como texto",
@@ -3625,6 +3666,13 @@
     },
     "modelSelectTooltip": "Selecionar Modelo",
     "chatHistoryTooltip": "Chat history",
+    "olderHistoryLoadFailed": "Falha ao carregar mensagens anteriores",
+    "messageNavigation": {
+      "title": "Navegação ({{count}})",
+      "locate": "Localizar a mensagem atual na lista",
+      "userMessage": "Mensagem do usuário",
+      "bottom": "Rolar até o final"
+    },
     "messageDisplay": {
       "stepsRunning": "Em execução… · {{count}} etapas",
       "stepsCanceled": "Cancelado · {{count}} etapas",
@@ -3781,6 +3829,7 @@
     },
     "regenerate": "Gerar novamente",
     "regenerateUnavailable": "Esta interação antiga não tem ID de solicitação. Envie uma nova mensagem para continuar.",
+    "canceledWithoutReply": "Cancelado pelo usuário, sem resposta",
     "turnCanceled": "Interrompido",
     "outputTruncated": "O modelo atingiu o limite de saída. Esta resposta está incompleta. Peça ao modelo para continuar ou aumente o limite de saída."
   },
