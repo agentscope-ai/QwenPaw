@@ -838,6 +838,25 @@
     overflow-x: auto;
   }
 
+  /* Scroll wide tables instead of breaking inline commands into tall rows. */
+  .x-markdown [data-chat-scroll-table] :is(th, td) code:not(pre code) {
+    white-space: pre;
+  }
+
+  .x-markdown [data-chat-windowed-table-scroll] {
+    max-width: 100%;
+    overflow-x: auto;
+    margin: var(--table-margin);
+
+    &:first-child {
+      margin-block-start: 0;
+    }
+
+    &:last-child {
+      margin-block-end: 0;
+    }
+  }
+
   [class*="bubble-start"] .x-markdown pre,
   [class*="bubble-assistant"] .x-markdown pre {
     white-space: pre;
