@@ -1,4 +1,4 @@
-# Install Tauri via NSIS, launch the shell, and wait for the backend.
+﻿# Install Tauri via NSIS, launch the shell, and wait for the backend.
 # Outputs BASE_URL to $env:GITHUB_ENV for subsequent steps.
 $ErrorActionPreference = "Stop"
 
@@ -84,59 +84,180 @@ if ($wv2Files) {
 # 3. Launch the full Tauri shell with CDP debugging enabled.
 #    This makes WebView2 expose a Chrome DevTools Protocol port so
 #    Playwright can connect_over_cdp() to the real embedded webview.
+#    Chromium 136+ / WebView2 136+ ignores --remote-debugging-port on the
+#    default user data directory, so point WebView2 at a dedicated folder.
 $cdpPort = 9222
+$wv2UserDataDir = Join-Path $env:RUNNER_TEMP "qwenpaw-webview2-cdp"
+New-Item -ItemType Directory -Force -Path $wv2UserDataDir | Out-Null
+$env:WEBVIEW2_USER_DATA_FOLDER = $wv2UserDataDir
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$cdpPort"
-Start-Process -FilePath $tauriExe
+$stdoutLog = Join-Path $env:RUNNER_TEMP "qwenpaw-desktop-stdout.log"
+$stderrLog = Join-Path $env:RUNNER_TEMP "qwenpaw-desktop-stderr.log"
+$workingDir = Join-Path $env:USERPROFILE ".qwenpaw"
+$env:QWENPAW_WORKING_DIR = $workingDir
+$desktop = Start-Process -FilePath $tauriExe -PassThru `
+  -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
 
-# 4. Wait for the sidecar to write the port file and respond.
-#    The sidecar writes desktop_port at WORKING_DIR root (~/.qwenpaw),
-#    not inside the workspace dir.
-$portFile = Join-Path $env:USERPROFILE ".qwenpaw\desktop_port"
+$portFile = Join-Path $workingDir "desktop_port"
+$runtimeFile = Join-Path $workingDir "runtime\shared\runtime.json"
 $port = $null
+$portSource = ""
+$backendLastError = ""
+
+function Write-DesktopDiagnostics {
+  $logDir = Join-Path $env:RUNNER_TEMP "qwenpaw-desktop-logs"
+  New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+  $config = Get-Content console/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+  $nativeLogs = Join-Path $env:LOCALAPPDATA "$($config.identifier)\logs"
+  $logs = @(
+    $stdoutLog,
+    $stderrLog,
+    (Join-Path $workingDir "desktop.log"),
+    (Join-Path $workingDir "runtime\shared\launcher.log")
+  )
+  $logs += @(Get-ChildItem $nativeLogs -Filter "*.log*" `
+    -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+  foreach ($log in $logs) {
+    if (Test-Path $log -PathType Leaf) {
+      Copy-Item $log $logDir -Force -ErrorAction Continue
+      Write-Host "=== $log ==="
+      Get-Content $log -Tail 80 -ErrorAction Continue | ForEach-Object { Write-Host $_ }
+    }
+  }
+  Write-Host "=== Backend readiness probe state ==="
+  $desktopPortExists = Test-Path $portFile -PathType Leaf
+  $desktopPortValue = if ($desktopPortExists) {
+    try {
+      "$(Get-Content $portFile -Raw -ErrorAction Stop)".Trim()
+    } catch {
+      "<read error: $($_.Exception.Message)>"
+    }
+  } else {
+    "<missing>"
+  }
+  $runtimeJsonExists = Test-Path $runtimeFile -PathType Leaf
+  $runtimeJsonPort = if ($runtimeJsonExists) {
+    try {
+      "$((Get-Content $runtimeFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).port)"
+    } catch {
+      "<parse error: $($_.Exception.Message)>"
+    }
+  } else {
+    "<missing>"
+  }
+  Write-Host "desktop_port ($portFile): exists=$desktopPortExists value=$desktopPortValue"
+  Write-Host "runtime.json ($runtimeFile): exists=$runtimeJsonExists port=$runtimeJsonPort"
+  Write-Host "last_probe: port=$port source=$portSource error=$backendLastError"
+  Write-Host "=== Desktop process snapshot ==="
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -in @("qwenpaw-desktop.exe", "qwenpaw-backend.exe") } |
+    Select-Object -Property @("Name", "ProcessId", "ParentProcessId", "CommandLine") |
+    Format-List | Out-String | Write-Host
+}
+
+# 4. Wait for the sidecar to publish its port and respond.
+#    Prefer desktop_port at WORKING_DIR root (~/.qwenpaw), and fall back to
+#    runtime\shared\runtime.json (the canonical discovery file Tauri uses) in
+#    case desktop_port is missing, locked, or stale.
 $backendReady = $false
 $deadline = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $deadline) {
-  if (Test-Path $portFile) {
-    $port = (Get-Content $portFile -ErrorAction SilentlyContinue).Trim()
-    if ($port) {
-      try {
-        $r = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/version" `
-          -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
-        if ($r.StatusCode -eq 200) {
-          Write-Host "Tauri app ready on port $port"
-          $backendReady = $true
-          break
+  $desktop.Refresh()
+  if ($desktop.HasExited) {
+    Write-DesktopDiagnostics
+    throw "Tauri shell exited before readiness (exit $($desktop.ExitCode))"
+  }
+  $candidates = @()
+  if (Test-Path $portFile -PathType Leaf) {
+    try {
+      $rawPort = Get-Content $portFile -Raw -ErrorAction Stop
+      if ($rawPort) {
+        $trimmedPort = $rawPort.Trim()
+        if ($trimmedPort -match '^\d+$') {
+          $candidates += [PSCustomObject]@{
+            Source = "desktop_port"
+            Port = $trimmedPort
+          }
         }
-      } catch {}
+      }
+    } catch {
+      $backendLastError = "read desktop_port failed: $($_.Exception.Message)"
     }
+  }
+  if (Test-Path $runtimeFile -PathType Leaf) {
+    try {
+      $runtimeRaw = Get-Content $runtimeFile -Raw -ErrorAction Stop
+      if ($runtimeRaw) {
+        $runtimeMeta = $runtimeRaw | ConvertFrom-Json -ErrorAction Stop
+        $runtimePort = "$($runtimeMeta.port)".Trim()
+        if ($runtimePort -match '^\d+$' -and
+            @($candidates | Where-Object { $_.Port -eq $runtimePort }).Count -eq 0) {
+          $candidates += [PSCustomObject]@{
+            Source = "runtime.json"
+            Port = $runtimePort
+          }
+        }
+      }
+    } catch {
+      $backendLastError = "read runtime.json failed: $($_.Exception.Message)"
+    }
+  }
+  foreach ($candidate in $candidates) {
+    $port = $candidate.Port
+    $portSource = $candidate.Source
+    try {
+      $r = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/version" `
+        -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+      if ($r.StatusCode -eq 200) {
+        Write-Host "Tauri app ready on port $port (source: $portSource)"
+        $backendReady = $true
+        break
+      }
+      $backendLastError = "GET /api/version on $port ($portSource) returned status $($r.StatusCode)"
+    } catch {
+      $backendLastError = "GET /api/version on $port ($portSource) failed: $($_.Exception.Message)"
+    }
+  }
+  if ($backendReady) {
+    break
   }
   Start-Sleep -Seconds 2
 }
 if (-not $backendReady) {
-  throw "Tauri app did not start within 120s"
+  Write-DesktopDiagnostics
+  throw "Tauri backend did not become ready within 120s (shell PID $($desktop.Id))"
 }
 
 # 5. Auto-init creates BOOTSTRAP.md during startup. Remove it afterwards so
 #    the verifier can drive the agent in normal QA mode.
-$bootstrapMd = Join-Path $env:USERPROFILE ".qwenpaw\workspaces\default\BOOTSTRAP.md"
+$bootstrapMd = Join-Path $workingDir "workspaces\default\BOOTSTRAP.md"
 if (Test-Path $bootstrapMd) { Remove-Item -Force $bootstrapMd }
 
 # 6. Wait for CDP endpoint to become available.
 $cdpUrl = "http://127.0.0.1:$cdpPort"
 $cdpReady = $false
-for ($i = 1; $i -le 30; $i++) {
+$cdpLastError = ""
+for ($i = 1; $i -le 15; $i++) {
   try {
     $r = Invoke-WebRequest -Uri "$cdpUrl/json/version" `
-      -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+      -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
     if ($r.StatusCode -eq 200) {
       Write-Host "CDP ready at $cdpUrl"
       $cdpReady = $true
       break
     }
-  } catch { Start-Sleep -Seconds 2 }
+  } catch {
+    $cdpLastError = $_.Exception.Message
+    Start-Sleep -Seconds 1
+  }
 }
 if (-not $cdpReady) {
-  Write-Host "::warning::CDP not available, falling back to standalone browser"
+  Write-Host "::warning::CDP not available ($cdpLastError), falling back to standalone browser"
+  Write-Host "=== WebView2 process snapshot ==="
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -eq "msedgewebview2.exe" } |
+    Select-Object -Property @("ProcessId", "ParentProcessId", "CommandLine") |
+    Format-List | Out-String | Write-Host
   $cdpUrl = ""
 }
 

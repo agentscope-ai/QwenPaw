@@ -11,6 +11,7 @@ import thumbInterviewPro from "@/assets/design/style-thumbs/interview_pro.jpg";
 import thumbGamingNeon from "@/assets/design/style-thumbs/gaming_neon.jpg";
 import thumbTravelWarm from "@/assets/design/style-thumbs/travel_warm.jpg";
 import thumbProductShowcase from "@/assets/design/style-thumbs/product_showcase.jpg";
+import { informalLaunchPresentation } from "../../../../templates/cat-launch/presentation";
 
 const BUILTIN_THUMBS: Record<string, string> = {
   vlog_daily: thumbVlogDaily,
@@ -53,6 +54,12 @@ export default function VideoTemplatePicker({
     (tpl) => tpl.templateId === selectedTemplateId,
   );
   const pillValue = selected ? selected.name : t("home.styleDefault");
+  const featuredTemplate = templates.find(
+    (tpl) => tpl.templateId === informalLaunchPresentation.templateId,
+  );
+  const remainingTemplates = templates.filter(
+    (tpl) => tpl !== featuredTemplate,
+  );
 
   function choose(templateId: string | null) {
     onTemplateSelect(templateId);
@@ -81,7 +88,11 @@ export default function VideoTemplatePicker({
   function renderTemplateCard(tpl: VideoTemplateSummary) {
     const isSelected = selectedTemplateId === tpl.templateId;
     const thumb =
-      tpl.source === "builtin" ? BUILTIN_THUMBS[tpl.templateId] : undefined;
+      tpl.templateId === informalLaunchPresentation.templateId
+        ? informalLaunchPresentation.cover
+        : tpl.source === "builtin"
+        ? BUILTIN_THUMBS[tpl.templateId]
+        : undefined;
     return (
       <button
         key={tpl.templateId}
@@ -157,7 +168,8 @@ export default function VideoTemplatePicker({
             {t("home.styleDefault")}
           </span>
         </button>
-        {templates.map(renderTemplateCard)}
+        {featuredTemplate && renderTemplateCard(featuredTemplate)}
+        {remainingTemplates.map(renderTemplateCard)}
       </div>
     </div>
   );
@@ -179,7 +191,7 @@ export default function VideoTemplatePicker({
       <button
         type="button"
         data-style-entry
-        className={`flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-4 py-1 text-sm font-medium leading-6 text-[#656563] transition-colors hover:bg-[rgba(43,27,0,0.08)] hover:text-[var(--color-text-primary)] dark:text-[var(--color-text-secondary)] dark:hover:bg-white/10 ${
+        className={`flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-4 py-1 text-sm font-medium leading-6 text-[#656563] transition-colors hover:bg-[rgba(43,27,0,0.08)] hover:text-[var(--color-text-primary)] dark:text-[var(--color-text-secondary)] dark:hover:bg-white/10 ${
           open
             ? "bg-[rgba(43,27,0,0.08)] dark:bg-white/10"
             : "bg-[rgba(43,27,0,0.04)] dark:bg-white/5"

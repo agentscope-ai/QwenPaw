@@ -26,11 +26,13 @@ export function startupMonitorPlugin(): Plugin {
               const {
                 startup,
                 reload,
+                reloadFailed,
                 details,
                 copy,
                 copied,
                 copyFailed,
                 checking,
+                serverReadiness,
                 recheckNote,
                 observations,
               } = locale.chunkError;
@@ -39,11 +41,13 @@ export function startupMonitorPlugin(): Plugin {
                 {
                   startup,
                   reload,
+                  reloadFailed,
                   details,
                   copy,
                   copied,
                   copyFailed,
                   checking,
+                  serverReadiness,
                   recheckNote,
                   observations,
                 },

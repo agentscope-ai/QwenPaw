@@ -1,6 +1,8 @@
+import { redactConsoleGrant } from "../features/platform-web/hostBridge";
 import { getFrontendBuildId } from "./chunkRecovery";
 import type { ChunkReloadDecision, ErrorLike } from "./chunkRecovery";
 import { getLazyImportFailure } from "./lazyImportFailure";
+import type { ChunkServerReadiness } from "./chunkServerReadiness";
 
 const STORAGE_KEY = "qwenpaw:chunk-diagnostic";
 const BEFORE_RELOAD_KEY = "qwenpaw:chunk-diagnostic-before-reload";
@@ -37,11 +39,17 @@ export interface ChunkDiagnostic {
   resourceUrl: string | null;
   originalResourceStatus: number | null;
   recheck: ResourceRecheck | null;
+  serverReadiness?: ChunkServerReadiness;
   automaticReloadAttempted: boolean;
   automaticReload: ChunkReloadDecision | null;
   phase?: "startup";
   startupFailure?: "resource" | "runtime" | "timeout";
   elapsedMs?: number;
+}
+
+/** Keep temporary Console credentials out of copied and displayed reports. */
+export function formatChunkDiagnostic(value: object): string {
+  return redactConsoleGrant(JSON.stringify(value, null, 2));
 }
 
 function safeUrl(value: string): string {
@@ -54,7 +62,7 @@ function safeUrl(value: string): string {
     if (key !== "v" && key !== "t") url.searchParams.delete(key);
   }
   url.hash = "";
-  return url.toString();
+  return redactConsoleGrant(url.toString());
 }
 
 /** Keep URL brackets intact while separating surrounding error punctuation. */
@@ -113,7 +121,9 @@ export function captureChunkDiagnostic(
   const failure = getLazyImportFailure(error);
   return {
     capturedAt: new Date().toISOString(),
-    page: `${window.location.origin}${window.location.pathname}`,
+    page: redactConsoleGrant(
+      `${window.location.origin}${window.location.pathname}`,
+    ),
     frontendBuild: safeUrl(getFrontendBuildId()),
     browser: navigator.userAgent,
     online: navigator.onLine,
@@ -136,7 +146,10 @@ export function captureChunkDiagnostic(
 
 function saveDiagnostic(key: string, report: ChunkDiagnostic): void {
   try {
-    window.sessionStorage.setItem(key, JSON.stringify(report));
+    window.sessionStorage.setItem(
+      key,
+      redactConsoleGrant(JSON.stringify(report)),
+    );
   } catch {
     // In-page details and copying remain available when storage is blocked.
   }
@@ -154,13 +167,19 @@ export function saveChunkDiagnostic(report: ChunkDiagnostic): void {
 
 function readDiagnostic(key: string): ChunkDiagnostic | null {
   try {
-    const report = JSON.parse(window.sessionStorage.getItem(key) ?? "null");
-    return report &&
-      typeof report.capturedAt === "string" &&
-      typeof report.page === "string" &&
-      typeof report.originalError?.message === "string"
-      ? (report as ChunkDiagnostic)
-      : null;
+    const stored = window.sessionStorage.getItem(key);
+    if (!stored) return null;
+    const redacted = redactConsoleGrant(stored);
+    const report = JSON.parse(redacted);
+    if (
+      typeof report?.capturedAt !== "string" ||
+      typeof report.page !== "string" ||
+      typeof report.originalError?.message !== "string"
+    ) {
+      return null;
+    }
+    if (redacted !== stored) saveDiagnostic(key, report);
+    return report as ChunkDiagnostic;
   } catch {
     return null;
   }

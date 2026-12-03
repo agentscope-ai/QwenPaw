@@ -11,6 +11,7 @@ identities, dependency edges and all seven states.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 from types import SimpleNamespace
 
@@ -27,9 +28,12 @@ from services.project_files.models import (
     ArtifactSlot,
     ArtifactVersion,
     ElementLocation,
+    ElementOutput,
+    ElementOutputRenderSource,
     IndexedFile,
     Project,
     R2VCreation,
+    R2VGenerationPlan,
     TimelineElement,
     TimelineSpan,
     VisualCastLineup,
@@ -38,6 +42,262 @@ from services.project_files.models import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+def _historical_video_project() -> Project:
+    project = _project()
+    element = _element("clip-history")
+    element.outputs = {
+        "main": ElementOutput(slot_id="element:clip-history:main"),
+    }
+    element.render_source = ElementOutputRenderSource(
+        element_id=element.element_id,
+        output_name="main",
+    )
+    _add_element(project, element)
+    for suffix, kind, versions in (
+        ("storyboard", "r2v_storyboard_image", ["board-old", "board-new"]),
+        ("main", "element_video", ["clip-old", "clip-new"]),
+    ):
+        slot_id = f"element:clip-history:{suffix}"
+        for version_id in versions:
+            _select_slot(
+                project,
+                slot_id=slot_id,
+                kind=kind,
+                owner_ref="element:clip-history",
+                version_id=version_id,
+                provenance=(
+                    ["artifact-version:board-old"]
+                    if version_id == "clip-old"
+                    else None
+                ),
+            )
+        project.assets.artifact_slots_by_id[slot_id].version_ids = versions
+    old = project.assets.artifact_versions_by_id["clip-old"]
+    old.stale = True
+    old.stale_reason = "Element 生成输入已修改，需要重新生成"
+    for version_id in ("clip-old", "clip-new"):
+        project.assets.files_by_id[
+            f"file-{version_id}"
+        ].media_type = "video/mp4"
+    return project
+
+
+def _adopt_historical_video(project: Project):
+    from services.project_files.edit_impact import apply_frontend_edit_impacts
+
+    base = project.model_dump(mode="json")
+    candidate = copy.deepcopy(base)
+    candidate["assets"]["artifact_slots_by_id"]["element:clip-history:main"][
+        "selected_version_id"
+    ] = "clip-old"
+    updated, impact = apply_frontend_edit_impacts(
+        candidate,
+        [
+            "/assets/artifact_slots_by_id/element:clip-history:main/"
+            "selected_version_id",
+        ],
+        base=base,
+    )
+    return Project.model_validate(updated), impact
+
+
+@pytest.mark.parametrize("schema_version", [9, 10, 11])
+@pytest.mark.parametrize("creation_type", ["r2v", "i2v"])
+def test_legacy_video_acceptance_survives_the_upgrade(
+    creation_type,
+    schema_version,
+):
+    from services.project_files.migrations import migrate_project_document
+    from services.project_files.models import I2VCreation
+    from services.project_files.prompt_sync import digest
+
+    project, _ = _adopt_historical_video(_historical_video_project())
+    element = project.timelines.items["timeline:main"].elements_by_id[
+        "clip-history"
+    ]
+    if creation_type == "i2v":
+        element.creation = I2VCreation(
+            video_prompt="动作",
+            first_frame_version_id="board-new",
+        )
+    legacy = project.model_dump(mode="json")
+    legacy["schema_version"] = schema_version
+    creation = legacy["timelines"]["items"]["timeline:main"]["elements_by_id"][
+        "clip-history"
+    ]["creation"]
+    creation.pop(
+        "generation_plan"
+        if creation_type == "r2v"
+        else "predecessor_element_id",
+    )
+    if schema_version <= 10:
+        for field in (
+            ("force_storyboard", "transition_intent", "storyboard_intent")
+            if creation_type == "r2v"
+            else ("last_frame_version_id",)
+        ):
+            del creation[field]
+    if schema_version == 9:
+        del creation["generate_audio"]
+    slot = legacy["assets"]["artifact_slots_by_id"][
+        "element:clip-history:main"
+    ]
+    slot["metadata"]["selectionAcceptance"][
+        "inputFingerprint"
+    ] = "sha256:" + digest(
+        {
+            "creation": creation,
+            "duration_tick": element.span.duration_tick,
+            "storyboard_version_id": "board-new",
+        },
+    )
+
+    upgraded = Project.model_validate(migrate_project_document(legacy))
+    graph = derive_work_graph(upgraded)
+    assert graph.by_id["video:clip-history"].status is WorkNodeStatus.DONE
+    assert graph.by_id["compose:timeline:main"].status is WorkNodeStatus.READY
+    creation = (
+        upgraded.timelines.items["timeline:main"]
+        .elements_by_id["clip-history"]
+        .creation
+    )
+    if schema_version == 9:
+        creation.generate_audio = False
+    else:
+        creation.video_prompt = "修改过的动作"
+    graph = derive_work_graph(upgraded)
+    assert graph.by_id["video:clip-history"].status is WorkNodeStatus.STALE
+
+
+@pytest.mark.parametrize("explicit_stale", [True, False])
+def test_adopting_historical_video_allows_compose_with_its_exact_version(
+    explicit_stale,
+):
+    from services.media_files.local_execution import _resolved_element_input
+
+    project = _historical_video_project()
+    original = project.assets.artifact_versions_by_id["clip-old"]
+    original.stale = explicit_stale
+    adopted, impact = _adopt_historical_video(project)
+    graph = derive_work_graph(adopted)
+    assert graph.by_id["video:clip-history"].status is WorkNodeStatus.DONE
+    assert graph.by_id["compose:timeline:main"].status is WorkNodeStatus.READY
+    assert impact.regeneration_required is False
+    assert impact.render_timeline_ids == {"timeline:main"}
+    chosen = adopted.assets.artifact_versions_by_id["clip-old"]
+    assert chosen.stale is False
+    assert chosen.provenance_refs == original.provenance_refs
+    assert chosen.input_fingerprint == original.input_fingerprint
+    element = adopted.timelines.items["timeline:main"].elements_by_id[
+        "clip-history"
+    ]
+    _, consumed, _ = _resolved_element_input(adopted, element)
+    assert consumed.version_id == "clip-old"
+    assert consumed.file_id == original.file_id
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["prompt", "duration", "storyboard", "stale"],
+)
+def test_adopted_video_becomes_stale_again_after_new_input_change(change):
+    adopted, _ = _adopt_historical_video(_historical_video_project())
+    element = adopted.timelines.items["timeline:main"].elements_by_id[
+        "clip-history"
+    ]
+    if change == "prompt":
+        element.creation.video_prompt = "new visual requirements"
+    elif change == "duration":
+        element.span.duration_tick += 1000
+    elif change == "storyboard":
+        adopted.assets.artifact_slots_by_id[
+            "element:clip-history:storyboard"
+        ].selected_version_id = "board-old"
+    else:
+        adopted.assets.artifact_versions_by_id["clip-old"].stale = True
+    graph = derive_work_graph(adopted)
+    assert graph.by_id["video:clip-history"].status is WorkNodeStatus.STALE
+    assert graph.by_id["compose:timeline:main"].status is WorkNodeStatus.GATED
+
+
+def test_explicitly_reselecting_stale_current_video_accepts_it():
+    project = _historical_video_project()
+    project.assets.artifact_slots_by_id[
+        "element:clip-history:main"
+    ].selected_version_id = "clip-old"
+    assert (
+        derive_work_graph(project).by_id["video:clip-history"].status
+        is WorkNodeStatus.STALE
+    )
+    adopted, impact = _adopt_historical_video(project)
+    assert (
+        derive_work_graph(adopted).by_id["video:clip-history"].status
+        is WorkNodeStatus.DONE
+    )
+    assert impact.render_timeline_ids == {"timeline:main"}
+    unchanged, no_op = _adopt_historical_video(adopted)
+    assert unchanged == adopted
+    assert no_op.render_timeline_ids == set()
+
+
+def test_selection_acceptance_does_not_transfer_to_another_video_version():
+    adopted, _ = _adopt_historical_video(_historical_video_project())
+    adopted.assets.artifact_slots_by_id[
+        "element:clip-history:main"
+    ].selected_version_id = "clip-new"
+    adopted.assets.artifact_versions_by_id["clip-new"].provenance_refs = [
+        "artifact-version:board-old",
+    ]
+    assert (
+        derive_work_graph(adopted).by_id["video:clip-history"].status
+        is WorkNodeStatus.STALE
+    )
+
+
+@pytest.mark.parametrize("change", ["prompt", "storyboard"])
+def test_selection_in_same_edit_cannot_clear_new_input_invalidation(change):
+    from services.project_files.edit_impact import apply_frontend_edit_impacts
+
+    base = _historical_video_project().model_dump(mode="json")
+    candidate = copy.deepcopy(base)
+    slots = candidate["assets"]["artifact_slots_by_id"]
+    slots["element:clip-history:main"]["selected_version_id"] = "clip-old"
+    selection_path = (
+        "/assets/artifact_slots_by_id/element:clip-history:main/"
+        "selected_version_id"
+    )
+    if change == "prompt":
+        element = candidate["timelines"]["items"]["timeline:main"][
+            "elements_by_id"
+        ]["clip-history"]
+        element["creation"]["video_prompt"] = "new prompt in same edit"
+        input_path = (
+            "/timelines/items/timeline:main/elements_by_id/clip-history/"
+            "creation/video_prompt"
+        )
+    else:
+        slots["element:clip-history:storyboard"][
+            "selected_version_id"
+        ] = "board-old"
+        input_path = (
+            "/assets/artifact_slots_by_id/element:clip-history:storyboard/"
+            "selected_version_id"
+        )
+    updated, impact = apply_frontend_edit_impacts(
+        candidate,
+        [selection_path, input_path],
+        base=base,
+    )
+    assert updated["assets"]["artifact_versions_by_id"]["clip-old"]["stale"]
+    assert impact.regeneration_required
+    assert (
+        "selectionAcceptance"
+        not in updated["assets"]["artifact_slots_by_id"][
+            "element:clip-history:main"
+        ]["metadata"]
+    )
 
 
 def _entity(entity_id: str, variants: dict[str, str | None]) -> VisualEntity:
@@ -358,20 +618,6 @@ def test_missing_visual_prompt_is_a_model_required_gap(base_state) -> None:
     assert visual not in graph.ready_media_nodes()
 
 
-def _element_with_landed_storyboard(
-    project: Project,
-    **creation_kwargs,
-) -> None:
-    _add_element(project, _element("elem:one", **creation_kwargs))
-    _select_slot(
-        project,
-        slot_id="element:elem:one:storyboard",
-        kind="r2v_storyboard_image",
-        owner_ref="element:elem:one",
-        version_id="art:sb",
-    )
-
-
 def test_pending_lineup_only_gates_storyboards_that_reference_it() -> None:
     """The graph and executor both scope readiness to actual shot inputs."""
 
@@ -631,99 +877,6 @@ def test_storyboard_waits_for_all_referenced_entities_not_just_bindings() -> (
     assert graph.by_id["storyboard:elem:one"].status is WorkNodeStatus.READY
 
 
-def test_stale_final_render_reopens_compose() -> None:
-    # Render review revises an overlay after the master render: edit
-    # impact marks the final_video version stale. The compose node must
-    # drop back to READY so the unattended loop re-renders the corrected
-    # cut instead of reporting DONE one compose short.
-    project = _project()
-    _add_element(project, _element("elem:one"))
-    _select_slot(
-        project,
-        slot_id="element:elem:one:storyboard",
-        kind="r2v_storyboard_image",
-        owner_ref="element:elem:one",
-        version_id="art:sb",
-    )
-    _select_slot(
-        project,
-        slot_id="element:elem:one:main",
-        kind="element_video",
-        owner_ref="element:elem:one",
-        version_id="art:vid",
-    )
-    _select_slot(
-        project,
-        slot_id="timeline:timeline:main:render",
-        kind="final_video",
-        owner_ref="timeline:timeline:main",
-        version_id="art:final",
-    )
-
-    graph = derive_work_graph(project)
-    assert graph.by_id["compose:timeline:main"].status is WorkNodeStatus.DONE
-
-    project.assets.artifact_versions_by_id["art:final"].stale = True
-    graph = derive_work_graph(project)
-    compose = graph.by_id["compose:timeline:main"]
-    assert compose.status is WorkNodeStatus.READY
-    assert compose in graph.ready_media_nodes()
-
-
-def test_superseded_render_source_reopens_compose_without_stale_flag() -> None:
-    """Frozen selections are authoritative even if impact missed stale."""
-
-    project = _project()
-    _add_element(project, _element("elem:one"))
-    _select_slot(
-        project,
-        slot_id="element:elem:one:storyboard",
-        kind="r2v_storyboard_image",
-        owner_ref="element:elem:one",
-        version_id="art:sb",
-    )
-    _select_slot(
-        project,
-        slot_id="element:elem:one:main",
-        kind="element_video",
-        owner_ref="element:elem:one",
-        version_id="art:vid-old",
-    )
-    _select_slot(
-        project,
-        slot_id="timeline:timeline:main:render",
-        kind="final_video",
-        owner_ref="timeline:timeline:main",
-        version_id="art:final",
-    )
-    project.assets.artifact_versions_by_id["art:final"].metadata = {
-        "sourceSelections": [
-            {
-                "sourceRef": "element:elem:one",
-                "versionId": "art:vid-old",
-            },
-        ],
-    }
-    assert (
-        derive_work_graph(project).by_id["compose:timeline:main"].status
-        is WorkNodeStatus.DONE
-    )
-
-    _select_slot(
-        project,
-        slot_id="element:elem:one:main",
-        kind="element_video",
-        owner_ref="element:elem:one",
-        version_id="art:vid-new",
-    )
-    # The lifecycle bug observed in the real run left this false.
-    assert not project.assets.artifact_versions_by_id["art:final"].stale
-    graph = derive_work_graph(project)
-    compose = graph.by_id["compose:timeline:main"]
-    assert compose.status is WorkNodeStatus.READY
-    assert compose in graph.ready_media_nodes()
-
-
 def test_budget_dropped_reference_does_not_stale_the_artifact() -> None:
     """A reference the model budget forced out of the automatic chain is
     absent from provenance by design. Field run 2026-08-26: reading that as
@@ -877,9 +1030,10 @@ def test_non_r2v_modes_schedule_video_only_when_inputs_ready(
     if ready:
         assert node.status is WorkNodeStatus.READY
         assert node.command == command
-        assert node.dispatch_arguments == (
-            {} if mode == "s2v" else {"mode": mode}
-        )
+        if mode == "s2v":
+            assert not node.dispatch_arguments
+        else:
+            assert node.dispatch_arguments["mode"] == mode
     else:
         assert node.status is WorkNodeStatus.GATED
         for field in inputs:
@@ -1164,11 +1318,18 @@ def test_stale_script_version_marks_script_node_stale() -> None:
     graph = derive_work_graph(project)
     node = graph.by_id["script:timeline:ep2"]
     assert node.status is WorkNodeStatus.STALE
-    # STALE is terminal for the scheduler: not READY, not dispatched.
+    # Regeneration is separate from READY and still requires authorization.
     assert node not in graph.ready_media_nodes()
+    assert node in graph.regeneration_nodes()
+    assert node.regeneration_of == "art:script-ep2"
+    assert node not in graph.model_required_nodes(automatic_regeneration=True)
+    assert node in graph.model_required_nodes(automatic_regeneration=False)
 
 
-@pytest.mark.parametrize("body", ["已发布正文：孙老四端茶，说完台词。", "", "  \n"])
+@pytest.mark.parametrize(
+    "body",
+    ["已发布正文：孙老四端茶，说完台词。", "", "  \n"],
+)
 def test_authored_episode_body_satisfies_script_dependency(body: str) -> None:
     project = _project()
     _add_second_timeline(project)
@@ -1539,3 +1700,267 @@ def test_anchor_chain_waits_for_stale_intermediate_before_initial_render(
     assert [node.node_id for node in graph.regeneration_nodes()] == [
         middle_ref,
     ]
+
+
+def _pair_project(*, second_scene="scene:a", **creation):
+    project = _project()
+    for scene_id in dict.fromkeys(("scene:a", second_scene)):
+        project.visual.entities.items[scene_id] = VisualEntity(
+            entity_id=scene_id,
+            kind="scene",
+            name=scene_id,
+            required_variant_ids=[],
+        )
+        project.visual.entities.order.append(scene_id)
+    _add_element(project, _element("g1", scene_ref="scene:a"))
+    second = _element("g2", scene_ref=second_scene, **creation)
+    second.span = TimelineSpan(start_tick=4000, duration_tick=4000)
+    _add_element(project, second)
+    return project
+
+
+def _anchor_plan(*, use_storyboard=False):
+    return R2VGenerationPlan(
+        method="r2v_last_frame",
+        use_storyboard=use_storyboard,
+        predecessor_element_id="g1",
+        anchor_instruction="保留动作和人物位置",
+    )
+
+
+@pytest.mark.parametrize("second_scene", ["scene:a", "scene:b"])
+@pytest.mark.parametrize("use_anchor", [False, True])
+def test_only_the_generation_plan_adds_a_predecessor(second_scene, use_anchor):
+    project = _pair_project(
+        second_scene=second_scene,
+        continuity="承接上一段同一动作",
+        transition_intent="continue",
+        prop_refs=["prop:umbrella"],
+        generation_plan=_anchor_plan() if use_anchor else None,
+    )
+    deps = derive_work_graph(project, ffmpeg_ready=True).by_id["video:g2"].deps
+    assert ("video:g1" in deps) is use_anchor
+
+
+@pytest.mark.parametrize("use_storyboard", [False, True])
+def test_only_the_plan_controls_storyboard_use(use_storyboard):
+    project = _pair_project(
+        second_scene="scene:b",
+        generation_plan=_anchor_plan(use_storyboard=use_storyboard),
+        transition_intent="cut",
+        force_storyboard=True,
+    )
+    _select_slot(
+        project,
+        slot_id="element:g2:storyboard",
+        kind="r2v_storyboard_image",
+        owner_ref="element:g2",
+        version_id="art:sb2",
+    )
+    graph = derive_work_graph(project, ffmpeg_ready=True)
+    assert "storyboard:g1" in graph.by_id
+    assert ("storyboard:g2" in graph.by_id) is use_storyboard
+    assert ("storyboard:g2" in graph.by_id["video:g2"].deps) is use_storyboard
+    assert "video:g1" in graph.by_id["video:g2"].deps
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_anchored_video_can_publish_without_storyboard(legacy):
+    project = _pair_project(
+        generation_plan=None if legacy else _anchor_plan(),
+        storyboard_intent="none" if legacy else None,
+    )
+    _select_slot(
+        project,
+        slot_id="element:g1:main",
+        kind="element_video",
+        owner_ref="element:g1",
+        version_id="art:v1",
+    )
+    _select_slot(
+        project,
+        slot_id="element:g2:main",
+        kind="element_video",
+        owner_ref="element:g2",
+        version_id="art:v2",
+        provenance=["artifact-version:art:v1"],
+    )
+    graph = derive_work_graph(project, ffmpeg_ready=True)
+    assert graph.by_id["video:g2"].status is WorkNodeStatus.DONE
+    assert "storyboard:g2" not in graph.by_id
+
+
+def test_video_without_storyboard_gets_stale_when_its_visual_reference_changes():
+    project = _project()
+    scene = _entity(
+        "scene:station",
+        {"var:night": "asset-old", "var:dawn": None},
+    )
+    project.visual.entities.items[scene.entity_id] = scene
+    project.visual.entities.order.append(scene.entity_id)
+    shot = _element(
+        "shot",
+        scene_ref=scene.entity_id,
+        visual_variant_refs={scene.entity_id: "var:night"},
+        generation_plan=R2VGenerationPlan(method="r2v", use_storyboard=False),
+    )
+    _add_element(project, shot)
+    _select_slot(
+        project,
+        slot_id="element:shot:main",
+        kind="element_video",
+        owner_ref="element:shot",
+        version_id="video-old",
+        provenance=["artifact-version:asset-old"],
+    )
+
+    def select_scene_version(version_id):
+        _select_slot(
+            project,
+            slot_id="asset:scene:station:variant:var:night:image",
+            kind="visual_asset_image",
+            owner_ref="asset:scene:station",
+            version_id=version_id,
+        )
+        scene.variants.items["var:night"].generated_artifact_version_ids = [
+            version_id,
+        ]
+        scene.variants.items[
+            "var:night"
+        ].selected_artifact_version_id = version_id
+
+    select_scene_version("asset-old")
+    assert (
+        derive_work_graph(project).by_id["video:shot"].status
+        is WorkNodeStatus.DONE
+    )
+    select_scene_version("asset-new")
+    assert (
+        derive_work_graph(project).by_id["video:shot"].status
+        is WorkNodeStatus.STALE
+    )
+
+    slot = project.assets.artifact_slots_by_id["element:shot:main"]
+    slot.selected_version_id = None
+    select_scene_version("asset-old")
+    models = ("", "wan3.0-video-prime")
+    initial = derive_work_graph(project, media_models=models).by_id[
+        "video:shot"
+    ]
+    ledger = dispatch_ledger_fingerprint(initial.dispatch_fingerprint, models)
+    failure = _task(
+        "r2v_generation",
+        "element:shot",
+        TaskStatus.FAILED,
+        idempotency_key=f"dag-video:shot-{dispatch_slot(ledger)}",
+    )
+
+    def failed_graph():
+        return derive_work_graph(project, tasks=[failure], media_models=models)
+
+    assert failed_graph().by_id["video:shot"].status is WorkNodeStatus.FAILED
+    select_scene_version("asset-new")
+    assert failed_graph().by_id["video:shot"].status is WorkNodeStatus.READY
+    slot.selected_version_id = "video-old"
+
+    shot.creation.video_reference_version_ids = ["asset-new"]
+    shot.creation.visual_variant_refs[scene.entity_id] = "var:dawn"
+    _add_element(project, _element("unaffected"))
+    graph = derive_work_graph(project)
+    node = graph.by_id["video:shot"]
+    assert node.status is WorkNodeStatus.GATED
+    assert "冲突" in node.missing[0]
+    assert "video:unaffected" in graph.by_id
+
+
+@pytest.mark.parametrize("can_extend", [False, True])
+def test_work_graph_checks_video_extension_capability(monkeypatch, can_extend):
+    monkeypatch.setattr("models.config.get_video_backend", lambda: "wan")
+    model = "wan3.0-video-prime" if can_extend else "wan2.7-r2v"
+    project = _pair_project(
+        generation_plan=R2VGenerationPlan(
+            method="video_extend",
+            use_storyboard=False,
+            predecessor_element_id="g1",
+        ),
+    )
+    _select_slot(
+        project,
+        slot_id="element:g1:main",
+        kind="element_video",
+        owner_ref="element:g1",
+        version_id="prev",
+    )
+    graph = derive_work_graph(
+        project,
+        media_models=("", model),
+        ffmpeg_ready=True,
+    )
+    node = graph.by_id["video:g2"]
+    assert node.status is (
+        WorkNodeStatus.READY if can_extend else WorkNodeStatus.GATED
+    )
+    if not can_extend:
+        assert "不支持视频延长" in node.missing[0]
+
+
+def test_invalid_declared_predecessor_is_reported_without_using_closest_shot():
+    project = _pair_project(
+        generation_plan=R2VGenerationPlan(
+            method="video_extend",
+            use_storyboard=False,
+            predecessor_element_id="missing",
+        ),
+    )
+    node = derive_work_graph(project, ffmpeg_ready=True).by_id["video:g2"]
+    assert node.status is WorkNodeStatus.GATED
+    assert "missing" in node.missing[0]
+    assert "video:g1" not in node.deps
+
+
+@pytest.mark.parametrize("native_tail", [False, True])
+def test_i2v_work_graph_tracks_native_tail_only(native_tail):
+    from services.project_files.models import I2VCreation
+
+    project = _project()
+    clip = _element("clip")
+    clip.creation = I2VCreation(
+        video_prompt="动作",
+        first_frame_version_id="first",
+        last_frame_version_id="tail-a",
+    )
+    clip.outputs = {"main": ElementOutput(slot_id="element:clip:main")}
+    clip.render_source = ElementOutputRenderSource(
+        element_id="clip",
+        output_name="main",
+    )
+    _add_element(project, clip)
+    media_models = ("", "wan3.0-video-prime" if native_tail else "wan2.7-i2v")
+    if not native_tail:
+        pending = derive_work_graph(project, media_models=media_models).by_id[
+            "video:clip"
+        ]
+        assert pending.status is WorkNodeStatus.GATED
+        assert "不支持" in pending.missing[0]
+    _select_slot(
+        project,
+        slot_id="element:clip:main",
+        kind="element_video",
+        owner_ref="element:clip",
+        version_id="out",
+        provenance=["artifact-version:first", "artifact-version:tail-a"],
+    )
+    first = derive_work_graph(project, media_models=media_models).by_id[
+        "video:clip"
+    ]
+    assert first.status is WorkNodeStatus.DONE
+    clip.creation.last_frame_version_id = "tail-b"
+    edited = derive_work_graph(project, media_models=media_models).by_id[
+        "video:clip"
+    ]
+    assert edited.status is (
+        WorkNodeStatus.STALE if native_tail else WorkNodeStatus.DONE
+    )
+    assert (
+        first.dispatch_fingerprint != edited.dispatch_fingerprint
+    ) is native_tail

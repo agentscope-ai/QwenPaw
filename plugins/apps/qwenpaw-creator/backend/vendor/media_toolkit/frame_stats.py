@@ -21,13 +21,20 @@ EFFECTIVE bit depth of the frame content (flat synthetic frames read as
 low as 3), which would inflate the normalization on real >=8-bit sources;
 ffmpeg runs with stdin detached — inside a background service process an
 ffmpeg reading the tty is suspended by SIGTTIN together with its whole
-process group (the upstream script only ever ran in a foreground shell).
+process group (the upstream script only ever ran in a foreground shell);
+both binaries resolve through Creator's documented dependency contract
+(``CREATOR_FFMPEG_PATH`` / ``CREATOR_FFPROBE_PATH`` -> PATH -> bundled
+imageio-ffmpeg) instead of a bare ``ffmpeg`` on PATH, because hosts that
+rely on the declared plugin.json contract have no system ffmpeg (issue
+#8592).
+Metadata is read from stdout to avoid temporary-handle leaks and Windows
+drive letters being interpreted as FFmpeg filter option separators.
 """
 
 from __future__ import annotations
 
+import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 _FFMPEG_TIMEOUT_SECONDS = 120.0
@@ -44,12 +51,39 @@ class FrameStatsError(RuntimeError):
     """Raised when signalstats sampling cannot produce evidence."""
 
 
+def _require_tool(name: str) -> str:
+    """Resolve ``ffmpeg``/``ffprobe`` through Creator's binary contract.
+
+    ``CREATOR_FFMPEG_PATH`` / ``CREATOR_FFPROBE_PATH`` and the bundled
+    imageio-ffmpeg fallback own the contract; a bare PATH lookup is only
+    the last resort.  The import stays lazy so this vendored module keeps
+    working standalone.
+    """
+    try:
+        from services.runtime_files import runtime_dependencies
+    except ImportError:  # pragma: no cover - standalone vendored use
+        runtime_dependencies = None
+    if runtime_dependencies is not None:
+        resolver = (
+            runtime_dependencies.resolve_ffprobe
+            if name == "ffprobe"
+            else runtime_dependencies.resolve_ffmpeg
+        )
+        resolved = resolver()
+        if resolved:
+            return resolved
+    fallback = shutil.which(name)
+    if fallback:
+        return fallback
+    raise FrameStatsError(f"{name} is required for frame statistics")
+
+
 def probe_duration(path: Path) -> float:
     try:
         out = (
             subprocess.check_output(
                 [
-                    "ffprobe",
+                    _require_tool("ffprobe"),
                     "-v",
                     "error",
                     "-show_entries",
@@ -122,39 +156,32 @@ def _run_signalstats(
     input_args: list[str],
     video_filter: str,
 ) -> dict[str, float]:
-    meta = Path(tempfile.mkstemp(suffix=".txt")[1])
     try:
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-hide_banner",
-                    "-nostats",
-                    *input_args,
-                    "-vf",
-                    f"{video_filter},signalstats,metadata=print:file={meta}",
-                    "-f",
-                    "null",
-                    "-",
-                ],
-                check=True,
-                # Detach stdin so ffmpeg is not suspended by SIGTTIN when it
-                # reads the tty from a background process group.
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=_FFMPEG_TIMEOUT_SECONDS,
-            )
-        except (subprocess.SubprocessError, OSError) as exc:
-            raise FrameStatsError("signalstats sampling failed") from exc
-        # signalstats lines are pure ASCII; source metadata echoed into the
-        # print file may carry arbitrary bytes, so decode permissively.
-        return _parse_signalstats(
-            meta.read_text(encoding="utf-8", errors="replace"),
+        result = subprocess.run(
+            [
+                _require_tool("ffmpeg"),
+                "-y",
+                "-hide_banner",
+                "-nostats",
+                *input_args,
+                "-vf",
+                f"{video_filter},signalstats,metadata=print:file=-",
+                "-f",
+                "null",
+                "-",
+            ],
+            check=True,
+            # Detach stdin so ffmpeg is not suspended by SIGTTIN when it
+            # reads the tty from a background process group.
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=_FFMPEG_TIMEOUT_SECONDS,
         )
-    finally:
-        meta.unlink(missing_ok=True)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise FrameStatsError("signalstats sampling failed") from exc
+    # signalstats lines are ASCII; other source metadata may not be.
+    return _parse_signalstats(result.stdout.decode("utf-8", errors="replace"))
 
 
 def sample_stats(

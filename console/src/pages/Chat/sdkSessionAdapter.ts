@@ -1,18 +1,21 @@
 import type { IAgentScopeRuntimeWebUISessionAPI } from "@agentscope-ai/chat";
 
+type LoadedSession = Awaited<
+  ReturnType<IAgentScopeRuntimeWebUISessionAPI["getSession"]>
+>;
+
 /** One adapter per Agent ownership epoch. The SDK remains the only history
  * loader; the host observes that load instead of racing it with another fetch.
  * Sender/queue guards read this synchronously, including before React commits. */
 export function createSdkSessionAdapter(
   source: IAgentScopeRuntimeWebUISessionAPI,
-  onSessionLoaded?: (
-    id: string,
-    session: Awaited<ReturnType<typeof source.getSession>>,
-  ) => void,
+  onSessionLoaded?: (id: string, session: LoadedSession) => void,
+  transformSession?: (id: string, session: LoadedSession) => LoadedSession,
 ) {
   const ready = new Set<string>();
   const failed = new Set<string>();
   const pending = new Map<string, symbol>();
+  const messageCacheIds = new Map<string, string>();
   const listeners = new Set<() => void>();
   let revision = 0;
   const publish = () => {
@@ -37,6 +40,7 @@ export function createSdkSessionAdapter(
       if (session.id) {
         ready.delete(session.id);
         pending.delete(session.id);
+        messageCacheIds.delete(session.id);
         publish();
       }
       return result;
@@ -48,7 +52,10 @@ export function createSdkSessionAdapter(
       failed.delete(id);
       publish();
       try {
-        const session = await source.getSession(id);
+        const loadedSession = await source.getSession(id);
+        const session = loadedSession
+          ? transformSession?.(id, loadedSession) ?? loadedSession
+          : loadedSession;
         if (pending.get(id) === token && session) {
           // A restored route can be an opaque runtime session_id while the
           // canonical route is the Chat UUID returned as realId. One SDK load
@@ -56,6 +63,7 @@ export function createSdkSessionAdapter(
           // leaves the sender and its queue permanently disabled.
           for (const sessionId of sessionIds(id, session)) {
             ready.add(sessionId);
+            messageCacheIds.set(sessionId, id);
             onSessionLoaded?.(sessionId, session);
           }
         }
@@ -85,6 +93,7 @@ export function createSdkSessionAdapter(
     isReady: (id?: string | null) =>
       !id || id === "new" || (ready.has(id) && !pending.has(id)),
     hasFailed: (id?: string | null) => !!id && failed.has(id),
+    getMessageCacheId: (id: string) => messageCacheIds.get(id) ?? id,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {

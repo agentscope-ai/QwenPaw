@@ -1,5 +1,12 @@
 import { SettingsDrawer as Drawer } from "@/components/interaction/SettingsDrawer";
-import { Button, Form, Input, Select, Switch } from "@agentscope-ai/design";
+import {
+  Button,
+  Form,
+  Input,
+  Select,
+  Switch,
+  Tooltip,
+} from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
 import type {
   PoolSkillDetail,
@@ -117,19 +124,34 @@ export function PoolSkillDrawer({
             <div className={styles.metaStack} style={{ marginBottom: 16 }}>
               <div className={styles.infoSection}>
                 <div className={styles.infoLabel}>{t("skillPool.status")}</div>
-                <div
-                  className={`${styles.infoBlock} ${
-                    styles[getPoolBuiltinStatusTone(activeSkill.sync_status)]
-                  }`}
+                <Tooltip
+                  title={
+                    activeSkill.sync_status === "removed"
+                      ? t("skillPool.statusRemovedHint")
+                      : undefined
+                  }
+                  trigger={["hover", "focus"]}
                 >
-                  {getPoolBuiltinStatusLabel(activeSkill.sync_status, t)}
-                </div>
+                  <div
+                    className={`${styles.infoBlock} ${
+                      styles[getPoolBuiltinStatusTone(activeSkill.sync_status)]
+                    }`}
+                    tabIndex={
+                      activeSkill.sync_status === "removed" ? 0 : undefined
+                    }
+                  >
+                    {getPoolBuiltinStatusLabel(activeSkill.sync_status, t)}
+                  </div>
+                </Tooltip>
               </div>
               {isSkillBuiltin(activeSkill.source) &&
                 (activeSkill.available_builtin_languages?.length ?? 0) > 1 &&
                 onChangeBuiltinLanguage && (
                   <div className={styles.infoSection}>
-                    <div className={styles.infoLabel}>
+                    <div
+                      className={styles.infoLabel}
+                      data-settings-target="skillPool.builtinLanguage"
+                    >
                       {t("skillPool.builtinLanguage")}
                     </div>
                     <div className={styles.languageToggle}>
@@ -163,7 +185,10 @@ export function PoolSkillDrawer({
                 </div>
               </div>
               <div className={styles.infoSection}>
-                <div className={styles.infoLabel}>
+                <div
+                  className={styles.infoLabel}
+                  data-settings-target="skillPool.automation"
+                >
                   {t("skillPool.automation")}
                 </div>
                 <div className={styles.automationPanel}>
@@ -171,7 +196,10 @@ export function PoolSkillDrawer({
                     <div className={styles.automationSetting}>
                       <div className={styles.automationSettingHeader}>
                         <div>
-                          <div className={styles.automationSettingTitle}>
+                          <div
+                            className={styles.automationSettingTitle}
+                            data-settings-target="skillPool.builtinAutoUpdate"
+                          >
                             {t("skillPool.builtinAutoUpdate")}
                           </div>
                           <div className={styles.automationFlow}>
@@ -193,7 +221,10 @@ export function PoolSkillDrawer({
                   <div className={styles.automationSetting}>
                     <div className={styles.automationSettingHeader}>
                       <div>
-                        <div className={styles.automationSettingTitle}>
+                        <div
+                          className={styles.automationSettingTitle}
+                          data-settings-target="skillPool.autoSync"
+                        >
                           {t("skillPool.autoSync")}
                         </div>
                         <div className={styles.automationFlow}>

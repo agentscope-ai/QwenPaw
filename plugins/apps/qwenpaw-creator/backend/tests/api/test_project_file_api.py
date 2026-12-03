@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 
+import pytest
 from fastapi import FastAPI
 
 import api.project_file_routes as project_file_routes
@@ -89,6 +92,148 @@ def _pending_review(services, base, *, interrupted_run_id="run-1"):
     )
     assert result.review is not None
     return result.review
+
+
+def _select_historical_video(
+    tmp_path,
+    api_request,
+    *,
+    selected="new",
+    final_already_stale=False,
+):
+    project = Project.new(project_id="project-1", name="Selected video")
+    document = project.model_dump(mode="json")
+    document["timelines"]["items"]["timeline:main"]["elements_by_id"] = {
+        "clip": {
+            "element_id": "clip",
+            "label": "Clip",
+            "span": {"start_tick": 0, "duration_tick": 4000},
+            "location": {},
+            "creation": {"type": "t2v", "video_prompt": "Current prompt"},
+            "outputs": {"main": {"slot_id": "element:clip:main"}},
+            "render_source": {
+                "type": "element_output",
+                "element_id": "clip",
+                "output_name": "main",
+            },
+        },
+    }
+    assets = document["assets"]
+    for kind, owner, slot_id, versions, current in (
+        (
+            "element_video",
+            "element:clip",
+            "element:clip:main",
+            ["old", "new"],
+            selected,
+        ),
+        (
+            "final_video",
+            "timeline:timeline:main",
+            "timeline:timeline:main:render",
+            ["final"],
+            "final",
+        ),
+    ):
+        assets["artifact_slots_by_id"][slot_id] = {
+            "slot_id": slot_id,
+            "kind": kind,
+            "owner_ref": owner,
+            "version_ids": versions,
+            "selected_version_id": current,
+        }
+        for version_id in versions:
+            checksum = hashlib.sha256(version_id.encode()).hexdigest()
+            assets["files_by_id"][version_id] = {
+                "file_id": version_id,
+                "kind": "artifact_payload",
+                "relative_uri": f"assets/{version_id}.mp4",
+                "sha256": checksum,
+                "size_bytes": len(version_id),
+                "media_type": "video/mp4",
+                "created_at": "2026-09-17T00:00:00Z",
+            }
+            assets["artifact_versions_by_id"][version_id] = {
+                "version_id": version_id,
+                "name": version_id,
+                "slot_id": slot_id,
+                "kind": kind,
+                "owner_ref": owner,
+                "file_id": version_id,
+                "checksum": checksum,
+                "based_on_generation": 0,
+                "stale": version_id == "old"
+                or (version_id == "final" and final_already_stale),
+                "stale_reason": "Old inputs" if version_id == "old" else None,
+                "created_at": "2026-09-17T00:00:00Z",
+            }
+
+    def initialize(root):
+        (root / "assets").mkdir(exist_ok=True)
+        for version_id in ("old", "new", "final"):
+            (root / f"assets/{version_id}.mp4").write_bytes(
+                version_id.encode(),
+            )
+
+    services = CreatorFileServices.create(tmp_path.resolve())
+    base = services.projects.create(
+        Project.model_validate(document),
+        initialize_staged_project=initialize,
+    )
+    app = FastAPI()
+    app.add_exception_handler(CreatorError, creator_error_handler)
+    app.include_router(router)
+    app.dependency_overrides[project_file_services] = lambda: services
+    payload = _patch_payload(
+        "choose-history",
+        "old",
+        base,
+        path=(
+            "/assets/artifact_slots_by_id/element:clip:main/"
+            "selected_version_id"
+        ),
+        expected=selected,
+    )
+
+    response = api_request(app, "PATCH", PROJECT_URL, json=payload)
+    assert response.status_code == 200, response.text
+    return (
+        services.projects.read("project-1").project,
+        response.json()["editImpact"],
+    )
+
+
+@pytest.mark.parametrize("already_selected", [False, True])
+@pytest.mark.parametrize("final_already_stale", [False, True])
+def test_video_selection_patch_accepts_history_and_only_invalidates_compose(
+    tmp_path,
+    api_request,
+    already_selected,
+    final_already_stale,
+):
+    from services.file_agent_runtime.work_graph import derive_work_graph
+
+    saved, impact = _select_historical_video(
+        tmp_path,
+        api_request,
+        selected="old" if already_selected else "new",
+        final_already_stale=final_already_stale,
+    )
+    assert (
+        saved.assets.artifact_slots_by_id[
+            "element:clip:main"
+        ].selected_version_id
+        == "old"
+    )
+    assert not saved.assets.artifact_versions_by_id["old"].stale
+    assert saved.assets.artifact_versions_by_id["final"].stale
+    graph = derive_work_graph(saved)
+    assert graph.by_id["video:clip"].status.value == "done"
+    assert not impact["regenerationRequired"]
+    assert impact["renderTimelineIds"] == [
+        "timeline:main",
+    ]
+    assert impact["affectedElementIds"] == ["clip"]
 
 
 def _decisions_url(review):
@@ -215,6 +360,97 @@ def test_same_field_stale_patch_returns_cas_conflict(
     assert second.status_code == 409
     assert second.json()["code"] == "CAS_CONFLICT"
     assert second.json()["details"]["conflicts"][0]["pointer"] == "/name"
+
+
+def _rewrite_project_source(services, mutate) -> None:
+    """Rewrite project-1's on-disk source JSON in place.
+
+    Stages a legacy/imported Project whose persisted document is *not*
+    yet model-normalized while staying perfectly readable.
+    """
+
+    path = services.projects.project_path("project-1")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    mutate(raw)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+
+def _drop_approval_fingerprint(raw: dict) -> None:
+    raw["settings"].pop("script_approval_fingerprint", None)
+
+
+def _offset_utc_timestamps(raw: dict) -> None:
+    for key in ("created_at", "updated_at"):
+        raw[key] = raw[key].replace("Z", "+00:00")
+
+
+def _drop_generation(raw: dict) -> None:
+    raw.pop("generation", None)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(
+            _drop_approval_fingerprint,
+            id="missing-optional-approval-fingerprint",
+        ),
+        pytest.param(
+            _offset_utc_timestamps,
+            id="offset-utc-timestamps",
+        ),
+        pytest.param(
+            _drop_generation,
+            id="missing-defaulted-generation",
+        ),
+    ],
+)
+def test_unnormalized_legacy_source_still_accepts_a_plain_user_edit(
+    tmp_path,
+    run_scenario,
+    mutate,
+) -> None:
+    """An ordinary save on a readable-but-unnormalized Project must be 200.
+
+    Regression guard: ``base.json`` must stay the raw source so recovery
+    can re-hash it against ``journal.base_etag``, but the user-edit diff,
+    protected-pointer checks and the merge must run on the migrated
+    ``model_dump``. If the raw source is the diff base, every defaulted
+    field (a missing optional approval fingerprint), timestamp
+    canonicalisation (``+00:00`` -> ``Z``) and generation fill surfaces as
+    a protected or user-only pointer change, so a legitimate edit of an
+    older or imported Project is rejected with 422.
+    """
+
+    app, services, _base = _app(tmp_path)
+    _rewrite_project_source(services, mutate)
+
+    # Re-read so the snapshot carries the un-normalized source and its ETag,
+    # exactly like an imported/legacy project read back from disk.
+    base = services.projects.read("project-1")
+    assert base.source_document is not None
+    # The staged source must genuinely differ from the migrated model, so
+    # this really exercises the normalization gap.
+    assert base.source_document != base.project.model_dump(mode="json")
+
+    payload = _patch_payload(
+        "legacy-save",
+        "Renamed",
+        base,
+        session="edit-legacy",
+    )
+
+    async def scenario(client):
+        return await client.patch(
+            PROJECT_URL,
+            headers={"Idempotency-Key": "legacy-save"},
+            json=payload,
+        )
+
+    response = run_scenario(app, scenario)
+    assert response.status_code == 200, response.text
+    assert response.json()["project"]["name"] == "Renamed"
+    assert services.projects.read("project-1").project.name == "Renamed"
 
 
 def test_invalid_external_project_keeps_last_good_and_reports_sync_error(
@@ -457,6 +693,266 @@ def test_review_decision_appends_exactly_one_action_specific_message(
         assert expected_text in messages[0].content_parts[0].text
         if action != "ACCEPT":
             assert "人物状态不对" in messages[0].content_parts[0].text
+
+
+def test_review_decision_degrades_followup_failure_then_replays_it(
+    tmp_path,
+    run_scenario,
+    monkeypatch,
+) -> None:
+    """A committed decision must never surface as a failure because the
+    follow-up message could not be published; replay recovers it once."""
+
+    app, services, base = _app(tmp_path)
+    runtime = services.sessions.create_project_runtime(
+        "project-1",
+        session_id="session-1",
+        conversation_id="conversation-1",
+    )
+    review = _pending_review(services, base, interrupted_run_id=None)
+    payload = _decision_payload(review, "decision-deferred")
+
+    async def failing_followup(_self, **_kwargs):
+        raise RuntimeError("session store unavailable")
+
+    monkeypatch.setattr(
+        CreatorFileServices,
+        "publish_review_followup",
+        failing_followup,
+    )
+
+    async def scenario(client):
+        return await client.post(
+            _decisions_url(review),
+            headers={"Idempotency-Key": "decision-deferred"},
+            json=payload,
+        )
+
+    response = run_scenario(app, scenario)
+    assert response.status_code == 200, response.text
+    assert response.json()["followupDeferred"] is True
+    assert _messages(services.sessions, runtime.session.session_id) == []
+
+    # The FINALIZED journal is the outbox: startup/convergence replay must
+    # land the missing message and stay idempotent when it runs again.
+    services.recover_review_followup_messages("project-1")
+    services.recover_review_followup_messages("project-1")
+    messages = _messages(services.sessions, runtime.session.session_id)
+    assert len(messages) == 1
+    assert messages[0].source == "review_approval_resume"
+
+
+def test_recovery_replays_only_the_decision_that_cleared_the_round(
+    tmp_path,
+    run_scenario,
+) -> None:
+    """P1: recovery must not queue a second resume for an earlier decision.
+
+    The first of two decisions in one round commits while the other
+    operation is still pending, so it publishes no ACCEPT resume.  Once the
+    round clears, replaying every FINALIZED journal would otherwise queue a
+    second, non-idempotent resume for that first decision.
+    """
+
+    app, services, base = _app(tmp_path)
+    runtime = services.sessions.create_project_runtime(
+        "project-1",
+        session_id="session-1",
+        conversation_id="conversation-1",
+    )
+    candidate = base.project.model_dump(mode="json")
+    candidate["name"] = "Review candidate"
+    candidate["description"] = "Review description"
+    result = ProjectCommitBoundary(services.projects).commit(
+        base=base,
+        candidate=candidate,
+        origin="agentdock_interrupt",
+        review_policy="require_review",
+        review_boundary=ReviewBoundary(
+            request_message_seq=2,
+            request_id="request-2",
+            interrupted_run_id=None,
+            accepted_generation=base.generation,
+            accepted_etag=base.etag,
+        ),
+        caused_by_request_id="request-2",
+        caused_by_message_seq=2,
+        round_id="round-2",
+    )
+    review = result.review
+    assert review is not None
+    assert len(review.operations) == 2
+    first_operation = review.operations[0].operation_id
+    second_operation = review.operations[1].operation_id
+
+    async def scenario(client):
+        first = await client.post(
+            _decisions_url(review),
+            headers={"Idempotency-Key": "decision-op-1"},
+            json={
+                "decisionId": "decision-op-1",
+                "decisionToken": review.decision_token,
+                "decisions": [
+                    {"operation_id": first_operation, "decision": "ACCEPT"},
+                ],
+            },
+        )
+        assert first.status_code == 200, first.text
+        updated = first.json()
+        second = await client.post(
+            _decisions_url(review),
+            headers={"Idempotency-Key": "decision-op-2"},
+            json={
+                "decisionId": "decision-op-2",
+                "decisionToken": updated["decision_token"],
+                "decisions": [
+                    {"operation_id": second_operation, "decision": "ACCEPT"},
+                ],
+            },
+        )
+        # Retrying the earlier decision with its original body and
+        # idempotency key must replay the decision without publishing a
+        # second resume once the round has cleared.
+        retried = await client.post(
+            _decisions_url(review),
+            headers={"Idempotency-Key": "decision-op-1"},
+            json={
+                "decisionId": "decision-op-1",
+                "decisionToken": review.decision_token,
+                "decisions": [
+                    {"operation_id": first_operation, "decision": "ACCEPT"},
+                ],
+            },
+        )
+        return first, second, retried
+
+    first, second, retried = run_scenario(app, scenario)
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert retried.status_code == 200, retried.text
+    assert retried.json() == first.json()
+
+    def resumes():
+        return [
+            message
+            for message in _messages(
+                services.sessions,
+                runtime.session.session_id,
+            )
+            if message.source == "review_approval_resume"
+        ]
+
+    assert len(resumes()) == 1
+    assert resumes()[0].metadata["decisionId"] == "decision-op-2"
+
+    services.recover_review_followup_messages("project-1")
+    services.recover_review_followup_messages("project-1")
+    assert len(resumes()) == 1
+
+
+def test_upgrade_recovery_keeps_a_single_resume_for_legacy_journals(
+    tmp_path,
+    run_scenario,
+    monkeypatch,
+) -> None:
+    """Journals written before ``followup_expected`` existed still replay
+    only the decision that cleared the round."""
+
+    app, services, base = _app(tmp_path)
+    runtime = services.sessions.create_project_runtime(
+        "project-1",
+        session_id="session-1",
+        conversation_id="conversation-1",
+    )
+    candidate = base.project.model_dump(mode="json")
+    candidate["name"] = "Review candidate"
+    candidate["description"] = "Review description"
+    result = ProjectCommitBoundary(services.projects).commit(
+        base=base,
+        candidate=candidate,
+        origin="agentdock_interrupt",
+        review_policy="require_review",
+        review_boundary=ReviewBoundary(
+            request_message_seq=2,
+            request_id="request-2",
+            interrupted_run_id=None,
+            accepted_generation=base.generation,
+            accepted_etag=base.etag,
+        ),
+        caused_by_request_id="request-2",
+        caused_by_message_seq=2,
+        round_id="round-2",
+    )
+    review = result.review
+    assert review is not None
+    assert len(review.operations) == 2
+    first_operation = review.operations[0].operation_id
+    second_operation = review.operations[1].operation_id
+
+    async def failing_followup(_self, **_kwargs):
+        raise RuntimeError("session store unavailable")
+
+    monkeypatch.setattr(
+        CreatorFileServices,
+        "publish_review_followup",
+        failing_followup,
+    )
+
+    async def scenario(client):
+        first = await client.post(
+            _decisions_url(review),
+            headers={"Idempotency-Key": "decision-op-1"},
+            json={
+                "decisionId": "decision-op-1",
+                "decisionToken": review.decision_token,
+                "decisions": [
+                    {"operation_id": first_operation, "decision": "ACCEPT"},
+                ],
+            },
+        )
+        updated = first.json()
+        second = await client.post(
+            _decisions_url(review),
+            headers={"Idempotency-Key": "decision-op-2"},
+            json={
+                "decisionId": "decision-op-2",
+                "decisionToken": updated["decision_token"],
+                "decisions": [
+                    {"operation_id": second_operation, "decision": "ACCEPT"},
+                ],
+            },
+        )
+        return first, second
+
+    first, second = run_scenario(app, scenario)
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert first.json()["followupDeferred"] is True
+    assert second.json()["followupDeferred"] is True
+    assert _messages(services.sessions, runtime.session.session_id) == []
+
+    # Downgrade both journals to the pre-field shape an upgrade has to
+    # replay: no recorded delivery decision at all.
+    transactions = (
+        services.projects.project_root("project-1")
+        / "runtime"
+        / "reviews"
+        / review.review_id
+        / "decision-transactions"
+    )
+    journals = sorted(transactions.glob("*/journal.json"))
+    assert len(journals) == 2
+    for path in journals:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload.pop("followup_expected", None)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    services.recover_review_followup_messages("project-1")
+    services.recover_review_followup_messages("project-1")
+    messages = _messages(services.sessions, runtime.session.session_id)
+    assert len(messages) == 1
+    assert messages[0].source == "review_approval_resume"
+    assert messages[0].metadata["decisionId"] == "decision-op-2"
 
 
 def test_rejection_feedback_requires_a_reject_decision(

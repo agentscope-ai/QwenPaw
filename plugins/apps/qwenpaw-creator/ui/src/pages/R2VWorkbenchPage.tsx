@@ -34,10 +34,9 @@ import {
 } from "@/api/creator";
 import { dispatchWorkGraphNode } from "@/api/creator/workGraph";
 import {
-  acceptPromptProposal,
   confirmCurrentPrompts,
-  createPromptProposal,
   getPromptSync,
+  type PromptSyncStatus,
 } from "@/api/creator/promptSync";
 import { useWorkGraphStore } from "@/store/workGraphStore";
 import { startVisiblePolling } from "@/lib/visiblePolling";
@@ -77,6 +76,9 @@ import { useTranslation } from "react-i18next";
 import "./R2VWorkbenchPage.css";
 
 const { TextArea } = Input;
+
+// prompt-sync 门按生成阶段生效：分镜（storyboard）与视频（video）。
+type PromptSyncStage = "storyboard" | "video";
 
 // Mode-specific workbench copy: the page serves every video generation
 // mode, so its title, hints and reference surfaces must not read as
@@ -398,6 +400,92 @@ export function WorkbenchSurface({
       ? (element.creation as VideoCreationDocument)
       : null;
   const generationMode: VideoGenerationMode = creation?.type ?? "r2v";
+  // D2: prompt-sync 门是生成的硬前置，之前只在点「重新生成」时被后端
+  // 拦下，工作台里既看不到「待同步」也没有确认入口（问题 4 的死锁观感
+  // 就来自这里）。这里主动读取两段的门状态，并给出显式确认按钮，
+  // 直接复用后端已有的 confirmCurrentPrompts。
+  const [promptSyncGates, setPromptSyncGates] = useState<
+    Partial<Record<PromptSyncStage, PromptSyncStatus>>
+  >({});
+  const [gateConfirming, setGateConfirming] = useState<PromptSyncStage | null>(
+    null,
+  );
+  const promptSyncGateKey = `${projectId}:${
+    timeline?.timeline_id ?? "missing"
+  }:${elementId}:${creation?.type ?? "none"}`;
+  useEffect(() => {
+    setPromptSyncGates({});
+    if (!creation || creation.type !== "r2v" || !timeline?.timeline_id) return;
+    const scope = {
+      projectId,
+      timelineId: timeline.timeline_id,
+      elementId,
+    };
+    let disposed = false;
+    const apply = (stage: PromptSyncStage, status: PromptSyncStatus) => {
+      if (disposed) return;
+      setPromptSyncGates((current) => {
+        if (status !== "needs_update" && status !== "needs_confirmation") {
+          if (!(stage in current)) return current;
+          const next = { ...current };
+          delete next[stage];
+          return next;
+        }
+        if (current[stage] === status) return current;
+        return { ...current, [stage]: status };
+      });
+    };
+    const load = async (stage: PromptSyncStage) => {
+      try {
+        const sync = await getPromptSync(scope, undefined, stage);
+        apply(stage, sync.status);
+      } catch {
+        // 门状态只做提示，读取失败时保持静默，不阻断编辑。
+      }
+    };
+    void load("storyboard");
+    void load("video");
+    return () => {
+      disposed = true;
+    };
+  }, [promptSyncGateKey]);
+  const confirmPromptSyncGate = async (stageKind: PromptSyncStage) => {
+    if (gateConfirming || !timeline?.timeline_id) return;
+    const scope = {
+      projectId,
+      timelineId: timeline.timeline_id,
+      elementId,
+    };
+    setGateConfirming(stageKind);
+    try {
+      await confirmCurrentPrompts(scope, stageKind);
+      await pollOnce(projectId);
+      const sync = await getPromptSync(scope, undefined, stageKind);
+      setPromptSyncGates((current) => {
+        const next = { ...current };
+        if (
+          sync.status === "needs_update" ||
+          sync.status === "needs_confirmation"
+        ) {
+          next[stageKind] = sync.status;
+        } else {
+          delete next[stageKind];
+        }
+        return next;
+      });
+      if (sync.status === "current") {
+        message.success(t("r2v.sync.gateConfirmed"));
+      }
+    } catch (error) {
+      message.error(
+        t("r2v.sync.gateConfirmFailed", {
+          detail: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      setGateConfirming(null);
+    }
+  };
   // 相关资产 rail (design 84:44397): the entity cards this element references.
   const elementEntities = useMemo(
     () => (project && element ? referencedEntities(project, [element]) : []),
@@ -766,10 +854,7 @@ export function WorkbenchSurface({
   // Apply the draft and verify its synchronization before dispatching. The
   // response distinguishes an existing running task from an up-to-date result;
   // a newly dispatched request can finish only after provider execution.
-  const regenerateNode = async (
-    kind: "storyboard" | "video",
-    opts?: { keepCurrent?: boolean },
-  ) => {
+  const regenerateNode = async (kind: "storyboard" | "video") => {
     if (regenerationRequest.current) {
       message.info(t("r2v.regenRunning"));
       return;
@@ -811,51 +896,27 @@ export function WorkbenchSurface({
         let sync = await getPromptSync(scope, undefined, kind);
         if (!isCurrent() || submittedInput !== inputSignature()) return;
         if (sync.validationMessage) throw new Error(sync.validationMessage);
-        if (
+        const gated =
           sync.status === "needs_update" ||
-          sync.status === "needs_confirmation"
-        ) {
+          sync.status === "needs_confirmation";
+        // Regeneration is node-scoped: re-render only the clicked stage from its
+        // current content, never rewriting the authored prompts. A pending gate
+        // only needs re-stamping (confirm_current keeps all three bodies
+        // verbatim, #7720); with no gate this is a plain re-render. The
+        // downstream stage is deliberately left alone — its node goes stale for
+        // a separate manual click — instead of cascading a paid re-generation.
+        if (gated) {
           setSynchronizing(true);
-          if (opts?.keepCurrent) {
-            // Keep the user's existing plan/prompts verbatim; only re-stamp the
-            // sync baseline so the gate clears without an AI rewrite (#7720).
-            await confirmCurrentPrompts(scope);
-            if (!isCurrent()) return;
-            await pollOnce(projectId);
-            if (!isCurrent()) return;
-            submittedInput = inputSignature();
-            sync = await getPromptSync(scope, undefined, kind);
-            if (!isCurrent() || submittedInput !== inputSignature()) return;
-            if (sync.status !== "current")
-              throw new Error(t("r2v.sync.changedBeforeGeneration"));
-            setSynchronizing(false);
-          } else {
-            const proposal = await createPromptProposal(
-              scope,
-              sync.suggestedSource ??
-                (sync.narrative.trim() ? "currentPlan" : "videoPrompt"),
-            );
-            // A new edit or route change cancels this generation intent before
-            // the proposal can publish. The backend also checks its saved baseline.
-            if (!isCurrent() || submittedInput !== inputSignature()) return;
-            await acceptPromptProposal(scope, proposal.proposalId);
-            if (!isCurrent()) return;
-            await pollOnce(projectId);
-            if (!isCurrent()) return;
-            submittedInput = inputSignature();
-            sync = await getPromptSync(scope, undefined, kind);
-            if (!isCurrent() || submittedInput !== inputSignature()) return;
-            // Dispatch only the exact synchronized content returned by this
-            // operation; an unrelated concurrent edit must not inherit its click.
-            if (
-              sync.status !== "current" ||
-              sync.storyboardPrompt !== proposal.storyboardPrompt ||
-              sync.videoPrompt !== proposal.videoPrompt ||
-              sync.narrative !== proposal.narrative
-            )
-              throw new Error(t("r2v.sync.changedBeforeGeneration"));
-            setSynchronizing(false);
-          }
+          await confirmCurrentPrompts(scope, kind);
+          if (!isCurrent()) return;
+          await pollOnce(projectId);
+          if (!isCurrent()) return;
+          submittedInput = inputSignature();
+          sync = await getPromptSync(scope, undefined, kind);
+          if (!isCurrent() || submittedInput !== inputSignature()) return;
+          if (sync.status !== "current")
+            throw new Error(t("r2v.sync.changedBeforeGeneration"));
+          setSynchronizing(false);
         }
       }
       // This endpoint can remain pending through the provider execution.
@@ -1684,29 +1745,32 @@ export function WorkbenchSurface({
   };
 
   // A dirty reference binding has no verified provider order yet. Prompt
-  // Prompt edits keep the current reference mapping intact.
+  // edits keep the current reference mapping intact.
   const referenceDraftChanged = elementDraft.dirtyPaths.some((path) =>
     /\/creation\/(?:storyboard_reference_version_ids|video_reference_version_ids|scene_ref|character_refs|prop_refs|visual_variant_refs|cast_lineup_refs)(?:\/|$)/.test(
       path,
     ),
   );
 
-  // Show "keep current & generate" only where the work graph actually flags a
-  // prompt-sync gate; when sync is current it would just duplicate the
-  // "regenerate" action already offered above.
-  const storyboardSyncRequired = useWorkGraphStore(
-    (s) =>
-      s.graph?.nodes.find((n) => n.id === `storyboard:${element.element_id}`)
-        ?.promptSyncRequired === true,
-  );
-  const videoSyncRequired = useWorkGraphStore(
+  // The video node goes stale once its upstream (the selected storyboard
+  // version) changes. Surface it so a manual storyboard re-render leaves a
+  // visible pending-regeneration marker instead of silently cascading.
+  const videoNodeStale = useWorkGraphStore(
     (s) =>
       s.graph?.nodes.find((n) => n.id === `video:${element.element_id}`)
-        ?.promptSyncRequired === true,
+        ?.status === "stale",
   );
 
-  // The storyboard the backend will lock as [Image 1] is the *selected*
-  // version, not whichever one is being viewed.
+  // Human-initiated regeneration is node-scoped: it re-renders only the clicked
+  // stage from its current content, never rewrites prompts, and never cascades
+  // to the downstream stage. The unattended agent never reaches this handler;
+  // it resolves prompt-sync gates and cascades on its own in the backend
+  // scheduler (_prepare_changed_prompts).
+  const handleRegenerate = (kind: "storyboard" | "video") =>
+    void regenerateNode(kind);
+
+  // Resolve the selected storyboard; its reference index comes from the
+  // generation plan's backend preview.
   const currentStoryboard =
     storyboardVersions.find(
       (version) => version.version_id === storyboardSlot?.selected_version_id,
@@ -1725,7 +1789,8 @@ export function WorkbenchSurface({
       order.elementId !== element.element_id
     )
       return [];
-    return order.references.map((item) => {
+    return order.references.flatMap((item) => {
+      if (item.videoIndex != null || item.imageIndex === null) return [];
       const artifact = project.assets.artifact_versions_by_id[item.versionId];
       const source = project.assets.source_versions_by_id[item.versionId];
       const available =
@@ -1737,22 +1802,62 @@ export function WorkbenchSurface({
                 artifact.file_id
               ]?.media_type.startsWith("image/"),
           ));
-      return {
-        index: item.index,
-        referenceId: item.versionId,
-        name: item.name,
-        kind: item.kind,
-        missing: !available,
-        thumbUrl: !available
-          ? null
-          : source
-          ? getAssetVersionMediaUrl(item.versionId)
-          : getArtifactVersionMediaUrl(item.versionId),
-      };
+      return [
+        {
+          index: item.imageIndex ?? item.index,
+          referenceId: item.versionId,
+          name: item.name,
+          kind: item.kind === "continuity" ? ("artifact" as const) : item.kind,
+          missing:
+            item.kind === "continuity" ? item.available === false : !available,
+          thumbUrl: !available
+            ? null
+            : source
+            ? getAssetVersionMediaUrl(item.versionId)
+            : getArtifactVersionMediaUrl(item.versionId),
+        },
+      ];
     });
   };
   const sbTokens = tokensForOrder(storyboardReferenceOrder);
   const vdTokens = tokensForOrder(referenceOrder);
+
+  const promptSyncGateBanner = (stageKind: PromptSyncStage) => {
+    const gate = promptSyncGates[stageKind];
+    if (!gate) return null;
+    const confirming = gateConfirming === stageKind;
+    return (
+      <div
+        role="status"
+        data-prompt-sync-gate={stageKind}
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-warning)] bg-[rgba(255,127,22,0.08)] px-3 py-2 text-xs text-[var(--color-text-primary)]"
+      >
+        <span className="min-w-0 flex-1 leading-5">
+          {gate === "needs_update"
+            ? t("r2v.sync.gateNeedsUpdate")
+            : t("r2v.sync.gateNeedsConfirmation")}
+        </span>
+        <button
+          type="button"
+          className="btn-secondary shrink-0"
+          disabled={confirming}
+          data-prompt-sync-confirm={stageKind}
+          onClick={() => void confirmPromptSyncGate(stageKind)}
+        >
+          {confirming ? (
+            <Loader2
+              size={13}
+              className="motion-safe:animate-spin"
+              aria-hidden
+            />
+          ) : null}
+          {confirming
+            ? t("r2v.sync.gateConfirming")
+            : t("r2v.sync.keepAndContinue")}
+        </button>
+      </div>
+    );
+  };
 
   const stageTabs = (
     <div className="flex shrink-0 flex-wrap gap-0.5 border-b border-[var(--color-border)] px-3">
@@ -1874,6 +1979,7 @@ export function WorkbenchSurface({
                   keep resolving regardless of the visible tab. */}
               <div hidden={stage !== "sb"} data-stage-panel="sb">
                 <div className="space-y-3">
+                  {promptSyncGateBanner("storyboard")}
                   {reviewMode &&
                     reviewField ===
                       elementPointer(
@@ -1962,7 +2068,7 @@ export function WorkbenchSurface({
                       storyboardReferenceOrder?.ready === false
                     }
                     collapseHeight={230}
-                    onRegenerate={() => void regenerateNode("storyboard")}
+                    onRegenerate={() => handleRegenerate("storyboard")}
                     regenerating={
                       regeneratingNode === `storyboard:${element.element_id}` ||
                       nodeGenerating(tasks, `storyboard:${element.element_id}`)
@@ -1976,35 +2082,13 @@ export function WorkbenchSurface({
                       })
                     }
                   />
-                  {storyboardSyncRequired && (
-                    <div className="mt-2 flex justify-end">
-                      <Button
-                        size="small"
-                        disabled={
-                          patching ||
-                          synchronizing ||
-                          referenceDraftChanged ||
-                          storyboardReferenceOrder?.ready === false ||
-                          regeneratingNode ===
-                            `storyboard:${element.element_id}`
-                        }
-                        onClick={() =>
-                          void regenerateNode("storyboard", {
-                            keepCurrent: true,
-                          })
-                        }
-                        className="!text-[11px]"
-                      >
-                        {t("r2v.keepCurrentAndGenerate")}
-                      </Button>
-                    </div>
-                  )}
                 </div>
               </div>
 
               {/* Stage ②: video prompt with a compact storyboard context bar. */}
               <div hidden={stage !== "vd"} data-stage-panel="vd">
                 <div className="space-y-3">
+                  {promptSyncGateBanner("video")}
                   {reviewMode &&
                     reviewField ===
                       elementPointer(
@@ -2051,6 +2135,11 @@ export function WorkbenchSurface({
                       </span>
                     </button>
                   )}
+                  {videoNodeStale && (
+                    <p className="text-[11px] leading-relaxed text-[var(--color-text-tertiary)]">
+                      {t("r2v.videoStaleHint")}
+                    </p>
+                  )}
                   <PromptRichBlock
                     label={t("r2v.videoPrompt")}
                     value={creation.video_prompt}
@@ -2058,8 +2147,11 @@ export function WorkbenchSurface({
                     path={elementPointer("creation", "video_prompt")}
                     disabled={patching}
                     tokens={vdTokens}
+                    regenerateDisabled={
+                      referenceDraftChanged || referenceOrder?.ready === false
+                    }
                     collapseHeight={460}
-                    onRegenerate={() => void regenerateNode("video")}
+                    onRegenerate={() => handleRegenerate("video")}
                     regenerating={
                       regeneratingNode === `video:${element.element_id}` ||
                       nodeGenerating(tasks, `video:${element.element_id}`)
@@ -2073,25 +2165,6 @@ export function WorkbenchSurface({
                       })
                     }
                   />
-                  {videoSyncRequired && (
-                    <div className="mt-2 flex justify-end">
-                      <Button
-                        size="small"
-                        disabled={
-                          patching ||
-                          synchronizing ||
-                          referenceDraftChanged ||
-                          regeneratingNode === `video:${element.element_id}`
-                        }
-                        onClick={() =>
-                          void regenerateNode("video", { keepCurrent: true })
-                        }
-                        className="!text-[11px]"
-                      >
-                        {t("r2v.keepCurrentAndGenerate")}
-                      </Button>
-                    </div>
-                  )}
                 </div>
               </div>
             </div>

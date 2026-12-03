@@ -21,7 +21,7 @@ async def test_build_loads_agent_config_once_in_worker_thread(monkeypatch):
     config = SimpleNamespace(
         id="agent-1",
         active_model=None,
-        coding_mode=None,
+        coding_mode=SimpleNamespace(enabled=False),
     )
 
     def load_agent_config(agent_id):
@@ -65,7 +65,7 @@ async def test_build_constructs_model_in_worker_thread(monkeypatch):
     config = SimpleNamespace(
         id="agent-1",
         active_model=None,
-        coding_mode=None,
+        coding_mode=SimpleNamespace(enabled=False),
     )
 
     monkeypatch.setattr(
@@ -95,11 +95,6 @@ async def test_build_constructs_model_in_worker_thread(monkeypatch):
 
     monkeypatch.setattr(builder, "build_model", build_model)
     monkeypatch.setattr(builder, "_init_governor", lambda *_args: None)
-    monkeypatch.setattr(
-        builder,
-        "_collect_coding_mode_tools",
-        lambda *_args: [],
-    )
     monkeypatch.setattr(
         builder,
         "_collect_context_recall_tools",
@@ -153,7 +148,7 @@ async def test_build_constructs_prompt_in_worker_thread(monkeypatch):
     config = SimpleNamespace(
         id="agent-1",
         active_model=None,
-        coding_mode=None,
+        coding_mode=SimpleNamespace(enabled=False),
     )
 
     monkeypatch.setattr(
@@ -176,11 +171,6 @@ async def test_build_constructs_prompt_in_worker_thread(monkeypatch):
 
     builder = AgentBuilder.__new__(AgentBuilder)
     monkeypatch.setattr(builder, "_init_governor", lambda *_args: None)
-    monkeypatch.setattr(
-        builder,
-        "_collect_coding_mode_tools",
-        lambda *_args: [],
-    )
     monkeypatch.setattr(
         builder,
         "_collect_context_recall_tools",
@@ -248,3 +238,126 @@ def test_build_model_reuses_preloaded_agent_config(monkeypatch):
         "model_slot_override": "provider:model",
         "agent_config": config,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location", ["direct", "context"])
+async def test_request_model_is_resolved_before_validation_and_build(
+    monkeypatch,
+    location,
+):
+    """A request override works even when no agent/global default exists."""
+    from unittest.mock import AsyncMock
+    from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+
+    config = AgentProfileConfig(
+        id="agent",
+        name="Agent",
+        thinking_level="high",
+    )
+    selected = ModelSlotConfig(provider_id="request", model="selected")
+    monkeypatch.setattr(config_module, "load_agent_config", lambda _: config)
+    monkeypatch.setattr(
+        "qwenpaw.services.session_thinking.ProviderManager.get_instance",
+        lambda: SimpleNamespace(
+            active_model=None,
+            get_active_model=lambda: None,
+        ),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda *_: None,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.skill_system.resolve_effective_skills",
+        lambda *_: [],
+    )
+    builder = AgentBuilder.__new__(AgentBuilder)
+    monkeypatch.setattr(builder, "_init_governor", lambda *_: None)
+    monkeypatch.setattr(
+        builder,
+        "_collect_context_recall_tools",
+        lambda *_: [],
+    )
+    monkeypatch.setattr(
+        builder,
+        "_collect_driver_tools_and_prompts",
+        AsyncMock(return_value=([], [])),
+    )
+    request = SimpleNamespace(request_context={})
+    if location == "direct":
+        request.model_slot_override = selected
+    else:
+        request.request_context["model_slot_override"] = selected
+    ctx = SimpleNamespace(agent_id="agent", request=request, extras={})
+
+    def build_model(cfg, model_slot_override=None):
+        assert cfg.active_model == selected
+        assert cfg.thinking_level == "inherit"
+        assert model_slot_override == selected
+        raise RuntimeError("selected model reached factory")
+
+    monkeypatch.setattr(builder, "build_model", build_model)
+    with pytest.raises(RuntimeError, match="selected model reached factory"):
+        await builder.build(ctx)
+    assert config.active_model is None
+    assert config.thinking_level == "high"
+
+
+@pytest.mark.asyncio
+async def test_builder_consumes_invocation_config_without_reloading(
+    monkeypatch,
+    tmp_path,
+):
+    from unittest.mock import AsyncMock
+    from qwenpaw.cli.task_cmd import _run_task
+    from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+
+    config = AgentProfileConfig(
+        id="task",
+        name="Task",
+        workspace_dir=str(tmp_path),
+        active_model=ModelSlotConfig(provider_id="example", model="demo"),
+    )
+    original_limit = config.running.max_iters
+
+    def unexpected_load(_agent_id):
+        pytest.fail("task configuration was replaced by persisted settings")
+
+    monkeypatch.setattr(config_module, "load_agent_config", unexpected_load)
+    monkeypatch.setattr(
+        "qwenpaw.runtime.builder.apply_session_thinking",
+        AsyncMock(side_effect=lambda ctx, cfg: cfg),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda *_: None,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.agents.skill_system.resolve_effective_skills",
+        lambda *_: [],
+    )
+    monkeypatch.setattr(AgentBuilder, "_init_governor", lambda *_: None)
+    monkeypatch.setattr(
+        AgentBuilder,
+        "_collect_context_recall_tools",
+        lambda *_: [],
+    )
+    monkeypatch.setattr(
+        AgentBuilder,
+        "_collect_driver_tools_and_prompts",
+        AsyncMock(return_value=([], [])),
+    )
+
+    def model_boundary(self, cfg, model_slot_override=None):
+        assert cfg.active_model == config.active_model
+        assert cfg.running.max_iters == 3
+        raise RuntimeError("task settings reached model construction")
+
+    monkeypatch.setattr(AgentBuilder, "build_model", model_boundary)
+    with pytest.raises(
+        RuntimeError,
+        match="task settings reached model construction",
+    ):
+        await _run_task("hello", config, {}, 3, 30, None)
+    assert config.running.max_iters == original_limit

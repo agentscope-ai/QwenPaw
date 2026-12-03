@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from qwenpaw.exceptions import (
     AppBaseException,
+    ModelAdditionError,
 )
 
 from ..agent_context import get_agent_for_request
@@ -29,6 +30,8 @@ from ...config.config import (
     update_agent_config_async,
 )
 from ...hub.model_service.runtime_policy import require_model_route
+from ...plugins.activity import PluginBusyError
+from ...plugins.errors import SDKError
 from ...providers.thinking import ThinkingControl
 from ...providers.model_pool import (
     ModelPoolPage,
@@ -38,6 +41,7 @@ from ...providers.model_pool import (
 from ...providers.provider import (
     ModelInfo,
     ProviderInfo,
+    provider_identity_key,
     validate_custom_provider_id,
 )
 from ...providers.provider_discovery_policy import (
@@ -57,7 +61,9 @@ from ...providers.hub_managed import (
 from ...utils.io_utils import run_sync_io
 from ...utils.logging import sanitize_log_value
 from ...providers.openrouter_provider import OpenRouterProvider
-from ...config.config import ModelSlotConfig
+from ...config.config import ModelSlotConfig, ModelType
+
+from .model_validation import validate_model_slot as _validate_model_slot
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +128,7 @@ def _active_models_info(
             )
     return ActiveModelsInfo(
         active_llm=active_llm,
+        default_models=manager.default_models,
         effective_max_input_length=effective_max_input_length,
     )
 
@@ -164,7 +171,7 @@ class ProviderConfigRequest(BaseModel):
 
 
 def _should_auto_discover(
-    body: ProviderConfigRequest,
+    body: ProviderConfigRequest | CreateCustomProviderRequest,
     provider: object | None,
 ) -> bool:
     """Return whether a saved provider should start discovery."""
@@ -182,8 +189,9 @@ def _should_auto_discover(
 
 
 class ModelSlotRequest(BaseModel):
-    provider_id: str = Field(..., description="Provider to use")
-    model: str = Field(..., description="Model identifier")
+    provider_id: str | None = Field(..., description="Provider to use")
+    model: str | None = Field(..., description="Model identifier")
+    model_type: ModelType = "chat"
     scope: ActiveModelWriteScope = Field(
         ...,
         description="Whether to update the global model or a specific agent",
@@ -202,6 +210,7 @@ class CreateCustomProviderRequest(BaseModel):
     api_key_prefix: str = Field(default="")
     chat_model: CustomChatModelName = Field(default="OpenAIChatModel")
     models: List[ModelInfo] = Field(default_factory=list)
+    auto_discover: bool = True
 
     @field_validator("id")
     @classmethod
@@ -211,7 +220,9 @@ class CreateCustomProviderRequest(BaseModel):
 
 
 class AddModelRequest(BaseModel):
+    model_type: ModelType = "chat"
     template_id: str | None = None
+    max_input_length_auto_detected: int | None = Field(default=None, ge=1)
     id: str = Field(...)
     name: str = Field(...)
     is_free: bool = Field(
@@ -237,6 +248,7 @@ class AddModelRequest(BaseModel):
 
 
 class ModelConfigRequest(BaseModel):
+    model_type: ModelType = "chat"
     thinking_control: ThinkingControl | None = None
     supports_image: bool | None = None
     supports_video: bool | None = None
@@ -288,47 +300,13 @@ class ModelConfigRequest(BaseModel):
     )
     thinking_budget: Optional[int] = Field(
         default=None,
+        ge=1,
         description="Token budget for thinking.",
     )
     reasoning_effort: Optional[str] = Field(
         default=None,
         description="Reasoning effort level (low/medium/high).",
     )
-
-
-def _validate_model_slot(
-    manager: ProviderManager,
-    provider_id: str,
-    model_id: str,
-) -> None:
-    """Validate that the provider and model exist without mutating state."""
-    provider = manager.get_provider(provider_id)
-    if provider is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Provider '{provider_id}' not found.",
-        )
-    if not provider.has_model(model_id):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Model '{model_id}' not found in provider "
-                f"'{provider_id}'."
-            ),
-        )
-    model_info = provider.get_model_info(model_id)
-    if model_info and model_info.availability_status in {
-        "permission_denied",
-        "model_not_found",
-        "incompatible_api",
-    }:
-        reason = (
-            model_info.availability_message or model_info.availability_status
-        )
-        raise HTTPException(
-            status_code=400,
-            detail=f"Model '{model_id}' cannot be activated: {reason}",
-        )
 
 
 async def _load_agent_model(
@@ -344,6 +322,27 @@ async def _load_agent_model(
     return agent_config.active_model
 
 
+def _setup_provider_info(info: ProviderInfo) -> ProviderInfo:
+    """Expose the connection status and stored model lists used for setup."""
+    return ProviderInfo(
+        id=info.id,
+        name=info.name,
+        base_url=info.base_url,
+        api_key=info.masked_api_key(),
+        api_key_prefix=info.api_key_prefix,
+        api_key_prefixes=info.api_key_prefixes,
+        freeze_url=info.freeze_url,
+        require_api_key=info.require_api_key,
+        is_custom=info.is_custom,
+        is_local=info.is_local,
+        enabled=info.enabled,
+        chat_model=info.chat_model,
+        models=info.models,
+        extra_models=info.extra_models,
+        removed_model_ids=info.removed_model_ids,
+    )
+
+
 @router.get(
     "",
     response_model=List[ProviderInfo],
@@ -351,8 +350,17 @@ async def _load_agent_model(
 )
 async def list_all_providers(
     manager: ProviderManager = Depends(get_provider_manager),
+    view: Literal["selected", "stored", "unavailable"] = "selected",
 ) -> List[ProviderInfo]:
-    return await manager.list_provider_info()
+    if view == "selected":
+        return await manager.list_provider_info()
+    if view == "unavailable":
+        saved = await run_sync_io(manager.saved_plugin_provider_infos)
+        return [_setup_provider_info(info) for info in saved.values()]
+    providers = await manager.list_provider_info(
+        include_unselected_models=True,
+    )
+    return [_setup_provider_info(info) for info in providers]
 
 
 @router.get(
@@ -402,6 +410,35 @@ async def preview_model_info(
     )
 
 
+@router.get(
+    "/{provider_id}/config",
+    response_model=ProviderInfo,
+    response_model_include={
+        "id",
+        "name",
+        "base_url",
+        "api_key",
+        "api_key_prefix",
+        "api_key_prefixes",
+        "freeze_url",
+        "require_api_key",
+        "is_custom",
+    },
+)
+async def get_provider_config(
+    provider_id: str,
+    manager: ProviderManager = Depends(get_provider_manager),
+):
+    """Read the editable connection settings, including for an offline plugin."""
+    provider = await run_sync_io(manager.get_provider, provider_id)
+    if provider is None:
+        saved = await run_sync_io(manager.saved_plugin_provider_infos)
+        provider = saved.get(provider_identity_key(provider_id))
+    if provider is None:
+        raise HTTPException(404, f"Provider '{provider_id}' not found")
+    return provider.model_copy(update={"api_key": provider.masked_api_key()})
+
+
 @router.put(
     "/{provider_id}/config",
     response_model=ProviderInfo,
@@ -438,8 +475,14 @@ async def configure_provider(
     name = body.name.strip() if body.name else None
     if name and provider is not None and provider.is_custom:
         config["name"] = name
-    ok = await manager.update_provider_async(provider_id, config)
-    if not ok:
+    if provider is None:
+        saved = await manager.update_saved_plugin_provider_async(
+            provider_id,
+            config,
+        )
+        if saved is not None:
+            return saved.model_copy(update={"api_key": saved.masked_api_key()})
+    if not await manager.update_provider_async(provider_id, config):
         raise HTTPException(
             status_code=404,
             detail=f"Provider '{provider_id}' not found",
@@ -493,7 +536,7 @@ async def create_custom_provider_endpoint(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     provider = await run_sync_io(manager.get_provider, body.id)
-    if _should_auto_discover(ProviderConfigRequest(), provider):
+    if _should_auto_discover(body, provider):
         prepared = await manager.prepare_provider_model_discovery(body.id)
         if prepared is not None:
             background_tasks.add_task(
@@ -751,21 +794,15 @@ async def add_model_endpoint(
     body: AddModelRequest = Body(...),
 ) -> ProviderInfo:
     try:
-        model_payload = {"id": body.id, "name": body.name}
-        for field in (
-            "supports_multimodal",
-            "supports_image",
-            "supports_video",
-            "probe_source",
-            "is_free",
-            f"template_id",
-        ):
-            if field in body.model_fields_set:
-                model_payload[field] = getattr(body, field)
+        model_payload = body.model_dump(exclude_unset=True)
+        if "model_type" in body.model_fields_set:
+            model_payload["config_overrides"] = ["model_type"]
         provider = await manager.add_model_to_provider(
             provider_id=provider_id,
             model_info=ModelInfo(**model_payload),
         )  # Validate provider exists and add model
+    except ModelAdditionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, AppBaseException) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return provider
@@ -876,7 +913,12 @@ async def probe_model_multimodal(
     model_id: str = Path(...),
 ) -> ProbeMultimodalResponse:
     """Probe image and video support by sending lightweight test requests."""
-    result = await manager.probe_model_multimodal(provider_id, model_id)
+    try:
+        result = await manager.probe_model_multimodal(provider_id, model_id)
+    except PluginBusyError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail) from exc
+    except SDKError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return ProbeMultimodalResponse(**result)
@@ -1019,23 +1061,33 @@ async def get_active_models(
 @router.put(
     "/active",
     response_model=ActiveModelsInfo,
-    summary="Set active LLM",
+    summary="Set or clear a model selection",
 )
 async def set_active_model(
     request: Request,
     manager: ProviderManager = Depends(get_provider_manager),
     body: ModelSlotRequest = Body(...),
 ) -> ActiveModelsInfo:
-    """Set active model by scope."""
-    if hub_mode() and body.provider_id == PROVIDER_ID:
+    """Set typed global defaults or an agent's chat model."""
+    if (body.provider_id is None) != (body.model is None):
+        raise HTTPException(
+            status_code=400,
+            detail="provider_id and model must be set or cleared together",
+        )
+    slot = (
+        ModelSlotConfig(provider_id=body.provider_id, model=body.model)
+        if body.provider_id is not None
+        else None
+    )
+    if slot and hub_mode() and slot.provider_id == PROVIDER_ID:
         await run_sync_io(
             managed_slot,
-            ModelSlotConfig(provider_id=body.provider_id, model=body.model),
+            slot,
             explicit=True,
         )
     if body.scope == "global":
         try:
-            await manager.activate_model(body.provider_id, body.model)
+            await manager.set_default_model(body.model_type, slot)
         except (
             FileNotFoundError,
             RuntimeError,
@@ -1059,12 +1111,19 @@ async def set_active_model(
             status_code=400,
             detail="agent_id is required when scope is 'agent'",
         )
+    if body.model_type != "chat" or slot is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Use agent model settings to clear or select decision models"
+            ),
+        )
 
     await run_sync_io(
         _validate_model_slot,
         manager,
-        body.provider_id,
-        body.model,
+        slot.provider_id,
+        slot.model,
     )
 
     try:
@@ -1074,10 +1133,7 @@ async def set_active_model(
         )
 
         def apply_active_model(agent_config: AgentProfileConfig) -> None:
-            agent_config.active_model = ModelSlotConfig(
-                provider_id=body.provider_id,
-                model=body.model,
-            )
+            agent_config.active_model = slot
 
         await update_agent_config_async(
             workspace.agent_id,
@@ -1103,16 +1159,13 @@ async def set_active_model(
             detail="Failed to save active model to agent config",
         ) from exc
 
-    if body.provider_id != PROVIDER_ID:
-        manager.maybe_probe_multimodal(body.provider_id, body.model)
+    if slot.provider_id != PROVIDER_ID:
+        manager.maybe_probe_multimodal(slot.provider_id, slot.model)
 
     return await run_sync_io(
         _active_models_info,
         manager,
-        ModelSlotConfig(
-            provider_id=body.provider_id,
-            model=body.model,
-        ),
+        slot,
     )
 
 

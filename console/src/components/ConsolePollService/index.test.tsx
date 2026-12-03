@@ -4,6 +4,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getPushMessages: vi.fn(),
   setApprovals: vi.fn(),
+  native: false,
+  subscribeDesktop: vi.fn(),
+  selectedAgent: "agent-1",
+}));
+
+vi.mock("../../stores/agentStore", () => ({
+  useAgentStore: (selector: (state: { selectedAgent: string }) => unknown) =>
+    selector({ selectedAgent: mocks.selectedAgent }),
+}));
+
+vi.mock("../../tauri/backendRuntime", () => ({
+  isDesktopApp: () => mocks.native,
+}));
+
+vi.mock("../../tauri/consoleNotifications", () => ({
+  subscribeDesktopConsolePush: mocks.subscribeDesktop,
+  configureDesktopApprovalNotifications: vi.fn(async () => undefined),
+  configureDesktopSystemNotifications: vi.fn(async () => undefined),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => undefined),
 }));
 
 vi.mock("../../api/modules/console", () => ({
@@ -23,6 +45,7 @@ import ConsolePollService from "./index";
 import type { PendingApproval, PushMessage } from "../../api/modules/console";
 
 const POLL_INTERVAL_MS = 2500;
+const BACKGROUND_POLL_INTERVAL_MS = 30000;
 const AUTO_DISMISS_MS = 8000;
 const TITLE_BLINK_PREFIX = "\u2022 ";
 
@@ -49,6 +72,14 @@ const respond = (
   messages,
   ...(pending_approvals ? { pending_approvals } : {}),
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 /** Advance the poll interval and let the request settle. */
 const poll = async (ms = POLL_INTERVAL_MS) => {
@@ -79,6 +110,9 @@ describe("ConsolePollService", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mocks.getPushMessages.mockReset();
+    mocks.native = false;
+    mocks.selectedAgent = "agent-1";
+    mocks.subscribeDesktop.mockReset();
     mocks.setApprovals.mockReset();
     mocks.getPushMessages.mockResolvedValue(respond([]));
     document.title = "QwenPaw";
@@ -92,6 +126,75 @@ describe("ConsolePollService", () => {
   });
 
   // ── initial render and polling ──────────────────────────────────────────
+
+  it("consumes native snapshots without starting browser HTTP polling", async () => {
+    mocks.native = true;
+    const disconnect = vi.fn();
+    let accept: ((snapshot: ReturnType<typeof respond>) => void) | undefined;
+    mocks.subscribeDesktop.mockImplementation(async (onSnapshot) => {
+      accept = onSnapshot;
+      return disconnect;
+    });
+    const view = render(<ConsolePollService />);
+    await poll(0);
+    act(() => accept?.(respond([msg("native")], [approval()])));
+    expect(screen.getByText("text native")).toBeVisible();
+    expect(mocks.setApprovals).toHaveBeenCalledWith([approval()]);
+    setHidden(true);
+    fireVisibility("hidden");
+    await poll(BACKGROUND_POLL_INTERVAL_MS);
+    expect(mocks.getPushMessages).not.toHaveBeenCalled();
+    expect(mocks.subscribeDesktop).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("disposes a late native subscription after unmount", async () => {
+    mocks.native = true;
+    const startup = deferred<() => void>();
+    const disconnect = vi.fn();
+    mocks.subscribeDesktop.mockReturnValue(startup.promise);
+    const view = render(<ConsolePollService />);
+    view.unmount();
+    await act(async () => startup.resolve(disconnect));
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("reconnects the native source when the selected agent changes", async () => {
+    mocks.native = true;
+    const firstDisconnect = vi.fn();
+    const secondDisconnect = vi.fn();
+    mocks.subscribeDesktop
+      .mockResolvedValueOnce(firstDisconnect)
+      .mockResolvedValueOnce(secondDisconnect);
+    const view = render(<ConsolePollService />);
+    await poll(0);
+    mocks.selectedAgent = "agent-2";
+    view.rerender(<ConsolePollService />);
+    await poll(0);
+    expect(firstDisconnect).toHaveBeenCalledOnce();
+    expect(mocks.subscribeDesktop).toHaveBeenCalledTimes(2);
+    view.unmount();
+    expect(secondDisconnect).toHaveBeenCalledOnce();
+  });
+
+  it("cleans a superseded native subscription without replacing the current one", async () => {
+    mocks.native = true;
+    const first = deferred<() => void>();
+    const oldDisconnect = vi.fn();
+    const newDisconnect = vi.fn();
+    mocks.subscribeDesktop
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(newDisconnect);
+    const view = render(<ConsolePollService />);
+    act(() => window.dispatchEvent(new Event("qwenpaw:auth-changed")));
+    await poll(0);
+    await act(async () => first.resolve(oldDisconnect));
+    expect(oldDisconnect).toHaveBeenCalledOnce();
+    expect(newDisconnect).not.toHaveBeenCalled();
+    view.unmount();
+    expect(newDisconnect).toHaveBeenCalledOnce();
+  });
 
   it("renders nothing while there are no messages", async () => {
     const { container } = render(<ConsolePollService />);
@@ -121,6 +224,99 @@ describe("ConsolePollService", () => {
     await poll(10000);
 
     expect(mocks.getPushMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the background interval while the tab is hidden", async () => {
+    render(<ConsolePollService />);
+    await poll(0);
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(1);
+
+    setHidden(true);
+    fireVisibility("hidden");
+    await poll(POLL_INTERVAL_MS);
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(1);
+
+    await poll(30000 - POLL_INTERVAL_MS);
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes immediately when the tab becomes visible", async () => {
+    render(<ConsolePollService />);
+    await poll(0);
+
+    setHidden(true);
+    fireVisibility("hidden");
+    await poll(POLL_INTERVAL_MS);
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(1);
+
+    setHidden(false);
+    fireVisibility("visible");
+    await poll(0);
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not create duplicate timers across visibility changes", async () => {
+    render(<ConsolePollService />);
+    await poll(0);
+
+    setHidden(true);
+    fireVisibility("hidden");
+    fireVisibility("hidden");
+    await poll(30000);
+
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not overlap polling requests", async () => {
+    const pending = deferred<ReturnType<typeof respond>>();
+    mocks.getPushMessages
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(respond([]));
+    render(<ConsolePollService />);
+    await poll(0);
+
+    await poll(POLL_INTERVAL_MS * 4);
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(1);
+
+    pending.resolve(respond([]));
+    await poll(0);
+    await poll(POLL_INTERVAL_MS);
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("queues only one immediate refresh when visibility returns in-flight", async () => {
+    const pending = deferred<ReturnType<typeof respond>>();
+    mocks.getPushMessages
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(respond([]));
+    render(<ConsolePollService />);
+    await poll(0);
+
+    setHidden(true);
+    fireVisibility("hidden");
+    setHidden(false);
+    fireVisibility("visible");
+    fireVisibility("visible");
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(1);
+
+    pending.resolve(respond([]));
+    await poll(0);
+
+    expect(mocks.getPushMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not update state after unmounting an in-flight request", async () => {
+    const pending = deferred<ReturnType<typeof respond>>();
+    mocks.getPushMessages.mockReturnValueOnce(pending.promise);
+    const { unmount } = render(<ConsolePollService />);
+    await poll(0);
+
+    unmount();
+    pending.resolve(respond([msg("late")], [approval({ request_id: "late" })]));
+    await poll(0);
+
+    expect(mocks.setApprovals).not.toHaveBeenCalled();
+    expect(screen.queryByText("text late")).not.toBeInTheDocument();
   });
 
   it("keeps polling after a request rejects", async () => {
@@ -384,6 +580,28 @@ describe("ConsolePollService", () => {
 
   // ── title blinking ──────────────────────────────────────────────────────
 
+  it("keeps one completion dot while notification blinking is active", async () => {
+    setHidden(true);
+    mocks.getPushMessages.mockResolvedValue(respond([msg("m1")]));
+    render(<ConsolePollService />);
+    await poll(0);
+    act(() => {
+      document.title = "• Project plan · QwenPaw";
+      document.dispatchEvent(
+        new CustomEvent("qwenpaw:document-title-change", {
+          detail: document.title,
+        }),
+      );
+    });
+
+    await poll(800);
+    expect(document.title).toBe("• Project plan · QwenPaw");
+    await poll(800);
+    expect(document.title).toBe("• Project plan · QwenPaw");
+    await poll(AUTO_DISMISS_MS);
+    expect(document.title).toBe("• Project plan · QwenPaw");
+  });
+
   it("does not blink the title while the tab is visible", async () => {
     mocks.getPushMessages.mockResolvedValue(respond([msg("m1")]));
     render(<ConsolePollService />);
@@ -467,14 +685,15 @@ describe("ConsolePollService", () => {
     await poll(0);
 
     mocks.getPushMessages.mockResolvedValue(respond([msg("m2")]));
-    await poll();
+    await poll(BACKGROUND_POLL_INTERVAL_MS);
 
+    const titleBeforeNextBlink = document.title;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
 
     // A doubled loop would flip the prefix twice and land back on the plain title.
-    expect(document.title).toBe(`${TITLE_BLINK_PREFIX}QwenPaw`);
+    expect(document.title).not.toBe(titleBeforeNextBlink);
   });
 
   it("restores the title on unmount while blinking", async () => {
@@ -506,4 +725,61 @@ describe("ConsolePollService", () => {
 
     expect(document.title).toBe(`${TITLE_BLINK_PREFIX}Original Page`);
   });
+
+  it.each(["Models · QwenPaw", "Project plan · QwenPaw"])(
+    "blinks the latest page or session title (%s)",
+    async (title) => {
+      mocks.getPushMessages.mockResolvedValue(respond([]));
+      render(<ConsolePollService />);
+      await poll(0);
+
+      act(() => {
+        document.title = title;
+        document.dispatchEvent(
+          new CustomEvent("qwenpaw:document-title-change", {
+            detail: document.title,
+          }),
+        );
+      });
+      setHidden(true);
+      fireVisibility("hidden");
+      mocks.getPushMessages.mockResolvedValue(respond([msg("m1")]));
+      await poll(BACKGROUND_POLL_INTERVAL_MS);
+      await poll(800);
+
+      expect(document.title).toBe(`${TITLE_BLINK_PREFIX}${title}`);
+
+      setHidden(false);
+      fireVisibility("visible");
+      expect(document.title).toBe(title);
+    },
+  );
+
+  it.each(["Models · QwenPaw", "Renamed conversation · QwenPaw"])(
+    "adopts the latest title while blinking is active (%s)",
+    async (title) => {
+      setHidden(true);
+      mocks.getPushMessages.mockResolvedValue(respond([msg("m1")]));
+      render(<ConsolePollService />);
+      await poll(0);
+      await poll(800);
+      expect(document.title).toBe(`${TITLE_BLINK_PREFIX}QwenPaw`);
+
+      act(() => {
+        document.title = title;
+        document.dispatchEvent(
+          new CustomEvent("qwenpaw:document-title-change", {
+            detail: document.title,
+          }),
+        );
+      });
+      await poll(1600);
+
+      expect(document.title).toBe(`${TITLE_BLINK_PREFIX}${title}`);
+
+      setHidden(false);
+      fireVisibility("visible");
+      expect(document.title).toBe(title);
+    },
+  );
 });

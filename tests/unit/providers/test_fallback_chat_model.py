@@ -22,6 +22,7 @@ from agentscope.model._model_response import ChatResponse, StructuredResponse
 from agentscope.model._model_usage import ChatUsage
 
 from qwenpaw.agents import model_factory
+from qwenpaw.config.config import ModelSlotConfig
 from qwenpaw.providers.capping_formatter import (
     _CappingAnthropicFormatter,
     _CappingOpenAIFormatter,
@@ -29,6 +30,10 @@ from qwenpaw.providers.capping_formatter import (
 from qwenpaw.providers.fallback_chat_model import (
     FallbackChatModel,
     install_fallback_notice_sink,
+)
+from qwenpaw.providers.model_selection import (
+    current_model_slot,
+    runtime_model_context,
 )
 from qwenpaw.providers.rate_limiter import _limiters
 from qwenpaw.providers.retry_chat_model import (
@@ -103,8 +108,8 @@ class FormattingFakeModel(FakeModel):
 class HttpError(Exception):
     """Exception carrying an HTTP status."""
 
-    def __init__(self, status_code: int) -> None:
-        super().__init__(f"HTTP {status_code}")
+    def __init__(self, status_code: int, message: str | None = None) -> None:
+        super().__init__(message or f"HTTP {status_code}")
         self.status_code = status_code
 
 
@@ -239,6 +244,68 @@ async def test_falls_back_when_primary_model_is_not_found() -> None:
             "reason_kind": "model_not_found",
         },
     ]
+
+
+async def test_falls_back_when_primary_quota_returns_http_400() -> None:
+    primary = FakeModel(
+        "primary",
+        HttpError(400, "quota exceeded"),
+        provider_id="primary-provider",
+    )
+    fallback = FakeModel(
+        "fallback",
+        lambda: _response("fallback-ok"),
+        provider_id="fallback-provider",
+    )
+    model = FallbackChatModel([primary, fallback])
+
+    response = await model(messages=[], tools=[])
+
+    assert response.content[0]["text"] == "fallback-ok"
+    assert primary.calls == 1
+    assert fallback.calls == 1
+    assert response.metadata["qwenpaw_model_fallbacks"] == [
+        {
+            "type": "model_fallback",
+            "from_provider_id": "primary-provider",
+            "from_model_id": "primary",
+            "to_provider_id": "fallback-provider",
+            "to_model_id": "fallback",
+            "reason_kind": "quota_exceeded",
+        },
+    ]
+
+
+async def test_quota_400_falls_back_without_retrying_primary() -> None:
+    _limiters.clear()
+    try:
+        primary = FakeModel("primary", HttpError(400, "quota exceeded"))
+        retried_primary = RetryChatModel(
+            primary,
+            retry_config=RetryConfig(
+                enabled=True,
+                max_retries=3,
+                backoff_base=0.1,
+                backoff_cap=0.1,
+            ),
+            rate_limit_config=RateLimitConfig(
+                max_concurrent=1,
+                max_qpm=0,
+                pause_seconds=1.0,
+                jitter_range=0.0,
+                acquire_timeout=10.0,
+            ),
+        )
+        fallback = FakeModel("fallback", lambda: _response("fallback-ok"))
+        model = FallbackChatModel([retried_primary, fallback])
+
+        response = await model(messages=[], tools=[])
+
+        assert response.content[0]["text"] == "fallback-ok"
+        assert primary.calls == 1
+        assert fallback.calls == 1
+    finally:
+        _limiters.clear()
 
 
 @pytest.mark.parametrize(
@@ -581,15 +648,31 @@ async def test_usage_and_model_key_follow_actual_fallback(
     )
     model = FallbackChatModel([wrapped_primary, wrapped_fallback])
 
-    response = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in response]
+    primary_slot = ModelSlotConfig(
+        provider_id="primary-provider",
+        model="primary",
+    )
+    fallback_slot = ModelSlotConfig(
+        provider_id="fallback-provider",
+        model="fallback",
+    )
+    with runtime_model_context(model):
+        assert current_model_slot() == primary_slot
+        response = await model(messages=[], tools=[])
+        assert model.model_key == "fallback-provider:fallback"
+        async for chunk in response:
+            assert current_model_slot() == fallback_slot
+            assert chunk.metadata["qwenpaw_actual_model"]["provider_id"] == (
+                fallback_slot.provider_id
+            )
+        assert current_model_slot() == primary_slot
     usage = TokenRecordingModelWrapper.pop_usage_for_session(
         "fallback-session",
     )
 
     # Usage is attributed per slot by TokenRecordingModelWrapper; the
     # wrapper's own identity resets to the primary once the stream ends.
-    assert model.model_key == "primary"
+    assert model.model_key == "primary-provider:primary"
     assert usage is not None
     assert usage["provider_id"] == "fallback-provider"
     assert usage["model_name"] == "fallback"

@@ -15,7 +15,7 @@ Example:
 from __future__ import annotations
 
 import logging
-from typing import Dict
+from typing import Dict, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,11 @@ class CommandRegistry:
         - Level 15: Insert between high and normal
     """
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        control_resolver: Callable[[str], bool] | None = None,
+    ):
         """Initialize command registry with default priorities."""
         # Predefined priority names → level numbers
         self._priority_names: Dict[str, int] = {
@@ -52,9 +56,11 @@ class CommandRegistry:
 
         # Command prefix → priority level (fast lookup)
         self._command_to_level: Dict[str, int] = {}
+        self._command_owners: Dict[str, str] = {}
 
         # Default priority level for unknown commands
         self._default_level = 20  # normal
+        self._control_resolver = control_resolver
 
         # Register default control commands
         self._register_defaults()
@@ -65,6 +71,7 @@ class CommandRegistry:
         """Register default control commands."""
         # Critical (0): Control commands requiring immediate response
         self.register_command("/stop", priority_level=0)
+        self.register_command("/shell-local", priority_level=0)
 
         # High (10): Daemon commands (/daemon <sub> and short aliases)
         # Full daemon commands
@@ -96,6 +103,8 @@ class CommandRegistry:
         command_prefix: str,
         priority: str | None = None,
         priority_level: int | None = None,
+        *,
+        owner: str | None = None,
     ) -> None:
         """Register command to priority level.
 
@@ -131,7 +140,22 @@ class CommandRegistry:
 
         # Register to lookup table
         prefix_lower = command_prefix.lower()
+        if owner is not None and prefix_lower in self._command_to_level:
+            existing = self._command_owners.get(prefix_lower)
+            occupant = existing or "core"
+            if occupant != owner:
+                from ...runtime.occupancy import occupancy_conflict
+
+                raise ValueError(
+                    occupancy_conflict(
+                        "control_command",
+                        prefix_lower.lstrip("/"),
+                        occupant,
+                    ),
+                )
         self._command_to_level[prefix_lower] = level
+        if owner is not None:
+            self._command_owners[prefix_lower] = owner
 
         logger.info(
             f"Registered command: {command_prefix} → level={level}",
@@ -159,6 +183,9 @@ class CommandRegistry:
 
         if not query_lower.startswith("/"):
             return False
+
+        if self._control_resolver and self._control_resolver(query):
+            return True
 
         sorted_prefixes = sorted(
             self._command_to_level.keys(),
@@ -209,16 +236,18 @@ class CommandRegistry:
                 next_char_idx = len(prefix)
                 if next_char_idx >= len(query_lower):
                     logger.debug(
-                        f"Query '{query[:30]}' → priority_level={level}",
+                        f"Command {prefix}: priority_level={level}",
                     )
                     return level
                 next_char = query_lower[next_char_idx]
                 if next_char in (" ", "\t", "\n"):
                     logger.debug(
-                        f"Query '{query[:30]}' → priority_level={level}",
+                        f"Command {prefix}: priority_level={level}",
                     )
                     return level
 
+        if self._control_resolver and self._control_resolver(query):
+            return 10
         return self._default_level
 
     def get_priority_name(self, level: int) -> str:
@@ -258,11 +287,17 @@ class CommandRegistry:
         """
         return dict(self._command_to_level)
 
-    def unregister_command(self, command_prefix: str) -> bool:
+    def unregister_command(
+        self,
+        command_prefix: str,
+        *,
+        owner: str | None = None,
+    ) -> bool:
         """Remove a command from the priority registry.
 
         Args:
             command_prefix: Command prefix to remove (e.g. ``"/mystatus"``).
+            owner: Plugin id that must still own the row.
 
         Returns:
             ``True`` if the command was found and removed, ``False``
@@ -274,7 +309,10 @@ class CommandRegistry:
                 f"unregister_command: '{command_prefix}' not registered",
             )
             return False
+        if owner is not None and self._command_owners.get(key) != owner:
+            return False
         del self._command_to_level[key]
+        self._command_owners.pop(key, None)
         logger.info(f"Unregistered command from priority registry: {key}")
         return True
 

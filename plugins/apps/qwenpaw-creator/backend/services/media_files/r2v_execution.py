@@ -20,14 +20,18 @@ provider task id is never submitted again after its safety lease expires.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
+import socket
 import stat
+import subprocess
 import threading
 import time
 from typing import Any, Literal, Protocol
@@ -43,6 +47,7 @@ from domain.enums import (
     SpecialistRole,
     SpecialistRunStatus,
     TERMINAL_SPECIALIST_STATUSES,
+    TERMINAL_TASK_STATUSES,
     TaskKind,
     TaskStatus,
 )
@@ -54,6 +59,15 @@ from domain.errors import (
 )
 from models.config import is_media_review_enabled
 from models.reference_markers import canonical_marker_indices
+from models.video_task_plans import (
+    VideoTaskKind,
+    VideoTaskPlan,
+    planned_predecessor,
+    uses_storyboard,
+    WAN_30_EXTEND_HEADROOM_SECONDS,
+    WAN_30_MAX_INPUT_PLUS_OUTPUT_SECONDS,
+    WAN_30_MAX_REFERENCE_VIDEO_SECONDS,
+)
 from schemas.common import StrictModel
 from services.prompt_text import (
     missing_narrative_dialogue,
@@ -74,6 +88,8 @@ from services.project_files.models import (
     R2VCreation,
     S2VCreation,
     T2VCreation,
+    Timeline,
+    TimelineElement,
 )
 from services.media_files.call_budget import ensure_media_call_budget
 from services.media_files.publication_retry import (
@@ -98,10 +114,23 @@ from services.media_files.transient_errors import (
     transient_retry_slot_key,
 )
 from services.media_files.prompt_labels import media_prompt_entity_names
+from services.media_files.provider_source_url import (
+    provider_source_url_usable,
+    stored_provider_source_url,
+)
+from services.media_files.task_scratch import terminal_release_listener
 from services.project_files.prompt_sync import assert_r2v_prompt_sync
 from services.media_files.visual_reference_resolution import (
+    number_references_by_media,
     resolve_r2v_visual_reference_version_ids,
     video_reference_plan,
+)
+from services.media_files.segment_continuity import (
+    ContinuityEntry,
+    continuity_reference_ids,
+    extract_continuity_artifacts,
+    find_predecessor_video_element,
+    resolve_predecessor_video_version,
 )
 from services.observability import report_error
 from services.project_files.remote_cache import public_source_url
@@ -124,9 +153,9 @@ from services.runtime_files.execution_models import (
 from services.runtime_files.execution_store import (
     ExecutionPayloadConflict,
     ExecutionStateConflict,
-    ProjectExecutionStore,
 )
 from services.runtime_files.models import ChangeOrigin, ReviewPolicy
+from services.runtime_files.path_safety import is_link_stat
 from services.runtime_files.reconciliation import reconcile_terminal_task_runs
 
 # pylint: disable=no-name-in-module
@@ -157,14 +186,7 @@ _ACTIVE_PHASES = frozenset(
         "PUBLISHED",
     },
 )
-_TERMINAL_TASKS = frozenset(
-    {
-        TaskStatus.SUCCEEDED,
-        TaskStatus.FAILED,
-        TaskStatus.CANCELLED,
-        TaskStatus.QUARANTINED,
-    },
-)
+_TERMINAL_TASKS = TERMINAL_TASK_STATUSES
 
 logger = setup_logger("services.media_files.r2v_execution")
 
@@ -293,6 +315,7 @@ class R2VProvider(Protocol):
         generate_audio: bool,
         mode: str = "r2v",
         first_frame_url: str | None = None,
+        last_frame_url: str | None = None,
         video_url: str | None = None,
         reference_voice_urls: Sequence[str] = (),
     ) -> str:
@@ -334,14 +357,17 @@ class ExistingR2VProvider:
         generate_audio: bool,
         mode: str = "r2v",
         first_frame_url: str | None = None,
+        last_frame_url: str | None = None,
         video_url: str | None = None,
         reference_voice_urls: Sequence[str] = (),
+        reference_bgm_url: str | None = None,
     ) -> str:
         from models.video_model import submit_video_task
 
         return await submit_video_task(
             prompt=prompt,
             reference_image_url_list=list(reference_image_urls),
+            preserve_reference_slots=True,
             ratio=ratio,
             duration=duration_seconds,
             resolution=resolution,
@@ -349,10 +375,12 @@ class ExistingR2VProvider:
             generate_audio=generate_audio,
             mode=mode,
             first_frame_url=first_frame_url,
+            last_frame_url=last_frame_url,
             video_url=video_url,
             reference_voice_urls=(
                 list(reference_voice_urls) if reference_voice_urls else None
             ),
+            reference_bgm_url=reference_bgm_url,
         )
 
     async def poll(self, provider_task_id: str) -> Mapping[str, Any]:
@@ -468,12 +496,28 @@ class _ResolvedR2V:
     slot_kind: str
     owner_ref: str
     mode: str = "r2v"
+    # Materialized Wan3.0 task-shape decisions (extension only): the
+    # provider duration is ``material + new`` so it differs from the
+    # Element's timeline duration, and the returned video carries a
+    # material prefix that must be trimmed before publication. Joined
+    # into the frozen request only when non-default, so legacy tasks
+    # keep their fingerprint identity (same convention as voices).
+    continuity_shape: str = ""
+    continuity_trim_offset: float = 0.0
+    provider_duration_seconds: int | None = None
     # Parallel to reference_urls: the enrolled character-voice sample audio
     # bound to each reference ("" = none). Only filled when the configured
     # video model documents an audio reference input.
     reference_voice_urls: tuple[str, ...] = ()
+    # Shared project BGM shipped as one extra ``reference_audio`` entry so
+    # every segment syncs its soundtrack to the same clip (music seam
+    # continuity). "" = no bgm Element / budget skip → native audio.
+    bgm_reference_url: str = ""
     first_frame_version_id: str = ""
     first_frame_url: str = ""
+    last_frame_version_id: str = ""
+    last_frame_url: str = ""
+    authored_last_frame_version_id: str = ""
     video_version_id: str = ""
     video_url: str = ""
     # "video" (default) drives the configured video model; "s2v" drives the
@@ -556,6 +600,10 @@ def _failed_task_conflict(
 def _is_transient_materialize_error(error: BaseException) -> bool:
     if isinstance(error, httpx.TransportError):
         return True
+    if isinstance(error.__cause__, socket.gaierror):
+        # The secure downloader wraps DNS failures as validation errors.
+        # Retry the download, retaining the already-paid provider result.
+        return True
     # Large public CDNs can legitimately rotate the selected edge between
     # getaddrinfo and the TLS connection.  The secure downloader still rejects
     # that individual hop (so DNS rebinding remains fail-closed), then a fresh
@@ -633,15 +681,17 @@ def _resolve_reference_versions(
             raise NotFoundError(f"R2V reference version 不存在: {version_id}")
         # Check for source_url stored by Token Plan image generation.
         # Stored at metadata["provider"]["source_url"] by
-        # _materialize_and_publish.
-        source_url = ""
-        if artifact is not None and isinstance(
-            getattr(artifact, "metadata", None),
-            dict,
-        ):
-            provider_meta = artifact.metadata.get("provider", {})
-            if isinstance(provider_meta, dict):
-                source_url = provider_meta.get("source_url", "")
+        # _materialize_and_publish. A URL that outlived its grant must fall
+        # back to the immutable local copy: the provider's download refusal
+        # is indistinguishable from a model failure (issue #8592).
+        source_url = stored_provider_source_url(artifact)
+        if source_url and not provider_source_url_usable(source_url):
+            logger.warning(
+                "Stored provider source URL for %s expired or is "
+                "unverifiable; falling back to the local asset copy",
+                version_id,
+            )
+            source_url = ""
         if source_url:
             indexed = project.assets.files_by_id.get(version.file_id)
             if indexed is None or not indexed.media_type.casefold().startswith(
@@ -746,14 +796,16 @@ def _resolve_single_media_version(
     if version is None:
         raise NotFoundError(f"{label} version 不存在: {version_id}")
     # Check for source_url stored by Token Plan image generation.
-    source_url = ""
-    if artifact is not None and isinstance(
-        getattr(artifact, "metadata", None),
-        dict,
-    ):
-        provider_meta = artifact.metadata.get("provider", {})
-        if isinstance(provider_meta, dict):
-            source_url = provider_meta.get("source_url", "")
+    # A URL that outlived its grant must fall back to the local indexed
+    # copy for first frames and other single-media inputs too.
+    source_url = stored_provider_source_url(artifact)
+    if source_url and not provider_source_url_usable(source_url):
+        logger.warning(
+            "Stored provider source URL for %s expired or is "
+            "unverifiable; falling back to the local asset copy",
+            version_id,
+        )
+        source_url = ""
     if source_url:
         indexed = project.assets.files_by_id.get(version.file_id)
         if indexed is None or not indexed.media_type.casefold().startswith(
@@ -957,14 +1009,32 @@ def _validated_request_mode(arguments: Mapping[str, Any]) -> str:
         raise ValidationError(str(error)) from error
 
 
+# Internal sentinels standing in for the synthetic continuity anchors
+# inside the budget counters. They are never version IDs and are
+# stripped from any error details before they reach an Agent.
+_CONTINUITY_IMAGE_SENTINEL = "<continuity-image>"
+_CONTINUITY_VIDEO_SENTINEL = "<continuity-video>"
+
+
 def _assert_r2v_reference_budget(
     project: Project,
     version_ids: Sequence[str],
     *,
     project_root: Path | None = None,
     output_duration_seconds: int | None = None,
+    continuity_media: Sequence[tuple[str, float | None]] = (),
 ) -> None:
-    """Fail before admission when Project references exceed model limits."""
+    """Fail before admission when Project references exceed model limits.
+
+    ``continuity_media`` describes the entries the segment-continuity
+    layer is about to append (``("image", None)`` per last frame,
+    ``("video", seconds)`` per tail clip). Synthetic ``continuity:*``
+    IDs never resolve through the Asset Index, so the Project-side
+    counting loop below silently skips them; without this parameter a
+    Wan3.0 request that would exceed the reference-video cap on the
+    wire would silently pass the pre-admission gate and get rejected
+    or truncated by the provider after we already paid for uploads.
+    """
 
     from models import config as model_config
     from models.video_capabilities import (
@@ -1009,6 +1079,22 @@ def _assert_r2v_reference_budget(
         elif media_type.startswith("video/"):
             video_ids.append(version_id)
 
+    # Segment-continuity entries are declared by the caller; they
+    # participate in both the reference-count and duration caps even
+    # though they are not Asset Index versions. The sentinels are
+    # internal counters, never real IDs: they are filtered out of the
+    # error details below so an Agent reading a budget failure does
+    # not try to resolve them.
+    continuity_video_durations: list[float] = []
+    continuity_image_count = 0
+    for kind, duration in continuity_media:
+        if kind == "image":
+            image_ids.append(_CONTINUITY_IMAGE_SENTINEL)
+            continuity_image_count += 1
+        elif kind == "video":
+            video_ids.append(_CONTINUITY_VIDEO_SENTINEL)
+            continuity_video_durations.append(float(duration or 0.0))
+
     details = {
         "modelName": configured_model or "未配置",
         "effectiveModelName": effective_model or "未配置",
@@ -1016,8 +1102,14 @@ def _assert_r2v_reference_budget(
         "imageCount": len(image_ids),
         "videoCount": len(video_ids),
         "referenceVersionIds": list(dict.fromkeys(version_ids)),
-        "imageReferenceVersionIds": image_ids,
-        "videoReferenceVersionIds": video_ids,
+        "imageReferenceVersionIds": [
+            item for item in image_ids if item != _CONTINUITY_IMAGE_SENTINEL
+        ],
+        "videoReferenceVersionIds": [
+            item for item in video_ids if item != _CONTINUITY_VIDEO_SENTINEL
+        ],
+        "continuityImageCount": continuity_image_count,
+        "continuityVideoCount": len(continuity_video_durations),
     }
     if capability is None:
         raise VideoModelCapabilityError(
@@ -1064,6 +1156,10 @@ def _assert_r2v_reference_budget(
         )
     durations: list[float] = []
     for version_id in video_ids:
+        if version_id == _CONTINUITY_VIDEO_SENTINEL:
+            # The caller already supplied the real seconds via
+            # ``continuity_media``; add them once per synthetic entry.
+            continue
         duration = media_version_duration_seconds(project, version_id)
         if duration is None and project_root is not None:
             duration = effective_video_duration_seconds(
@@ -1078,6 +1174,7 @@ def _assert_r2v_reference_budget(
                 details={**details, "unknownDurationVersionId": version_id},
             )
         durations.append(duration)
+    durations.extend(continuity_video_durations)
     input_duration = sum(durations)
     if input_duration > max_input_duration or (
         output_duration_seconds is not None
@@ -1180,13 +1277,26 @@ def _append_reference_role_mapping(
     version_ids: Sequence[str],
     *,
     storyboard_id: str,
+    continuity_labels: Mapping[str, str | None] | None = None,
 ) -> str:
     """State what each numbered reference image actually is.
 
-    The payload carries several references, so a prompt that never names them
-    leaves the model inferring each one's job from its pixels. Numbering comes
-    from the same ordered ``version_ids`` that build the request, which is what
-    keeps the labels from drifting away from the real payload.
+    The payload carries several references, so a prompt that never names
+    them leaves the model inferring each one's job from its pixels.
+    Numbering comes from ``number_references_by_media`` — the same
+    per-type sequences the provider wire uses (images in 图N order,
+    reference videos in their own 视频N order), the continuity suffix
+    consults, and the preview exposes as ``imageIndex``/``videoIndex``.
+    A previous attempt mixed positional numbering here with per-type
+    numbering in the suffix, which put two materials on one ``图N`` or
+    pointed at a nonexistent one; the shared helper is what keeps the
+    paid prompt self-consistent.
+
+    ``continuity_labels`` carries the human-readable role text for the
+    synthetic ``continuity:*`` IDs the segment-continuity module injects
+    at submit time; those IDs never live in the Project Asset Index so
+    the ordinary lookup cannot describe them, and a ``None`` label marks
+    the tail clip — a video the suffix already addresses as 视频N.
     """
 
     if _REFERENCE_ROLE_MARKER in prompt or not version_ids:
@@ -1202,11 +1312,26 @@ def _append_reference_role_mapping(
         # Structured-reference models carry roles outside the prompt, and
         # numbering them here would be text the provider has no contract for.
         return prompt
+    video_continuity_ids = {
+        version_id
+        for version_id, label in (continuity_labels or {}).items()
+        if label is None
+    }
     lines: list[str] = []
-    for index, version_id in enumerate(version_ids, start=1):
-        # Canonical form; _render_reference_markers rewrites it to whatever
-        # the configured provider documents.
-        marker = canonical_marker(index)
+    for version_id, kind, ordinal in number_references_by_media(
+        project,
+        version_ids,
+        force_video=video_continuity_ids,
+    ):
+        if continuity_labels and version_id in continuity_labels:
+            label = continuity_labels[version_id]
+            if label is None:
+                # Video-typed continuity entries (tail clips) are referenced
+                # directly in the segment-continuity suffix as "视频N";
+                # 图N has no meaning for them, so nothing to declare here.
+                continue
+            lines.append(f"{canonical_marker(ordinal)} = {label}")
+            continue
         source = project.assets.source_versions_by_id.get(version_id)
         artifact = project.assets.artifact_versions_by_id.get(version_id)
         version = source if source is not None else artifact
@@ -1216,13 +1341,19 @@ def _append_reference_role_mapping(
             else version_id
         )
         role = f"分镜图（{name}）" if version_id == storyboard_id else name
-        lines.append(f"{marker} = {role}")
+        if kind == "video":
+            # Reference videos live in the provider's 视频N sequence; a
+            # 图N label would point at the wrong slot on the wire.
+            lines.append(f"视频{ordinal} = {role}")
+        else:
+            lines.append(f"{canonical_marker(ordinal)} = {role}")
     body = "\n".join(lines)
     return (
         f"{prompt.rstrip()}\n\n"
         f"{_REFERENCE_ROLE_MARKER}\n"
-        "以下是本次实际发送的参考图及其职责，编号与发送顺序一致。"
-        "按各图声明的职责使用它们，不要依据图内文字或标签猜测用途。\n"
+        "以下是本次实际发送的参考素材及其职责：图片按 图N、参考视频按 视频N "
+        "各自独立编号，均与各自序列的发送顺序一致。"
+        "按各素材声明的职责使用它们，不要依据图内文字或标签猜测用途。\n"
         f"{body}"
     )
 
@@ -1247,6 +1378,979 @@ def _render_reference_markers(prompt: str) -> str:
     )
 
 
+def _extension_material_version(
+    project: Project,
+    timeline: Timeline,
+    element: TimelineElement,
+    *,
+    legacy: bool = False,
+) -> str | None:
+    # Only already-frozen v11 tasks have an implicit predecessor.
+    predecessor = (
+        find_predecessor_video_element(timeline, element)
+        if legacy
+        else planned_predecessor(timeline, element)
+    )
+    if predecessor is None:
+        return None
+    return resolve_predecessor_video_version(project, predecessor)
+
+
+def _reference_ids_with_continuity(
+    project: Project,
+    timeline: Timeline,
+    element: TimelineElement,
+    *,
+    mode: str = "r2v",
+) -> tuple[str, ...]:
+    """Fingerprint the reference inputs declared by the current plan."""
+
+    creation = element.creation
+    if mode == "video_extend":
+        version = _extension_material_version(project, timeline, element)
+        return (version,) if version else ()
+    if isinstance(creation, R2VCreation):
+        base = video_reference_plan(project, element)
+        plan = creation.generation_plan
+        if mode != "r2v" or plan is None or plan.method != "r2v_last_frame":
+            return base
+    elif (
+        isinstance(creation, I2VCreation)
+        and not creation.first_frame_version_id
+    ):
+        base = ()
+    else:
+        return ()
+    predecessor = planned_predecessor(timeline, element)
+    if predecessor is None:
+        return base
+    anchors = continuity_reference_ids(
+        project,
+        timeline,
+        element,
+        predecessor=predecessor,
+    )
+    return (*anchors[:1], *base)
+
+
+def _submission_input_fingerprint(
+    project: Project,
+    element_id: str,
+    *,
+    include_default_audio: bool = False,
+    mode: str = "r2v",
+    payload_refs: Sequence[str] | None = None,
+) -> str:
+    timeline, element = find_timeline_element(project, element_id)
+    creation = element.creation.model_dump(mode="json")
+    creation.pop("prompt_sync", None)
+    for field in ("generation_plan", "predecessor_element_id"):
+        if creation.get(field) is None:
+            creation.pop(field, None)
+    if not include_default_audio and creation.get("generate_audio") is True:
+        del creation["generate_audio"]
+    references = _reference_ids_with_continuity(
+        project,
+        timeline,
+        element,
+        mode=mode,
+    )
+    if payload_refs is not None:
+        payload_synthetic = tuple(
+            str(item)
+            for item in payload_refs
+            if str(item).startswith("continuity:")
+        )
+        if payload_synthetic:
+            # Legacy frozen payloads (pre first-class-extend refactor)
+            # carried synthetic anchors; keep them in the comparison so
+            # in-flight claims from the previous build still validate.
+            references = (
+                *references,
+                *(p for p in payload_synthetic if p not in references),
+            )
+        else:
+            # The frozen wire request carried no synthetic anchors.
+            # Anchors that never shipped must not drift the claim on a
+            # predecessor reroll — the same rationale the video_edit
+            # exclusion states.
+            references = tuple(
+                item
+                for item in references
+                if not str(item).startswith("continuity:")
+            )
+    return _fingerprint(
+        {
+            "creation": creation,
+            "span": element.span.model_dump(mode="json"),
+            "ticksPerSecond": timeline.ticks_per_second,
+            "ratio": project.settings.aspect_ratio,
+            "resolution": project.settings.resolution,
+            "references": references,
+        },
+    )
+
+
+def _submission_input_fingerprint_legacy(
+    project: Project,
+    element_id: str,
+    *,
+    keep_default_audio: bool = False,
+    keep_force_storyboard: bool = False,
+    keep_unset_tail: bool = True,
+    references: tuple[str, ...] = (),
+) -> str:
+    """Fingerprint shape frozen by builds before segment continuity.
+
+    Pre-upgrade tasks carry a digest without the synthetic ``continuity:*``
+    IDs; the current shape can never collide with it, so the M1 claim
+    guarantee holds across the upgrade window without weakening it.
+    """
+
+    timeline, element = find_timeline_element(project, element_id)
+    creation = element.creation.model_dump(mode="json")
+    creation.pop("prompt_sync", None)
+    for field in ("generation_plan", "predecessor_element_id"):
+        if creation.get(field) is None:
+            creation.pop(field, None)
+    # Pre-force_storyboard builds serialized without the field at all.
+    # The default (False) collapses to that historical shape so old
+    # frozen digests still validate; an explicit True is a real input
+    # change and must never match the legacy shape.
+    if not keep_force_storyboard and not creation.get("force_storyboard"):
+        creation.pop("force_storyboard", None)
+    # Same rule for the structured intent fields: their default (None)
+    # serializes absent in the historical shape, explicit values stay
+    # and correctly invalidate old digests.
+    if creation.get("transition_intent") is None:
+        creation.pop("transition_intent", None)
+    if creation.get("storyboard_intent") is None:
+        creation.pop("storyboard_intent", None)
+    if not keep_unset_tail and creation.get("last_frame_version_id") is None:
+        creation.pop("last_frame_version_id", None)
+    if not keep_default_audio and creation.get("generate_audio") is True:
+        del creation["generate_audio"]
+    return _fingerprint(
+        {
+            "creation": creation,
+            "span": element.span.model_dump(mode="json"),
+            "ticksPerSecond": timeline.ticks_per_second,
+            "ratio": project.settings.aspect_ratio,
+            "resolution": project.settings.resolution,
+            "references": references,
+        },
+    )
+
+
+def _matches_submission_inputs(
+    project: Project,
+    element_id: str,
+    frozen: str,
+    *,
+    mode: str = "r2v",
+    payload_refs: Sequence[str] | None = None,
+) -> bool:
+    # Claim-time truth: the roles ACTUALLY frozen in the dispatched
+    # payload. A synthetic last-frame anchor must still resolve to the
+    # same predecessor version — a reroll fails the claim no matter
+    # how today's budget rules would re-derive. The publish policy
+    # for already-paid artifacts stays separate (the frozen-inputs
+    # gate keeps its no-paid-cascade exception).
+    if payload_refs and any(
+        str(item).startswith("continuity:last_frame:") for item in payload_refs
+    ):
+        _claim_timeline, _claim_element = find_timeline_element(
+            project,
+            element_id,
+        )
+        try:
+            predecessor = planned_predecessor(_claim_timeline, _claim_element)
+        except ValidationError:
+            return False
+        _current_anchors = set(
+            continuity_reference_ids(
+                project,
+                _claim_timeline,
+                _claim_element,
+                predecessor=predecessor,
+            ),
+        )
+        if any(
+            str(item).startswith("continuity:last_frame:")
+            and str(item) not in _current_anchors
+            for item in payload_refs
+        ):
+            return False
+    if frozen == _submission_input_fingerprint(
+        project,
+        element_id,
+        mode=mode,
+        payload_refs=payload_refs,
+    ):
+        return True
+    # Older interactive writers included the enabled default in the digest.
+    # Both historical formats encode an explicit mute as a distinct input.
+    if frozen == _submission_input_fingerprint(
+        project,
+        element_id,
+        include_default_audio=True,
+        mode=mode,
+        payload_refs=payload_refs,
+    ):
+        return True
+    # Verify old digest formats against current inputs and the already
+    # frozen request. Recovery never re-runs the old creative heuristics.
+    references = _legacy_submission_references(
+        project,
+        element_id,
+        mode=mode,
+        payload_refs=payload_refs or (),
+    )
+    return any(
+        frozen
+        == _submission_input_fingerprint_legacy(
+            project,
+            element_id,
+            keep_default_audio=audio,
+            keep_force_storyboard=force,
+            keep_unset_tail=tail,
+            references=ids,
+        )
+        for ids in references
+        for audio in (False, True)
+        for force in (False, True)
+        for tail in (True, False)
+    )
+
+
+def _legacy_submission_references(
+    project: Project,
+    element_id: str,
+    *,
+    mode: str,
+    payload_refs: Sequence[str],
+) -> tuple[tuple[str, ...], ...]:
+    timeline, element = find_timeline_element(project, element_id)
+    if not isinstance(element.creation, R2VCreation):
+        return ((),)
+    if element.creation.generation_plan is not None:
+        return ()
+    base = video_reference_plan(project, element)
+    if mode == "video_extend":
+        version = _extension_material_version(
+            project,
+            timeline,
+            element,
+            legacy=True,
+        )
+        if version and (version,) == tuple(payload_refs):
+            return (base, (version,))
+        return ()
+    anchor = next(
+        (
+            ref
+            for ref in payload_refs
+            if ref.startswith("continuity:last_frame:")
+        ),
+        None,
+    )
+    if mode != "r2v" or anchor is None:
+        return (base,)
+    # One historical wire format replaced the storyboard with the frozen
+    # anchor. Only consider that shape when it actually omitted the board.
+    storyboard = selected_element_output(project, element, "storyboard")
+    if storyboard is not None and storyboard[1] not in payload_refs:
+        without_board = tuple(ref for ref in base if ref != storyboard[1])
+        return (base, (anchor, *base), (anchor, *without_board))
+    return (base, (anchor, *base))
+
+
+_INJECTED_ANCHOR_PREFIX = (
+    "开场第一帧严格对齐图1（上一片段末帧），全段布景陈设、"
+    "招牌位置、道具数量与光线氛围须与图1及场景参考图保持一致，"
+    "随后按本段剧本节奏自然展开。\n"
+)
+# Pure reference-directive sentences only: marker-led clauses that name
+# the predecessor's last frame (zh/en), and opening-alignment
+# imperatives. Both stop at the FIRST 。or ； so authored actions in
+# the same breath survive; narrative sentences are never touched.
+_FRAME_WORDS = r"(?:末帧|最后一帧|尾帧|final frame|last frame|ending frame)"
+_PREV_WORDS = r"(?:上一|前一段|前一|上一片段|previous|preceding|prior)"
+_LAST_FRAME_CLAUSE_RE = re.compile(
+    r"\[Image \d+\][^。;\n]*?(?:"
+    + _PREV_WORDS
+    + r"[^。;\n]*?"
+    + _FRAME_WORDS
+    + r"|"
+    + _FRAME_WORDS
+    + r"[^。;\n]*?of the "
+    + _PREV_WORDS
+    + r")[^。;\n]*?[；。;.]",
+)
+# The ONE deletable legacy artifact: the verbatim role line the old
+# authoring guide generated at the prompt head. Anything else stays
+# for the Agent to repair — the system never guesses which part of a
+# sentence is narrative.
+_LEGACY_ROLE_PREFIX = "[Image 1] 为上一片段末帧（本段起始状态）"
+_OPENING_ALIGN_RE = re.compile(
+    r"(?:开场第一帧严格对齐图\d+"
+    r"|[Tt]he (?:first|opening) frame (?:strictly )?aligns with Image \d+"
+    r"|Align the (?:first|opening) frame (?:strictly )?to Image \d+)"
+    r"[^。；\n]*[。；.]?",
+)
+
+
+def _remap_legacy_image_refs_after_prefix_removal(prompt: str) -> str:
+    """The old guide reserved 图1 for the virtual last frame and
+    started real materials at [Image 2]; once that fixed role line is
+    removed every authored ordinal shifts down by one. Markers below
+    2 (outside the old scheme) stay put; author actions are untouched
+    because only marker tokens are rewritten. New-format prompts never
+    enter this path."""
+
+    from models.reference_markers import CANONICAL_MARKER_PATTERN
+
+    def bump(match: "re.Match[str]") -> str:
+        ordinal = int(match.group(1))
+        if ordinal < 2:
+            return match.group(0)
+        return match.group(0).replace(
+            match.group(1),
+            str(ordinal - 1),
+            1,
+        )
+
+    return CANONICAL_MARKER_PATTERN.sub(bump, prompt or "")
+
+
+def _rebuild_prompt_without_anchor(
+    prompt: str,
+    version_ids: Sequence[str],
+    storyboard_id: str | None,
+    *,
+    project: Project,
+    element_id: str,
+) -> str:
+    """Non-anchored paths cancel ONLY structured instructions.
+
+    Author narrative is never regex-deleted: the sole removal is the
+    anchor prefix this module injects on anchored paths (exact
+    constant match). Author-written last-frame directives stay in the
+    prose but are explicitly VOIDED by a structured note, and the
+    runtime roles block states what each 图N really is; a marker that
+    references nothing still fails bounds validation loudly, handing
+    the prompt back to the Agent instead of silently shipping a
+    mismatch.
+    """
+
+    cancelled = False
+    if prompt.startswith(_INJECTED_ANCHOR_PREFIX):
+        prompt = prompt[len(_INJECTED_ANCHOR_PREFIX) :]
+        cancelled = True
+    image_count = sum(
+        1
+        for _id, kind, _ordinal in number_references_by_media(
+            project,
+            version_ids,
+        )
+        if kind == "image"
+    )
+    images_ship = image_count > 0
+    has_lastframe = _LAST_FRAME_CLAUSE_RE.search(prompt) is not None
+    opening_dangles = (
+        _OPENING_ALIGN_RE.search(prompt) is not None and not images_ship
+    )
+    if prompt.startswith(_LEGACY_ROLE_PREFIX):
+        # Remove exactly the fixed guide-generated role line (plus one
+        # leading separator), never a regex guess at where the
+        # author's action begins.
+        prompt = prompt[len(_LEGACY_ROLE_PREFIX) :].lstrip("，,；;、 ")
+        from models.reference_markers import canonical_marker_indices
+
+        if 1 in canonical_marker_indices(prompt):
+            # The old 图1 (virtual last frame) is still referenced by
+            # authored sentences: remapping around them would silently
+            # rebind those references onto another image. Mark the
+            # lost frame as missing and hand back for Agent repair.
+            raise ValidationError(
+                f"项目 {project.project_id} 元素 {element_id} 的旧格式"
+                "提示词仍含指向上一段末帧的 [Image 1] 引用，而本段不"
+                "发送该帧；系统不会静默重绑素材。下一步：交 Agent 依"
+                "据职责表把这些引用改写到实际素材编号或删除后重新"
+                "派发。",
+            )
+        prompt = _remap_legacy_image_refs_after_prefix_removal(prompt)
+        cancelled = True
+        has_lastframe = _LAST_FRAME_CLAUSE_RE.search(prompt) is not None
+        report_error(
+            component="continuity.prompt",
+            code="CONTINUITY_LEGACY_PROMPT_REPAIRED",
+            message=(
+                "已移除旧指南生成的固定末帧职责行并降级为普通 R2V；"
+                "请按新版 skill 更新提示词（末帧职责由系统结构化"
+                "渲染，不再手写）。"
+            ),
+            project_id=str(project.project_id),
+            element_id=element_id,
+        )
+    if has_lastframe and not images_ship:
+        # Free-form legacy directives stay in the prose untouched:
+        # only the Agent can decide which part of a sentence is
+        # narrative. Hand back loudly with a repair hint instead of
+        # shipping a dangling marker or deleting author text.
+        raise ValidationError(
+            f"项目 {project.project_id} 元素 {element_id} 的提示词仍含"
+            "手写的上一段末帧职责句，而本段不发送任何参考图，无法安全"
+            "组装请求。下一步：按新版 skill 删除正文中的末帧职责句"
+            "（末帧职责由系统结构化渲染，不再手写），或为该段补选"
+            "分镜/参考图后重新派发；正文其余部分已原样保留，系统不"
+            "猜测删除。",
+        )
+    if cancelled or has_lastframe or opening_dangles:
+        note = "\n[衔接说明] 本段不发送上一段末帧引用；" + "叙述中关于上一段末帧的指令作废，" + "参考职责以职责表为准。"
+        if opening_dangles:
+            note += "本段未发送任何参考图，开场对齐指令亦作废。"
+        prompt += note
+    return prompt
+
+
+def descriptor_phase_for_recovery(
+    scratch_loaded: bool,
+    descriptor: object,
+) -> bool:
+    """Whether the trimmed phase marker may be inherited.
+
+    Only when the descriptor's OWN bytes were loaded: a missing
+    scratch falls through to a fresh provider download, which is
+    always untrimmed no matter what the stale descriptor recorded.
+    """
+
+    return bool(
+        scratch_loaded
+        and isinstance(descriptor, Mapping)
+        and descriptor.get("trimmed"),
+    )
+
+
+def extend_trim_decision(
+    trim_offset: float,
+    descriptor_trimmed: bool,
+) -> tuple[bool, bool]:
+    """(should_cut, subtract_duration) for one materialize attempt.
+
+    A recovered scratch descriptor may already hold the TRIMMED bytes:
+    duration checks cannot tell 8s-from-13 from a native 8s, so the
+    phase is recorded explicitly and recovery reuses the cut instead of
+    paying it twice.
+    """
+
+    if trim_offset <= 0:
+        return False, False
+    if descriptor_trimmed:
+        return False, True
+    return True, True
+
+
+def _voice_audio_seconds(project: Project, creation: Any) -> float:
+    """Seconds of reference audio the enrolled character voices consume.
+
+    wan3.0 caps reference audio at five clips / 15s TOTAL; the shared
+    bgm excerpt must fit what the voices leave over, not just the slot
+    count. Unknown durations count zero — the excerpt verification
+    still bounds whatever actually ships.
+    """
+
+    total = 0.0
+    seen: set[str] = set()
+    for ref in getattr(creation, "character_refs", None) or []:
+        entity = project.visual.entities.items.get(ref)
+        voice = getattr(entity, "voice", None) if entity is not None else None
+        sample_id = str(
+            getattr(voice, "sample_source_version_id", "") or "",
+        )
+        if not sample_id or sample_id in seen:
+            continue
+        seen.add(sample_id)
+        version = project.assets.source_versions_by_id.get(sample_id)
+        seconds = getattr(version, "duration_seconds", None)
+        if isinstance(seconds, (int, float)):
+            total += float(seconds)
+    return total
+
+
+def _resolve_bgm_reference(
+    project: Project,
+    timeline: Timeline,
+    project_root: Path,
+    *,
+    voice_count: int,
+    voice_seconds: float = 0.0,
+    element_id: str,
+) -> str:
+    """Locate the shared project BGM to ship as one extra reference_audio.
+
+    Every segment generating its own native BGM makes the soundtrack
+    jump at each seam. When the author carries one enabled ``role=bgm``
+    audio Element on the timeline (user-uploaded配乐), the same clip
+    rides along EVERY segment as ``reference_audio`` so the provider
+    syncs each render to it. Skips are conservative and leave the
+    segment on native audio (status quo): no bgm Element, unreadable
+    file, or a model whose standalone audio-reference slots cannot fit
+    ``voices + 1`` within the documented budget.
+    """
+
+    from models import config as model_config
+    from models.video_capabilities import (
+        REFERENCE_VOICE_STANDALONE,
+        video_reference_voice_support,
+    )
+    from services.project_files.models import AudioCreation
+
+    bgm_creation = None
+    for item in timeline.elements_by_id.values():
+        creation = item.creation
+        if (
+            item.enabled
+            and isinstance(creation, AudioCreation)
+            and creation.role == "bgm"
+        ):
+            bgm_creation = creation
+            break
+    if bgm_creation is None:
+        return ""
+    version = project.assets.source_versions_by_id.get(
+        bgm_creation.source_asset_version_id,
+    )
+    indexed = (
+        project.assets.files_by_id.get(version.file_id)
+        if version is not None
+        else None
+    )
+    if indexed is None:
+        return ""
+    try:
+        path = _indexed_path(project_root, indexed)
+    except (NotFoundError, ValidationError, OSError):
+        return ""
+    if not path.exists():
+        return ""
+    support = video_reference_voice_support(
+        model_config.get_video_model_name(),
+        model_config.get_video_backend(),
+    )
+    shape, budget = support or ("", 0)
+    if shape != REFERENCE_VOICE_STANDALONE or voice_count + 1 > budget:
+        report_error(
+            component="r2v.bgm",
+            code="BGM_SKIPPED_BUDGET",
+            message=(
+                "reference_audio 槽位预算不足以同时装角色音色与配乐，" "本段跳过 bgm 参考音频（音乐退回原生生成）"
+            ),
+            project_id=str(project.project_id),
+            element_id=element_id,
+            voice_count=voice_count,
+            audio_budget=budget,
+        )
+        return ""
+    remaining = 15.0 - max(voice_seconds, 0.0)
+    if remaining < 1.0:
+        report_error(
+            component="r2v.bgm",
+            code="BGM_SKIPPED_AUDIO_BUDGET",
+            message=("角色音色参考音频已占满 15s 总时长预算，" "本段跳过 bgm 参考音频（音乐退回原生生成）"),
+            project_id=str(project.project_id),
+            element_id=element_id,
+            voice_count=voice_count,
+            voice_seconds=voice_seconds,
+        )
+        return ""
+    try:
+        return _bgm_excerpt(
+            project,
+            project_root,
+            path,
+            element_id,
+            max_seconds=remaining,
+            source_identity=str(
+                getattr(version, "checksum", "") or "",
+            ),
+        )
+    except ValidationError as error:
+        # An excerpt that cannot be cut or verified must not block the
+        # render: skip the bgm reference (native audio continues) and
+        # surface the reason, rather than shipping an over-budget file.
+        report_error(
+            component="r2v.bgm",
+            code="BGM_EXCERPT_SKIPPED",
+            message=f"背景音乐裁剪未达预算要求，本段跳过 bgm 参考音频: {error}",
+            project_id=str(project.project_id),
+            element_id=element_id,
+        )
+        return ""
+
+
+def _bgm_excerpt(
+    project: Project,
+    project_root: Path,
+    source: Path,
+    element_id: str,
+    *,
+    max_seconds: float = 15.0,
+    source_identity: str = "",
+) -> str:
+    """Return a file URI for the first <=max_seconds of the bgm track.
+
+    Wan3.0 caps reference audio at five clips / 15s TOTAL, so the
+    budget is what the enrolled character voices leave over. A track
+    that cannot be probed, cut or verified within budget raises: the
+    untouched full-length source must never ship silently (the caller
+    turns that into a loud skip, never a fallback to the raw file).
+
+    The cache identity covers the source version's checksum, the file
+    name and the EXACT budget: truncating 10.75s and 10.2s must not
+    collide into one integer-keyed file, and a cache hit is only ever
+    served for bytes that passed verification before being stored.
+    """
+
+    cache_dir = project_root / "runtime" / "media-cache" / "bgm"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(
+        f"{source_identity}|{source.name}|{max_seconds:.2f}".encode(),
+    ).hexdigest()[:16]
+    target = cache_dir / f"bgm-{key}-head{max_seconds:.2f}{source.suffix}"
+    if target.exists():
+        return target.resolve().as_uri()
+    from services.runtime_files.runtime_dependencies import (
+        resolve_ffmpeg,
+        resolve_ffprobe,
+    )
+    from services.media_files.segment_continuity import _probe_duration
+
+    ffmpeg_path = resolve_ffmpeg()
+    ffprobe_path = resolve_ffprobe(ffmpeg_path=ffmpeg_path)
+    if not ffmpeg_path:
+        raise ValidationError("背景音乐裁剪需要 ffmpeg，当前未安装。")
+    tmp: Path | None = None
+    try:
+        if ffprobe_path and _probe_duration(source, ffprobe_path) <= (
+            max_seconds + 0.01
+        ):
+            return source.resolve().as_uri()
+        # One independent temp file per cut: segments resolve bgm in
+        # parallel threads (asyncio.to_thread), and a pid-only name
+        # made two threads write, verify and REPLACE the same path —
+        # the second replace then died on a missing file. mkstemp
+        # keeps the real audio suffix (ffmpeg infers the muxer from
+        # the OUTPUT extension) with a unique name.
+        import tempfile
+
+        handle, tmp_name = tempfile.mkstemp(
+            prefix=f"{key}.",
+            suffix=target.suffix,
+            dir=cache_dir,
+        )
+        os.close(handle)
+        tmp = Path(tmp_name)
+        # Re-encode (NOT stream copy): packet-boundary truncation of a
+        # 16s WAV asked for 15s measured 15.04s — either over budget
+        # or tripping the verification below. Encoding to the
+        # container's default codec cuts at the exact frame.
+        subprocess.run(
+            [
+                ffmpeg_path,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(source),
+                "-t",
+                str(max_seconds),
+                str(tmp),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=120,
+        )
+    except (
+        RuntimeError,
+        ValidationError,
+        OSError,
+        subprocess.SubprocessError,
+    ) as error:
+        # A source-probe failure happens BEFORE tmp exists; cleanup
+        # must stay None-safe or the wrapped error becomes an
+        # UnboundLocalError that no caller catches.
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise ValidationError(
+            f"背景音乐裁剪失败，无法在 {max_seconds:g}s 预算内发送: {error}",
+        ) from error
+    assert tmp is not None
+    # Verify the excerpt really fits the budget BEFORE publishing the
+    # cache entry: whatever lands at `target` has always passed.
+    if ffprobe_path:
+        try:
+            cut_seconds = _probe_duration(tmp, ffprobe_path)
+        except RuntimeError as error:
+            tmp.unlink(missing_ok=True)
+            raise ValidationError(
+                f"背景音乐裁剪结果无法探测: {error}",
+            ) from error
+        if cut_seconds > max_seconds + 0.01:
+            tmp.unlink(missing_ok=True)
+            raise ValidationError(
+                f"背景音乐裁剪结果仍超过 {max_seconds:g}s 预算。",
+            )
+    try:
+        os.replace(tmp, target)
+    except OSError as error:
+        tmp.unlink(missing_ok=True)
+        if target.exists():
+            # A parallel cut of the same identity won the race: the
+            # verified bytes are already published; reuse them.
+            return target.resolve().as_uri()
+        raise ValidationError(
+            f"背景音乐裁剪结果发布失败: {error}",
+        ) from error
+    return target.resolve().as_uri()
+
+
+def _build_task_plan(
+    project: Project,
+    project_root: Path,
+    timeline: Timeline,
+    element: TimelineElement,
+    *,
+    base_mode: str,
+    duration_seconds: int,
+    ratio: str,
+) -> VideoTaskPlan:
+    """Prepare the model-authored method and validate its concrete inputs."""
+    from models import config as model_config
+    from models.video_capabilities import supports_video_continuation
+    from services.file_agent_runtime.work_graph import probe_ffmpeg_ready
+    from services.media_files.segment_continuity import (
+        _probe_duration,
+        _probe_video_end_offset,
+        _resolve_prev_video_path,
+    )
+    from services.runtime_files.runtime_dependencies import (
+        resolve_ffmpeg,
+        resolve_ffprobe,
+    )
+
+    plan = element.creation.generation_plan
+    if plan is None or plan.method == "r2v":
+        return VideoTaskPlan(
+            kind=VideoTaskKind(base_mode),
+            ratio=ratio,
+            submit_duration_seconds=duration_seconds,
+        )
+
+    predecessor = planned_predecessor(timeline, element)
+    version = (
+        resolve_predecessor_video_version(project, predecessor)
+        if predecessor is not None
+        else None
+    )
+    if not version:
+        raise ValidationError("生成方案引用的前段视频尚未发布")
+    if not probe_ffmpeg_ready():
+        raise ValidationError(
+            "当前生成方案需要 ffmpeg/ffprobe；修复依赖或重选生成方案",
+        )
+    if plan.method == "r2v_last_frame":
+        return VideoTaskPlan(
+            kind=VideoTaskKind.R2V,
+            predecessor_version_id=version,
+            ratio=ratio,
+            submit_duration_seconds=duration_seconds,
+            strong_continuity=True,
+        )
+
+    if not supports_video_continuation(
+        model_config.get_video_model_name(),
+        model_config.get_video_backend(),
+    ):
+        raise ValidationError("当前视频模型不支持视频延长；请重选生成方案")
+    source = _resolve_prev_video_path(project, project_root, version)
+    ffprobe = resolve_ffprobe(ffmpeg_path=resolve_ffmpeg())
+    if not ffprobe or not source.exists():
+        raise ValidationError(
+            "无法读取延长素材时长；请检查前段视频或重选生成方案",
+        )
+    material_seconds = _probe_duration(source, ffprobe)
+    budget = (
+        WAN_30_MAX_INPUT_PLUS_OUTPUT_SECONDS - WAN_30_EXTEND_HEADROOM_SECONDS
+    )
+    if (
+        not 0 < material_seconds <= WAN_30_MAX_REFERENCE_VIDEO_SECONDS
+        or math.ceil(material_seconds + duration_seconds) > budget
+    ):
+        raise ValidationError("延长素材或总时长超过模型限制；请重选生成方案")
+    return VideoTaskPlan(
+        kind=VideoTaskKind.VIDEO_EXTEND,
+        predecessor_version_id=version,
+        material_duration_seconds=material_seconds,
+        ratio="adaptive",
+        submit_duration_seconds=math.ceil(material_seconds + duration_seconds),
+        trim_offset_seconds=_probe_video_end_offset(source, ffprobe),
+    )
+
+
+def _resolve_extend_request(
+    *,
+    project: Project,
+    project_root: Path,
+    element: TimelineElement,
+    element_id: str,
+    target_ref: str,
+    plan: VideoTaskPlan,
+    prompt: str,
+    resolution: str,
+    watermark: bool,
+    generate_audio: bool,
+    duration_seconds: int,
+) -> _ResolvedR2V:
+    """Assemble the first-class VIDEO_EXTEND continuation submission.
+
+    ``input.media`` carries ONLY the predecessor's published video as
+    ``reference_video`` plus an extend-intent prompt — no reference
+    stack, no synthetic ids, no last-frame image — so the provider
+    routes to its video-extension task and continues the predecessor's
+    tail (picture, camera motion and audio). ``ratio`` follows the
+    material (adaptive) and the provider duration is ``material + new``;
+    the returned video's material prefix is trimmed before publication
+    so the segment artifact never duplicates its predecessor.
+    """
+
+    from models.reference_markers import CANONICAL_MARKER_PATTERN
+
+    if CANONICAL_MARKER_PATTERN.search(prompt):
+        raise ValidationError(
+            "视频延长只发送前段视频，提示词不能引用未发送的图片",
+        )
+    prev_version = plan.predecessor_version_id
+    video_url, checksum, ref, entry = _resolve_single_media_version(
+        project=project,
+        project_root=project_root,
+        version_id=prev_version,
+        media_prefix="video/",
+        label="extendMaterial",
+    )
+    extend_prompt = "以上一段视频为延长素材，随后展开本段内容：\n" + prompt
+    return _ResolvedR2V(
+        target_ref=target_ref,
+        element_id=element_id,
+        element_label=element.label,
+        prompt=extend_prompt,
+        ratio=plan.ratio or "adaptive",
+        duration_seconds=duration_seconds,
+        resolution=resolution,
+        watermark=watermark,
+        generate_audio=generate_audio,
+        reference_version_ids=(prev_version,),
+        reference_urls=(video_url,),
+        reference_checksums=(checksum,),
+        provenance_refs=(ref,),
+        read_set=(entry,),
+        reference_voice_urls=(),
+        slot_id=f"element:{element_id}:main",
+        slot_kind="element_video",
+        owner_ref=f"element:{element_id}",
+        mode=VideoTaskKind.VIDEO_EXTEND.value,
+        continuity_shape=VideoTaskKind.VIDEO_EXTEND.value,
+        continuity_trim_offset=float(plan.trim_offset_seconds or 0.0),
+        provider_duration_seconds=plan.submit_duration_seconds,
+    )
+
+
+def _i2v_auto_first_frame_entry(
+    *,
+    project: Project,
+    project_root: Path,
+    timeline: Timeline,
+    element: TimelineElement,
+) -> ContinuityEntry | None:
+    """Adopt the predecessor's last frame as the I2V first frame.
+
+    Returns ``None`` when there is no published predecessor video or
+    the extract fails; the caller then raises the explicit-input
+    ValidationError. Every skip is observable: design-level skips are
+    traced inside ``extract_continuity_artifacts``, extraction failures
+    report ``CONTINUITY_EXTRACTION_FAILED``, and a bundle without a
+    last frame violates the extraction invariant and reports
+    ``CONTINUITY_LAST_FRAME_MISSING``.
+    """
+
+    prev = planned_predecessor(timeline, element)
+    if prev is None:
+        return None
+    if not resolve_predecessor_video_version(project, prev):
+        return None
+    try:
+        bundle = extract_continuity_artifacts(
+            project=project,
+            project_root=project_root,
+            timeline=timeline,
+            element=element,
+            predecessor=prev,
+        )
+    except (RuntimeError, ValidationError) as error:
+        report_error(
+            component="i2v.continuity",
+            code="CONTINUITY_EXTRACTION_FAILED",
+            message=str(error),
+            error=error,
+            project_id=str(project.project_id),
+            element_id=element.element_id,
+        )
+        return None
+    if bundle is None:
+        return None
+    last_frame = bundle.entry("last_frame")
+    if last_frame is None:
+        report_error(
+            component="i2v.continuity",
+            code="CONTINUITY_LAST_FRAME_MISSING",
+            message="段间衔接 bundle 缺少 last_frame，所选的前段末帧不可用",
+            project_id=str(project.project_id),
+            element_id=element.element_id,
+            prev_element_id=prev.element_id,
+        )
+        return None
+    return last_frame
+
+
+def _validate_authored_marker_bounds(
+    prompt: str,
+    project: Project,
+    version_ids: Sequence[str],
+) -> None:
+    """Reject ``[Image N]`` markers past the plan's IMAGE sequence.
+
+    The bound comes from the actual image sequence, including an explicitly
+    selected anchor. Video references use separate ordinals.
+    """
+
+    plan_kinds = [
+        kind
+        for _id, kind, _ordinal in number_references_by_media(
+            project,
+            version_ids,
+        )
+    ]
+    image_bound = plan_kinds.count("image")
+    if any(
+        not 1 <= index <= image_bound
+        for index in canonical_marker_indices(prompt)
+    ):
+        raise ValidationError(
+            "参考图编号超出本次实际图片序列；请核对 [Image N] 与参考图片列表"
+            "（视频参考按 视频N 独立编号、不计入图N），本次未调用视频模型。",
+        )
+
+
 def _resolve_request(
     *,
     snapshot: ProjectSnapshot,
@@ -1255,6 +2359,11 @@ def _resolve_request(
     arguments: Mapping[str, Any],
 ) -> _ResolvedR2V:
     project = snapshot.project
+    from services.project_files.production_stage import (
+        assert_media_production_allowed,
+    )
+
+    assert_media_production_allowed(project)
     element_id = _target_element_id(target_ref)
     timeline, element = find_timeline_element(project, element_id)
     creation = element.creation
@@ -1286,15 +2395,51 @@ def _resolve_request(
         first_frame_ref = str(
             getattr(creation, "first_frame_version_id", None) or "",
         ).strip()
+    last_frame_ref = ""
+    if mode == "i2v":
+        last_frame_ref = str(
+            getattr(creation, "last_frame_version_id", None) or "",
+        ).strip()
+        if last_frame_ref:
+            from models import config as model_config
+            from models.video_capabilities import supports_last_frame
+
+            if not supports_last_frame(
+                model_config.get_video_model_name(),
+                model_config.get_video_backend(),
+            ):
+                raise ValidationError(
+                    "当前视频模型不支持指定尾帧；请修改 I2V 生成方案或选择支持的模型",
+                )
+    i2v_continuity_entry = None
+    if mode == "i2v" and not first_frame_ref:
+        # The only alternate source is an explicitly selected predecessor.
+        i2v_continuity_entry = _i2v_auto_first_frame_entry(
+            project=project,
+            project_root=project_root,
+            timeline=timeline,
+            element=element,
+        )
+        if i2v_continuity_entry is not None:
+            first_frame_ref = i2v_continuity_entry.reference_id
     video_ref = str(arguments.get("videoRef") or "").strip()
     if mode == "i2v" and not first_frame_ref:
         raise ValidationError(
-            "i2v 模式必须提供 firstFrameRef（exact 图片 version id）或在 "
-            "creation.first_frame_version_id 声明首帧",
+            "i2v 模式必须提供 firstFrameRef（exact 图片 version id）或填写 "
+            "creation.first_frame_version_id / predecessor_element_id。若已指定前段，"
+            "请确认视频已发布且 FFmpeg 可提取末帧。",
         )
     if mode == "video_edit" and not video_ref:
         raise ValidationError(
             "video_edit 模式必须提供 videoRef（exact 视频 version id）",
+        )
+    if (
+        mode == "i2v"
+        and arguments.get("firstFrameRef")
+        and creation.predecessor_element_id
+    ):
+        raise ValidationError(
+            "请求首帧与项目指定的前段冲突；请先修改项目生成方案",
         )
     if first_frame_ref and mode != "i2v":
         raise ValidationError("firstFrameRef 仅用于 i2v 模式")
@@ -1302,28 +2447,20 @@ def _resolve_request(
         raise ValidationError("videoRef 仅用于 video_edit 模式")
 
     storyboard_id: str | None = None
-    if mode == "r2v":
-        # Only r2v consumes the storyboard + reference stack; the other
-        # modes take their exact inputs from firstFrameRef / videoRef.
-        selected_storyboard = selected_element_output(
-            project,
-            element,
-            "storyboard",
-        )
-        storyboard_id = (
-            selected_storyboard[1] if selected_storyboard is not None else None
-        )
-        if not storyboard_id:
-            raise ValidationError(
-                "R2V Element 尚未选择 storyboard ArtifactVersion",
-            )
+    if mode == "r2v" and uses_storyboard(creation):
+        selected = selected_element_output(project, element, "storyboard")
+        if selected is None:
+            raise ValidationError("R2V 生成方案尚未选择分镜产物")
+        storyboard_id = selected[1]
         storyboard = project.assets.artifact_versions_by_id.get(storyboard_id)
         if storyboard is None:
             raise StorageIntegrityError(
                 "selected storyboard ArtifactVersion 不存在",
             )
         if storyboard.owner_ref != f"element:{element_id}":
-            raise StorageIntegrityError("selected storyboard 不属于目标 Element")
+            raise StorageIntegrityError(
+                "selected storyboard 不属于目标 Element",
+            )
 
     prompt = str(arguments.get("prompt") or creation.video_prompt).strip()
     if not prompt:
@@ -1355,42 +2492,138 @@ def _resolve_request(
         raise ValidationError("R2V ratio/resolution 不能为空")
     # No provider watermark by default; enabled only on explicit request.
     watermark = arguments.get("watermark", False)
-    generate_audio = arguments.get("generateAudio", True)
+    generate_audio = arguments.get("generateAudio", creation.generate_audio)
     if not isinstance(watermark, bool) or not isinstance(generate_audio, bool):
         raise ValidationError("R2V watermark/generateAudio 必须是 boolean")
 
+    task_plan: VideoTaskPlan | None = None
+    if mode == "r2v":
+        # The planning layer may route a same-scene continuation onto a
+        # first-class continuation task instead of the omni reference
+        # stack. Routing happens after the base-mode/creation check so
+        # the author's declared creation type still gates admission.
+        task_plan = _build_task_plan(
+            project,
+            project_root,
+            timeline,
+            element,
+            base_mode="r2v",
+            duration_seconds=duration_seconds,
+            ratio=ratio,
+        )
+        if task_plan.kind is VideoTaskKind.VIDEO_EXTEND:
+            return _resolve_extend_request(
+                project=project,
+                project_root=project_root,
+                element=element,
+                element_id=element_id,
+                target_ref=target_ref,
+                plan=task_plan,
+                prompt=prompt,
+                resolution=resolution,
+                watermark=watermark,
+                generate_audio=generate_audio,
+                duration_seconds=duration_seconds,
+            )
+    bgm_reference_url = ""
     if mode == "r2v":
         version_ids = video_reference_plan(project, element)
-        if any(
-            not 1 <= index <= len(version_ids)
-            for index in canonical_marker_indices(prompt)
-        ):
-            raise ValidationError(
-                "参考图编号超出本次实际图片序列；请核对 [Image N] 与参考图片列表，本次未调用视频模型。",
+        strong_anchor_entry = None
+        if task_plan is not None and task_plan.strong_continuity:
+            strong_anchor_entry = _i2v_auto_first_frame_entry(
+                project=project,
+                project_root=project_root,
+                timeline=timeline,
+                element=element,
             )
+            if strong_anchor_entry is None:
+                raise ValidationError(
+                    "无法提取生成方案指定的末帧；请修复素材或重选方案",
+                )
+            version_ids = (strong_anchor_entry.reference_id, *version_ids)
+        if creation.generation_plan is None and strong_anchor_entry is None:
+            # Off/weak/plain and failed-extraction paths all ship
+            # without an anchor: rebuild the prompt against the stack
+            # that actually rides (storyboard clause renamed to its
+            # real ordinal, last-frame sentences gone).
+            prompt = _rebuild_prompt_without_anchor(
+                prompt,
+                version_ids,
+                storyboard_id,
+                project=project,
+                element_id=element_id,
+            )
+        _validate_authored_marker_bounds(prompt, project, version_ids)
         _assert_r2v_reference_budget(
             project,
             version_ids,
             project_root=project_root,
             output_duration_seconds=duration_seconds,
+            continuity_media=(
+                (("image", None),) if strong_anchor_entry is not None else ()
+            ),
+        )
+        real_version_ids = tuple(
+            item for item in version_ids if not item.startswith("continuity:")
         )
         urls, checksums, provenance, read_set = _resolve_reference_versions(
             project=project,
             project_root=project_root,
-            version_ids=version_ids,
+            version_ids=real_version_ids,
         )
+        if strong_anchor_entry is not None:
+            anchor = strong_anchor_entry
+            urls.insert(0, anchor.url)
+            checksums.insert(0, anchor.checksum)
+            provenance.insert(0, anchor.provenance_ref)
+            read_set.insert(
+                0,
+                {
+                    "ref": anchor.provenance_ref,
+                    "versionId": anchor.reference_id,
+                    "fileId": None,
+                    "checksum": anchor.checksum,
+                    "sourceUrl": anchor.url,
+                },
+            )
+            if storyboard_id and storyboard_id not in version_ids:
+                # The staleness gate demands the storyboard selection
+                # in provenance; the swap drops it from the SENT stack
+                # only. Omitting this re-triggers the auto_approve
+                # re-bill loop (field case s5, 2026-11-24).
+                provenance.append(f"artifact-version:{storyboard_id}")
         voice_urls, voice_read_entries = _resolve_reference_voices(
             project=project,
             project_root=project_root,
             creation=creation,
-            version_ids=version_ids,
+            version_ids=real_version_ids,
         )
         read_set = [*read_set, *voice_read_entries]
+        # Continuity is the planning layer's job: a plain r2v stack
+        # carries no synthetic anchors, a strong-continuity one leads
+        # with the promoted last frame, and VIDEO_EXTEND returned above.
         prompt = _append_reference_role_mapping(
             prompt,
             project,
             version_ids,
             storyboard_id=storyboard_id,
+            continuity_labels=(
+                {
+                    strong_anchor_entry.reference_id: "生成方案指定的前段末帧",
+                }
+                if strong_anchor_entry is not None
+                else None
+            ),
+        )
+        if strong_anchor_entry is not None:
+            prompt = f"图1是所选前段末帧，参考要求：{creation.generation_plan.anchor_instruction}\n{prompt}"
+        bgm_reference_url = _resolve_bgm_reference(
+            project,
+            timeline,
+            project_root,
+            voice_count=len([item for item in voice_urls if item]),
+            voice_seconds=_voice_audio_seconds(project, creation),
+            element_id=element_id,
         )
     prompt = _render_reference_markers(
         media_prompt_entity_names(prompt, project),
@@ -1403,17 +2636,49 @@ def _resolve_request(
     first_frame_url = ""
     video_url = ""
     if mode == "i2v":
-        first_frame_url, checksum, ref, entry = _resolve_single_media_version(
-            project=project,
-            project_root=project_root,
-            version_id=first_frame_ref,
-            media_prefix="image/",
-            label="firstFrameRef",
-        )
+        if i2v_continuity_entry is not None:
+            # Synthetic continuity IDs never appear in the Asset Index;
+            # their file:// URL and checksum already come straight from
+            # the last-frame extract.
+            first_frame_url = i2v_continuity_entry.url
+            checksum = i2v_continuity_entry.checksum
+            ref = i2v_continuity_entry.provenance_ref
+            entry = i2v_continuity_entry.as_read_entry()
+        else:
+            (
+                first_frame_url,
+                checksum,
+                ref,
+                entry,
+            ) = _resolve_single_media_version(
+                project=project,
+                project_root=project_root,
+                version_id=first_frame_ref,
+                media_prefix="image/",
+                label="firstFrameRef",
+            )
         version_ids = (first_frame_ref,)
         checksums = [checksum]
         provenance = [ref]
         read_set = [entry]
+        last_frame_url = ""
+        if last_frame_ref:
+            (
+                last_frame_url,
+                last_checksum,
+                last_ref,
+                last_entry,
+            ) = _resolve_single_media_version(
+                project=project,
+                project_root=project_root,
+                version_id=last_frame_ref,
+                media_prefix="image/",
+                label="lastFrameRef",
+            )
+            version_ids = (*version_ids, last_frame_ref)
+            checksums.append(last_checksum)
+            provenance.append(last_ref)
+            read_set.append(last_entry)
     elif mode == "video_edit":
         video_url, checksum, ref, entry = _resolve_single_media_version(
             project=project,
@@ -1448,8 +2713,19 @@ def _resolve_request(
         slot_kind="element_video",
         owner_ref=f"element:{element_id}",
         mode=mode,
+        continuity_shape="",
+        continuity_trim_offset=0.0,
+        provider_duration_seconds=None,
+        bgm_reference_url=bgm_reference_url,
         first_frame_version_id=first_frame_ref if mode == "i2v" else "",
         first_frame_url=first_frame_url,
+        last_frame_version_id=(
+            last_frame_ref if mode == "i2v" and last_frame_url else ""
+        ),
+        last_frame_url=(last_frame_url if mode == "i2v" else ""),
+        authored_last_frame_version_id=(
+            last_frame_ref if mode == "i2v" else ""
+        ),
         video_version_id=video_ref if mode == "video_edit" else "",
         video_url=video_url,
     )
@@ -1469,8 +2745,12 @@ def _resolve_s2v_request(
     """
 
     from models.s2v_model import normalize_s2v_resolution
+    from services.project_files.production_stage import (
+        assert_media_production_allowed,
+    )
 
     project = snapshot.project
+    assert_media_production_allowed(project)
     element_id = _target_element_id(target_ref)
     _, element = find_timeline_element(project, element_id)
     creation = element.creation
@@ -1570,12 +2850,14 @@ def _stage_materialized_video(
 ) -> StagedAsset:
     """Stream a verified private scratch file into immutable Asset staging."""
 
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+    )
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     else:
         value = materialized.path.lstat()
-        if stat.S_ISLNK(value.st_mode):
+        if is_link_stat(value):
             raise ValidationError("R2V Asset staging refuses symlink output")
     descriptor = os.open(materialized.path, flags)
     try:
@@ -1643,7 +2925,14 @@ class FileR2VExecutionService:
             raise ValueError("max_output_bytes must be positive")
         self.services = services
         self.provider = provider or ExistingR2VProvider()
-        self.executions = ProjectExecutionStore(services.root)
+        from services.file_agent_runtime.manual_regeneration_hold import (
+            HoldAwareExecutionStore,
+        )
+
+        self.executions = HoldAwareExecutionStore(
+            services.root,
+            on_task_terminal=terminal_release_listener(services),
+        )
         self.poll_interval_seconds = float(poll_interval_seconds)
         self.poll_lease_seconds = float(poll_lease_seconds)
         self.poll_timeout_seconds = float(
@@ -1695,9 +2984,17 @@ class FileR2VExecutionService:
         project_id: str,
         task_id: str,
         mutator: Callable[[R2VTaskState], R2VTaskState | Mapping[str, Any]],
+        *,
+        admission: bool = False,
     ) -> R2VTaskState:
         with self.services.projects.lifecycle_lock(project_id, shared=True):
-            self.services.projects.read(project_id)
+            snapshot = self.services.projects.read(project_id)
+            if admission:
+                from services.project_files.production_stage import (
+                    assert_media_production_allowed,
+                )
+
+                assert_media_production_allowed(snapshot.project)
 
             def update(current: R2VTaskState) -> Any:
                 if (
@@ -1715,6 +3012,23 @@ class FileR2VExecutionService:
                 dumped["updated_at"] = datetime.now(UTC)
                 return dumped
 
+            if admission:
+                from services.file_agent_runtime.manual_regeneration_hold import (
+                    admission_guard,
+                )
+
+                task = self.executions.get_task(project_id, task_id)
+                with admission_guard(
+                    self.services.root,
+                    project_id,
+                    node_id=task.metadata.get("automaticWorkNodeId"),
+                    _lifecycle_lock_held=True,
+                ):
+                    return (
+                        self._state_store(project_id, task_id)
+                        .update(update)
+                        .value
+                    )
             return self._state_store(project_id, task_id).update(update).value
 
     @staticmethod
@@ -1737,13 +3051,17 @@ class FileR2VExecutionService:
             else run.request_fingerprint
         )
         if not expected or fingerprint != expected:
-            raise StorageIntegrityError("R2V frozen request fingerprint 不一致")
+            raise StorageIntegrityError(
+                "R2V frozen request fingerprint 不一致",
+            )
         if (
             request.get("inputGeneration") != run.input_generation
             or request.get("inputEtag") != run.input_etag
             or request.get("targetRef") not in run.target_refs
         ):
-            raise StorageIntegrityError("R2V frozen request 与 Run input 不一致")
+            raise StorageIntegrityError(
+                "R2V frozen request 与 Run input 不一致",
+            )
         if task is not None and (
             task.run_id != run.run_id
             or task.input_generation != run.input_generation
@@ -2179,13 +3497,46 @@ class FileR2VExecutionService:
             "fileId": stable["file_id"],
             "artifactVersionId": stable["artifact_version_id"],
             "transactionId": stable["transaction_id"],
+            "projectInputFingerprint": _submission_input_fingerprint(
+                base.project,
+                resolved.element_id,
+                mode=resolved.mode,
+                payload_refs=list(resolved.reference_version_ids),
+            ),
         }
+        _, element = find_timeline_element(base.project, resolved.element_id)
+        project_audio = getattr(element.creation, "generate_audio", True)
+        authored_plan = getattr(element.creation, "generation_plan", None)
+        if authored_plan is not None:
+            payload["generationPlan"] = authored_plan.model_dump(mode="json")
+        predecessor = getattr(element.creation, "predecessor_element_id", None)
+        if predecessor is not None:
+            payload["predecessorElementId"] = predecessor
+        if project_audio != resolved.generate_audio:
+            # An explicit command override can differ from the project intent.
+            payload["projectGenerateAudio"] = project_audio
         if any(resolved.reference_voice_urls):
             # Joins the frozen request only when a voice actually rides
             # along, so legacy tasks keep their fingerprint identity.
             payload["referenceVoiceUrls"] = list(
                 resolved.reference_voice_urls,
             )
+        if resolved.bgm_reference_url:
+            # Same fingerprint-identity rule: the shared bgm reference
+            # audio joins only when it actually ships.
+            payload["bgmReferenceUrl"] = resolved.bgm_reference_url
+        if resolved.continuity_shape:
+            # Extension semantics join only for real EXTEND requests,
+            # same fingerprint-identity rule as the voice field.
+            payload["continuityShape"] = resolved.continuity_shape
+            if resolved.continuity_trim_offset:
+                payload[
+                    "continuityTrimOffset"
+                ] = resolved.continuity_trim_offset
+        if resolved.provider_duration_seconds:
+            payload[
+                "providerDurationSeconds"
+            ] = resolved.provider_duration_seconds
         if resolved.mode != "r2v":
             # Only non-default modes join the frozen request so legacy r2v
             # tasks keep their fingerprint identity across the upgrade.
@@ -2194,6 +3545,11 @@ class FileR2VExecutionService:
                     "mode": resolved.mode,
                     "firstFrameVersionId": resolved.first_frame_version_id,
                     "firstFrameUrl": resolved.first_frame_url,
+                    "lastFrameVersionId": resolved.last_frame_version_id,
+                    "lastFrameUrl": resolved.last_frame_url,
+                    "lastFrameAuthoredVersionId": (
+                        resolved.authored_last_frame_version_id
+                    ),
                     "videoVersionId": resolved.video_version_id,
                     "videoUrl": resolved.video_url,
                 },
@@ -2410,9 +3766,14 @@ class FileR2VExecutionService:
             return current
         # Read durable state inside the supervisor, off the event loop. A
         # concurrent Project commit must not strand an admitted Task here.
+        from services.file_agent_runtime.manual_regeneration_hold import (
+            background_context,
+        )
+
         worker = asyncio.create_task(
             self._drive(project_id, task_id),
             name=f"file-r2v:{task_id}",
+            context=background_context(),
         )
         self._jobs[task_id] = worker
         self._job_projects[task_id] = project_id
@@ -3107,6 +4468,30 @@ class FileR2VExecutionService:
             )
             if latest.status not in {TaskStatus.QUEUED, TaskStatus.RUNNING}:
                 return current.model_dump(mode="python")
+            snapshot = self.services.projects.read(task.project_id)
+            frozen = current.request.get("projectInputFingerprint")
+            element_id = str(current.request["elementId"])
+            if (
+                frozen is not None
+                and not _matches_submission_inputs(
+                    snapshot.project,
+                    element_id,
+                    frozen,
+                    mode=str(current.request.get("mode") or "r2v"),
+                    payload_refs=[
+                        str(item)
+                        for item in current.request.get("referenceVersionIds")
+                        or ()
+                    ],
+                )
+            ) or (
+                frozen is None
+                and current.request.get("inputEtag")
+                and snapshot.etag != current.request["inputEtag"]
+            ):
+                raise ValidationError(
+                    "视频输入已改变，请按最新分镜重新确认生成。",
+                )
             dumped = current.model_dump(mode="python")
             dumped.update(
                 {
@@ -3121,12 +4506,39 @@ class FileR2VExecutionService:
             )
             return dumped
 
-        claimed = await asyncio.to_thread(
-            self._update_state_sync,
-            task.project_id,
-            task.task_id,
-            claim,
+        from services.file_agent_runtime.manual_regeneration_hold import (
+            ManualHoldConflict,
         )
+
+        try:
+            claimed = await asyncio.to_thread(
+                self._update_state_sync,
+                task.project_id,
+                task.task_id,
+                claim,
+                admission=True,
+            )
+        except ManualHoldConflict as error:
+            # This frozen request has not spent anything. End it so a manual
+            # retry (or an explicit resume) resolves the new storyboard rather
+            # than submitting the old reference after the hold is cleared.
+            await self._fail(
+                task,
+                code="MANUAL_REGENERATION_HOLD",
+                message=str(error),
+                retryable=True,
+                error=error,
+            )
+            return False
+        except ValidationError as error:
+            await self._fail(
+                task,
+                code="R2V_INPUTS_CHANGED",
+                message=str(error),
+                retryable=True,
+                error=error,
+            )
+            return False
         if (
             claimed.phase != "SUBMIT_CLAIMED"
             or claimed.submit_owner != self.owner_id
@@ -3182,6 +4594,11 @@ class FileR2VExecutionService:
                                 if request.get("firstFrameUrl")
                                 else None
                             ),
+                            "last_frame_url": (
+                                str(request["lastFrameUrl"])
+                                if request.get("lastFrameUrl")
+                                else None
+                            ),
                             "video_url": (
                                 str(request["videoUrl"])
                                 if request.get("videoUrl")
@@ -3193,11 +4610,18 @@ class FileR2VExecutionService:
                         extra_arguments["reference_voice_urls"] = tuple(
                             str(item) for item in request["referenceVoiceUrls"]
                         )
+                    if request.get("bgmReferenceUrl"):
+                        extra_arguments["reference_bgm_url"] = str(
+                            request["bgmReferenceUrl"],
+                        )
                     return await self.provider.submit(
                         prompt=str(request["prompt"]),
                         reference_image_urls=tuple(request["referenceUrls"]),
                         ratio=str(request["ratio"]),
-                        duration_seconds=int(request["durationSeconds"]),
+                        duration_seconds=int(
+                            request.get("providerDurationSeconds")
+                            or request["durationSeconds"],
+                        ),
                         resolution=str(request["resolution"]),
                         watermark=bool(request["watermark"]),
                         generate_audio=bool(request["generateAudio"]),
@@ -3977,10 +5401,15 @@ class FileR2VExecutionService:
             duration = (
                 float(raw_duration)
                 if raw_duration is not None
-                else float(request["durationSeconds"])
+                else float(
+                    request.get("providerDurationSeconds")
+                    or request["durationSeconds"],
+                )
             )
         except (TypeError, ValueError) as error:
-            raise ValidationError("R2V provider durationSeconds 非法") from error
+            raise ValidationError(
+                "R2V provider durationSeconds 非法",
+            ) from error
         if duration <= 0:
             raise ValidationError("R2V provider durationSeconds 必须为正数")
         return duration
@@ -4078,7 +5507,7 @@ class FileR2VExecutionService:
         delays = self.materialize_retry_delays
         for attempt in range(len(delays) + 1):
             try:
-                return await materialize_r2v_video(
+                materialized = await materialize_r2v_video(
                     claim.provider_result,
                     project_root=self.services.projects.project_root(
                         task.project_id,
@@ -4094,6 +5523,14 @@ class FileR2VExecutionService:
                         _provider_trusted_private_origins()
                     ),
                 )
+                if claim.request.get("generateAudio", True) is False:
+                    from .silent_video import silence_materialized_video
+
+                    materialized = await asyncio.to_thread(
+                        silence_materialized_video,
+                        materialized,
+                    )
+                return materialized
             except Exception as error:
                 if attempt >= len(delays) or not (
                     _is_transient_materialize_error(error)
@@ -4420,6 +5857,7 @@ class FileR2VExecutionService:
             self.services.projects.project_root(task.project_id),
         )
         materialized: MaterializedVideo | None = None
+        descriptor_trimmed = False
         staged: StagedAsset | None = None
         heartbeat = asyncio.create_task(
             self._heartbeat_materialize_claim(task, claim),
@@ -4446,16 +5884,71 @@ class FileR2VExecutionService:
                         recovered_published,
                     )
 
-                materialized = await self._materialize_descriptor_scratch(
+                scratch = await self._materialize_descriptor_scratch(
                     task,
                     claim,
                 )
+                if scratch is not None:
+                    materialized = scratch
+                    descriptor_trimmed = descriptor_phase_for_recovery(
+                        True,
+                        claim.materialized_result,
+                    )
 
             if materialized is None:
                 materialized = await self._materialize_video_with_retry(
                     task,
                     claim,
                 )
+            # Wan3.0 extension responses embed the material; cut it
+            # before Asset staging so the published artifact is exactly
+            # the new segment. A failed trim degrades to keeping the
+            # paid full response (longer, untrimmed) instead of
+            # terminalizing the task. Recovery from an already-trimmed
+            # descriptor re-enters here and is rejected by the offset
+            # check, so the cut never runs twice on one artifact.
+            trim_offset = float(request.get("continuityTrimOffset") or 0.0)
+            # A recovered scratch descriptor may already hold the
+            # TRIMMED bytes: the duration check cannot tell 8s-from-13
+            # from a native 8s, so the phase is recorded explicitly and
+            # recovery reuses the cut instead of paying it twice.
+            should_cut, subtract = extend_trim_decision(
+                trim_offset,
+                descriptor_trimmed,
+            )
+            trim_applied = descriptor_trimmed
+            if subtract:
+                actual_duration = max(
+                    actual_duration - trim_offset,
+                    0.0,
+                )
+            if should_cut:
+                from .extension_trim import trim_extension_prefix
+
+                try:
+                    trimmed = await asyncio.to_thread(
+                        trim_extension_prefix,
+                        materialized,
+                        trim_offset,
+                    )
+                except ValidationError as error:
+                    report_error(
+                        component="continuity.trim",
+                        code="EXTEND_TRIM_FAILED",
+                        message=str(error),
+                        error=error,
+                        project_id=task.project_id,
+                        element_id=str(request.get("elementId") or ""),
+                    )
+                    # A failed trim keeps the paid full response: the
+                    # pre-subtracted duration no longer describes it.
+                    actual_duration = max(
+                        actual_duration + trim_offset,
+                        0.0,
+                    )
+                else:
+                    materialized = trimmed
+                    trim_applied = True
             await self._require_live_materialize_claim(task, claim)
             indexed, published = self._build_materialized_publication(
                 task,
@@ -4473,6 +5966,7 @@ class FileR2VExecutionService:
                     "sizeBytes": materialized.size_bytes,
                     "mediaType": materialized.media_type,
                     "container": materialized.container,
+                    "trimmed": trim_applied,
                     "publishedResult": published,
                 },
             )
@@ -4587,19 +6081,85 @@ class FileR2VExecutionService:
         if not element_id or not isinstance(frozen_refs, list):
             return False
         try:
-            _, element = find_timeline_element(project, element_id)
+            timeline, element = find_timeline_element(project, element_id)
         except Exception:
             return False
         creation = element.creation
         creation_type = getattr(creation, "type", "r2v")
+        if isinstance(creation, (R2VCreation, T2VCreation, I2VCreation)):
+            admitted_audio = raw.get(
+                "projectGenerateAudio",
+                raw.get("generateAudio", True),
+            )
+            if creation.generate_audio != admitted_audio:
+                # Older requests stored a command override without separately
+                # storing the project's audio intent. An unchanged project
+                # input fingerprint proves the override is still valid.
+                fingerprint = raw.get("projectInputFingerprint")
+                if "projectGenerateAudio" in raw or not fingerprint:
+                    return False
+                if not _matches_submission_inputs(
+                    project,
+                    element_id,
+                    fingerprint,
+                    mode=str(raw.get("mode") or "r2v"),
+                    payload_refs=[str(item) for item in frozen_refs],
+                ):
+                    return False
         if creation_type == "r2v":
             if not isinstance(creation, R2VCreation):
                 return False
+            if "generationPlan" in raw and (
+                creation.generation_plan is None
+                or creation.generation_plan.model_dump(mode="json")
+                != raw["generationPlan"]
+            ):
+                return False
+            mode = str(raw.get("mode") or "r2v")
+            if mode == "video_extend":
+                legacy = "generationPlan" not in raw
+                plan = creation.generation_plan
+                if legacy != (plan is None):
+                    return False
+                if plan is not None and plan.method != "video_extend":
+                    return False
+                try:
+                    material = _extension_material_version(
+                        project,
+                        timeline,
+                        element,
+                        legacy=legacy,
+                    )
+                except ValidationError:
+                    return False
+                return material is not None and frozen_refs == [material]
             selected = selected_element_output(project, element, "storyboard")
             storyboard_id = selected[1] if selected is not None else None
             if not storyboard_id:
+                # A finished legacy render could have frozen only an anchor.
+                legacy_anchor_without_storyboard = (
+                    creation.generation_plan is None
+                    and creation.storyboard_intent == "none"
+                    and any(
+                        str(ref).startswith("continuity:last_frame:")
+                        for ref in frozen_refs
+                    )
+                )
+                if not legacy_anchor_without_storyboard and uses_storyboard(
+                    creation,
+                ):
+                    return False
+            try:
+                current_refs = list(
+                    _reference_ids_with_continuity(
+                        project,
+                        timeline,
+                        element,
+                        mode=mode,
+                    ),
+                )
+            except ValidationError:
                 return False
-            current_refs = list(video_reference_plan(project, element))
             if current_refs == [str(item) for item in frozen_refs]:
                 return True
             # Already-paid requests retain their original exact inputs,
@@ -4609,7 +6169,7 @@ class FileR2VExecutionService:
             legacy_refs = list(
                 dict.fromkeys(
                     [
-                        storyboard_id,
+                        *([storyboard_id] if storyboard_id else []),
                         *resolve_r2v_visual_reference_version_ids(
                             project,
                             creation,
@@ -4618,7 +6178,33 @@ class FileR2VExecutionService:
                     ],
                 ),
             )
-            return legacy_refs == [str(item) for item in frozen_refs]
+            if legacy_refs == [str(item) for item in frozen_refs]:
+                return True
+            # Pre-continuity tasks were frozen without the synthetic
+            # last_frame / tail_clip IDs. Re-check by stripping them
+            # from the current list so already-paid renders still
+            # publish instead of being quarantined for a fingerprint
+            # drift the submit path never had.
+            stripped_current = [
+                item
+                for item in current_refs
+                if not str(item).startswith("continuity:")
+            ]
+            stripped_frozen = [
+                str(item)
+                for item in frozen_refs
+                if not str(item).startswith("continuity:")
+            ]
+            # A predecessor reroll mints new ``continuity:*:prevV2`` IDs,
+            # but the Project references this render was actually paid
+            # for (storyboard + visual anchors) are unchanged. Demanding
+            # the frozen prevV1 anchors still resolve would quarantine a
+            # finished, already-billed clip on every prev reroll — the
+            # exact paid cascade the feature promises not to cause. The
+            # Project-side inputs matching is the real publish gate.
+            if stripped_current == stripped_frozen and frozen_refs:
+                return True
+            return False
         elif creation_type == "t2v":
             if not isinstance(creation, T2VCreation):
                 return False
@@ -4627,9 +6213,60 @@ class FileR2VExecutionService:
             if not isinstance(creation, I2VCreation):
                 return False
             resolved_first_frame = raw.get("firstFrameVersionId") or ""
+            if str(resolved_first_frame).startswith("continuity:"):
+                # The paid render anchored on the predecessor's last
+                # frame. A prev reroll mints a new synthetic version but
+                # this clip is already generated — publishing it is the
+                # "no paid cascade" contract, mirroring the r2v branch.
+                # Quarantine only when the element stopped auto-framing
+                # (an explicit first frame was authored since: a genuine
+                # input change) or the predecessor frame is gone entirely.
+                if getattr(creation, "first_frame_version_id", ""):
+                    return False
+                if (
+                    "predecessorElementId" in raw
+                    and creation.predecessor_element_id
+                    != raw["predecessorElementId"]
+                ):
+                    return False
+                frozen_last = str(raw.get("lastFrameVersionId") or "")
+                if frozen_last and frozen_last != str(
+                    getattr(creation, "last_frame_version_id", "") or "",
+                ):
+                    # The shipped tail frame was re-authored since
+                    # payment: a genuine input change, quarantine.
+                    return False
+                try:
+                    predecessor = planned_predecessor(timeline, element)
+                except ValidationError:
+                    return False
+                return bool(
+                    continuity_reference_ids(
+                        project,
+                        timeline,
+                        element,
+                        predecessor=predecessor,
+                    ),
+                )
+            authored_first_frame = creation.first_frame_version_id
+            if (
+                authored_first_frame
+                and authored_first_frame != resolved_first_frame
+            ):
+                return False
             current_refs = (
                 [resolved_first_frame] if resolved_first_frame else []
             )
+            # Only the frames the payload ACTUALLY shipped are part
+            # of the comparison: an authored tail frame the model
+            # could not receive was never sent and must not make a
+            # good finished clip look stale.
+            if str(raw.get("lastFrameUrl") or ""):
+                current_last = str(
+                    getattr(creation, "last_frame_version_id", "") or "",
+                )
+                if current_last:
+                    current_refs.append(current_last)
             return current_refs == [str(item) for item in frozen_refs]
         elif creation_type == "s2v":
             if not isinstance(creation, S2VCreation):

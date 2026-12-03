@@ -22,7 +22,10 @@ runs:
       shell: pwsh
       run: |
         $ErrorActionPreference = "Stop"
-        python -m pip install --upgrade pip
+        python -m pip install --upgrade "pip>=26.2.2"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        python -m pip install --upgrade "certifi>=2026.10.19"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         python -m pip install -r scripts/verify/requirements-verify.txt
         python -m playwright install chromium --with-deps
 
@@ -31,16 +34,18 @@ runs:
       env:
         QWENPAW_DASHSCOPE_API_KEY: ${{ inputs.dashscope-api-key }}
         PYTHONIOENCODING: utf-8
+        PYTHONUNBUFFERED: "1"
         ALLOW_FLAKY_LLM: ${{ inputs.allow-flaky-llm }}
       run: |
         . scripts/verify/launch_tauri_windows.ps1
         $verifyArgs = @(
           "scripts/verify/desktop_verify.py",
           "--base-url", $env:BASE_URL,
-          "--ui-mode", "tauri-windows",
-          "--headed",
-          "--cdp-url", $env:CDP_URL
+          "--ui-mode", "tauri-windows"
         )
+        if (-not [string]::IsNullOrWhiteSpace($env:CDP_URL)) {
+          $verifyArgs += @("--headed", "--cdp-url", $env:CDP_URL)
+        }
         if ($env:ALLOW_FLAKY_LLM -eq "true") {
           $verifyArgs += "--allow-flaky-llm"
         }

@@ -9,15 +9,15 @@ import asyncio
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, get_args
 
 from agentscope.model import ChatModelBase
 
 from qwenpaw.exceptions import ModelNotFoundException
 
-from ..config.config import ModelSlotConfig
+from ..config.config import ModelSlotConfig, ModelType
 from ..constant import EnvVarLoader, SECRET_DIR
-from ..exceptions import ProviderError
+from ..exceptions import ModelAdditionError, ProviderError
 from ..utils.logging import sanitize_log_value
 from ..utils.io_utils import (
     get_sync_path_lock,
@@ -102,7 +102,10 @@ class ProviderManager(
         self.builtin_providers: Dict[str, Provider] = {}
         self.custom_providers: Dict[str, Provider] = {}
         self.plugin_providers: Dict[str, Dict] = {}  # Plugin providers
-        self.active_model: ModelSlotConfig | None = None
+        self.default_models: dict[
+            ModelType,
+            ModelSlotConfig | None,
+        ] = dict.fromkeys(get_args(ModelType))
         self._provider_save_locks: dict[str, asyncio.Lock] = {}
         self._discovery_generations: dict[str, int] = {}
         self._provider_revisions: dict[str, int] = {}
@@ -195,22 +198,29 @@ class ProviderManager(
             provider_key
         ] = provider.configuration_snapshot()
 
-    async def list_provider_info(self) -> List[ProviderInfo]:
-        """Read explicit model membership without changing selection."""
+    async def list_provider_info(
+        self,
+        include_unselected_models: bool = False,
+    ) -> List[ProviderInfo]:
+        """List provider metadata, optionally including stored model defaults."""
+        providers = [
+            *self.builtin_providers.values(),
+            *self.custom_providers.values(),
+        ]
         tasks = [
-            provider.get_info(include_candidates=False)
-            for provider in self.builtin_providers.values()
+            provider.get_info(
+                include_candidates=False,
+                include_unselected_models=include_unselected_models,
+            )
+            for provider in providers
         ]
-        tasks += [
-            provider.get_info(include_candidates=False)
-            for provider in self.custom_providers.values()
-        ]
-
         provider_infos = await asyncio.gather(*tasks)
         if hub_mode():
             try:
                 provider = await run_sync_io(self.get_provider, PROVIDER_ID)
-                hub_info = await provider.get_info()
+                hub_info = await provider.get_info(
+                    include_unselected_models=include_unselected_models,
+                )
             except ProviderError:
                 hub_info = ProviderInfo(
                     id=PROVIDER_ID,
@@ -225,6 +235,38 @@ class ProviderManager(
         return list(provider_infos) + (
             self._plugin_registry.list_provider_infos()
         )
+
+    async def list_available_chat_models(
+        self,
+    ) -> tuple[tuple[ProviderInfo, ModelInfo], ...]:
+        """Project configured chat models using the runtime provider policy."""
+        providers = await self.list_provider_info()
+
+        def collect() -> tuple[tuple[ProviderInfo, ModelInfo], ...]:
+            result = {}
+            for info in providers:
+                if not info.enabled or not (info.models or info.extra_models):
+                    continue
+                try:
+                    provider = self.get_provider(info.id)
+                except ProviderError:
+                    # A Hub refresh can fail after the metadata read.
+                    continue
+                if provider is None:
+                    continue
+                excluded = set(info.hidden_model_ids) | set(
+                    info.removed_model_ids,
+                )
+                for model in (*info.models, *info.extra_models):
+                    if (
+                        model.model_type == "chat"
+                        and model.id not in excluded
+                        and provider.model_available(model)
+                    ):
+                        result[(info.id, model.id)] = (info, model)
+            return tuple(result.values())
+
+        return await run_sync_io(collect)
 
     @staticmethod
     def _normalize_provider_id(provider_id: str) -> str:
@@ -266,6 +308,36 @@ class ProviderManager(
         provider = await run_sync_io(self.get_provider, provider_id)
         return await provider.get_info() if provider else None
 
+    @property
+    def active_model(self) -> ModelSlotConfig | None:
+        return self.default_models["chat"]
+
+    @active_model.setter
+    def active_model(self, value: ModelSlotConfig | None) -> None:
+        self.default_models["chat"] = value
+
+    async def set_default_model(
+        self,
+        model_type: ModelType,
+        slot: ModelSlotConfig | None,
+    ) -> None:
+        if slot is None:
+            await self.clear_active_model_async(model_type=model_type)
+        else:
+            provider_id = self._normalize_provider_id(slot.provider_id)
+            lock = self._provider_save_locks.setdefault(
+                provider_id,
+                asyncio.Lock(),
+            )
+            async with lock:
+                await run_async_to_completion(
+                    self.activate_model(
+                        provider_id,
+                        slot.model,
+                        model_type=model_type,
+                    ),
+                )
+
     def get_active_model(self) -> ModelSlotConfig | None:
         """Resolve the active model; Hub resolution refreshes its catalog."""
         if (
@@ -288,9 +360,9 @@ class ProviderManager(
     async def update_provider_async(
         self,
         provider_id: str,
-        config: Dict,
+        config: Dict | Callable[[Provider], Dict],
     ) -> bool:
-        """Update a provider and persist its snapshot off the event loop."""
+        """Persist changes, resolving state-dependent fields under the save lock."""
         provider_id = self._normalize_provider_id(provider_id)
         lock = self._provider_save_locks.setdefault(
             provider_id,
@@ -304,12 +376,16 @@ class ProviderManager(
     async def _update_provider_async_locked(
         self,
         provider_id: str,
-        config: Dict,
+        config: Dict | Callable[[Provider], Dict],
     ) -> bool:
         """Persist a detached update snapshot, then commit it in memory."""
         provider = await run_sync_io(self.get_provider, provider_id)
         if provider is None:
             return False
+        if callable(config):
+            config = config(provider)
+            if not config:
+                return True
         revision = self._provider_revision(provider_id)
         candidate = provider.configuration_snapshot()
         before_update = candidate.model_dump()
@@ -458,7 +534,7 @@ class ProviderManager(
         return self.get_provider(provider_id) is provider
 
     @staticmethod
-    def _reset_model_availability(provider: Provider) -> None:
+    def _reset_model_availability(provider: ProviderInfo) -> None:
         """Invalidate probe results after connection settings change."""
         for model in provider.models + provider.extra_models:
             model.availability_status = "unverified"
@@ -474,29 +550,6 @@ class ProviderManager(
             model.availability_retryable = True
             model.availability_checked_at = None
             model.availability_verification = "unverified"
-
-    def start_local_model_resume(self, local_manager) -> None:
-        """Schedule background restore of the active local model server."""
-        task = asyncio.create_task(
-            self._resume_local_model(local_manager),
-            name="qwenpaw-local-model-resume",
-        )
-        task.add_done_callback(self._on_local_model_resume_done)
-
-    @staticmethod
-    def _on_local_model_resume_done(task: asyncio.Task[None]) -> None:
-        """Log unexpected failures from background local model restore."""
-        if task.cancelled():
-            return
-
-        exc = task.exception()
-        if exc is not None:
-            logger.warning(
-                "Background local model restore failed: %s",
-                exc,
-                exc_info=exc,
-            )
-        logger.info("Background local model restore completed")
 
     def _resolve_custom_provider_id(self, provider_id: str) -> str:
         """Resolve provider ID conflicts for a custom provider."""
@@ -606,15 +659,19 @@ class ProviderManager(
                 await run_sync_io(provider_path.unlink, missing_ok=True)
                 self._bump_provider_revision(provider_id)
                 del self.custom_providers[provider_id]
+                await self.clear_invalid_default_models(provider_id, None)
                 return True
 
         return await run_async_to_completion(remove_provider())
 
-    async def activate_model(self, provider_id: str, model_id: str):
-        # Set the active provider and model for the agent. This will update
-        # providers.json and determine which provider/model is used when the
-        # agent creates chat model instances.
-        # Normalize provider ID for backward compatibility
+    async def activate_model(
+        self,
+        provider_id: str,
+        model_id: str,
+        *,
+        model_type: ModelType = "chat",
+    ):
+        """Select a typed global default; only chat triggers media probing."""
         provider_id = self._normalize_provider_id(provider_id)
         provider = await run_sync_io(self.get_provider, provider_id)
         if not provider:
@@ -623,32 +680,25 @@ class ProviderManager(
             )
         if not provider.enabled:
             raise ProviderError(message=f"Provider is disabled")
-        if not provider.has_model(model_id):
-            raise ModelNotFoundException(
-                model_name=f"{provider_id}/{model_id}",
-                details={"provider_id": provider_id, "model_id": model_id},
+        provider.validate_model_selection(model_id, model_type)
+        if model_type == "decision":
+            from .typesafe_provider import (
+                TypeSafeEvaluationError,
+                validate_decision_provider,
             )
-        model_info = provider.get_model_info(model_id)
-        if model_info and model_info.availability_status in {
-            "permission_denied",
-            "model_not_found",
-            "incompatible_api",
-        }:
-            reason = (
-                model_info.availability_message
-                or model_info.availability_status
-            )
-            raise ProviderError(
-                message=(
-                    f"Model '{model_id}' cannot be activated: " f"{reason}"
-                ),
-            )
+
+            try:
+                validate_decision_provider(provider_id, provider)
+            except TypeSafeEvaluationError as exc:
+                raise ProviderError(message=str(exc)) from exc
         provider_id = provider.id
         active_model = ModelSlotConfig(
             provider_id=provider_id,
             model=model_id,
         )
-        await self.save_active_model_async(active_model)
+        await self.save_active_model_async(active_model, model_type=model_type)
+        if model_type != "chat":
+            return
 
         # Drop a stale ``rejects_media`` entry for this model so that a
         # transient upstream failure (e.g. a gateway misroute) does not
@@ -736,6 +786,8 @@ class ProviderManager(
                 None,
             )
             if discovered is not None:
+                # Cached failures can outlive permission changes at the
+                # provider. Manual additions may need a discovery refresh.
                 if discovered.availability_status in {
                     "permission_denied",
                     "model_not_found",
@@ -745,7 +797,7 @@ class ProviderManager(
                         discovered.availability_message
                         or discovered.availability_status
                     )
-                    raise ProviderError(
+                    raise ModelAdditionError(
                         message=(
                             f"Model '{requested_model.id}' cannot be added: "
                             f"{reason}"
@@ -765,7 +817,7 @@ class ProviderManager(
 
             added, error_message = await candidate.add_model(requested_model)
             if not added:
-                raise ProviderError(
+                raise ModelAdditionError(
                     message=error_message,
                     details={
                         "provider_id": provider_id,
@@ -885,6 +937,13 @@ class ProviderManager(
                 await run_async_to_completion(save_read_state())
         else:
             await self._mutate_provider_async(provider_id, update)
+            if selected is False:
+                for model_type in self.default_models:
+                    await self.clear_active_model_async(
+                        provider_id,
+                        model_type=model_type,
+                        model_id=model_id,
+                    )
         provider = await run_sync_io(self.get_provider, provider_id)
         if provider is None:
             raise ProviderError(message=f"Provider '{provider_id}' not found")
@@ -945,7 +1004,11 @@ class ProviderManager(
 
         await self._mutate_provider_async(provider_id, update)
         if not selected:
-            await self.clear_active_model_async(provider_id)
+            for model_type in self.default_models:
+                await self.clear_active_model_async(
+                    provider_id,
+                    model_type=model_type,
+                )
         provider = await run_sync_io(self.get_provider, provider_id)
         if provider is None:
             raise ProviderError(message=f"Provider '{provider_id}' not found")
@@ -1084,11 +1147,14 @@ class ProviderManager(
                 will remain at its previous value (not updated).
         """
         provider_id = self._normalize_provider_id(provider_id)
-        if (await run_sync_io(self.get_provider, provider_id)) is None:
+        provider = await run_sync_io(self.get_provider, provider_id)
+        if provider is None:
             return {"error": f"Provider '{provider_id}' not found"}
 
         async def probe_model(candidate: Provider) -> Any:
-            probe_result = await candidate.probe_model_multimodal(
+            candidate.validate_chat_model(model_id)
+            probe_result = await probe(
+                candidate,
                 model_id,
                 image_only=image_only,
             )
@@ -1097,13 +1163,13 @@ class ProviderManager(
                     continue
                 if (
                     probe_result.supports_image is not None
-                    and f"supports_image" not in model.config_overrides
+                    and "supports_image" not in model.config_overrides
                 ):
                     model.supports_image = probe_result.supports_image
                 if (
                     not image_only
                     and probe_result.supports_video is not None
-                    and f"supports_video" not in model.config_overrides
+                    and "supports_video" not in model.config_overrides
                 ):
                     model.supports_video = probe_result.supports_video
                 values = (model.supports_image, model.supports_video)
@@ -1122,10 +1188,12 @@ class ProviderManager(
                 break
             return probe_result
 
-        result = await self._mutate_provider_async(
-            provider_id,
-            probe_model,
-        )
+        # Preparing a plugin endpoint can publish its new connection.
+        async with provider._multimodal_probe(model_id) as probe:
+            result = await self._mutate_provider_async(
+                provider_id,
+                probe_model,
+            )
         if result is None:
             return {"error": f"Provider '{provider_id}' not found"}
 
@@ -1171,60 +1239,6 @@ class ProviderManager(
             refresh=refresh,
         )
 
-    async def _resume_local_model(self, local_manager) -> None:
-        """Resume the active local model server from the previous run."""
-
-        async def _clear_local_provider() -> None:
-            await self.update_provider_async(
-                "qwenpaw-local",
-                {
-                    "base_url": "",
-                    "extra_models": [],
-                },
-            )
-
-        local_models = self.get_provider("qwenpaw-local").extra_models
-        model_id = local_models[0].id if local_models else None
-        if model_id is None:
-            return
-
-        installed, _ = local_manager.check_llamacpp_installation()
-        if not installed:
-            logger.info(
-                "Skipping local model restore because"
-                " llama.cpp is not installed.",
-            )
-            await _clear_local_provider()
-            return
-
-        if not local_manager.is_model_downloaded(model_id):
-            logger.warning(
-                "Skipping local model restore because"
-                " model is not downloaded: %s",
-                model_id,
-            )
-            await _clear_local_provider()
-            return
-
-        try:
-            setup_result = await local_manager.setup_server(model_id)
-        except (FileNotFoundError, RuntimeError, ValueError) as exc:
-            logger.warning(
-                "Failed to restore local model server for %s: %s",
-                model_id,
-                exc,
-            )
-            await _clear_local_provider()
-            return
-
-        await self.update_provider_async(
-            "qwenpaw-local",
-            {
-                "base_url": f"http://127.0.0.1:{setup_result.port}/v1",
-                "extra_models": [setup_result.model_info],
-            },
-        )
-
     def unregister_plugin_provider(self, provider_id: str) -> bool:
         """Remove a plugin provider from memory.
 
@@ -1266,4 +1280,5 @@ class ProviderManager(
             )
         if not provider.enabled:
             raise ProviderError(message=f"Provider is disabled")
+        provider.validate_chat_model(model.model)
         return provider.get_chat_model_instance(model.model)

@@ -1,17 +1,7 @@
 import { createRoot } from "react-dom/client";
-import App from "./App.tsx";
-import { i18nReady } from "./i18n";
-import { installHostExternals } from "./plugins/hostExternals";
-// Bare side-effect imports: each file self-registers its data into
-// menuRegistry / routeRegistry so consumers' first render sees them.
-import "./layouts/registry/builtinMenu";
-import "./layouts/registry/builtinRoutes.tsx";
+import { initializeConsoleHost } from "./features/platform-web/consoleHost";
 
 const INITIAL_RENDER_TIMEOUT_MS = 3000;
-
-// Expose host dependencies (React, antd, etc.) on window
-// so that plugin UI modules can use them without bundling their own copies.
-installHostExternals();
 
 if (typeof window !== "undefined") {
   // Prevent the browser/WebView from navigating away (replacing the whole
@@ -54,15 +44,24 @@ if (typeof window !== "undefined") {
   };
 }
 
-const i18nSettled = Promise.race([
-  i18nReady.catch((error: unknown) => {
-    console.error("Failed to initialize translations:", error);
-  }),
-  new Promise<void>((resolve) => {
-    window.setTimeout(resolve, INITIAL_RENDER_TIMEOUT_MS);
-  }),
-]);
-
-void i18nSettled.then(() => {
-  createRoot(document.getElementById("root")!).render(<App />);
+void initializeConsoleHost().then(async () => {
+  const [{ default: App }, { ThemeProvider }, { i18nReady }] =
+    await Promise.all([
+      import("./ConsoleApp"),
+      import("./contexts/ThemeContext"),
+      import("./i18n"),
+    ]);
+  await Promise.race([
+    i18nReady.catch((error: unknown) =>
+      console.error("Failed to initialize translations:", error),
+    ),
+    new Promise<void>((resolve) =>
+      window.setTimeout(resolve, INITIAL_RENDER_TIMEOUT_MS),
+    ),
+  ]);
+  createRoot(document.getElementById("root")!).render(
+    <ThemeProvider>
+      <App />
+    </ThemeProvider>,
+  );
 });

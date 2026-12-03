@@ -16,7 +16,7 @@ import {
 } from "@/lib/creatorPresentation";
 import i18n from "@/i18n";
 import { projectJsonPointer } from "@/lib/projectJsonPointer";
-import { taskProgressPercent } from "@/lib/taskPresentation";
+import { taskErrorMessage, taskProgressPercent } from "@/lib/taskPresentation";
 
 export type AgentProgressPhase =
   | "preparing"
@@ -39,6 +39,10 @@ export interface AgentProgressItem {
   phase: AgentProgressPhase;
   locator: Record<string, string> | null;
   progressPercent: number | null;
+  /** Failure reason for attention items (task error first, node error as fallback). */
+  errorText?: string;
+  /** Which action helps: retry the step, or fix model configuration. */
+  errorHint?: "retry" | "modelConfig";
   node?: WorkGraphNode;
   run?: SpecialistRunView;
   task?: TaskView;
@@ -128,6 +132,31 @@ function isLater(a: { createdAt?: string }, b: { createdAt?: string }) {
   const x = Date.parse(a.createdAt ?? ""),
     y = Date.parse(b.createdAt ?? "");
   return Number.isFinite(x) && Number.isFinite(y) && x > y;
+}
+
+// Provider config problems (missing key, forbidden, model not found) need
+// model configuration, not a blind retry that fails identically.
+const CONFIG_ERROR_PATTERN =
+  /(?:^|\D)(?:401|403|404)(?:\D|$)|api[ _-]?key|credential|unauthorized|forbidden|not configured|model not found|模型不存在|模型未配置|凭据|密钥|未授权|无权限/i;
+
+// A reference image the provider could not download carries this structured
+// code. Its body quotes the storage's HTTP 403, so the text heuristics below
+// would otherwise route the user to model configuration for what is an
+// expired/missing reference image.
+const REFERENCE_DOWNLOAD_ERROR_CODES = new Set(["REFERENCE_DOWNLOAD_FAILED"]);
+
+function errorHintOf(error: unknown, text: string): "retry" | "modelConfig" {
+  const record =
+    error != null && typeof error === "object" && !Array.isArray(error)
+      ? (error as Record<string, unknown>)
+      : null;
+  // The structured reason wins: only model authentication or configuration
+  // failures may offer that entry, never a reference-image download failure.
+  const code = typeof record?.code === "string" ? record.code : "";
+  if (REFERENCE_DOWNLOAD_ERROR_CODES.has(code)) return "retry";
+  const status = record?.status ?? record?.statusCode ?? record?.httpStatus;
+  if (status === 401 || status === 403 || status === 404) return "modelConfig";
+  return CONFIG_ERROR_PATTERN.test(text) ? "modelConfig" : "retry";
 }
 
 function taskOrderTime(task: TaskView): number {
@@ -449,8 +478,26 @@ export function buildAgentProgressModel(input: AgentProgressInput): {
     const outdatedCompose =
       !projectedTask &&
       composeNeedsUpdate(node, project, input.graph?.generation ?? -1);
-    const status =
-      projectedTask?.status ?? (outdatedCompose ? "stale" : node.status);
+    const status = node.manuallyHeld
+      ? "manual_hold"
+      : projectedTask?.status ?? (outdatedCompose ? "stale" : node.status);
+    // A stale script node at media stage is a non-blocking sync hint, not an
+    // execution item. The user already approved the current script content --
+    // derive_production_stage only returns the stage to "script" when the
+    // content fingerprint changes -- so "stale" here just means upstream
+    // creative inputs drifted after approval. assert_media_production_allowed
+    // never blocks at media stage, and the blueprint panel already carries the
+    // signal via its “待同步 · 更新剧本” chip, so drop it from the progress
+    // overview instead of alarming the “需要关注” group. Empty groups are
+    // filtered out below, so skipping the push leaves no dangling section.
+    // (field report 2026-11-24)
+    if (
+      node.kind === "script" &&
+      status === "stale" &&
+      project?.settings.production_stage === "media"
+    ) {
+      continue;
+    }
     const promptPreparation =
       !projectedTask &&
       node.status === "gated" &&
@@ -465,11 +512,17 @@ export function buildAgentProgressModel(input: AgentProgressInput): {
       promptPreparation && node.preparationState === "failed";
     const preparationRunning =
       promptPreparation && node.preparationState === "running";
-    const phase = preparationFailed
-      ? "attention"
-      : preparationRunning
-      ? "running"
-      : phaseOf(status);
+    const phase =
+      node.manuallyHeld || preparationFailed
+        ? "attention"
+        : preparationRunning
+        ? "running"
+        : phaseOf(status);
+    const errorText =
+      phase === "attention"
+        ? taskErrorMessage(projectedTask?.error, "") ||
+          (node.error ?? "").trim()
+        : "";
     group.items.push({
       id: `graph:${node.id}`,
       source: "graph",
@@ -477,7 +530,9 @@ export function buildAgentProgressModel(input: AgentProgressInput): {
       label: creatorWorkNodeLabel(node, project),
       ...(projectedTask ? { task: projectedTask } : {}),
       status,
-      statusLabel: outdatedCompose
+      statusLabel: node.manuallyHeld
+        ? i18n.t("workGraph.manuallyHeld")
+        : outdatedCompose
         ? i18n.t("agentProgress.composeNeedsUpdate")
         : promptPreparation
         ? i18n.t(
@@ -532,6 +587,14 @@ export function buildAgentProgressModel(input: AgentProgressInput): {
         phase,
         node.kind,
       ),
+      ...(errorText
+        ? {
+            errorText,
+            // The linked Task keeps the structured provider reason even when
+            // the graph only projects its message (expired reference image).
+            errorHint: errorHintOf(task?.error, errorText),
+          }
+        : {}),
     });
   }
   // Supersession is explicit; relatedRunId identifies a parent and is not a replacement.
@@ -666,6 +729,8 @@ export function buildAgentProgressModel(input: AgentProgressInput): {
         ? i18n.t("blueprint.scriptTitle")
         : taskKindLabel(task.kind);
     const phase = phaseOf(task.status);
+    const taskErrorText =
+      phase === "attention" ? taskErrorMessage(task.error, "") : "";
     group.items.push({
       id: `task:${task.id}`,
       source: "task",
@@ -678,6 +743,12 @@ export function buildAgentProgressModel(input: AgentProgressInput): {
         ? operationLocator(String(task.kind), locator, project)
         : null,
       progressPercent: percent(task.progress, phase, task.kind),
+      ...(taskErrorText
+        ? {
+            errorText: taskErrorText,
+            errorHint: errorHintOf(task.error, taskErrorText),
+          }
+        : {}),
     });
   }
   const result = [...groups.values()].filter((group) => group.items.length);

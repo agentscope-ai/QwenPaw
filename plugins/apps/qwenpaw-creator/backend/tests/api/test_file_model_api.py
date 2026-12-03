@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -152,7 +153,16 @@ def test_enabled_grounding_requires_global_or_override_llm() -> None:
     _check_grounding(override)
 
 
-def test_grounding_rejects_non_search_llm_unless_a_search_key_exists() -> None:
+def test_grounding_save_no_longer_gates_on_the_search_provider() -> None:
+    """Search reachability is an operational fact the connectivity test
+    measures, not a config error.
+
+    A grounding section with no Tavily/Serper key and a search model that
+    is not native-search-capable saves and degrades to "no search" at
+    runtime, instead of blocking every unrelated model update carried by
+    the same save. The retained gate is the validation model being
+    complete, which the connectivity test also exercises.
+    """
     payload = _config()
     payload["grounding"].update({"tavily_api_key": "", "serper_api_key": ""})
     payload["llm"].update(
@@ -162,10 +172,9 @@ def test_grounding_rejects_non_search_llm_unless_a_search_key_exists() -> None:
         },
     )
 
-    with pytest.raises(ValidationError, match="不支持.*原生 web_search"):
-        _check_grounding(payload)
+    _check_grounding(payload)
 
-    # A Serper key alone satisfies the search requirement.
+    # A Serper key alone still satisfies the search requirement.
     payload["grounding"]["serper_api_key"] = "serper-secret"
     payload["grounding"]["native_search_enabled"] = False
     _check_grounding(payload)
@@ -214,6 +223,24 @@ def test_load_drops_unknown_persisted_fields_instead_of_500(
     persisted = json.loads(config_path.read_text(encoding="utf-8"))
     assert "field_from_the_future" not in persisted["llm"]
     assert "speed" not in persisted["tts"]
+
+
+def test_model_settings_save_preserves_agent_runtime_limits(
+    config_path,
+) -> None:
+    payload = _config()
+    payload["agent_runtime"] = {
+        "media_parallelism": 2,
+        "mainline_max_model_turns": 8,
+        "specialist_max_model_turns": 6,
+    }
+    _write(config_path, payload)
+
+    model_routes.save_model_config(ModelConfigData.model_validate(_config()))
+
+    assert model_config.get_media_parallelism() == 2
+    assert model_config.get_mainline_max_model_turns() == 8
+    assert model_config.get_specialist_max_model_turns() == 6
 
 
 def test_load_surfaces_invalid_persisted_value_as_validation_error(
@@ -566,7 +593,8 @@ def test_model_config_is_single_file_native_and_idempotent(
     model_routes._decrypt_secret_fields(persisted)
     assert persisted["llm"]["api_key"] == "secret"
     assert persisted["oss"]["access_key_secret"] == "oss-access-secret"
-    assert config_path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert config_path.stat().st_mode & 0o777 == 0o600
     assert not config_path.with_name("model_config.secrets.json").exists()
 
 
@@ -657,11 +685,12 @@ def test_video_capability_route_exposes_wan3_all_in_one_contract(
         "provider": "wan",
         "model": "wan3.0-video-prime",
         "known": True,
-        "supportedModes": ["r2v", "t2v", "i2v"],
+        "supportedModes": ["r2v", "t2v", "i2v", "video_extend"],
         "effectiveModels": {
             "r2v": "wan3.0-video-prime",
             "t2v": "wan3.0-video-prime",
             "i2v": "wan3.0-video-prime",
+            "video_extend": "wan3.0-video-prime",
         },
         "derivesModeModel": False,
         "documentationUrl": (
