@@ -449,6 +449,45 @@ def test_release_content_digest_uses_delivered_paths_and_bytes(tmp_path):
     assert plugin_content_digest(source, manifest) != original
 
 
+@pytest.mark.parametrize(
+    ("changed_file", "version", "conflict"),
+    [
+        ("backend/main.py", "1.0.0", True),
+        ("frontend/src/App.tsx", "1.0.0", True),
+        ("frontend/src/App.tsx", "1.0.1", False),
+    ],
+)
+def test_release_content_digest_github_baseline(
+    tmp_path,
+    changed_file,
+    version,
+    conflict,
+):
+    from check_plugin_versions import compare_release_sources
+
+    baseline = tmp_path / "baseline"
+    candidate = tmp_path / "candidate"
+    relative = Path("plugins/bundle/demo-plugin")
+    old_plugin = _make_plugin_tree((baseline / relative).parent)
+    (old_plugin / "ui").rename(old_plugin / "frontend")
+    manifest = _demo_manifest()
+    manifest["entry"]["frontend"] = "frontend/dist/index.js"
+    manifest["pack_exclude"] = ["backend/tests", "frontend/src"]
+    (old_plugin / "plugin.json").write_text(json.dumps(manifest))
+    new_plugin = candidate / relative
+    shutil.copytree(old_plugin, new_plugin)
+    (new_plugin / changed_file).write_text("changed")
+    (new_plugin / "plugin.json").write_text(
+        json.dumps({**manifest, "version": version}),
+    )
+
+    if conflict:
+        with pytest.raises(ValueError, match="demo-plugin.*without a bump"):
+            compare_release_sources(baseline, candidate)
+    else:
+        compare_release_sources(baseline, candidate)
+
+
 @pytest.mark.parametrize("failure", [None, "content", "read", "race"])
 def test_immutable_release_keeps_original_artifact_and_identity(
     tmp_path,

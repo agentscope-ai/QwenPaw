@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify immutable plugin release artifacts."""
+"""Verify plugin source versions and immutable release artifacts."""
 
 from __future__ import annotations
 
@@ -18,7 +18,99 @@ import zipfile
 
 from packaging.version import Version
 
-from generate_plugin_metadata import KIND_DIRS, content_digest, _format_size
+from generate_plugin_metadata import (
+    ARCHIVE_KINDS,
+    KIND_DIRS,
+    _format_size,
+    _normalize_pack_exclude,
+    _selected,
+    content_digest,
+    plugin_content_digest,
+)
+
+
+def _source_plugins(root):
+    plugins_root = root / "plugins"
+    if not plugins_root.is_dir():
+        raise ValueError(f"Plugin source directory not found: {plugins_root}")
+    plugins = {}
+    for kind in KIND_DIRS:
+        for path in sorted((plugins_root / kind).glob("*/plugin.json")):
+            try:
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(manifest, dict):
+                    raise ValueError("expected a JSON object")
+                if manifest.get("publish") is False:
+                    continue
+                plugin_id = manifest.get("id")
+                if not isinstance(plugin_id, str) or not plugin_id.strip():
+                    raise ValueError("missing plugin ID")
+                if not _selected(
+                    None,
+                    ("qwenpaw-creator", "qwenpaw-data"),
+                    plugin_id,
+                    path.parent.name,
+                ):
+                    continue
+                raw_version = manifest.get("version")
+                if not isinstance(raw_version, str):
+                    raise ValueError("missing plugin version")
+                version = Version(raw_version)
+            except (OSError, ValueError) as exc:
+                raise ValueError(
+                    f"Invalid plugin manifest {path}: {exc}"
+                ) from exc
+            key = (ARCHIVE_KINDS.get(kind, kind), plugin_id)
+            if key in plugins:
+                raise ValueError(f"Duplicate plugin ID {plugin_id} in {path}")
+            plugins[key] = (path.parent, manifest, version)
+    return plugins
+
+
+def _source_digest(path, manifest):
+    entry = manifest.get("entry")
+    if (
+        isinstance(entry, dict)
+        and entry.get("frontend")
+        and (path / "frontend/package.json").is_file()
+    ):
+        manifest = {
+            **manifest,
+            "pack_exclude": [
+                relative
+                for relative in _normalize_pack_exclude(manifest)
+                if relative.split("/", 1)[0] != "frontend"
+            ],
+        }
+    return plugin_content_digest(path, manifest)
+
+
+def compare_release_sources(base_root: Path, candidate_root: Path) -> None:
+    """Check source version bumps without building plugins or contacting OSS."""
+    baseline = _source_plugins(base_root)
+    if not baseline:
+        raise ValueError(
+            f"No published plugin sources in baseline: {base_root}"
+        )
+    candidate = _source_plugins(candidate_root)
+    conflicts = []
+    for key in sorted(baseline.keys() & candidate.keys()):
+        old_path, old_manifest, old_version = baseline[key]
+        new_path, new_manifest, new_version = candidate[key]
+        if new_version < old_version:
+            reason = "version decreased"
+        elif new_version == old_version and _source_digest(
+            old_path, old_manifest
+        ) != _source_digest(new_path, new_manifest):
+            reason = "content changed without a bump"
+        else:
+            continue
+        kind, plugin_id = key
+        conflicts.append(
+            f"{kind}/{plugin_id} ({old_version} -> {new_version}): {reason}"
+        )
+    if conflicts:
+        raise ValueError("\n".join(conflicts))
 
 
 def _packing(root):
@@ -334,20 +426,31 @@ class OSSStore:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    compare = commands.add_parser("compare-release")
+    compare.add_argument("--base-root", type=Path, required=True)
+    compare.add_argument("--candidate-root", type=Path, required=True)
     release = commands.add_parser("release")
     release.add_argument("--artifacts-root", type=Path, required=True)
     release.add_argument("--project-root", type=Path)
     release.add_argument(
         "--identity-prefix", default="metadata/plugins/release-identities"
     )
-    release.add_argument(
-        "--bucket", default=os.environ.get("OSS_BUCKET", "qwenpaw-download")
-    )
+    release.add_argument("--bucket")
     mode = release.add_mutually_exclusive_group()
     mode.add_argument("--publish", action="store_true")
     mode.add_argument("--check-only", action="store_true")
     release.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.command == "compare-release":
+        try:
+            compare_release_sources(args.base_root, args.candidate_root)
+        except (OSError, ValueError) as exc:
+            print(f"::error::{exc}", file=sys.stderr)
+            return 1
+        return 0
+    bucket = args.bucket
+    if bucket is None:
+        bucket = os.environ.get("OSS_BUCKET", "qwenpaw-download")
     access_key_id = os.environ.get("OSS_ACCESS_KEY_ID")
     offline = args.dry_run and not access_key_id
     if args.check_only:
@@ -368,7 +471,7 @@ def main():
     try:
         check_release(
             args.artifacts_root,
-            None if offline else lambda: OSSStore(args.bucket),
+            None if offline else lambda: OSSStore(bucket),
             project_root=args.project_root,
             identity_prefix=args.identity_prefix,
             publish=args.publish,
