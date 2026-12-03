@@ -10,7 +10,14 @@ from typing import Any
 import pytest
 from agentscope.state import AgentState
 
+from qwenpaw.app.chats.context_revisions import (
+    _OBJECT_FETCH_CHUNK,
+    _read_context,
+    _read_object,
+    _write_context,
+)
 from qwenpaw.app.chats.transcript import TranscriptStore
+from qwenpaw.app.chats.transcript_schema import initialize_database
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.app.chats.session import DatabaseSession
@@ -240,3 +247,134 @@ async def test_real_session_hook_commits_context_with_terminal(
         assert catalog.read_runtime_state(**target).state == state
     finally:
         catalog.close()
+
+
+def _revision_database(tmp_path):
+    connection = sqlite3.connect(tmp_path / "chain.db")
+    connection.row_factory = sqlite3.Row
+    initialize_database(connection)
+    return connection
+
+
+def _chain_descriptor(connection, context):
+    reference = _write_context(connection, context)
+    _codec, descriptor = _read_object(connection, reference)
+    return descriptor
+
+
+def test_read_context_resolves_chain_in_few_statements(tmp_path):
+    """A long chain must not cost one round trip per node."""
+    connection = _revision_database(tmp_path)
+    with closing(connection):
+        context = [
+            {"role": "user", "content": f"message {index}"}
+            for index in range(250)
+        ]
+        descriptor = _chain_descriptor(connection, context)
+        statements = []
+        connection.set_trace_callback(statements.append)
+        try:
+            assert _read_context(connection, descriptor) == context
+        finally:
+            connection.set_trace_callback(None)
+        # one recursive walk + batched object fetches
+        assert (
+            len(statements)
+            <= 2
+            + (len(context) + _OBJECT_FETCH_CHUNK - 1) // _OBJECT_FETCH_CHUNK
+        )
+
+
+def test_read_context_keeps_order_with_shared_items(tmp_path):
+    """Identical and repeated payloads keep their positional order."""
+    connection = _revision_database(tmp_path)
+    with closing(connection):
+        context = [
+            {"role": "user", "content": "same"},
+            {"role": "assistant", "content": "same"},
+            {"role": "user", "content": "same"},
+        ]
+        descriptor = _chain_descriptor(connection, context)
+        assert _read_context(connection, descriptor) == context
+
+
+def test_read_context_reports_missing_node(tmp_path):
+    connection = _revision_database(tmp_path)
+    with closing(connection):
+        context = [
+            {"role": "user", "content": str(index)} for index in range(5)
+        ]
+        descriptor = _chain_descriptor(connection, context)
+        connection.execute(
+            "DELETE FROM context_nodes WHERE length = 3",
+        )
+        connection.commit()
+        with pytest.raises(ValueError, match="context node is missing"):
+            _read_context(connection, descriptor)
+
+
+def test_read_context_reports_length_mismatch(tmp_path):
+    connection = _revision_database(tmp_path)
+    with closing(connection):
+        context = [{"role": "user", "content": "one"}]
+        descriptor = _chain_descriptor(connection, context)
+        with pytest.raises(ValueError, match="chain length mismatch"):
+            _read_context(connection, {**descriptor, "length": 2})
+
+
+def test_read_context_reports_missing_object(tmp_path):
+    connection = _revision_database(tmp_path)
+    with closing(connection):
+        context = [{"role": "user", "content": "one"}]
+        descriptor = _chain_descriptor(connection, context)
+        connection.execute("DELETE FROM content_objects")
+        connection.commit()
+        with pytest.raises(ValueError, match="revision object is missing"):
+            _read_context(connection, descriptor)
+
+
+def test_turn_context_exists_matches_read_turn_context(tmp_path):
+    """The cheap probe agrees with the full read used by migrations."""
+    path = tmp_path / "session.db"
+    store = TranscriptStore(path)
+    try:
+        state = {
+            "agent": {
+                "state": {
+                    "context": [
+                        {"role": "user", "content": "one"},
+                        {"role": "assistant", "content": "two"},
+                    ],
+                },
+            },
+        }
+        store.start_turn(**IDENTITY, turn_id="legacy:1")
+        store.write_runtime_state(
+            **IDENTITY,
+            turn_id="legacy:1",
+            state=state,
+            migration_approximate=True,
+        )
+        store.finish_turn(
+            session_id="session",
+            turn_id="legacy:1",
+            status="completed",
+        )
+        assert store.turn_context_exists(
+            **IDENTITY,
+            turn_id="legacy:1",
+        ) == (
+            store.read_turn_context(**IDENTITY, turn_id="legacy:1") is not None
+        )
+        assert (
+            store.turn_context_exists(**IDENTITY, turn_id="legacy:9") is False
+        )
+        assert (
+            store.read_turn_context(
+                **IDENTITY,
+                turn_id="legacy:1",
+            ).state
+            == state
+        )
+    finally:
+        store.close()
