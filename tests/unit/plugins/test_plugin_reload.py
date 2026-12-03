@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import importlib.util
+import logging
 import os
 import py_compile
 import shutil
@@ -50,6 +51,74 @@ def _write_plugin(
     if extra_py is not None:
         (root / "helper.py").write_text(extra_py, encoding="utf-8")
     return root
+
+
+async def test_reload_warns_when_a_retained_tool_is_rejected(tmp_path, caplog):
+    from qwenpaw.agents import tools
+    from qwenpaw.plugins._identity import request_identity
+    from qwenpaw.plugins.context import RequestContext
+    from qwenpaw.plugins.errors import StaleContextError
+    from qwenpaw.plugins.testing import PluginTestHost
+    from .sdk_author_fixture import make_plugin
+
+    source = make_plugin(
+        tmp_path,
+        """
+from qwenpaw.plugins.tools import ToolResult, ToolSpec
+
+
+class Plugin:
+    def register(self, ctx):
+        async def echo(call, arguments):
+            return ToolResult.text(arguments["text"])
+
+        ctx.register_tool(ToolSpec(
+            "reload_echo", "Echo text", {"type": "object"}, echo, enabled=True,
+        ))
+
+
+plugin = Plugin()
+""",
+        ["tools"],
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        old_context = await host.load(source)
+        plugin_id = old_context.plugin_id
+        old_tool = tools.reload_echo
+        report = await host.reload(plugin_id)
+        assert report.ok and not report.unchanged
+        new_context = host.context(plugin_id)
+        assert new_context.generation > old_context.generation
+        assert tools.reload_echo is not old_tool
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="qwenpaw.plugins.sdk"):
+            token = request_identity.set(
+                RequestContext("test-agent", "private-session"),
+            )
+            try:
+                with pytest.raises(StaleContextError) as rejected:
+                    await anext(old_tool(text="private-argument"))
+            finally:
+                request_identity.reset(token)
+            result = await host.call_tool("reload_echo", {"text": "fresh"})
+
+        assert str(rejected.value) == (
+            f"Plugin {plugin_id!r} generation {old_context.generation} "
+            "is no longer active"
+        )
+        assert result.content[0].text == "fresh"
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "qwenpaw.plugins.sdk"
+            and record.levelno == logging.WARNING
+        ] == [
+            f"Rejected stale plugin tool call: tool='reload_echo' "
+            f"plugin_id={plugin_id!r} "
+            f"expected_generation={old_context.generation} "
+            f"current_generation={new_context.generation} agent_id='test-agent'",
+        ]
 
 
 def _link_cached_sources(root, linked_source, entry, helper):
