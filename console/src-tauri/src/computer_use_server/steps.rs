@@ -22,7 +22,7 @@ use super::dispatch::{action_changed_active_window, enforce_input_guard, observe
 use super::state::{ServerState, WindowInfo, ACTION_SETTLE_DELAY};
 use super::{active_window, observe_window, resolve_window};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::{related_surfaces, run_step};
 
 pub(super) const MAX_STEPS: usize = 10;
@@ -144,7 +144,21 @@ pub(super) fn run_steps(
             "Observation is stale or already consumed; observe the window again and use its new observation_id."
                 .to_string(),
         ))?;
-        let failure = match run_step(observation, step) {
+        #[cfg(target_os = "macos")]
+        let result = run_step(observation, step).and_then(|(value, pending)| {
+            if let Some(pending) = pending {
+                state.set_pending_action(pending);
+                return Err((
+                    "confirmation_required",
+                    "Invoke the edited element in the refreshed observation to complete the edit."
+                        .into(),
+                ));
+            }
+            Ok(value)
+        });
+        #[cfg(not(target_os = "macos"))]
+        let result = run_step(observation, step);
+        let failure = match result {
             Ok(result) => {
                 outcomes.push(step_outcome(index, step, &result));
                 None
@@ -162,7 +176,7 @@ pub(super) fn run_steps(
         active_before = active_after;
         let surfaces = related_surfaces(window);
         // Without a count, any step that can open a menu ends the batch.
-        let surface_changed = match (surfaces_before, surfaces) {
+        let surface_changed = match (surfaces_before.as_ref(), surfaces.as_ref()) {
             (Some(before), Some(after)) => before != after,
             _ => matches!(kind, "click" | "choose" | "press_key"),
         };
@@ -251,6 +265,17 @@ pub(super) fn run_steps(
             object.insert(changed.to_string(), json!(true));
         }
     }
+    if let Some(pending) = state.pending_action().filter(|pending| {
+        response.get("observation_id").is_some()
+            && response
+                .get("window")
+                .and_then(|w| w.get("id"))
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<isize>().ok())
+                == Some(pending.hwnd)
+    }) {
+        super::dispatch::attach_pending_action(&mut response, pending);
+    }
     Ok(response)
 }
 
@@ -275,7 +300,7 @@ fn step_outcome(index: usize, step: &Map<String, Value>, result: &Value) -> Valu
     outcome
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn run_step(
     _observation: &super::state::Observation,
     _step: &Map<String, Value>,
@@ -286,7 +311,7 @@ fn run_step(
     ))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn related_surfaces(_window: &WindowInfo) -> Option<u64> {
     None
 }

@@ -81,6 +81,8 @@ def then_steps(raw: Any) -> list[dict[str, str]]:
             "choose": ("target", "option"),
             "press_key": ("key",),
         }[kind]
+        if "within" in step and kind != "press_key":
+            need = (*need, "within")
         extra = sorted(set(step) - {"do", *need})
         if extra:
             raise ValueError(
@@ -139,22 +141,68 @@ def _redact(text: str) -> str:
     return text
 
 
+def display_label(element: Mapping[str, Any], parent_kind: str = "") -> str:
+    """Local label for display and exact targeting of a read-only item."""
+    name = element.get("name")
+    if name:
+        return str(name)
+    value = element.get("value")
+    if element.get("settable") is not False or not isinstance(value, str):
+        return ""
+    if not value.strip() or value.splitlines() != [value]:
+        return ""
+    kind = _fold_role(element.get("control_type_name") or element.get("role"))
+    if kind in {
+        "dataitem",
+        "listitem",
+        "row",
+        "tablerow",
+        "tabitem",
+        "treeitem",
+    } or (
+        parent_kind in {"grid", "list", "listbox", "outline", "table", "tree"}
+        and element.get("resource_backed") is True
+        and element.get("actions")
+    ):
+        return value
+    return ""
+
+
+def labeled_elements(elements):
+    """Walk the observed hierarchy once, keeping local labels and their scopes."""
+    parents = []
+    for element in elements or []:
+        if not isinstance(element, Mapping):
+            continue
+        depth = element.get("depth")
+        depth = depth if isinstance(depth, int) else 0
+        while parents and parents[-1][0] >= depth:
+            parents.pop()
+        label = display_label(element, parents[-1][1] if parents else "")
+        yield element, label, tuple(name for _, _, name in parents if name)
+        role = element.get("control_type_name") or element.get("role")
+        parents.append((depth, _fold_role(role), _norm(label)))
+
+
 def _rows(elements: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     rows = []
-    for element in elements:
-        if not isinstance(element, Mapping) or not element.get("id"):
+    for element, label, ancestors in labeled_elements(elements):
+        if not element.get("id"):
             continue
         depth = element.get("depth")
         rows.append(
             {
                 "id": str(element["id"]),
                 "depth": depth if isinstance(depth, int) else 0,
+                "ancestors": ancestors,
                 "role": str(
                     element.get("control_type_name")
                     or element.get("role")
                     or "?",
                 ),
                 "name": str(element.get("name") or ""),
+                # Value-derived labels stay local. Jev sees the native name.
+                "display_label": label,
                 "settable": element.get("settable") is True,
                 "disabled": element.get("enabled") is False,
                 "checked": element.get("checked") is True,
@@ -302,8 +350,9 @@ def _context(rows: list[Mapping[str, Any]], row: Mapping[str, Any]) -> list:
     return bits
 
 
-def _describe(rows, row) -> str:
-    text = f'{row["role"]} "{_redact(row["name"])}"'
+def _describe(rows, row, *, local=False) -> str:
+    label = row["display_label"] if local else row["name"]
+    text = f'{row["role"]} "{_redact(label)}"'
     flags = [f for f in ("checked", "unchecked", "disabled") if row[f]]
     if row["settable"]:
         flags.append("editable")
@@ -317,6 +366,8 @@ def _describe(rows, row) -> str:
 
 def _step_text(step: Mapping[str, str]) -> str:
     text = f'{step["do"]} "{step.get("target") or step.get("key") or ""}"'
+    if step.get("within"):
+        text += f' within "{step["within"]}"'
     if step["do"] == "choose":
         text += f' (option "{step["option"]}")'
     return text
@@ -334,38 +385,76 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
-def _code_match(rows, step) -> str | None:
-    """One control whose name, or adjacent label, equals the target."""
-    want = _norm(step.get("target", ""))
-    if not want:
-        return None
-    found = [
+def _eligible(rows, step):
+    scope = _norm(step.get("within", ""))
+    return [
         r
         for r in rows
-        if _compatible(r, step["do"]) and _norm(r["name"]) == want
+        if _compatible(r, step["do"])
+        and (not scope or scope in r["ancestors"])
     ]
+
+
+def _label_matches(rows, step):
+    """Compatible controls with the requested name or visible label."""
+    target = step.get("target", "")
+    if not target:
+        return []
+    want = _norm(target)
+    candidates = _eligible(rows, step)
+    found = [
+        r
+        for r in candidates
+        if (want and _norm(r["name"]) == want)
+        or (not r["name"] and r["display_label"] == target)
+    ]
+    if not want:
+        return found
+    scope = _norm(step.get("within", ""))
     if not found:
+        nearby = (
+            [r for r in rows if scope in r["ancestors"]] if scope else rows
+        )
         found = [
             r
-            for r in rows
-            if _compatible(r, step["do"])
-            and not r["name"]
-            and _norm(_geometric_label(rows, r) or "") == want
+            for r in candidates
+            if not r["name"]
+            and _norm(_geometric_label(nearby, r) or "") == want
         ]
     if not found:
-        for r in rows:
-            if not _compatible(r, step["do"]):
-                continue
+        for r in candidates:
             for j in (r["index"] - 1, r["index"] + 1):
                 if (
                     0 <= j < len(rows)
                     and _is_label(rows[j])
                     and rows[j]["depth"] == r["depth"]
+                    and (not scope or scope in rows[j]["ancestors"])
                     and _norm(rows[j]["name"]) == want
                 ):
                     found.append(r)
                     break
+    return found
+
+
+def _code_match(rows, step) -> str | None:
+    found = _label_matches(rows, step)
     return found[0]["id"] if len(found) == 1 else None
+
+
+def handoff_candidates(result, step) -> dict:
+    """Summarize alternatives using IDs from the final, model-visible view."""
+    rows = _rows(_elements_of(result) or [])
+    matches = _label_matches(rows, step) or _eligible(rows, step)
+    return {
+        "candidate_count": len(matches),
+        "candidates": [
+            {
+                "element_id": row["id"],
+                "description": _describe(rows, row, local=True),
+            }
+            for row in matches[:8]
+        ],
+    }
 
 
 async def _jev(title: str, rows, steps, wanted: list[int]):
@@ -381,11 +470,7 @@ async def _jev(title: str, rows, steps, wanted: list[int]):
     questions = {}
     for i in wanted:
         step = steps[i]
-        criteria = {
-            r["id"]: _describe(rows, r)
-            for r in rows
-            if _compatible(r, step["do"])
-        }
+        criteria = {r["id"]: _describe(rows, r) for r in _eligible(rows, step)}
         criteria[_NOT_HERE] = (
             "This window has no control for this step (it belongs to a "
             "later window, menu or dialog, or is missing)"
@@ -418,24 +503,27 @@ async def _jev(title: str, rows, steps, wanted: list[int]):
 
 async def _ground(title, rows, steps):
     """Element id (or None) for each step of one segment, plus a log."""
-    code = [
-        None if s["do"] == "press_key" else _code_match(rows, s) for s in steps
+    matches = [
+        [] if s["do"] == "press_key" else _label_matches(rows, s)
+        for s in steps
     ]
+    code = [found[0]["id"] if len(found) == 1 else None for found in matches]
     log = {"code": code, "jev": None}
     # The segment ends at its first click or key press, so every step in it
-    # belongs on this surface: ask once for all that names did not settle.
+    # belongs on this surface. An exact label shared by several controls
+    # needs a narrower scope; a classifier score cannot supply that scope.
     wanted = [
         i
         for i, s in enumerate(steps)
-        if s["do"] != "press_key" and code[i] is None
+        if s["do"] != "press_key" and not matches[i] and _eligible(rows, s)
     ]
     ids: list[str | None] = list(code)
     if wanted:
         answers, jev_log = await _jev(title, rows, steps, wanted)
         log["jev"] = jev_log
-        known = {r["id"] for r in rows}
         for i in wanted:
             choice, probability = answers.get(i, (None, 0.0))
+            known = {r["id"] for r in _eligible(rows, steps[i])}
             ids[i] = (
                 choice
                 if choice in known and probability >= _THRESHOLD
@@ -463,19 +551,49 @@ def _elements_of(result: Mapping[str, Any]):
     return elements if isinstance(elements, list) and elements else None
 
 
+def _became_selected(before, after, element_id) -> bool:
+    """A click selected its named target in the replacement observation."""
+    if not before or not after or not element_id:
+        return False
+    old = list(labeled_elements(before))
+    target = next(
+        (item for item in old if item[0].get("id") == element_id), None
+    )
+    if not target:
+        return False
+    element, label, _ = target
+    if not label or element.get("selected"):
+        return False
+
+    role = element.get("role") or element.get("control_type_name")
+
+    def matches(rows):
+        return [
+            e
+            for e, other_label, _ in rows
+            if (e.get("role") or e.get("control_type_name")) == role
+            and other_label == label
+        ]
+
+    fresh = matches(labeled_elements(after))
+    return (
+        len(matches(old)) == 1
+        and len(fresh) == 1
+        and fresh[0].get("selected") is True
+    )
+
+
 def _shape(elements) -> tuple:
-    """What a window shows, ignoring checked states, values and focus: a
-    new wizard page or tab changes it; ticking a box does not."""
+    """Control roles and local labels, independent of focus and field edits."""
     return tuple(
         sorted(
             (
-                str(e.get("role") or ""),
-                str(e.get("name") or ""),
+                str(e.get("role") or e.get("control_type_name") or ""),
+                label,
                 e.get("enabled") is not False,
                 e.get("settable") is True,
             )
-            for e in elements or []
-            if isinstance(e, Mapping)
+            for e, label, _ in labeled_elements(elements)
         ),
     )
 
@@ -500,7 +618,14 @@ def _log(entry: Mapping[str, Any]) -> None:
         )
 
 
-async def run_then(result, steps, *, execute_batch, before=None):
+async def run_then(
+    result,
+    steps,
+    *,
+    execute_batch,
+    before=None,
+    clicked_id=None,
+):
     """Run ``steps`` on the surfaces after ``result``; returns (result, report).
 
     ``execute_batch(batch, observed)`` runs one ``run_steps`` batch written
@@ -519,8 +644,10 @@ async def run_then(result, steps, *, execute_batch, before=None):
     grounder_calls = 0
     trace = []
     current = _elements_of(result)
-    if not _opened(result) and not (
-        before and current and _shape(before) != _shape(current)
+    if not (
+        _opened(result)
+        or (before and current and _shape(before) != _shape(current))
+        or _became_selected(before, current, clicked_id)
     ):
         stopped = {"reason": "nothing_opened"}
     while remaining and stopped is None:
@@ -578,10 +705,8 @@ async def run_then(result, steps, *, execute_batch, before=None):
             code = getattr(exc, "code", None)
             if code is None:
                 raise
-            # The runtime refused or abandoned the batch; nothing current is
-            # left to act on until the model looks again.
             stopped = {"reason": code, "message": str(exc)}
-            result = {
+            result = getattr(exc, "observation", None) or {
                 "window": result.get("window"),
                 "requires_observe": True,
                 "next_action": "observe_window",
@@ -620,6 +745,12 @@ async def run_then(result, steps, *, execute_batch, before=None):
             or result.get("surface_changed")
             or (after is not None and _shape(after) != shape_before),
         )
+        if len(outcomes) == len(batch) and batch[-1]["do"] == "click":
+            changed |= _became_selected(
+                elements,
+                after,
+                outcomes[-1].get("element_id"),
+            )
         # Picking a radio button or ticking a box by click need not change
         # what the window shows; the rest of the plan may still be here.
         last = next(
@@ -846,7 +977,7 @@ def _signatures(elements) -> dict[str, tuple]:
     """id -> (depth, role, name, n-th such) -- stable across observations."""
     seen, out = {}, {}
     for row in _rows(elements or []):
-        key = (row["depth"], row["role"], row["name"])
+        key = (row["depth"], row["role"], row["display_label"])
         seen[key] = seen.get(key, 0) + 1
         out[row["id"]] = key + (seen[key],)
     return out

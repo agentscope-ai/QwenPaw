@@ -535,7 +535,7 @@ fn enforce_pending_action(state: &ServerState, method: &str) -> Result<(), (&'st
     Ok(())
 }
 
-fn attach_pending_action(result: &mut Value, pending: &PendingAction) {
+pub(super) fn attach_pending_action(result: &mut Value, pending: &PendingAction) {
     if let Some(object) = result.as_object_mut() {
         object.insert("pending_action".to_string(), pending.to_json());
         object.insert("next_action".to_string(), json!("invoke"));

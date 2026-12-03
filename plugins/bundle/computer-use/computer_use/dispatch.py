@@ -8,6 +8,7 @@
 # annotation in this module evaluates fine at definition time.
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
@@ -30,6 +31,9 @@ from .feature_state import get_computer_use_feature_state
 from .protocol import ComputerUseProtocolError
 from .carry import carry_items, run_carry
 from .then import (
+    display_label,
+    handoff_candidates,
+    labeled_elements,
     match_window,
     retry_option,
     run_then,
@@ -257,20 +261,26 @@ def _without_screenshot_urls(
     return {**payload, "screenshots": sanitized}
 
 
-def _element_line(element: Mapping[str, Any]) -> str:
+def _element_line(element: Mapping[str, Any], label: str | None = None) -> str:
     """Render one accessibility element as a single compact line.
 
     Only the model reads these elements, so the JSON scaffolding around
     them is pure overhead. Coordinates come from the current screenshot;
     accessibility lines expose only semantic element metadata.
     """
+    if label is None:
+        label = display_label(element)
     parts = [
         str(element.get("id") or "?"),
         str(element.get("control_type_name") or element.get("role") or "?"),
-        f'"{element.get("name") or ""}"',
+        f'"{label}"',
     ]
     value = element.get("value")
-    if isinstance(value, str) and value:
+    if (
+        isinstance(value, str)
+        and value
+        and (element.get("name") or value != label)
+    ):
         parts.append(f"={value}")
     identifier = element.get("identifier") or element.get("automation_id")
     if isinstance(identifier, str) and identifier:
@@ -313,9 +323,8 @@ def _with_compact_elements(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     if not isinstance(elements, list):
         return payload
     lines = [
-        _element_line(element)
-        for element in elements
-        if isinstance(element, Mapping)
+        _element_line(element, label)
+        for element, label, _ in labeled_elements(elements)
     ]
     compact = {
         key: value for key, value in accessibility.items() if key != "elements"
@@ -366,16 +375,84 @@ def _response(
             ),
         ),
     )
-    return ToolChunk(content=content, state=state, is_last=True)
+    metadata = {}
+    window = payload.get("window")
+    accessibility = payload.get("accessibility")
+    elements = (
+        accessibility.get("elements")
+        if isinstance(accessibility, Mapping)
+        else None
+    )
+    if (
+        (payload.get("ok") or payload.get("observation_refreshed"))
+        and isinstance(window, Mapping)
+        and window.get("id")
+        and isinstance(elements, list)
+    ):
+        # Carry a stable identity of the observed view into loop detection.
+        # Observation IDs, focus, editable values and changing status text
+        # would make an idle repaint look like navigation.
+        landmarks = sorted(
+            (e.get("role") or e.get("control_type_name") or "", label)
+            for e, label, _ in labeled_elements(elements)
+            if label
+            and (
+                e.get("selected") is True
+                or str(e.get("role", "")).lower() in ("heading", "axheading")
+            )
+        )
+        view = json.dumps([window.get("title"), landmarks]).encode()
+        metadata["computer_use_view"] = {
+            "window_id": str(window["id"]),
+            "signature": hashlib.sha256(view).hexdigest(),
+        }
+    return ToolChunk(
+        content=content, metadata=metadata, state=state, is_last=True
+    )
 
 
-def _error(code: str, message: str) -> ToolChunk:
+def _error(
+    code: str,
+    message: str,
+    *,
+    action: str = "",
+    observation: Mapping[str, Any] | None = None,
+    refresh_error: str | None = None,
+    plan: list | None = None,
+) -> ToolChunk:
     payload = {
         "ok": False,
         "error": {"code": code, "message": message},
     }
-    if code in {
+    if action:
+        payload["action"] = action
+    if plan:
+        payload["then"] = {
+            "done": [],
+            "not_done": plan,
+            "stopped": {"reason": "action_failed"},
+        }
+    if observation is not None:
+        payload = {**observation, **payload}
+        if code == "target_not_at_point":
+            payload["hint"] = (
+                "Inspect the new view. To activate an item whose advertised "
+                "default action matches the task, use invoke. For selection, "
+                "choose a reachable control or scroll it into view."
+            )
+        elif code in {"action_failed", "input_failed"}:
+            payload["hint"] = (
+                "Check the current view for the effect of the action before "
+                "deciding whether any work remains."
+            )
+        _remember(payload)
+    elif (refresh_error or code) in {"stale_window", "window_not_found"}:
+        payload["requires_observe"] = True
+        payload["next_action"] = "list_windows"
+    elif refresh_error or code in {
         "desktop_busy",
+        "element_not_found",
+        "element_unavailable",
         "focus_failed",
         "input_failed",
         "observation_required",
@@ -386,11 +463,11 @@ def _error(code: str, message: str) -> ToolChunk:
     }:
         payload["requires_observe"] = True
         payload["next_action"] = "observe_window"
-    elif code in {"stale_window", "window_not_found"}:
-        payload["requires_observe"] = True
-        payload["next_action"] = "list_windows"
+    if refresh_error:
+        payload["refresh_error"] = refresh_error
     return _response(
         payload,
+        include_images=bool(observation),
         state=ToolResultState.ERROR,
     )
 
@@ -433,20 +510,30 @@ async def computer_use(
     items: list[dict[str, Any]] | str | None = None,
     wait_ms: int = 500,
     timeout_ms: int = 10000,
+    expect_window: str = "",
 ) -> ToolChunk:
     """Control one observed window at a time.
 
-    Your first call can be ``observe_window`` with ``target`` set to the
-    user's own words for the window (for example "my to-do list") instead of
-    ``window_id``, sent in the same turn as loading the computer_use skill:
-    observing needs nothing from the skill and changes nothing on the
-    desktop. The runtime finds the window and returns its observation, or
-    ``candidates`` when it cannot tell. Use ``list_apps`` or ``list_windows``
-    when the user named no window.
+    To inspect an open app, document or window the user described, start
+    with ``observe_window(target=...)``. Pass the user's description in its
+    original language. This read discovers the window and returns its
+    contents in one call. If you already have its ID, pass ``window_id``.
+    You can issue this first read alongside loading the computer_use skill.
+    If the tool returns ``candidates``, choose from them by ID. Use
+    ``list_apps`` or ``list_windows`` for an inventory or an unspecified target.
     ``observe_window`` returns screenshots and accessibility text, and every
     later action returns the observation that replaces the one it used: act
     on the newest one (native rejects stale state) and observe again only
     when you need an image or a response asks for it.
+    A targeting error with ``observation_refreshed`` includes a usable new
+    view. Choose the next action from that view and use its current IDs.
+    When opening a named dialog or separate window, pass its expected
+    title or description as `expect_window` on the click, invoke or shortcut.
+    The tool checks windows of the original application and returns the
+    matching observation. If the expected window remains unresolved, inspect
+    the returned window choices before attempting another input.
+    Use ``click`` for selection. If clicking cannot reach an item you need
+    to activate, use ``invoke`` when its advertised primary action matches.
     ``launch_app`` accepts an App ID returned by ``list_apps`` or an absolute
     platform-native application path.
     Coordinate actions require the ``id`` of an attached screenshot as
@@ -459,9 +546,13 @@ async def computer_use(
     choose or ``key`` for press_key. ``fill``, ``choose``, ``check`` and
     ``uncheck`` also work alone, with ``element_id`` and ``text`` or
     ``option``.
-    ``then``, added to an action, lists steps for the menu, dialog or window
-    it opens, each with ``do`` and ``target`` (the label you know) instead of
-    ``element_id``.
+    Use the application's search, filters or bulk commands when they can
+    complete the request directly. Batch already determined actions with
+    ``run_steps``. Add ``then`` for known next steps after navigation or
+    selection, using ``do`` and a target label instead of a stale element ID.
+    Set optional ``within`` to a named container to distinguish equal labels.
+    The tool returns the completed prefix and the latest observation if a
+    new decision is needed.
     ``carry_out`` hands a flow that spans several pages, tabs or dialogs (a
     wizard, a settings dialog, a form that ends in a save dialog) to the
     runtime: pass ``window_id`` and ``items``, what the user asked for, each
@@ -477,10 +568,23 @@ async def computer_use(
     # tell apart, so they are reported individually rather than merged.
     # pylint: disable=too-many-return-statements
     # pylint: disable=too-many-branches, too-many-statements
+    plan = None
     try:
         action = str(action or "").strip().lower()
         if not action:
             raise ValueError("action is required.")
+        expect_window = str(expect_window or "").strip()
+        if expect_window and action not in {
+            "click",
+            "double_click",
+            "right_click",
+            "invoke",
+            "press_key",
+            "run_steps",
+        }:
+            raise ValueError(
+                "expect_window requires a click, invoke, press_key or run_steps."
+            )
         if not get_computer_use_feature_state().is_enabled():
             return _error(
                 "feature_disabled",
@@ -502,7 +606,6 @@ async def computer_use(
         if action == "carry_out":
             return await _carry_out(client, window_id, items)
 
-        plan = None
         if then not in (None, "", []):
             if action not in _THEN_ACTIONS:
                 raise ValueError(
@@ -579,8 +682,41 @@ async def computer_use(
             method,
             params,
             deadline_ms=deadline_ms,
+            **({"expect_window": expect_window} if expect_window else {}),
         )
-        if method == "run_steps":
+        expected = result.get("expected_window")
+        if (
+            expect_window
+            and not result.get("stopped")
+            and not (expected and expected.get("matched"))
+        ):
+            payload = {
+                **result,
+                "ok": False,
+                "action": action,
+                "expected_window": expected
+                or {"target": expect_window, "matched": False},
+                "error": {
+                    "code": "expected_window_unconfirmed",
+                    "message": "The requested window could not be verified. Inspect the "
+                    "current view and other_windows before sending more input.",
+                },
+            }
+            if plan:
+                payload["then"] = {
+                    "done": [],
+                    "not_done": plan,
+                    "stopped": {"reason": "expected_window_unconfirmed"},
+                }
+            _remember(payload)
+            return _response(
+                payload,
+                include_images=bool(result.get("screenshots")),
+                state=ToolResultState.ERROR,
+            )
+        if method == "run_steps" and not (
+            expect_window and result.get("stopped")
+        ):
             window = (
                 result.get("window")
                 if isinstance(result.get("window"), Mapping)
@@ -628,6 +764,9 @@ async def computer_use(
                 if isinstance(result.get("window"), Mapping)
                 else {}
             )
+            clicked_id = element_id if action == "click" else None
+            if method == "run_steps" and params["steps"][-1]["do"] == "click":
+                clicked_id = params["steps"][-1].get("element_id")
             result, report, include_images = await _continue_with_then(
                 client,
                 result,
@@ -638,6 +777,7 @@ async def computer_use(
                 before=_LAST_ELEMENTS.get(
                     str(window_id or window.get("id") or ""),
                 ),
+                clicked_id=clicked_id,
             )
         if method == "run_steps":
             # A retried batch may have succeeded after all.
@@ -648,6 +788,13 @@ async def computer_use(
             )
         payload = {"ok": not failed, "action": action, **result}
         if report is not None:
+            stopped = report.get("stopped") or {}
+            if stopped.get("reason") == "no_confident_match" and report.get(
+                "not_done"
+            ):
+                stopped.update(
+                    handoff_candidates(result, report["not_done"][0])
+                )
             payload["then"] = report
         if target_match is not None:
             payload["target_match"] = target_match
@@ -658,7 +805,14 @@ async def computer_use(
             state=ToolResultState.ERROR if failed else ToolResultState.SUCCESS,
         )
     except ComputerUseProtocolError as error:
-        return _error(error.code, str(error))
+        return _error(
+            error.code,
+            str(error),
+            action=action,
+            observation=error.observation,
+            refresh_error=error.refresh_error,
+            plan=plan,
+        )
     except ValueError as error:
         return _error("invalid_request", str(error))
     except (
@@ -735,7 +889,11 @@ async def _carry_out(client, window_id, items):
     window = (
         final.get("window") if isinstance(final.get("window"), Mapping) else {}
     )
-    if not final.get("screenshots") and window.get("id"):
+    if (
+        not final.get("screenshots")
+        and not final.get("requires_observe")
+        and window.get("id")
+    ):
         # Show the model where the runtime stopped.
         try:
             final = await client.execute(
@@ -762,7 +920,14 @@ def _remember(payload):
         _LAST_ELEMENTS[str(window["id"])] = accessibility["elements"]
 
 
-async def _continue_with_then(client, result, plan, deadline_ms, before=None):
+async def _continue_with_then(
+    client,
+    result,
+    plan,
+    deadline_ms,
+    before=None,
+    clicked_id=None,
+):
     """Run ``then`` after a successful action; merge what it reports."""
     original = {
         key: result[key]
@@ -792,23 +957,27 @@ async def _continue_with_then(client, result, plan, deadline_ms, before=None):
             plan,
             execute_batch=execute_batch,
             before=before,
+            clicked_id=clicked_id,
         )
     except ComputerUseProtocolError as error:
-        # A batch the runtime refused or abandoned leaves no current
-        # observation; the model must look again before acting.
         return (
             {
+                **(
+                    error.observation
+                    or {
+                        "window": result.get("window"),
+                        "requires_observe": True,
+                        "next_action": "observe_window",
+                    }
+                ),
                 **original,
-                "window": result.get("window"),
-                "requires_observe": True,
-                "next_action": "observe_window",
             },
             {
                 "done": [],
                 "not_done": plan,
                 "stopped": {"reason": error.code, "message": str(error)},
             },
-            False,
+            bool(error.observation and error.observation.get("screenshots")),
         )
     if final is result:
         return result, report, bool(result.get("screenshots"))

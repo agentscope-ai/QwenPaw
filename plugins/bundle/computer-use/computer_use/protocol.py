@@ -50,6 +50,8 @@ class ComputerUseProtocolError(RuntimeError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+        self.observation: dict[str, Any] | None = None
+        self.refresh_error: str | None = None
 
 
 @dataclass(frozen=True)

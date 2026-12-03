@@ -233,14 +233,14 @@
   <li><b>往前走是真的点击。</b>Jev 选错往前走的控件会离开当前页。验证里没出现，候选里也排除了灰掉的控件，但“完成”“取消”仍在候选中，只靠问法排除。</li>
   <li><b>清单本身可能有错。</b>主模型会漏项或写出不存在的项（各见过 1 次）。运行时不会猜，只会交回。</li>
   <li><b>发给 Jev 的范围变大了。</b>以前只发控件名和步骤里的标签，现在多了用户对每项设置的说法。要填的值仍然不发。</li>
-  <li><b>只在 Linux 上可用。</b><code>carry_out</code> 靠 <code>run_steps</code> 执行，而 <code>run_steps</code> 目前只有 Linux 实现，Windows 和 macOS 上返回 <code>unsupported_operation</code>。</li>
+  <li><b>平台支持。</b><code>carry_out</code> 通过 <code>run_steps</code> 执行。Linux（X11）和 macOS（Accessibility）已有实现。本文的向导实测数据来自 Linux。</li>
 </ul>
 
 <h2 id="next">6 下一步</h2>
 <ol>
   <li>让交回后的补救只花 1 次调用：交回时附上走过的每一页有哪些字段；主模型改好说法再交接时，运行时能自己翻回那一页。用信函向导验证，目标是主模型调用低于 15 次。</li>
   <li>在更多真实的多页流程上测（安装向导、多标签的设置对话框、英文界面），看交接的场景有多常见。</li>
-  <li>在 Windows（UI Automation）和 macOS（Accessibility）上实现逐步执行和勾选状态，这套动作才能在那两个平台使用。</li>
+  <li>在 Windows（UI Automation）上实现逐步执行和勾选状态。</li>
 </ol>
 <p class="meta">代码：运行时在 <code>plugins/bundle/computer-use/computer_use/carry.py</code>（共用的匹配和 Jev 调用在 <code>then.py</code>），工具入口在 <code>dispatch.py</code>，技能说明在 <code>skills/computer_use/SKILL.md</code> 的 “A Flow Across Pages” 一节。A1 的 9 条回放结果在 <code>docs/design/computer-use-carry-out.files/replay-results.jsonl</code>（回放脚本依赖实验环境，没有提交）。</p>
 

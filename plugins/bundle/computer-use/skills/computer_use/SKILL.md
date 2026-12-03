@@ -1,6 +1,6 @@
 ---
 name: computer_use
-description: "Use computer_use for live Windows, macOS, or Linux GUI work that structured tools cannot complete. Discover an approved app and window, act from fresh observations, and verify every requested result."
+description: "Use computer_use for live Windows, macOS, or Linux GUI work that structured tools cannot complete. For an open app or document the user described, start with observe_window(target=<user's description>). Act from fresh observations and verify the result."
 metadata:
   builtin_skill_version: "1.0"
   qwenpaw:
@@ -18,14 +18,16 @@ and one observed window at a time; it never accepts a free-form screen target.
 
 ## How a Task Goes
 
-1. Find the window and observe it.
-2. Settle as much as you can in one call. From what the user asked and what
-   the observation shows, choose the largest of these that fits:
+1. Observe the requested window. Pass its ID when known, or the user's description as `target` to find and read it in one call.
+2. Choose a route that can complete and verify the user's goal. An
+   application's search, filter, multi-select or bulk command may settle
+   several items together. Use the current observation to plan up to the
+   next decision that actually needs new information:
    - `carry_out`, when the request already names the settings to make and
      they are spread over the pages, tabs or dialogs that follow;
    - `run_steps`, when several actions on controls of the current observation
-     are already clear, with `then` for the menu or dialog the last of them
-     opens;
+     are already clear, with `then` for known steps on the view the last
+     action reveals;
    - a single action, when the next move depends on what this one shows, and
      for every action listed under Safety.
 3. Read what the call returns. Every action returns the observation that
@@ -55,8 +57,18 @@ window, start from the lists:
    are plausible, observe them read-only until one matches; never choose only
    because it is first or most recent.
 
-Keep using the matched `window_id` until an action explicitly hands off to
-another window.
+When a command opens a separate dialog whose destination you can name,
+pass its title or description in `expect_window` on that click, invoke or
+shortcut. The command label and the dialog title can differ. Check
+`expected_window.matched` and use the returned dialog observation, including
+when the input reported an error but the destination was observed. If the
+requested settings span several controls or tabs, submit them together with
+`carry_out`. For a tab or popover inside the same window, use the current
+observation or `then`.
+
+If input leaves the source window blocked or unchanged, inspect
+`other_windows` or call `list_windows` for that application before repeating
+the input. Observe a candidate by ID to check its controls.
 
 Use `launch_app` with a canonical App ID. If the application is not listed,
 use an explicit absolute executable path on Windows or Linux, or an
@@ -128,15 +140,16 @@ Within that, use the call that settles the most:
 | --- | --- |
 | The request names the settings, and they sit on this page and the pages, tabs or dialogs after it | `carry_out` |
 | Several actions on controls you can see now | `run_steps` |
-| An action opens a menu or dialog where you know the labels to press | the action with `then` |
+| Navigation or selection reveals a view where the next target is already determined | the action with `then` |
 | The next move depends on the result; coordinates; anything under Safety | a single action |
 
 ### Single Actions
 
-Use `click`, `double_click`, or `right_click` with `element_id` when the target
-appears in `accessibility.elements`. Use `invoke` only when ordinary clicking
-is unavailable and the element explicitly exposes the required semantic
-action.
+Choose the operation by its intended effect. Use `click` for selection,
+`double_click` for an item opened by double-click, and `right_click` for a
+context menu. If pointing cannot reach the item, use `invoke` when its
+advertised primary action matches the requested activation. After a failed
+activation, inspect the returned view for its effect.
 
 `fill`, `choose`, `check`, and `uncheck` change one control and verify it:
 pass `element_id`, plus `text` for `fill` or `option` for `choose`. They
@@ -151,9 +164,10 @@ otherwise report the limitation.
 Use coordinates only with an attached image from the current observation and
 pass that image's `screenshots[].id` as `screenshot_id`. Coordinates are
 local to that image. The runtime revalidates its geometry and the hit window
-before input. If it rejects an unknown, changed, covered, or interrupted
-target, observe again; never bypass the failure by reusing the same
-coordinates.
+before input. After a targeting error, use the current image and IDs supplied
+with `observation_refreshed`. If the target is covered or offscreen, choose a
+reachable control, scroll it into view, or use an equivalent application
+command. Request another observation when the tool reports `requires_observe`.
 
 For drag and drop, use `source_element_id` and `target_element_id` whenever
 both endpoints are observed. A coordinate drag uses one `screenshot_id`, so
@@ -195,14 +209,17 @@ result of an earlier one, and for coordinate input.
 
 ### What an Action Opens: `then`
 
-`then` carries a call past the surface it opens. When the action you are
-about to take opens a menu, a dialog or a new window, and you know the labels
-of what you will press there -- a menu path, the button of a standard dialog
--- add `then` to the same call: the steps for the new surface, in order. Each
+`then` carries a call through navigation or selection. Include the steps
+whose targets follow from the user's request or the observed UI. For example,
+select a record and continue on its details view, or open preferences and
+set several named fields. Stop planning where the next decision depends on
+reading new content or choosing between conflicting outcomes. Each
 step has `do` (`click`, `fill`, `choose`, `check`, `uncheck` or `press_key`)
 and `target`, the visible label of the control (for example `Preferences...`,
 `Name`, `Create`), plus `text` for `fill`, `option` for `choose` or `key` for
-`press_key`. A step may itself open the next surface; the steps after it
+`press_key`. When labels repeat, a target can include `within`, the name of
+an enclosing section, group or dialog in the accessibility tree. A step may
+itself open the next surface; the steps after it
 continue there. `then` can follow `click`, `double_click`, `press_key`,
 `invoke`, `run_steps` (it starts after the last batch step) and a single
 `fill`, `choose`, `check` or `uncheck`.
@@ -211,10 +228,15 @@ After the action, the runtime matches each step's target to a control on the
 surface that opened, performs the step with the same checks as `run_steps`,
 and returns the observation of where it stopped. It stops and hands back to
 you when a target cannot be matched with confidence, a check fails, the steps
-run out, or the user takes over; `then` in the response says what was done.
+run out, or the user takes over. Use the completed steps, remaining steps,
+candidate controls and current observation to resolve the outstanding work
+together. Do not replay the completed prefix.
 
 `then` matches by label, so it is for getting somewhere whose labels you
-know. Leave out anything that depends on what the new surface shows, such as
+know. For a read-only collection item, the quoted label can come from its
+displayed text. Use that text exactly. If multiple eligible controls have
+the same label, use a named container in `within` to narrow the target.
+Leave out anything that depends on what the new surface shows, such as
 which options a list offers. For settings the user asked for on pages you
 have not seen, use `carry_out`, which matches by meaning.
 
@@ -337,6 +359,9 @@ Interpret result fields conservatively:
   confirmation from replacement state or a fresh observation.
 - Follow an explicit `next_action` before choosing another action. Use a
   returned replacement observation or window when present.
+- A failed action with `observation_refreshed: true` includes the current
+  screenshot and controls from the same window. Inspect them and continue
+  from the completed prefix. The failed input has not been replayed.
 - `requires_observe` invalidates the current observation, not necessarily the
   window. Reobserve the current or returned window for `observe_window`; use
   `list_windows` to rediscover a target only when instructed.
@@ -413,12 +438,15 @@ restriction.
 ## Platform Notes
 
 - `run_steps`, the single `fill`, `choose`, `check` and `uncheck`, `then` and
-  `carry_out` are available on Linux. Elsewhere they report
+  `carry_out` are available on Linux and macOS. Elsewhere they report
   `unsupported_operation`: use `click`, `set_value`, `invoke`, `type` and
   `press_key`.
 - macOS: express Command as `WIN` and Option as `ALT`; for example,
   `WIN+SHIFT+N` is Command-Shift-N. `begin_text_edit` is macOS-only; use it
   only for an observed menu command whose semantics require immediate text
-  input, otherwise use `invoke`.
+  input, otherwise use `invoke`. If a batch stops with
+  `confirmation_required`, the field contains the new text. Use the
+  refreshed observation to complete the pending edit with `invoke` before
+  continuing with the remaining steps.
 - Linux: support covers X11 desktops. `WIN` is the Super key. Control types
   are AT-SPI role names such as `push button`, `text`, or `table cell`.

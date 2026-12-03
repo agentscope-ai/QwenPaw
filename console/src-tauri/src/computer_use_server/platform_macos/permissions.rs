@@ -43,6 +43,7 @@ fn needs_accessibility(method: &str) -> bool {
             | "drag"
             | "invoke_element"
             | "press_key"
+            | "run_steps"
             | "scroll"
             | "set_value"
             | "type_text"
@@ -92,6 +93,7 @@ mod tests {
         assert!(needs_accessibility("observe_window"));
         assert!(needs_accessibility("type_text"));
         assert!(needs_accessibility("close_window"));
+        assert!(needs_accessibility("run_steps"));
         assert!(!needs_accessibility("list_apps"));
         assert!(!needs_accessibility("launch_app"));
     }

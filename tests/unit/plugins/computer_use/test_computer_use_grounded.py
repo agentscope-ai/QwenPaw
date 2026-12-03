@@ -15,6 +15,7 @@ import pytest
 from agentscope.message import ToolResultState
 import computer_use.carry as carry_module
 import computer_use.dispatch as dispatch_module
+import computer_use.then as then_module
 from computer_use.carry import carry_items, run_carry
 from computer_use.dispatch import computer_use
 from computer_use.then import _code_match, _norm, _rows, run_then, then_steps
@@ -46,6 +47,238 @@ def _answers(mapping: dict[str, tuple[str, float]]) -> SimpleNamespace:
             for key, (choice, p) in mapping.items()
         },
     )
+
+
+def test_view_signature_ignores_repaints_but_tracks_selected_objects():
+    def signature(element_id, name, clock):
+        result = _view(
+            _element(element_id, "row", name, selected=True),
+            _element("status", "text", clock),
+            ok=True,
+        )
+        chunk = dispatch_module._response(result)
+        return chunk.metadata["computer_use_view"]["signature"]
+
+    original = signature("r1", "First", "12:00")
+    assert signature("r2", "First", "12:01") == original
+    assert signature("r1", "Second", "12:00") != original
+
+
+@pytest.mark.asyncio
+async def test_visible_item_label_matches_locally_and_respects_scope(
+    monkeypatch,
+):
+    async def unexpected(*args):
+        pytest.fail(
+            "no external decision needed for exact or duplicated labels"
+        )
+
+    monkeypatch.setattr(then_module, "_ask", unexpected)
+    label = "Item_07"
+    items = [
+        _element("l", "list", "Primary"),
+        _element(
+            "a",
+            "Edit",
+            "",
+            value=label,
+            settable=False,
+            resource_backed=True,
+            actions=["open"],
+            depth=1,
+        ),
+        _element("g", "tree", "Secondary"),
+        _element("b", "tree item", "", value=label, settable=False, depth=1),
+    ]
+    view = _view(*items, surface_changed=True)
+    visible = dispatch_module._with_compact_elements(view)["accessibility"][
+        "elements"
+    ]
+    assert (
+        f'a Edit "{label}"' in visible and f'b tree item "{label}"' in visible
+    )
+    step = {"do": "click", "target": label}
+    _, report, _ = await run_then(view, [step], execute_batch=unexpected)
+    assert report["stopped"]["reason"] == "no_confident_match"
+    candidates = then_module.handoff_candidates(view, step)["candidates"]
+    assert [r["element_id"] for r in candidates] == ["a", "b"]
+    assert all(label in r["description"] for r in candidates)
+
+    rows = _rows(items)
+    assert _code_match(rows, {**step, "target": "Item07"}) is None
+    assert _code_match(rows, {**step, "within": "Secondary"}) == "b"
+    assert label not in then_module._row_line(rows[1], rows)
+    assert label not in then_module._describe(rows, rows[1])
+
+    async def execute(batch, _observed):
+        assert batch == [{"do": "click", "element_id": "a"}]
+        return _view(steps=[{"element_id": "a", "result": "unverified"}])
+
+    _, report, _ = await run_then(
+        view, [{**step, "within": "Primary"}], execute_batch=execute
+    )
+    assert report["done"][0]["element_id"] == "a"
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        {"role": "list item", "settable": True},
+        {"role": "list item"},
+        {"role": "text", "settable": False},
+        {"role": "Edit", "settable": False, "resource_backed": True},
+        {"role": "list item", "settable": False, "value": "line 1\nline 2"},
+        {"role": "list item", "settable": False, "name": "Actual name"},
+    ],
+)
+def test_field_values_are_distinct_from_labels(attrs):
+    element = {
+        "id": "a",
+        "name": "",
+        "value": "field content",
+        "actions": ["open"],
+        **attrs,
+    }
+    row = _rows([element])[0]
+    assert row["display_label"] == element["name"]
+    assert (
+        _code_match([row], {"do": "click", "target": element["value"]}) is None
+    )
+    assert f'={element["value"]}' in dispatch_module._element_line(element)
+
+
+def test_item_selection_uses_display_label_and_observed_control_type():
+    item = {
+        "id": "first",
+        "control_type_name": "DataItem",
+        "value": "Report",
+        "settable": False,
+    }
+    button = {"id": "open", "control_type_name": "Button", "name": "Report"}
+    selected = {**item, "id": "new-id", "selected": True}
+    assert then_module._became_selected(
+        [item, button], [selected, button], "first"
+    )
+    assert not then_module._became_selected(
+        [item, button], [item, {**button, "selected": True}], "first"
+    )
+
+
+@pytest.mark.asyncio
+async def test_selection_can_continue_with_scoped_target_without_jev(
+    monkeypatch,
+):
+    async def unexpected(*args):
+        pytest.fail("an exact target in a named section needs no Jev request")
+
+    monkeypatch.setattr(then_module, "_ask", unexpected)
+    before = [
+        _element("a", "row", "Item", selected=False),
+        _element("billing", "group", "Billing"),
+        _element("b", "button", "Details", depth=1),
+        _element("shipping", "group", "Shipping"),
+        _element("s", "button", "Details", depth=1),
+    ]
+    after = [{**before[0], "id": "new-a", "selected": True}, *before[1:]]
+
+    async def execute(batch, _observed):
+        assert batch == [{"do": "click", "element_id": "s"}]
+        return _view(steps=[{"element_id": "s", "result": "unverified"}])
+
+    _, report, _ = await run_then(
+        _view(*after),
+        then_steps(
+            [{"do": "click", "target": "Details", "within": "Shipping"}]
+        ),
+        before=before,
+        clicked_id="a",
+        execute_batch=execute,
+    )
+    assert report["done"][0]["element_id"] == "s"
+    assert "stopped" not in report
+    assert (
+        then_module.handoff_candidates(
+            _view(*after), {"do": "click", "target": "Details"}
+        )["candidate_count"]
+        == 2
+    )
+    assert not then_module._became_selected(before, after, "unrelated")
+    assert not then_module._became_selected(after, after, "new-a")
+
+
+@pytest.mark.asyncio
+async def test_missing_scope_cannot_select_a_control_from_another_section(
+    monkeypatch,
+):
+    async def unexpected(*args):
+        pytest.fail("there is no eligible candidate")
+
+    monkeypatch.setattr(then_module, "_ask", unexpected)
+    view = _view(_element("b", "button", "Save"), window_changed=True)
+    _, report, _ = await run_then(
+        view,
+        [{"do": "click", "target": "Save", "within": "Missing"}],
+        execute_batch=unexpected,
+    )
+    assert report["done"] == []
+    assert report["stopped"]["reason"] == "no_confident_match"
+
+
+@pytest.mark.asyncio
+async def test_carry_completes_exact_fields_without_asking_for_navigation(
+    monkeypatch,
+):
+    async def unexpected(*args):
+        pytest.fail("no navigation decision was needed")
+
+    monkeypatch.setattr(carry_module, "_ask", unexpected)
+    view = _view(
+        _element("t", "text", "Amount", settable=True),
+        _element("n", "button", "Next"),
+    )
+
+    async def execute(batch, _observed):
+        assert batch == [{"do": "fill", "text": "20", "element_id": "t"}]
+        return _view(steps=[{"element_id": "t", "result": "verified"}])
+
+    _, report = await run_carry(
+        view,
+        carry_items([{"do": "fill", "what": "Amount", "text": "20"}]),
+        execute_batch=execute,
+    )
+    assert report["done"][0]["result"] == "verified"
+
+
+@pytest.mark.asyncio
+async def test_partial_batch_resolves_remaining_controls_on_the_fresh_view():
+    def page(first, second, **extra):
+        return _view(
+            _element(first, "check box", "First"),
+            _element(second, "check box", "Second"),
+            **extra,
+        )
+
+    batches = []
+
+    async def execute(batch, _observed):
+        ids = [step["element_id"] for step in batch]
+        batches.append(ids)
+        # Both controls still look the same, but their IDs have swapped.
+        return page(
+            "b",
+            "a",
+            steps=[{"element_id": ids[0], "result": "verified"}],
+        )
+
+    _, report = await run_carry(
+        page("a", "b"),
+        carry_items(
+            [{"do": "check", "what": name} for name in ("First", "Second")]
+        ),
+        execute_batch=execute,
+    )
+    assert batches == [["a", "b"], ["a"]]
+    assert [step["what"] for step in report["done"]] == ["First", "Second"]
 
 
 # ----------------------------------------------------------------- inputs

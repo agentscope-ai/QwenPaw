@@ -12,6 +12,7 @@ from collections.abc import Iterator, Mapping
 import json
 import socket
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -382,7 +383,10 @@ async def test_a_window_handoff_attaches_its_screenshots(
                 "dispatched": True,
                 "window_changed": True,
                 "screenshots": [
-                    {"id": "screenshot-9", "url": "data:image/jpeg;base64,AAAA"},
+                    {
+                        "id": "screenshot-9",
+                        "url": "data:image/jpeg;base64,AAAA",
+                    },
                 ],
             }
 
@@ -654,6 +658,113 @@ class _FakeTransport(ComputerUseTransport):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "matched", "expected_reads"),
+    [
+        ("late", True, ["source", "new"]),
+        ("input_error", True, ["source", "source", "new"]),
+        ("source_closed", True, ["source", "source", "new"]),
+        ("existing", False, ["source"]),
+        ("foreign", False, ["source"]),
+        ("twins", False, ["source"]),
+        ("vanished", False, ["source", "new"]),
+        ("unhinted", False, ["source"]),
+    ],
+)
+async def test_dialog_handoff(monkeypatch, case, matched, expected_reads):
+    app = "application-a"
+    source = {"id": "source", "app_id": app, "title": "Document"}
+    dialog = {"id": "new", "app_id": app, "title": "Export options"}
+    reads = []
+    mutations = []
+    listings = []
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(client_module.asyncio, "sleep", no_wait)
+    client = ComputerUseClient("dialog-test", _FakeTransport)
+
+    async def request(transport, method, params, turn_id, deadline_ms):
+        if method == "list_windows":
+            assert params == {"app": app}
+            listings.append(method)
+            rows = [source]
+            if case == "existing" or (
+                mutations and (case != "late" or len(listings) >= 3)
+            ):
+                rows.append(
+                    dict(dialog, app_id="other")
+                    if case == "foreign"
+                    else dialog
+                )
+                if case == "twins":
+                    rows.append(dict(dialog, id="twin"))
+            return {"windows": rows}
+        if method == "observe_window":
+            wid = params["window_id"]
+            reads.append(wid)
+            if (wid == "new" and case == "vanished") or (
+                wid == "source" and case == "source_closed" and mutations
+            ):
+                client._observation_id = None
+                raise ComputerUseProtocolError("window_not_found", "closed")
+            window = source if wid == "source" else dialog
+            return client._accept_result(
+                method,
+                {
+                    "window": window,
+                    "observation_id": f"private-{wid}",
+                    "accessibility": {"elements": [wid]},
+                },
+            )
+        assert method == "click"
+        mutations.append(params["observation_id"])
+        if case in {"input_error", "source_closed"}:
+            client._observation_id = None
+            raise ComputerUseProtocolError("action_failed", "input uncertain")
+        return client._accept_result(
+            method,
+            {
+                "window": source,
+                "observation_id": "private-source",
+                "accessibility_changed": False,
+                "screenshots": [{"id": "old-picture"}],
+                "dispatched": True,
+            },
+        )
+
+    monkeypatch.setattr(client, "_execute_request", request)
+    set_current_computer_use_turn_id("dialog-turn")
+    try:
+        await client.execute("observe_window", {"window_id": "source"})
+        expectation = "" if case == "unhinted" else dialog["title"]
+        if case in {"input_error", "source_closed"}:
+            with pytest.raises(ComputerUseProtocolError) as caught:
+                await client.execute("click", {}, expect_window=expectation)
+            assert caught.value.code == "action_failed"
+            result = caught.value.observation
+        else:
+            result = await client.execute(
+                "click", {}, expect_window=expectation
+            )
+    finally:
+        set_current_computer_use_turn_id(None)
+    assert mutations == ["private-source"]
+    assert reads == expected_reads
+    assert result.get("expected_window", {}).get("matched", False) is matched
+    if matched:
+        assert result["window"] == dialog
+        assert "screenshots" not in result
+        assert client._observation_id == "private-new"
+    if case == "vanished":
+        assert result["requires_observe"] and "screenshots" not in result
+    if case == "unhinted":
+        assert result["other_windows"] == [dialog]
+        assert result["window"] == source
+
+
+@pytest.mark.asyncio
 async def test_failed_action_invalidates_the_private_observation() -> None:
     class _ActionFailureTransport(_FakeTransport):
         async def request(self, message: Mapping[str, Any]) -> dict[str, Any]:
@@ -678,6 +789,105 @@ async def test_failed_action_invalidates_the_private_observation() -> None:
         set_current_computer_use_turn_id(None)
 
     assert client._observation_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action_error", "refresh_error", "observations"),
+    [
+        ("target_not_at_point", None, 2),
+        ("action_failed", None, 2),
+        ("unknown_screenshot", "window_not_found", 2),
+        ("user_intervention", None, 1),
+    ],
+)
+async def test_target_error_recovery_through_tool(
+    monkeypatch, action_error, refresh_error, observations
+):
+    class Transport(_FakeTransport):
+        reads = 0
+
+        async def request(self, message):
+            if message["method"] == "hello":
+                return await super().request(message)
+            self.messages.append(dict(message))
+            code = None
+            if message["method"] == "observe_window":
+                self.reads += 1
+                assert message["params"] == {"window_id": "w1"}
+                code = refresh_error if self.reads == 2 else None
+            elif message["method"] == "click":
+                code = action_error
+            if code:
+                return {
+                    "request_id": message["request_id"],
+                    "ok": False,
+                    "error": {"code": code, "message": code},
+                }
+            return {
+                "request_id": message["request_id"],
+                "ok": True,
+                "result": {
+                    "window": {"id": "w1"},
+                    "observation_id": f"private-{self.reads}",
+                    "accessibility": {"elements": []},
+                    "screenshots": [
+                        {"id": "img", "url": "data:image/png;base64,AA=="}
+                    ],
+                },
+            }
+
+    transport = Transport()
+    client = ComputerUseClient("session-1", lambda: transport)
+    monkeypatch.setattr(
+        dispatch_module, "get_computer_use_client", lambda: client
+    )
+    monkeypatch.setattr(dispatch_module, "_action_times", [])
+    monkeypatch.setattr(dispatch_module, "_LAST_ELEMENTS", {})
+    monkeypatch.setattr(
+        dispatch_module,
+        "get_computer_use_feature_state",
+        lambda: SimpleNamespace(is_enabled=lambda: True),
+    )
+    set_current_computer_use_turn_id("turn-recovery")
+    try:
+        await computer_use(action="observe_window", window_id="w1")
+        response = await computer_use(
+            action="click",
+            element_id="a",
+            then=[{"do": "click", "target": "Continue"}],
+        )
+        payload = json.loads(response.content[-1].text)
+        assert response.state == ToolResultState.ERROR
+        assert not payload["ok"] and payload["error"]["code"] == action_error
+        assert payload["then"]["done"] == []
+        assert payload["then"]["not_done"][0]["target"] == "Continue"
+        assert [m["method"] for m in transport.messages].count("click") == 1
+        assert transport.reads == observations
+        if observations == 2 and refresh_error is None:
+            assert payload["observation_refreshed"] and not payload.get(
+                "requires_observe"
+            )
+            assert "private-" not in response.content[-1].text
+            assert response.content[0].type == "data"
+            await computer_use(action="press_key", key="UP")
+            assert (
+                transport.messages[-1]["params"]["observation_id"]
+                == "private-2"
+            )
+            set_current_computer_use_turn_id("another-turn")
+            unbound = await computer_use(action="press_key", key="UP")
+            error = json.loads(unbound.content[-1].text)["error"]
+            assert error["code"] == "observation_required"
+            assert transport.reads == 2
+        else:
+            assert client._observation_id is None
+            assert payload["requires_observe"]
+            if refresh_error:
+                assert payload["refresh_error"] == refresh_error
+                assert payload["next_action"] == "list_windows"
+    finally:
+        set_current_computer_use_turn_id(None)
 
 
 @pytest.mark.asyncio

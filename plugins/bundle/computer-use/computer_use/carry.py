@@ -237,7 +237,9 @@ async def _look(title, rows, frontier, open_items, all_items=()):
             + _GUARD,
             criteria=criteria,
         )
-    way_question = _way_question(rows, open_items)
+    # All requested controls are already placed on this view. There is
+    # nothing to navigate to, even when the view also contains other tabs.
+    way_question = _way_question(rows, open_items) if ask else None
     if way_question is not None:
         questions["way"] = way_question
     log = {"asked": [f"i{i['n']}" for i in ask], "ms": None, "error": None}
@@ -279,8 +281,10 @@ async def run_carry(result, items, *, execute_batch):
     pages = 1
     trace = []
     seen: set = set()
-    # The last look: the view's shape, its answers and its way forward.
-    cached_shape: tuple | None = None
+    # Cached answers contain element IDs. Reuse them only while the exact
+    # grounding input (including ID bindings and label geometry) agrees.
+    cached_rows = None
+    cached_window = None
     cached_answers: dict[int, tuple] = {}
     cached_way: tuple = (None, 0.0)
     # Items passed over as uncertain: n -> where, and the closest control.
@@ -307,8 +311,11 @@ async def run_carry(result, items, *, execute_batch):
         frontier = _frontier(pending)
         if not frontier:
             break
-        if cached_shape == shape and all(
-            i["n"] in cached_answers for i in frontier
+        view = (window.get("id"), title)
+        if (
+            cached_window == view
+            and cached_rows == rows
+            and all(i["n"] in cached_answers for i in frontier)
         ):
             # Same view as the last look: what was not here is still not here.
             answers, way = cached_answers, cached_way
@@ -329,7 +336,8 @@ async def run_carry(result, items, *, execute_batch):
                 )
                 break
             asks += 1 if asked else 0
-            cached_shape, cached_answers, cached_way = shape, answers, way
+            cached_window, cached_rows = view, rows
+            cached_answers, cached_way = answers, way
         log["title"] = _redact(title)
         log["frontier"] = [i["n"] for i in frontier]
         trace.append(log)
@@ -465,7 +473,7 @@ async def run_carry(result, items, *, execute_batch):
             if code is None:
                 raise
             stopped = {"reason": code, "message": str(exc)}
-            result = {
+            result = getattr(exc, "observation", None) or {
                 "window": result.get("window"),
                 "requires_observe": True,
                 "next_action": "observe_window",
