@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import stat
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,32 @@ logger = logging.getLogger(__name__)
 
 class BackupCancelled(Exception):
     """Raised when cooperative cancellation stops archive creation."""
+
+
+_ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
+
+
+def _zip_add_file(zf: zipfile.ZipFile, path, arcname: str) -> None:
+    """Add *path* under *arcname* with a ZIP-safe member timestamp.
+
+    ``ZipFile.write`` copies the file's mtime into the member header, and
+    the ZIP format cannot represent dates before 1980 — one old file (for
+    example a skill checked out with a historical mtime) would abort the
+    whole backup. Record the clamped time instead; the file bytes are
+    stored unchanged.
+    """
+    path = Path(path)
+    try:
+        stamp = time.localtime(path.stat().st_mtime)[:6]
+    except (OSError, OverflowError, ValueError):
+        stamp = None
+    if not stamp or stamp < _ZIP_EPOCH:
+        stamp = _ZIP_EPOCH
+    info = zipfile.ZipInfo(arcname, date_time=stamp)
+    info.compress_type = zf.compression
+    info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
+    with path.open("rb") as source:
+        zf.writestr(info, source.read())
 
 
 def _session_manifest(workspace: Path) -> tuple:
@@ -215,7 +243,8 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                         external_snapshot,
                         check_cancelled=check_cancelled,
                     )
-                    zf.write(
+                    _zip_add_file(
+                        zf,
                         external_snapshot,
                         f"{PREFIX_WORKSPACES}{aid}/{history_filename}",
                     )
@@ -251,7 +280,7 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                             ),
                         )
                     else:
-                        zf.write(source, arcname)
+                        _zip_add_file(zf, source, arcname)
                     file_count += 1
                 current_manifest = _session_manifest(ws)
                 if (
@@ -288,7 +317,7 @@ def add_global_config(zf: zipfile.ZipFile) -> None:
     """Add the global config file to the zip."""
     cfg_src = WORKING_DIR / CONFIG_FILE
     if cfg_src.is_file():
-        zf.write(cfg_src, PREFIX_CONFIG)
+        _zip_add_file(zf, cfg_src, PREFIX_CONFIG)
         logger.info("Global config added to backup: %s", cfg_src)
     else:
         logger.warning(
@@ -314,7 +343,7 @@ def add_secrets(zf: zipfile.ZipFile, stop_event=None) -> bool:
             arcname = (
                 f"{PREFIX_SECRETS}{entry.relative_to(SECRET_DIR).as_posix()}"
             )
-            zf.write(entry, arcname)
+            _zip_add_file(zf, entry, arcname)
             file_count += 1
     logger.info("Secrets backed up: %d file(s)", file_count)
     return True
@@ -341,7 +370,7 @@ def add_skill_pool(zf: zipfile.ZipFile, stop_event=None) -> bool:
             rel = entry.relative_to(skill_pool_dir).as_posix()
             arcname = f"{PREFIX_SKILL_POOL}{rel}"
             logger.debug("  Adding %s", arcname)
-            zf.write(entry, arcname)
+            _zip_add_file(zf, entry, arcname)
             file_count += 1
     logger.info("Skill pool backed up: %d file(s)", file_count)
     return True
