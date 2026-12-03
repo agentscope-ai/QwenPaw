@@ -1,6 +1,10 @@
+import type { MouseEvent } from "react";
+
 const MESSAGE_SCROLL_SELECTOR =
   '[class*="chat-anywhere-message-list-bubble-scroll"]';
 const REVERSE_MESSAGE_SCROLL_SELECTOR = `${MESSAGE_SCROLL_SELECTOR}[class*="bubble-list-order-desc"]`;
+const MESSAGE_CONTROL_SELECTOR =
+  'a[href], button, input, select, textarea, label, summary, [contenteditable], [role="button"], [role="link"], [tabindex]';
 
 const LINE_HEIGHT_PX = 16;
 const SCROLL_TOLERANCE_PX = 1;
@@ -141,6 +145,22 @@ export function preserveReverseMessageViewport(root: HTMLElement): () => void {
 
 export function getMessageScroller(root: HTMLElement): HTMLElement | null {
   return root.querySelector<HTMLElement>(MESSAGE_SCROLL_SELECTOR);
+}
+
+export function focusMessageScrollerOnClick(event: MouseEvent<HTMLDivElement>) {
+  const { target, currentTarget, defaultPrevented, detail } = event;
+  if (defaultPrevented || detail !== 1 || !(target instanceof Element)) return;
+  const content = target.closest(".qwenpaw-bubble-content");
+  const scroller = content?.closest<HTMLElement>(".qwenpaw-bubble-list-scroll");
+  if (!scroller || !currentTarget.contains(scroller)) return;
+
+  const control = target.closest(MESSAGE_CONTROL_SELECTOR);
+  if (control && control !== scroller && scroller.contains(control)) return;
+  const selection = scroller.ownerDocument.getSelection();
+  if (selection && !selection.isCollapsed) return;
+
+  // Keep native scrolling and leave the viewport where the reader clicked.
+  scroller.focus({ preventScroll: true });
 }
 
 export function needsHistoryFill(scroller: HTMLElement): boolean {
