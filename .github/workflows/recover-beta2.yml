@@ -1,0 +1,88 @@
+name: Recover v2.3.1-beta.2 release
+
+on: workflow_dispatch
+
+permissions: {}
+
+concurrency:
+  group: release-v2.3.1-beta.2
+  cancel-in-progress: false
+
+jobs:
+  publish-draft:
+    if: github.repository == 'agentscope-ai/QwenPaw' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v2.3.1-beta.2
+      EXPECTED_SHA: 6eea07b32efa766570716ac7dbea8dcb8cd2c182
+      RELEASE_ID: '460364263'
+      DESKTOP_SOURCE_RUN_ID: '46804655836'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify original installers before publishing
+        run: |
+          bash scripts/pack/download_desktop_artifacts.sh --require-linux --include-updater-metadata
+      - name: Publish the verified draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          release="$repo/releases/$RELEASE_ID"
+          tag_sha=$(gh api "$repo/git/ref/tags/$TAG" --jq '.object.sha')
+          [[ "$tag_sha" == "$EXPECTED_SHA" ]] || { echo "::error::Unexpected tag target $tag_sha"; exit 1; }
+          metadata=$(gh api "$release")
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .prerelease == true' <<< "$metadata"
+          for file in QwenPaw-Desktop-Tauri-Windows-*/*.exe QwenPaw-Desktop-Tauri-macOS-*/*.zip QwenPaw-Desktop-Tauri-Linux-*/*.deb; do
+            digest=$(sha256sum "$file" | cut -d ' ' -f 1)
+            jq -e --arg name "${file##*/}" --arg hash "sha256:$digest" \
+              'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $hash)' <<< "$metadata"
+          done
+          if jq -e '.draft == true' <<< "$metadata"; then
+            gh api --method PATCH "$release" -F draft=false |
+              jq -e --arg tag "$TAG" '.draft == false and .prerelease == true and .tag_name == $tag'
+          fi
+
+  promote-desktop:
+    needs: publish-draft
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/desktop-promote.yml
+    secrets: inherit
+    with:
+      tag: v2.3.1-beta.2
+      ref: 6eea07b32efa766570716ac7dbea8dcb8cd2c182
+      source_run_id: '46804655836'
+
+  verify-downloads:
+    needs: promote-desktop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the website index and public downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          cdn=https://download.qwenpaw.agentscope.io
+          index_path=$(curl -fsSL --compressed "$cdn/metadata/index.json" | jq -er '.products.desktop.index_url')
+          curl -fsSL --compressed "$cdn$index_path" -o desktop-index.json
+          for platform in win-tauri mac-tauri linux-tauri; do
+            path=$(jq -er --arg platform "$platform" --arg id "desktop-$platform-2.3.1b2" \
+              'select(.platforms[$platform].versions | index($id) != null) | .files[$id].url' desktop-index.json)
+            curl --fail --silent --show-error --location --range 0-0 --max-filesize 1 \
+              --output /dev/null "$cdn$path"
+          done
+
+  duty-issue:
+    needs: verify-downloads
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/release-duty.yml
+    with:
+      tag: v2.3.1-beta.2

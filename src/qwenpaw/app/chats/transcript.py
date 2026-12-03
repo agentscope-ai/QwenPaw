@@ -17,10 +17,12 @@ from uuid import uuid4
 from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
 from ...schemas import Message, TextContent
 from ...token_usage.turn_usage import TURN_USAGE_META_KEY
+from ...utils.sqlite_uri import sqlite_uri
 from .steer_store import SteerStoreMixin, steer_fork_boundary
 from .models import session_storage_identity
 from .context_revisions import (
     commit_turn_revision,
+    has_turn_revision,
     read_revision_state,
     record_revision,
 )
@@ -97,9 +99,7 @@ class TranscriptStore(SteerStoreMixin):
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._closed = False
-        uri = self._path.resolve().as_uri() + (
-            "?mode=rwc" if create else "?mode=rw"
-        )
+        uri = sqlite_uri(self._path.resolve(), "rwc" if create else "rw")
         self._conn = sqlite3.connect(
             uri,
             uri=True,
@@ -130,7 +130,7 @@ class TranscriptStore(SteerStoreMixin):
     @contextmanager
     def _read_connection(self) -> Iterator[sqlite3.Connection]:
         """Open a short-lived read-only connection for page reads."""
-        uri = f"{self._path.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(self._path.resolve(), "ro")
         connection = sqlite3.connect(uri, uri=True)
         connection.row_factory = sqlite3.Row
         connection.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
@@ -599,6 +599,35 @@ class TranscriptStore(SteerStoreMixin):
                     if row["current_usage_json"]
                     else None
                 ),
+            )
+
+    def turn_context_exists(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+    ) -> bool:
+        """Report whether one turn already owns a readable revision.
+
+        Same identity checks as ``read_turn_context``, but no chain rebuild:
+        callers that only need existence must not pay for the whole context.
+        """
+        with self._read_connection() as connection:
+            session = self._session_row(session_id, connection)
+            if session is None:
+                return False
+            self._assert_identity(
+                session,
+                user_id=user_id,
+                channel=channel,
+                storage_id=self._storage_id,
+            )
+            return has_turn_revision(
+                connection,
+                session_id=session_id,
+                turn_id=turn_id,
             )
 
     def _ensure_migration_anchor(
@@ -1227,7 +1256,7 @@ class TranscriptStore(SteerStoreMixin):
             raise ValueError("target transcript session already exists")
 
         source = sqlite3.connect(
-            source_path.resolve().as_uri() + "?mode=ro",
+            sqlite_uri(source_path.resolve(), "ro"),
             uri=True,
         )
         source.row_factory = sqlite3.Row
@@ -1624,7 +1653,7 @@ class TranscriptStore(SteerStoreMixin):
         ):
             raise ValueError("target transcript session already exists")
 
-        uri = f"{source_path.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(source_path.resolve(), "ro")
         source = sqlite3.connect(uri, uri=True)
         source.row_factory = sqlite3.Row
         source.execute("PRAGMA query_only=ON")

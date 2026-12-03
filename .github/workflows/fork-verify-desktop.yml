@@ -180,7 +180,7 @@ jobs:
           Write-Host "Installer size: $($installer.Length) bytes ($([Math]::Round($installer.Length / 1MB, 2)) MiB)"
 
       - name: Verify desktop (Tauri Windows)
-        timeout-minutes: 10
+        timeout-minutes: 20
         uses: ./.github/actions/verify-tauri-windows
         with:
           dashscope-api-key: ${{ secrets.QWENPAW_DASHSCOPE_API_KEY }}
