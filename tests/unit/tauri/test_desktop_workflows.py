@@ -388,7 +388,9 @@ def test_download_helper_resolves_verifier_from_its_own_checkout() -> None:
     [("", "123"), ("456", "456"), ("invalid", None)],
 )
 def test_desktop_artifact_query_selects_source_run(
-    tmp_path, source_id, expected_id,
+    tmp_path,
+    source_id,
+    expected_id,
 ):
     gh = tmp_path / "gh"
     gh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > query\n')
