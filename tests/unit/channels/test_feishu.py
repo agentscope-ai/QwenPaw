@@ -848,6 +848,51 @@ async def test_stop_waits_for_inflight_close_and_retries_failure(
     assert loop.is_closed() and native.driver._platform is None
 
 
+async def test_stop_allows_thread_teardown_after_slow_close_retry(
+    native,
+    monkeypatch,
+):
+    platform = native.driver._platform
+    thread, loop = platform._ws_thread, platform._ws_loop
+    socket = platform._ws_client
+    close = socket._disconnect
+    platform_module = module(f"feishu", f"platform")
+    monkeypatch.setattr(platform_module, f"_WS_DISCONNECT_TIMEOUT", 0.2)
+    monkeypatch.setattr(platform_module, f"_WS_THREAD_JOIN_TIMEOUT", 0.2)
+    started = asyncio.Event()
+    runner = asyncio.get_running_loop()
+    sdk_tasks = []
+    attempts = 0
+
+    async def slow_close():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0.13)
+        await close()
+
+    async def sdk_task():
+        runner.call_soon_threadsafe(started.set)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.13)
+
+    def start_sdk_task():
+        sdk_tasks.append(loop.create_task(sdk_task()))
+
+    monkeypatch.setattr(socket, f"_disconnect", slow_close)
+    loop.call_soon_threadsafe(start_sdk_task)
+    await asyncio.wait_for(started.wait(), timeout=3)
+
+    await asyncio.wait_for(native.driver.stop(), timeout=3)
+
+    assert attempts == 2 and not thread.is_alive()
+    assert sdk_tasks[0].cancelled()
+    assert loop.is_closed() and native.driver._platform is None
+
+
 @pytest_asyncio.fixture
 async def reconnect(monkeypatch, request):
     """Drive real supervisor/connect code through explicitly gated attempts."""

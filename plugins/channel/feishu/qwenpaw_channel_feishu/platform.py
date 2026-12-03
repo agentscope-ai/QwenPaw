@@ -62,6 +62,7 @@ _WS_CONNECT_TIMEOUT = 30.0
 _WS_HEALTH_CHECK_INTERVAL = 30.0
 _OPERATION_DRAIN_TIMEOUT = 5.0
 _WS_DISCONNECT_TIMEOUT = 5.0
+_WS_CLOSE_RESULT_GRACE = 0.5
 _WS_THREAD_JOIN_TIMEOUT = 5.0
 _WS_PENDING_CANCEL_TIMEOUT = 0.5
 
@@ -400,15 +401,18 @@ class LarkOapiPlatform:
 
     async def disconnect(self) -> None:
         """Stop ingress, settle owned work and join before dropping handles."""
+        # SDK socket cleanup starts while the runner drains its work.
+        close_deadline = (
+            asyncio.get_running_loop().time()
+            + 2 * _WS_DISCONNECT_TIMEOUT
+            + _WS_CLOSE_RESULT_GRACE
+        )
         self.request_disconnect()
         await self._settle_work()
         thread = self._ws_thread
         if thread is not None and thread is not threading.current_thread():
-            runner = asyncio.get_running_loop()
-            budget = _WS_DISCONNECT_TIMEOUT + _WS_THREAD_JOIN_TIMEOUT
-            deadline = runner.time() + budget
             try:
-                async with asyncio.timeout_at(deadline):
+                async with asyncio.timeout_at(close_deadline):
                     await self._wait_ws_close()
             except TimeoutError as exc:
                 raise RuntimeError(f"Feishu SDK disconnect timed out") from exc
@@ -416,7 +420,7 @@ class LarkOapiPlatform:
             await asyncio.shield(
                 asyncio.to_thread(
                     thread.join,
-                    max(0, deadline - runner.time()),
+                    _WS_THREAD_JOIN_TIMEOUT,
                 ),
             )
             if thread.is_alive():
