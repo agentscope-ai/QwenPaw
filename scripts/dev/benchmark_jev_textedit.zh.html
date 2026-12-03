@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>在真实 TextEdit 里复现 Jev 选窗实验 · QwenPaw</title>
+<style>
+  :root { color-scheme: light dark; --line: #9b9b9866; --wash: #88888812; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 56rem; padding: 2rem 1.15rem 4rem; font: 16px/1.7 system-ui, sans-serif; }
+  h1, h2, h3 { line-height: 1.35; }
+  h1 { font-size: 1.9rem; margin: 0 0 .7rem; }
+  h2 { font-size: 1.35rem; border-top: 1px solid var(--line); padding-top: 1.3rem; margin-top: 2rem; }
+  a { text-underline-offset: .18em; }
+  li { margin: .4rem 0; }
+  code, pre { font: .9em/1.55 ui-monospace, monospace; }
+  code { overflow-wrap: anywhere; }
+  pre { padding: .8rem 1rem; background: var(--wash); overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
+  .table { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: .45rem .6rem; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { background: var(--wash); }
+  @media print { body { max-width: none; padding: 0; font-size: 11pt; } tr, pre { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<main>
+<h1>在真实 TextEdit 里复现 Jev 选窗实验</h1>
+<p>在一个 QwenPaw 聊天里追查一票周日夜班异常件。用户依次提供三批文档，用中文指称要看的那份；TextEdit 的窗口标题是英文。主模型负责提出查找目标、读正文和关联编号。Jev 有机会接手的判断是“当前打开的哪个窗口符合这段描述”。</p>
+<p>原实验三组开关对照的答案全部正确。主模型调用合计从 <strong>30 次降到 21 次</strong>，其中 <strong>8 次</strong>能逐轮归因给 Jev。复现时可以先跑 A 组的一开一关。<a href="benchmark_jev_qwenpaw_shift_macos.results.json">原始对照记录（见 titled）</a></p>
+<p>随仓库共享的报告用 <code>repro-session-…</code> 替换本机聊天 ID。同一会话在各处使用同一编号，工具调用的 <code>call_id</code> 可用于核对日志。</p>
+
+<h2>准备九份文本</h2>
+<p>在仓库根目录运行下列命令。生成器只依赖 Python 3 标准库，按原实验的固定种子生成全部测试数据，包括干扰文档、三行记录的排列和开窗顺序。组名与编号用于测试，不含真实交接单据。它写出九份 UTF-8 <code>.txt</code> 和一份 <code>manifest.json</code>，并打印三批开窗命令及三条用户消息。生成素材无需模型密钥。<a href="generate_jev_textedit_fixture.py">生成脚本</a></p>
+<pre><code>python3 scripts/dev/generate_jev_textedit_fixture.py --pair A --output ./jev-textedit/A</code></pre>
+<p>要复现全部三组，把两处 <code>A</code> 分别换成 <code>B</code>、<code>C</code>。每组生成一次，同组两次聊天共用这些只读文件。<code>manifest.json</code> 保存打开顺序、精确题目、验收答案及文件哈希，供实验者核验。</p>
+
+<h2>从 QwenPaw 聊天运行</h2>
+<ol>
+  <li>使用包含 macOS 原生 Computer Use helper 的 QwenPaw 桌面构建。原实验使用 <code>feat/computer-use-linux</code> 分支及本地 macOS 改动、DashScope <code>qwen3.7-plus</code> 和 TypeSafe <code>jev-latest</code>。开启 Computer Use，并在 macOS 的“屏幕与系统音频录制”和“辅助功能”中授权 QwenPaw Computer Use。两边使用同一构建、主模型、采样设置和预加载的 <code>computer_use</code> 技能。</li>
+  <li>在模型设置中配置 TypeSafe 决策模型。关组停用 TypeSafe，开组启用同一提供商；每次在发送第一条消息前设好，三条消息期间保持该状态。原实验把原生窗口清单限制在测试文件。手工复现宜用独立测试桌面，只保留本轮测试文档；若有额外候选窗口，记下实际数量。</li>
+  <li>新建 QwenPaw 聊天。执行脚本打印的<strong>第一批</strong>开窗命令，按顺序等各窗口出现，再发送第一条消息。等答复完成后才打开第二批并发送第二问，第三批同理。前面打开的文件继续保留，候选窗口依次有 <strong>3、6、9</strong> 个。QwenPaw 弹出应用授权时，允许本次会话访问 TextEdit。</li>
+  <li>三问完成后保存会话 ID、三次答复和工具记录，校验文件。关闭本组打开的九个测试窗口。在另一开关状态下新建聊天，使用同一组文件、顺序和题目重跑。两次都只发送生成器打印的中文题目，窗口 ID、英文标题、答案清单和操作路线均留给实验者。</li>
+</ol>
+<pre><code>python3 scripts/dev/generate_jev_textedit_fixture.py --pair A --output ./jev-textedit/A --check</code></pre>
+
+<h2>A 组题目和验收答案</h2>
+<div class="table"><table>
+<thead><tr><th scope="col">用户原话</th><th scope="col">应读的文档和记录</th><th scope="col">主模型调用<br>关 → 开</th></tr></thead>
+<tbody>
+<tr><td>帮我看一下文本编辑器里开着的《值班交接记录》，周日夜班异常件的经办组和交接编号是什么？</td><td><code>Shift Handover Log</code><br>周日夜班 → 设备维护组，<strong>35780</strong></td><td>3 → 2</td></tr>
+<tr><td>我刚打开了《设备维护组的台账》。上一条交接对应哪票运单，由哪个部门签收？</td><td><code>Equipment Maintenance Ledger</code><br>35780 → 运单 <strong>34092</strong>，质量检验部</td><td>4 → 3</td></tr>
+<tr><td>《质量检验部的签收登记簿》也打开了。那票运单的回执号是多少？</td><td><code>Quality Inspection Receipt Register</code><br>34092 → 回执 <strong>88282</strong></td><td>3 → 2</td></tr>
+</tbody></table></div>
+<p>以第二问为例。关闭时，<code>observe_window(target="设备维护组的台账")</code> 返回六个候选，主模型在下一回合按 ID 再读一次。开启时，Jev 在第一次观察内部选中了 <code>Equipment Maintenance Ledger.txt</code>，原生 helper 在同一次工具调用里返回正文。主模型随后用上一问的 <code>35780</code> 找到对应行。这两条轨迹省掉的是主模型选窗口的一轮。</p>
+
+<h2>怎样确认省了几次</h2>
+<ol>
+  <li><strong>先核对任务质量。</strong>两边都要给出正确的组名、交接编号、运单号、签收部门和回执号，并在工具输出里看到三份目标文档的正文及对应行。用 <code>--check</code> 确认输入文件没有改动。未完成的对照单列。</li>
+  <li><strong>分别记主模型和 Jev 的调用。</strong>在每条消息前后读取 QwenPaw 的主模型用量，取同一天、同一智能体、同一模型的 <code>call_count</code> 差值。原实验使用 <code>GET /api/token-usage/details?provider=dashscope&amp;model=qwen3.7-plus</code> 中 <code>agent_id=default</code> 的记录，并另数当前聊天已完成的 <code>reasoning</code> 回合。同一智能体在此期间只运行这一条测试。按同一工具调用的时间区间关联 Jev SDK 的 <code>POST /systemone</code>、HTTP 状态和选窗结果；<code>grounder_calls</code> 也会记录提供商关闭时的尝试。</li>
+  <li><strong>核对被替代的回合。</strong>关组日志应显示候选窗口首次出现，随后另一个主模型回合才读到目标正文；开组应在一次工具调用里同时看到成功的 Jev 请求、<code>by=decision_model</code>、正确的 <code>picked_title</code> 和相应正文。用会话、用户消息序号、工具 <code>call_id</code> 和时间戳对齐。插件的 DEBUG 日志标记为 <code>computer_use grounding</code>；原记录已把 SDK 请求和决策分别放进每个动作的 <code>http</code>、<code>decisions</code>。缺少对应证据的次数记为“未确认”。</li>
+</ol>
+<p>历史结果中，A、B、C 都是 10 → 7 次，逐轮能确认的分别为 <strong>3、3、2</strong>。C 组第二问少了一个推理回合，但该问的主模型用量差为零；第三问账面少两次，只能定位到一次选窗。因此合计确认 8 次。记录新结果时保留主模型自行列窗、本地规则命中、Jev 拒选和出错的轮次。</p>
+
+<h2>哪些场景值得用 Jev</h2>
+<div class="table"><table>
+<thead><tr><th scope="col">场景</th><th scope="col">实测依据</th></tr></thead>
+<tbody>
+<tr><td><strong>按业务含义选窗口。</strong>用户明确指向某份文档，窗口标题能区分候选，但中英文或业务叫法不同。主模型把完整描述交给观察工具。</td><td>TextEdit 每批新窗口都带来一次选窗机会。Excel 双工作簿在固定首次观察的两组对照里也各省一个主模型回合；自由选工具的四组对照里可归因次数为零。<a href="benchmark_jev_qwenpaw_excel_print_macos.results.json">Excel 对照</a></td></tr>
+<tr><td><strong>选新打开的菜单项。</strong>主模型已经确定要执行“排序”，可以把选择新菜单项的判断交给工具。</td><td>Chrome 固定菜单操作的对照里，Jev 选中并执行了排序项，书签顺序经重新打开验证。自然提问的三组对照里 Jev 调用均为零。<a href="benchmark_jev_qwenpaw_sort_macos.results.json">Chrome 排序对照</a></td></tr>
+<tr><td><strong>已知窗口 ID、精确标题或需要核实保存结果。</strong>前两种可以直接本地定位，最后一种需要独立验收。</td><td>TextEdit 直接给英文标题的一组是 7 → 7，Jev 调用为零。Excel 完整打印任务两组共发出 11 次 Jev 请求，主模型从 79 到 78，四次都未通过全部六项文件验收，可确认的整单节省为零。</td></tr>
+</tbody></table></div>
+<p>本实验衡量的是在交付相同正确结果时，能否少一次主模型决策。总费用和端到端耗时需要另计 Jev 自身的请求成本与延迟。</p>
+</main>
+</body>
+</html>

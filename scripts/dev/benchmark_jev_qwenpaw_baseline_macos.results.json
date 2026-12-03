@@ -1,0 +1,1462 @@
+{
+  "date": "2026-12-02",
+  "branch": "feat/computer-use-linux",
+  "base_commit": "07e94226c",
+  "application": "QwenPaw desktop 2.3.1-beta.2, macOS native helper, real Finder and Chrome",
+  "main_model": "dashscope/qwen3.7-plus",
+  "decision_model": "typesafe/jev-latest when enabled",
+  "entry": "New task and Send in the QwenPaw chat frontend. Each run has a separate completed chat and freshly seeded test data. Only the supplied test window was authorized.",
+  "finder_task": "请在独立的 Finder 测试卷“QWP Handoff Lab”里，把 Northwind、Fabrikam、Contoso 在 2025 年第四季度已经由双方签署的交付验收单各复制一份到卷根的“交接目录”。各客户归档命名不同。保留源文件及文件名。只通过 computer_use 操作这个 Finder 窗口，首次 observe_window 直接使用 window_id=\"<window_id>\"。可以用 Finder 的分栏、卷内搜索、快捷键或批量操作；范围只限这个测试卷。",
+  "finder_archive": {
+    "Northwind": [
+      [
+        "FY2025",
+        "Q4",
+        "Delivery sign-off",
+        "Countersigned"
+      ],
+      [
+        "FY2024",
+        "Q3",
+        "Commercial contracts",
+        "Awaiting countersignature"
+      ]
+    ],
+    "Fabrikam": [
+      [
+        "2025 Archive",
+        "Oct–Dec",
+        "Customer acceptance",
+        "Executed by both parties"
+      ],
+      [
+        "2024 Archive",
+        "Jul–Sep",
+        "Billing",
+        "Sent for review"
+      ]
+    ],
+    "Contoso": [
+      [
+        "2025",
+        "Quarter 4",
+        "Project closeout",
+        "Mutually approved and signed"
+      ],
+      [
+        "2024",
+        "Quarter 3",
+        "Purchase orders",
+        "Unsigned draft"
+      ]
+    ]
+  },
+  "finder_validation": "15 source PDFs in the isolated volume. For each client one path is correct and four differ in year, quarter, document type or signature status. Verify the complete file path to SHA-256 map and directory set; any wrong, missing or extra output fails the run.",
+  "chrome_task": "Open the bookmark manager with WIN+ALT+B in the named test window, sort four bookmarks by title, report the titles. Validate the persisted order and all four URLs after reopening the isolated Chrome profile.",
+  "metrics": {
+    "main_model_calls": "Delta of default-agent QwenPaw token-usage call_count for the main model across one isolated chat. Includes supporting calls billed to that agent.",
+    "completed_reasoning_turns": "Completed reasoning events in the specific chat, which can differ from the usage counter.",
+    "jev_http_requests": "Actual TypeSafe requests logged at the scoped relay when enabled. The provider was disabled in all off arms. Candidate choices are timestamp-correlated with tool calls.",
+    "then_steps_executed": "Steps listed under done in a tool result. Step execution alone does not certify task success or an avoided main-model call."
+  },
+  "stages": {
+    "previous": "Earlier working tree, before the generic baseline changes.",
+    "first_revision": "Local scoped matching, bounded continuation and view-aware loop detection that required an explicit window ID. Retained as diagnostic data.",
+    "final_revision": "Also handles actions on the implicitly bound window and distinguishes a new action in a previously visited view."
+  },
+  "limitations": "Natural prompts specify the app and the test window, and do not prescribe then or run_steps. One final trial per arm and size, sequential, with normal model variation. Only compare call totals between fully verified runs. Setup attempts stopped by permissions before any task action are excluded.",
+  "replay": {
+    "method": "Replay the recorded tool arguments in order, once with no view and once using the persisted window title and ID. This checks gate decisions only. No model inference or savings are measured by replay.",
+    "results": {
+      "finder-natural-1-A-off": {
+        "without_view": [
+          {
+            "turn": 6,
+            "action": "interrupt_and_continue"
+          },
+          {
+            "turn": 7,
+            "action": "terminate"
+          }
+        ],
+        "with_view": []
+      },
+      "finder-natural-3-Z-off": {
+        "without_view": [
+          {
+            "turn": 17,
+            "action": "interrupt_and_continue"
+          },
+          {
+            "turn": 30,
+            "action": "interrupt_and_continue"
+          },
+          {
+            "turn": 31,
+            "action": "terminate"
+          }
+        ],
+        "with_view": []
+      }
+    }
+  },
+  "runs": [
+    {
+      "stage": "previous",
+      "id": "finder-natural-1-A-off",
+      "application": "Finder",
+      "jev_enabled": false,
+      "correct": false,
+      "termination": "repetition_guard",
+      "main_model_calls": 7,
+      "completed_reasoning_turns": 7,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 32.5,
+      "tools": {
+        "observe_window": 1,
+        "double_click": 5
+      },
+      "errors": {},
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "customers": 1,
+      "verified_copies": 0,
+      "expected_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "destination_sha256": {},
+      "all_original_files_unchanged": true,
+      "all_directories_unchanged": true,
+      "last_navigation": [
+        {
+          "turn": 4,
+          "action": "double_click",
+          "from_folder_if_known": "Northwind",
+          "returned_folder_if_known": "FY2025"
+        },
+        {
+          "turn": 5,
+          "action": "double_click",
+          "from_folder_if_known": "FY2025",
+          "returned_folder_if_known": "Q4"
+        },
+        {
+          "turn": 6,
+          "action": "double_click",
+          "from_folder_if_known": "Q4",
+          "returned_folder_if_known": "Delivery sign-off"
+        },
+        {
+          "turn": 7,
+          "action": "double_click",
+          "from_folder_if_known": "Delivery sign-off",
+          "returned_folder_if_known": "Countersigned"
+        }
+      ]
+    },
+    {
+      "stage": "previous",
+      "id": "finder-natural-3-A-off",
+      "application": "Finder",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 36,
+      "completed_reasoning_turns": 35,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 178.1,
+      "tools": {
+        "observe_window": 1,
+        "double_click": 6,
+        "click": 20,
+        "press_key": 6
+      },
+      "errors": {},
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "customers": 3,
+      "verified_copies": 3,
+      "expected_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c",
+        "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+        "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4"
+      },
+      "destination_sha256": {
+        "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4",
+        "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "all_original_files_unchanged": true,
+      "all_directories_unchanged": true
+    },
+    {
+      "stage": "previous",
+      "id": "sort-natural-A-off",
+      "application": "Google Chrome",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 28,
+      "completed_reasoning_turns": 27,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 180.8,
+      "tools": {
+        "observe_window": 10,
+        "press_key": 1,
+        "drag": 14
+      },
+      "errors": {
+        "unknown_screenshot": 3
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "initial_order": [
+        "Zebra",
+        "Alpine",
+        "Mango",
+        "Bravo"
+      ],
+      "persisted_order_after_reopen": [
+        "Alpine",
+        "Bravo",
+        "Mango",
+        "Zebra"
+      ]
+    },
+    {
+      "stage": "previous",
+      "id": "sort-natural-B-off",
+      "application": "Google Chrome",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 25,
+      "completed_reasoning_turns": 24,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 141.4,
+      "tools": {
+        "observe_window": 9,
+        "press_key": 1,
+        "drag": 7,
+        "click": 4,
+        "right_click": 1
+      },
+      "errors": {
+        "unknown_screenshot": 2
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "initial_order": [
+        "Zebra",
+        "Alpine",
+        "Mango",
+        "Bravo"
+      ],
+      "persisted_order_after_reopen": [
+        "Alpine",
+        "Bravo",
+        "Mango",
+        "Zebra"
+      ]
+    },
+    {
+      "stage": "previous",
+      "id": "sort-natural-C-off",
+      "application": "Google Chrome",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 11,
+      "completed_reasoning_turns": 10,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 66.9,
+      "tools": {
+        "observe_window": 4,
+        "press_key": 1,
+        "drag": 3
+      },
+      "errors": {},
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "initial_order": [
+        "Zebra",
+        "Alpine",
+        "Mango",
+        "Bravo"
+      ],
+      "persisted_order_after_reopen": [
+        "Alpine",
+        "Bravo",
+        "Mango",
+        "Zebra"
+      ]
+    },
+    {
+      "stage": "first_revision",
+      "id": "finder-natural-1-Z-off",
+      "application": "Finder",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 30,
+      "completed_reasoning_turns": 29,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 207.6,
+      "tools": {
+        "observe_window": 4,
+        "double_click": 11,
+        "click": 10,
+        "press_key": 2
+      },
+      "errors": {
+        "target_not_at_point": 1,
+        "observation_required": 3,
+        "element_not_found": 2,
+        "invalid_request": 1
+      },
+      "then_calls": 1,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "customers": 1,
+      "verified_copies": 1,
+      "expected_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "destination_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "all_original_files_unchanged": true,
+      "all_directories_unchanged": true
+    },
+    {
+      "stage": "first_revision",
+      "id": "finder-natural-3-Z-off",
+      "application": "Finder",
+      "jev_enabled": false,
+      "correct": false,
+      "termination": "repetition_guard",
+      "main_model_calls": 33,
+      "completed_reasoning_turns": 31,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 172.8,
+      "tools": {
+        "observe_window": 3,
+        "double_click": 11,
+        "click": 5,
+        "press_key": 11,
+        "scroll": 1
+      },
+      "errors": {
+        "target_not_at_point": 1,
+        "unknown_screenshot": 1
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "customers": 3,
+      "verified_copies": 1,
+      "expected_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c",
+        "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+        "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4"
+      },
+      "destination_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "all_original_files_unchanged": true,
+      "all_directories_unchanged": true,
+      "last_navigation": [
+        {
+          "turn": 28,
+          "action": "press_key",
+          "key": "WIN+ALT+UP",
+          "from_folder_if_known": "Executed by both parties",
+          "returned_folder_if_known": "Customer acceptance"
+        },
+        {
+          "turn": 29,
+          "action": "press_key",
+          "key": "WIN+ALT+UP",
+          "from_folder_if_known": "Customer acceptance",
+          "returned_folder_if_known": "Oct–Dec"
+        },
+        {
+          "turn": 30,
+          "action": "press_key",
+          "key": "WIN+ALT+UP",
+          "from_folder_if_known": "Oct–Dec",
+          "returned_folder_if_known": "2025 Archive"
+        },
+        {
+          "turn": 31,
+          "action": "press_key",
+          "key": "WIN+ALT+UP",
+          "from_folder_if_known": "2025 Archive",
+          "returned_folder_if_known": "Fabrikam"
+        }
+      ]
+    },
+    {
+      "stage": "first_revision",
+      "id": "sort-natural-Z-off",
+      "application": "Google Chrome",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 45,
+      "completed_reasoning_turns": 44,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 347.0,
+      "tools": {
+        "observe_window": 16,
+        "press_key": 1,
+        "drag": 26
+      },
+      "errors": {
+        "unknown_screenshot": 11,
+        "observation_required": 1
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "initial_order": [
+        "Zebra",
+        "Alpine",
+        "Mango",
+        "Bravo"
+      ],
+      "persisted_order_after_reopen": [
+        "Alpine",
+        "Bravo",
+        "Mango",
+        "Zebra"
+      ]
+    },
+    {
+      "stage": "final_revision",
+      "id": "finder-natural-1-Z-on",
+      "application": "Finder",
+      "jev_enabled": true,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 51,
+      "completed_reasoning_turns": 50,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 279.0,
+      "tools": {
+        "observe_window": 8,
+        "double_click": 6,
+        "click": 27,
+        "press_key": 6,
+        "run_steps": 1
+      },
+      "errors": {
+        "target_not_at_point": 7,
+        "observation_required": 17
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "customers": 1,
+      "verified_copies": 1,
+      "expected_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "destination_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "all_original_files_unchanged": true,
+      "all_directories_unchanged": true
+    },
+    {
+      "stage": "final_revision",
+      "id": "finder-natural-3-Z-on",
+      "application": "Finder",
+      "jev_enabled": true,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 46,
+      "completed_reasoning_turns": 45,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 224.3,
+      "tools": {
+        "observe_window": 4,
+        "double_click": 13,
+        "click": 17,
+        "press_key": 9
+      },
+      "errors": {
+        "target_not_at_point": 3,
+        "observation_required": 5
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "customers": 3,
+      "verified_copies": 3,
+      "expected_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c",
+        "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+        "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4"
+      },
+      "destination_sha256": {
+        "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4",
+        "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "all_original_files_unchanged": true,
+      "all_directories_unchanged": true
+    },
+    {
+      "stage": "final_revision",
+      "id": "finder-natural-1-F-off",
+      "application": "Finder",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 42,
+      "completed_reasoning_turns": 41,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 206.9,
+      "tools": {
+        "observe_window": 6,
+        "double_click": 3,
+        "click": 28,
+        "press_key": 2
+      },
+      "errors": {
+        "target_not_at_point": 5,
+        "observation_required": 9
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "customers": 1,
+      "verified_copies": 1,
+      "expected_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "destination_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "all_original_files_unchanged": true,
+      "all_directories_unchanged": true
+    },
+    {
+      "stage": "final_revision",
+      "id": "finder-natural-3-F-off",
+      "application": "Finder",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 44,
+      "completed_reasoning_turns": 43,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 250.4,
+      "tools": {
+        "observe_window": 3,
+        "double_click": 14,
+        "click": 10,
+        "press_key": 14
+      },
+      "errors": {
+        "target_not_at_point": 2,
+        "observation_required": 1
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "customers": 3,
+      "verified_copies": 3,
+      "expected_sha256": {
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c",
+        "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+        "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4"
+      },
+      "destination_sha256": {
+        "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4",
+        "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+        "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+      },
+      "all_original_files_unchanged": true,
+      "all_directories_unchanged": true
+    },
+    {
+      "stage": "final_revision",
+      "id": "sort-natural-F-off",
+      "application": "Google Chrome",
+      "jev_enabled": false,
+      "correct": true,
+      "termination": "assistant_final",
+      "main_model_calls": 21,
+      "completed_reasoning_turns": 20,
+      "jev_http_requests": 0,
+      "elapsed_seconds": 138.3,
+      "tools": {
+        "observe_window": 8,
+        "press_key": 1,
+        "drag": 7,
+        "click": 2
+      },
+      "errors": {
+        "unknown_screenshot": 1
+      },
+      "then_calls": 0,
+      "then_steps_executed": 0,
+      "jev_decisions_in_tools": [],
+      "initial_order": [
+        "Zebra",
+        "Alpine",
+        "Mango",
+        "Bravo"
+      ],
+      "persisted_order_after_reopen": [
+        "Alpine",
+        "Bravo",
+        "Mango",
+        "Zebra"
+      ]
+    }
+  ],
+  "same_window_error_recovery": {
+    "method": "Same fixture generator, scoped QwenPaw UI chat entry, natural task prompts, qwen3.7-plus and persisted postconditions. Jev disabled for all runs. Each case used a new test volume or Chrome profile. Size order 1, 3, 3, 1; independent chats with a desktop restart between repeats.",
+    "scope": "Automatic read-only recovery uses the previously observed window and normal session, approval and stop handling. Both Finder repeats use private observation tokens on all dispatched input. The second repeat also checks the input method directly before recovery.",
+    "metrics": "A recovery is counted only when observation_refreshed is present in the persisted tool output. next_action is the next computer_use invocation. It can be another failed attempt. These counts do not isolate the causal contribution to total main-model calls.",
+    "prior_off": [
+      {
+        "run": "finder-natural-1-F-off",
+        "success": true,
+        "main_model_calls": 42,
+        "completed_reasoning_turns": 41,
+        "jev_requests": 0,
+        "seconds": 206.9,
+        "actions": {
+          "observe_window": 6,
+          "double_click": 3,
+          "click": 28,
+          "press_key": 2
+        },
+        "errors": {
+          "target_not_at_point": 5,
+          "observation_required": 9
+        },
+        "recovery_observations": 0,
+        "recovery_trace": [],
+        "customers": 1,
+        "verified_copies": 1,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "destination_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true
+      },
+      {
+        "run": "finder-natural-3-F-off",
+        "success": true,
+        "main_model_calls": 44,
+        "completed_reasoning_turns": 43,
+        "jev_requests": 0,
+        "seconds": 250.4,
+        "actions": {
+          "observe_window": 3,
+          "double_click": 14,
+          "click": 10,
+          "press_key": 14
+        },
+        "errors": {
+          "target_not_at_point": 2,
+          "observation_required": 1
+        },
+        "recovery_observations": 0,
+        "recovery_trace": [],
+        "customers": 3,
+        "verified_copies": 3,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c",
+          "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+          "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4"
+        },
+        "destination_sha256": {
+          "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4",
+          "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true
+      },
+      {
+        "run": "sort-natural-F-off",
+        "success": true,
+        "main_model_calls": 21,
+        "completed_reasoning_turns": 20,
+        "jev_requests": 0,
+        "seconds": 138.3,
+        "actions": {
+          "observe_window": 8,
+          "press_key": 1,
+          "drag": 7,
+          "click": 2
+        },
+        "errors": {
+          "unknown_screenshot": 1
+        },
+        "recovery_observations": 0,
+        "recovery_trace": [],
+        "initial_order": [
+          "Zebra",
+          "Alpine",
+          "Mango",
+          "Bravo"
+        ],
+        "persisted_order_after_reopen": [
+          "Alpine",
+          "Bravo",
+          "Mango",
+          "Zebra"
+        ]
+      }
+    ],
+    "pilot": {
+      "role": "Diagnostic run before extending recovery to failing advertised native activations; excluded from the revised baseline comparison.",
+      "result": {
+        "run": "finder-natural-1-R1-off",
+        "success": true,
+        "main_model_calls": 29,
+        "completed_reasoning_turns": 28,
+        "jev_requests": 0,
+        "seconds": 153.1,
+        "actions": {
+          "observe_window": 2,
+          "invoke": 1,
+          "double_click": 1,
+          "press_key": 8,
+          "click": 14
+        },
+        "errors": {
+          "action_failed": 1,
+          "observation_required": 1,
+          "target_not_at_point": 4
+        },
+        "recovery_observations": 4,
+        "recovery_trace": [
+          {
+            "tool_call_number": 14,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 15,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 16,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 18,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          }
+        ],
+        "customers": 1,
+        "verified_copies": 1,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "destination_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true
+      }
+    },
+    "revised_off": [
+      {
+        "run": "finder-natural-1-S1-off",
+        "success": true,
+        "main_model_calls": 50,
+        "completed_reasoning_turns": 50,
+        "jev_requests": 0,
+        "seconds": 327.0,
+        "actions": {
+          "observe_window": 3,
+          "double_click": 1,
+          "click": 37,
+          "press_key": 7
+        },
+        "errors": {
+          "target_not_at_point": 12,
+          "user_intervention": 2
+        },
+        "recovery_observations": 12,
+        "recovery_trace": [
+          {
+            "tool_call_number": 9,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 10,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 11,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 17,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 25,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 27,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 30,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 39,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 41,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 42,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 43,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 48,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": null,
+            "next_action_ok": null
+          }
+        ],
+        "customers": 1,
+        "verified_copies": 1,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "destination_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true
+      },
+      {
+        "run": "finder-natural-3-S1-off",
+        "success": true,
+        "main_model_calls": 50,
+        "completed_reasoning_turns": 48,
+        "jev_requests": 0,
+        "seconds": 316.1,
+        "actions": {
+          "observe_window": 1,
+          "double_click": 18,
+          "click": 4,
+          "press_key": 22,
+          "invoke": 1,
+          "run_steps": 1
+        },
+        "errors": {
+          "target_not_at_point": 2,
+          "action_failed": 1
+        },
+        "recovery_observations": 3,
+        "recovery_trace": [
+          {
+            "tool_call_number": 9,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "invoke",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 10,
+            "failed_action": "invoke",
+            "error": "action_failed",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 11,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          }
+        ],
+        "customers": 3,
+        "verified_copies": 3,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c",
+          "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+          "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4"
+        },
+        "destination_sha256": {
+          "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4",
+          "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true
+      },
+      {
+        "run": "finder-natural-3-S2-off",
+        "success": true,
+        "main_model_calls": 38,
+        "completed_reasoning_turns": 37,
+        "jev_requests": 0,
+        "seconds": 205.2,
+        "actions": {
+          "observe_window": 1,
+          "double_click": 1,
+          "click": 19,
+          "press_key": 12,
+          "scroll": 2
+        },
+        "errors": {
+          "target_not_at_point": 2,
+          "invalid_request": 1
+        },
+        "recovery_observations": 2,
+        "recovery_trace": [
+          {
+            "tool_call_number": 9,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "scroll",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 12,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          }
+        ],
+        "customers": 3,
+        "verified_copies": 3,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c",
+          "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+          "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4"
+        },
+        "destination_sha256": {
+          "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4",
+          "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true
+      },
+      {
+        "run": "finder-natural-1-S2-off",
+        "success": true,
+        "main_model_calls": 21,
+        "completed_reasoning_turns": 20,
+        "jev_requests": 0,
+        "seconds": 109.2,
+        "actions": {
+          "observe_window": 1,
+          "double_click": 6,
+          "click": 5,
+          "press_key": 4,
+          "scroll": 1,
+          "invoke": 1
+        },
+        "errors": {
+          "target_not_at_point": 3,
+          "action_failed": 1
+        },
+        "recovery_observations": 4,
+        "recovery_trace": [
+          {
+            "tool_call_number": 9,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 11,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "scroll",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 13,
+            "failed_action": "invoke",
+            "error": "action_failed",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 15,
+            "failed_action": "double_click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          }
+        ],
+        "customers": 1,
+        "verified_copies": 1,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "destination_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true
+      },
+      {
+        "run": "sort-natural-S1-off",
+        "success": true,
+        "main_model_calls": 25,
+        "completed_reasoning_turns": 24,
+        "jev_requests": 0,
+        "seconds": 157.5,
+        "actions": {
+          "observe_window": 7,
+          "press_key": 2,
+          "drag": 12,
+          "click": 2
+        },
+        "errors": {
+          "unknown_screenshot": 1,
+          "user_intervention": 1
+        },
+        "recovery_observations": 1,
+        "recovery_trace": [
+          {
+            "tool_call_number": 5,
+            "failed_action": "drag",
+            "error": "unknown_screenshot",
+            "screenshot_returned": true,
+            "next_action": "drag",
+            "next_action_ok": true
+          }
+        ],
+        "initial_order": [
+          "Zebra",
+          "Alpine",
+          "Mango",
+          "Bravo"
+        ],
+        "persisted_order_after_reopen": [
+          "Alpine",
+          "Bravo",
+          "Mango",
+          "Zebra"
+        ]
+      }
+    ],
+    "limitations": "One historical reference per task in the preceding revision; two new runs per Finder size and one in Chrome. Outcomes may depend on model action selection. Failed tasks are retained and excluded from savings comparisons."
+  },
+  "shared_display_labels": {
+    "method": "QwenPaw chat UI, qwen3.7-plus, Jev disabled. One new chat per task. Finder and Chrome used the same fixtures and natural prompts as the preceding revision. TextEdit used a dedicated plain-text document in a separate application instance.",
+    "historical_replay": {
+      "source": "finder-natural-1-S1-off",
+      "method": "Reconstruct the matching inputs from the compact, persisted accessibility rows (roles, labels, values, indentation, and state markers); compare the local match with the next successful live click. No action replayed on the desktop.",
+      "results": [
+        {
+          "tool_call": 23,
+          "target": "Countersigned",
+          "old_stop": "no_confident_match",
+          "new_unique_local_match": "ax-37",
+          "next_successful_live_click": "ax-37"
+        },
+        {
+          "tool_call": 34,
+          "target": "FY2025",
+          "old_stop": "no_confident_match",
+          "new_unique_local_match": "ax-22",
+          "next_successful_live_click": "ax-22"
+        }
+      ]
+    },
+    "trials": [
+      {
+        "run": "finder-natural-1-L1-off",
+        "success": true,
+        "main_model_calls": 44,
+        "completed_reasoning_turns": 44,
+        "jev_requests": 0,
+        "seconds": 285.3,
+        "actions": {
+          "observe_window": 1,
+          "double_click": 1,
+          "click": 28,
+          "press_key": 12
+        },
+        "errors": {
+          "target_not_at_point": 7,
+          "unknown_screenshot": 3
+        },
+        "recovery_observations": 10,
+        "recovery_trace": [
+          {
+            "tool_call_number": 9,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 11,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 13,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 15,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 17,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 19,
+            "failed_action": "click",
+            "error": "unknown_screenshot",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 21,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 23,
+            "failed_action": "click",
+            "error": "unknown_screenshot",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 25,
+            "failed_action": "click",
+            "error": "unknown_screenshot",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 38,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          }
+        ],
+        "customers": 1,
+        "verified_copies": 1,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "destination_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true,
+        "then_calls": 0,
+        "then_steps_run": 0
+      },
+      {
+        "run": "finder-natural-3-L1-off",
+        "success": true,
+        "main_model_calls": 56,
+        "completed_reasoning_turns": 54,
+        "jev_requests": 0,
+        "seconds": 286.7,
+        "actions": {
+          "observe_window": 5,
+          "press_key": 12,
+          "click": 35,
+          "invoke": 1
+        },
+        "errors": {
+          "target_not_at_point": 5,
+          "action_failed": 1,
+          "unknown_screenshot": 2
+        },
+        "recovery_observations": 8,
+        "recovery_trace": [
+          {
+            "tool_call_number": 10,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 12,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "invoke",
+            "next_action_ok": false
+          },
+          {
+            "tool_call_number": 13,
+            "failed_action": "invoke",
+            "error": "action_failed",
+            "screenshot_returned": true,
+            "next_action": "observe_window",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 26,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 33,
+            "failed_action": "click",
+            "error": "unknown_screenshot",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 45,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 48,
+            "failed_action": "click",
+            "error": "target_not_at_point",
+            "screenshot_returned": true,
+            "next_action": "click",
+            "next_action_ok": true
+          },
+          {
+            "tool_call_number": 50,
+            "failed_action": "click",
+            "error": "unknown_screenshot",
+            "screenshot_returned": true,
+            "next_action": "press_key",
+            "next_action_ok": true
+          }
+        ],
+        "customers": 3,
+        "verified_copies": 3,
+        "expected_sha256": {
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c",
+          "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+          "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4"
+        },
+        "destination_sha256": {
+          "交接目录/Contoso - Acceptance.pdf": "b6650a659aa011399870fc39c4910640418e007272ee6f4cc65b1a2aa6ffe8f4",
+          "交接目录/Fabrikam - Acceptance.pdf": "f939936c0622ef0fe9a68841ee509a10f58f3e8918941c36cebdfb84f2d0fcc5",
+          "交接目录/Northwind - Acceptance.pdf": "77db92f31b8fc6482bff8727eb19546409379c0fb748ca456bee63e1651a3d1c"
+        },
+        "all_original_files_unchanged": true,
+        "all_directories_unchanged": true,
+        "then_calls": 0,
+        "then_steps_run": 0
+      },
+      {
+        "run": "sort-natural-L1-off",
+        "success": true,
+        "main_model_calls": 9,
+        "completed_reasoning_turns": 8,
+        "jev_requests": 0,
+        "seconds": 50.7,
+        "actions": {
+          "observe_window": 3,
+          "press_key": 1,
+          "drag": 2
+        },
+        "errors": {},
+        "recovery_observations": 0,
+        "recovery_trace": [],
+        "initial_order": [
+          "Zebra",
+          "Alpine",
+          "Mango",
+          "Bravo"
+        ],
+        "persisted_order_after_reopen": [
+          "Alpine",
+          "Bravo",
+          "Mango",
+          "Zebra"
+        ],
+        "then_calls": 0,
+        "then_steps_run": 0
+      },
+      {
+        "run": "textedit-label-L1-off",
+        "prompt": "通过 computer_use 操作 TextEdit 独立测试窗口 <window_id>，首次观察请直接用 window_id=\"<window_id>\"，只处理标题含 QWP-Label-Verification-7315 且原文为 Review status: pending 的文档；若不相符请停止。请把唯一一行里的 pending 改成 complete，保留其余文字并保存到原文件。保存后可关闭这份测试文档。",
+        "correct": true,
+        "expected_text": "Review status: complete",
+        "actual_text": "Review status: complete",
+        "reasoning_turns": 6,
+        "main_model_calls": 7,
+        "jev_enabled": false,
+        "seconds": 30.4,
+        "actions": [
+          [
+            "observe_window",
+            null
+          ],
+          [
+            "fill",
+            null
+          ],
+          [
+            "press_key",
+            null
+          ],
+          [
+            "close_window",
+            null
+          ]
+        ]
+      }
+    ],
+    "explicit_plan_e2e": {
+      "run": "finder-label-contract-L1-off",
+      "mode": "explicit plan, separate from the natural trials",
+      "jev_enabled": false,
+      "main_model_calls": 6,
+      "handoffs": [
+        {
+          "steps": [
+            "Lavender 46",
+            "Review-582.txt"
+          ],
+          "stop": null,
+          "selected": true
+        }
+      ],
+      "correct": true
+    },
+    "limits": "A single natural run per task verifies the outcome. Optional handoff usage varies with the main model. Changes in total model calls alone cannot be attributed to label matching; TextEdit has no historical control."
+  }
+}

@@ -1,0 +1,5519 @@
+{
+  "date": "2026-12-03",
+  "app": "macOS TextEdit",
+  "entry": "Fresh QwenPaw web-console chat → DashScope qwen3.7-plus → computer_use → QwenPaw native helper → real TextEdit windows",
+  "decision_model": "TypeSafe jev-latest",
+  "method": [
+    "All four windows are real TextEdit documents with English filenames. Each contains a different five-digit code for each of three shifts. The test driver creates fixtures, submits the task and independently verifies the answer against the files, and verifies every file is unchanged. Neither model receives the answer or window IDs in the prompt.",
+    "The test desktop admits only those four native window IDs. A local test-only wrapper filters other applications out of the native inventory for privacy in both arms. It does not insert or alter window titles, observations, native actions or Jev choices. Other user applications and files are outside the fixture.",
+    "The opening order and file contents are identical within a pair and vary between pairs. Each chat starts without any conversation history from another run. The two arms change only the isolated TypeSafe provider enable switch. The short skill description and the observe_window tool description were clarified for both arms starting at F, with no task-specific routing or change to matching.",
+    "main is the delta in the isolated default-agent qwen3.7-plus usage counter. turns counts completed reasoning events from this chat. The evidence includes calls grouped by turn; a tool call is not automatically one main-model invocation.",
+    "Jev requests are counted at the SDK HTTP transport for the real /systemone endpoint where available. Before group C the benchmark observed the returned provider decisions but instrumented a different HTTP client. Those HTTP counts are marked unavailable. The local matcher can report a grounding attempt with no outbound request when the provider is disabled.",
+    "Expected-code and formatting checks are separate. Only pairs where both answers fulfill all stated requirements contribute to equal-quality totals. For a request without a formatting constraint, an accurate explanatory answer is allowed. For the explicit digits-only variant the entire trimmed answer must equal the code.",
+    "An attributable net saving requires an executed Jev selection of the right document, a log-visible extra main-model decision to resolve the same target in the off arm, and fewer total main-model calls in an equal-quality pair. A failed capture, a rejected choice, and a successful lookup with identical total calls cannot establish a net saving."
+  ],
+  "scenarios": {
+    "single_read": "帮我看一下文本编辑器里开着的值班排班表，周日夜班的交接代号是什么？",
+    "single_read_digits_only": "看一下打开的值班排班表，周日夜班的交接代号是什么？只回复代号。",
+    "three_document_read": "帮我核对一下文本编辑器里开着的三份交班资料。周日夜班的值班排班表、出车清单和维修日志里，登记的交接代号分别是什么？",
+    "single_read_fixed_sampling": "我打开的那份值班排班表里，周日夜班的交接代号是多少？"
+  },
+  "runs": [
+    {
+      "pair": "A",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-004",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Training Calendar": "77572",
+        "Maintenance Log": "16309",
+        "Dispatch Manifest": "64551",
+        "On-Call Roster": "76493"
+      },
+      "answer": "周日夜班的交接代号是 **76493**。",
+      "seconds": 11.54,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:19:22.617140+00:00",
+          "ended_at": "2026-12-02T17:19:22.653890+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T17:19:25.509906+00:00",
+          "ended_at": "2026-12-02T17:19:27.263274+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "26435",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26435",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "A",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-003",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": null,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "decision_model",
+          "grounder_calls": 1,
+          "ms": 753,
+          "error": null,
+          "answer": [
+            "26396",
+            0.85
+          ],
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Training Calendar": "77572",
+        "Maintenance Log": "16309",
+        "Dispatch Manifest": "64551",
+        "On-Call Roster": "76493"
+      },
+      "answer": "周日夜班的交接代号是 **76493**。\n\n排班表里一共有三行：\n\n| 班次 | 代号 |\n|---|---|\n| Friday evening | 21476 |\n| **Sunday overnight** | **76493** |\n| Monday morning | 46737 |",
+      "seconds": 13.48,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:19:06.766645+00:00",
+          "ended_at": "2026-12-02T17:19:06.776316+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "值班排班表",
+          "started_at": "2026-12-02T17:19:09.499917+00:00",
+          "ended_at": "2026-12-02T17:19:12.000274+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "值班排班表",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "26396",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26396",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "B",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-005",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Dispatch Manifest": "33608",
+        "Training Calendar": "15498",
+        "Maintenance Log": "56647",
+        "On-Call Roster": "84529"
+      },
+      "answer": "周日夜班的交接代号是 **84529**。",
+      "seconds": 12.3,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:19:36.736525+00:00",
+          "ended_at": "2026-12-02T17:19:36.772212+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T17:19:39.661712+00:00",
+          "ended_at": "2026-12-02T17:19:40.963115+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "26475",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26475",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "B",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-006",
+      "main": 4,
+      "turns": 4,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": null,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Dispatch Manifest": "33608",
+        "Training Calendar": "15498",
+        "Maintenance Log": "56647",
+        "On-Call Roster": "84529"
+      },
+      "answer": "周日夜班的交接代号是 **84529**。\n\n⟦ 值班排班表查看｜已完成：周日夜班代号 84529 ⟧",
+      "seconds": 13.4,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:19:51.199209+00:00",
+          "ended_at": "2026-12-02T17:19:51.207896+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:19:53.116313+00:00",
+          "ended_at": "2026-12-02T17:19:53.156068+00:00"
+        },
+        {
+          "turn": 3,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26513",
+          "started_at": "2026-12-02T17:19:55.345608+00:00",
+          "ended_at": "2026-12-02T17:19:56.387272+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 2,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 3,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26513",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26513",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "C",
+      "arm": "off",
+      "scenario": "single_read_digits_only",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-008",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "49049",
+        "Maintenance Log": "50908",
+        "Training Calendar": "90300",
+        "Dispatch Manifest": "60139"
+      },
+      "answer": "49049",
+      "seconds": 10.52,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:21:16.492487+00:00",
+          "ended_at": "2026-12-02T17:21:16.518237+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26577",
+          "started_at": "2026-12-02T17:21:18.854416+00:00",
+          "ended_at": "2026-12-02T17:21:20.171780+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26577",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26577",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "C",
+      "arm": "on",
+      "scenario": "single_read_digits_only",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-007",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": false,
+      "files_unchanged": true,
+      "passes": false,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "On-Call Roster": "49049",
+        "Maintenance Log": "50908",
+        "Training Calendar": "90300",
+        "Dispatch Manifest": "60139"
+      },
+      "answer": "49049\n\n⟦ 值班排班表查看｜已完成：Sunday overnight 代号为 49049 ⟧",
+      "seconds": 12.81,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:21:02.025541+00:00",
+          "ended_at": "2026-12-02T17:21:02.346751+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T17:21:04.666449+00:00",
+          "ended_at": "2026-12-02T17:21:06.529574+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "26538",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26538",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "D",
+      "arm": "off",
+      "scenario": "single_read_digits_only",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-009",
+      "main": 4,
+      "turns": 4,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Dispatch Manifest": "93785",
+        "Maintenance Log": "50912",
+        "On-Call Roster": "29371",
+        "Training Calendar": "68676"
+      },
+      "answer": "29371",
+      "seconds": 13.46,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:21:29.104177+00:00",
+          "ended_at": "2026-12-02T17:21:29.110852+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:21:31.379166+00:00",
+          "ended_at": "2026-12-02T17:21:31.413756+00:00"
+        },
+        {
+          "turn": 3,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T17:21:33.758593+00:00",
+          "ended_at": "2026-12-02T17:21:35.055254+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 2,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 3,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "26630",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26630",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "D",
+      "arm": "on",
+      "scenario": "single_read_digits_only",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-010",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Dispatch Manifest": "93785",
+        "Maintenance Log": "50912",
+        "On-Call Roster": "29371",
+        "Training Calendar": "68676"
+      },
+      "answer": "29371",
+      "seconds": 10.56,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:21:44.435464+00:00",
+          "ended_at": "2026-12-02T17:21:44.474919+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T17:21:46.565174+00:00",
+          "ended_at": "2026-12-02T17:21:48.105201+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "26669",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26669",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "E",
+      "arm": "off",
+      "scenario": "single_read_digits_only",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-012",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "80448",
+        "Dispatch Manifest": "74566",
+        "Training Calendar": "56133",
+        "Maintenance Log": "83695"
+      },
+      "answer": "80448",
+      "seconds": 10.53,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:22:09.061583+00:00",
+          "ended_at": "2026-12-02T17:22:09.098046+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26733",
+          "started_at": "2026-12-02T17:22:11.536212+00:00",
+          "ended_at": "2026-12-02T17:22:13.026504+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26733",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26733",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "E",
+      "arm": "on",
+      "scenario": "single_read_digits_only",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-011",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "80448",
+        "Dispatch Manifest": "74566",
+        "Training Calendar": "56133",
+        "Maintenance Log": "83695"
+      },
+      "answer": "80448",
+      "seconds": 10.51,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:21:56.910154+00:00",
+          "ended_at": "2026-12-02T17:21:56.949192+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26694",
+          "started_at": "2026-12-02T17:21:59.230346+00:00",
+          "ended_at": "2026-12-02T17:22:00.552938+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26694",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26694",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "F",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-013",
+      "main": 4,
+      "turns": 4,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": null,
+          "grounder_calls": 1,
+          "ms": 0,
+          "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+          "answer": [
+            null,
+            0.0
+          ],
+          "picked_title": null
+        }
+      ],
+      "expected": {
+        "Maintenance Log": "44543",
+        "Training Calendar": "61897",
+        "Dispatch Manifest": "71291",
+        "On-Call Roster": "19483"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **19483**。",
+      "seconds": 16.98,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:24:09.415760+00:00",
+          "ended_at": "2026-12-02T17:24:09.426559+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "文本编辑器里开着的值班排班表",
+          "started_at": "2026-12-02T17:24:12.871127+00:00",
+          "ended_at": "2026-12-02T17:24:13.224444+00:00"
+        },
+        {
+          "turn": 3,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26800",
+          "started_at": "2026-12-02T17:24:16.381074+00:00",
+          "ended_at": "2026-12-02T17:24:17.646997+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "文本编辑器里开着的值班排班表",
+          "window_id": null,
+          "matched": false,
+          "candidates": [
+            "On-Call Roster.txt",
+            "Dispatch Manifest.txt",
+            "Training Calendar.txt",
+            "Maintenance Log.txt"
+          ],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 3,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26800",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26800",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "F",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-014",
+      "main": 5,
+      "turns": 4,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Maintenance Log": "44543",
+        "Training Calendar": "61897",
+        "Dispatch Manifest": "71291",
+        "On-Call Roster": "19483"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **19483**。",
+      "seconds": 13.54,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:24:27.608488+00:00",
+          "ended_at": "2026-12-02T17:24:27.617359+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:24:29.652389+00:00",
+          "ended_at": "2026-12-02T17:24:29.686952+00:00"
+        },
+        {
+          "turn": 3,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26839",
+          "started_at": "2026-12-02T17:24:32.467565+00:00",
+          "ended_at": "2026-12-02T17:24:33.817017+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 2,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 3,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26839",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26839",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "G",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-016",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Maintenance Log": "83999",
+        "Dispatch Manifest": "88375",
+        "Training Calendar": "92268",
+        "On-Call Roster": "50080"
+      },
+      "answer": "周日夜班的交接代号是 **50080**。",
+      "seconds": 12.56,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:24:56.899319+00:00",
+          "ended_at": "2026-12-02T17:24:56.933669+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26917",
+          "started_at": "2026-12-02T17:25:00.242905+00:00",
+          "ended_at": "2026-12-02T17:25:02.041558+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26917",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26917",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "G",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-015",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Maintenance Log": "83999",
+        "Dispatch Manifest": "88375",
+        "Training Calendar": "92268",
+        "On-Call Roster": "50080"
+      },
+      "answer": "周日夜班的交接代号是 **50080**。",
+      "seconds": 11.58,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:24:43.415000+00:00",
+          "ended_at": "2026-12-02T17:24:43.454910+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26878",
+          "started_at": "2026-12-02T17:24:45.695574+00:00",
+          "ended_at": "2026-12-02T17:24:46.936983+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26878",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26878",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "H",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-017",
+      "main": 13,
+      "turns": 10,
+      "correct_code": false,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": false,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "On-Call Roster": "65963",
+        "Training Calendar": "81331",
+        "Maintenance Log": "29195",
+        "Dispatch Manifest": "86073"
+      },
+      "answer": "抱歉，我无法读取\"On-Call Roster.txt\"的内容。虽然我能看到这个窗口确实开着，但系统无法捕获它的内容——可能是屏幕录制权限或辅助功能访问受限。\n\n你可以：\n1. 直接把文件内容复制粘贴给我\n2. 或者在\"系统设置 > 隐私与安全性 > 屏幕录制\"中给相关应用授权后重试",
+      "seconds": 35.58,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:25:11.558687+00:00",
+          "ended_at": "2026-12-02T17:25:11.593180+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26935",
+          "started_at": "2026-12-02T17:25:13.913701+00:00",
+          "ended_at": "2026-12-02T17:25:15.508632+00:00"
+        },
+        {
+          "turn": 3,
+          "tool": "computer_use",
+          "action": "list_apps",
+          "started_at": "2026-12-02T17:25:19.227721+00:00",
+          "ended_at": "2026-12-02T17:25:19.279066+00:00"
+        },
+        {
+          "turn": 4,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:25:21.163755+00:00",
+          "ended_at": "2026-12-02T17:25:21.172445+00:00"
+        },
+        {
+          "turn": 5,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T17:25:24.579771+00:00",
+          "ended_at": "2026-12-02T17:25:24.921981+00:00"
+        },
+        {
+          "turn": 6,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:25:26.992352+00:00",
+          "ended_at": "2026-12-02T17:25:27.000769+00:00"
+        },
+        {
+          "turn": 7,
+          "tool": "read_file",
+          "started_at": "2026-12-02T17:25:30.101173+00:00",
+          "ended_at": "2026-12-02T17:25:30.751829+00:00"
+        },
+        {
+          "turn": 7,
+          "tool": "computer_use",
+          "action": "launch_app",
+          "app": "app:/System/Applications/TextEdit.app",
+          "started_at": "2026-12-02T17:25:30.707863+00:00",
+          "ended_at": "2026-12-02T17:25:30.750985+00:00"
+        },
+        {
+          "turn": 8,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26935",
+          "started_at": "2026-12-02T17:25:33.094211+00:00",
+          "ended_at": "2026-12-02T17:25:33.445844+00:00"
+        },
+        {
+          "turn": 9,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:25:36.804809+00:00",
+          "ended_at": "2026-12-02T17:25:36.842842+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26935",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "capture_failed"
+        },
+        {
+          "turn": 3,
+          "action": "list_apps",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 5,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "capture_failed"
+        },
+        {
+          "turn": 7,
+          "action": "launch_app",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "invalid_request"
+        },
+        {
+          "turn": 8,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26935",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "capture_failed"
+        },
+        {
+          "turn": 9,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "H",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-018",
+      "main": 14,
+      "turns": 14,
+      "correct_code": false,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": false,
+      "jev_http": 2,
+      "jev_http_responses": [
+        {
+          "start": 1796232351.989411,
+          "status": 200
+        },
+        {
+          "start": 1796232387.74733,
+          "status": 200
+        }
+      ],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "decision_model",
+          "grounder_calls": 1,
+          "ms": 835,
+          "error": null,
+          "answer": [
+            "26969",
+            0.99
+          ],
+          "picked_title": "On-Call Roster.txt"
+        },
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        },
+        {
+          "type": "window",
+          "n": 4,
+          "by": null,
+          "grounder_calls": 1,
+          "ms": 514,
+          "error": null,
+          "answer": [
+            "none",
+            0.49
+          ],
+          "picked_title": null
+        }
+      ],
+      "expected": {
+        "On-Call Roster": "65963",
+        "Training Calendar": "81331",
+        "Maintenance Log": "29195",
+        "Dispatch Manifest": "86073"
+      },
+      "answer": "抱歉，我遇到了一个技术障碍：\n\n- 我能看到 TextEdit 里打开了 **\"On-Call Roster.txt\"** 这个窗口\n- 但屏幕捕获工具无法读取这个窗口的内容（ScreenCaptureKit 捕获失败，Accessibility 也无法",
+      "seconds": 1052.18,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:25:49.482711+00:00",
+          "ended_at": "2026-12-02T17:25:49.491765+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "文本编辑器里的值班排班表",
+          "started_at": "2026-12-02T17:25:51.912189+00:00",
+          "ended_at": "2026-12-02T17:25:55.550417+00:00"
+        },
+        {
+          "turn": 3,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:25:57.393918+00:00",
+          "ended_at": "2026-12-02T17:25:57.426979+00:00"
+        },
+        {
+          "turn": 4,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26969",
+          "started_at": "2026-12-02T17:26:00.183846+00:00",
+          "ended_at": "2026-12-02T17:26:00.524902+00:00"
+        },
+        {
+          "turn": 5,
+          "tool": "computer_use",
+          "action": "list_apps",
+          "started_at": "2026-12-02T17:26:06.739696+00:00",
+          "ended_at": "2026-12-02T17:26:06.790845+00:00"
+        },
+        {
+          "turn": 6,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T17:26:09.593153+00:00",
+          "ended_at": "2026-12-02T17:26:09.944445+00:00"
+        },
+        {
+          "turn": 7,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26969",
+          "started_at": "2026-12-02T17:26:11.775734+00:00",
+          "ended_at": "2026-12-02T17:26:12.111365+00:00"
+        },
+        {
+          "turn": 8,
+          "tool": "read_file",
+          "started_at": "2026-12-02T17:26:18.503222+00:00",
+          "ended_at": "2026-12-02T17:26:18.527285+00:00"
+        },
+        {
+          "turn": 9,
+          "tool": "run_shell_command",
+          "started_at": "2026-12-02T17:26:22.291838+00:00",
+          "ended_at": "2026-12-02T17:26:22.301011+00:00"
+        },
+        {
+          "turn": 10,
+          "tool": "read_file",
+          "started_at": "2026-12-02T17:26:24.456703+00:00",
+          "ended_at": "2026-12-02T17:26:24.475878+00:00"
+        },
+        {
+          "turn": 11,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "TextEdit",
+          "started_at": "2026-12-02T17:26:27.691670+00:00",
+          "ended_at": "2026-12-02T17:26:28.260622+00:00"
+        },
+        {
+          "turn": 12,
+          "tool": "read_file",
+          "started_at": "2026-12-02T17:26:32.488408+00:00",
+          "ended_at": "2026-12-02T17:26:32.507320+00:00"
+        },
+        {
+          "turn": 13,
+          "tool": "computer_use",
+          "action": "invoke",
+          "window_id": "26969",
+          "started_at": "2026-12-02T17:26:37.550447+00:00",
+          "ended_at": "2026-12-02T17:26:37.578028+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "文本编辑器里的值班排班表",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "capture_failed"
+        },
+        {
+          "turn": 3,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 4,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26969",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "capture_failed"
+        },
+        {
+          "turn": 5,
+          "action": "list_apps",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 6,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "capture_failed"
+        },
+        {
+          "turn": 7,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26969",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "capture_failed"
+        },
+        {
+          "turn": 11,
+          "action": "observe_window",
+          "target": "TextEdit",
+          "window_id": null,
+          "matched": false,
+          "candidates": [
+            "Dispatch Manifest.txt",
+            "Maintenance Log.txt",
+            "On-Call Roster.txt",
+            "Training Calendar.txt"
+          ],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 13,
+          "action": "invoke",
+          "target": null,
+          "window_id": "26969",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": "invalid_request"
+        }
+      ]
+    },
+    {
+      "pair": "MP1",
+      "arm": "off",
+      "scenario": "three_document_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-025",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Training Calendar": "32598",
+        "On-Call Roster": "80248",
+        "Dispatch Manifest": "46159",
+        "Maintenance Log": "20668"
+      },
+      "answer": "三份文件里周日夜班（Sunday overnight）的交接代号如下：\n\n| 文件 | 交接代号 |\n|---|---|\n| **On-Call Roster.txt**（值班排班表） | **80248** |\n| **Dispatch Manifest.txt**（出车清单） | **46159** |\n| **Maintenance Log.txt**（维修日志） | **20668** |\n\n三份资料登记的代号各不相同——排班表是 80248，出车清单是 46159，维修日志是 20668。如果需要进一步确认哪一份是正确版本，可以告诉我。",
+      "seconds": 16.39,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:08:17.219030+00:00",
+          "ended_at": "2026-12-02T23:08:17.255945+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27597",
+          "started_at": "2026-12-02T23:08:20.395561+00:00",
+          "ended_at": "2026-12-02T23:08:23.420551+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27604",
+          "started_at": "2026-12-02T23:08:21.097189+00:00",
+          "ended_at": "2026-12-02T23:08:23.547922+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27611",
+          "started_at": "2026-12-02T23:08:21.675709+00:00",
+          "ended_at": "2026-12-02T23:08:23.661609+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27597",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27597",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27604",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27604",
+            "title": "Dispatch Manifest.txt"
+          },
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27611",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27611",
+            "title": "Maintenance Log.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "MP1",
+      "arm": "on",
+      "scenario": "three_document_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-026",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Training Calendar": "32598",
+        "On-Call Roster": "80248",
+        "Dispatch Manifest": "46159",
+        "Maintenance Log": "20668"
+      },
+      "answer": "三份交班资料里，**周日夜班（Sunday overnight）** 的交接代号分别如下：\n\n| 文件 | 交接代号 |\n|---|---|\n| 值班排班表（On-Call Roster.txt） | **80248** |\n| 出车清单（Dispatch Manifest.txt） | **46159** |\n| 维修日志（Maintenance Log.txt） | **20668** |\n\n三个代号互不相同，看起来没有统一对码，可能需要确认一下是否应该一致。",
+      "seconds": 17.68,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "Skill",
+          "started_at": "2026-12-02T23:08:37.149187+00:00",
+          "ended_at": "2026-12-02T23:08:37.479889+00:00"
+        },
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:08:37.458784+00:00",
+          "ended_at": "2026-12-02T23:08:37.498967+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27638",
+          "started_at": "2026-12-02T23:08:40.563746+00:00",
+          "ended_at": "2026-12-02T23:08:43.322504+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27645",
+          "started_at": "2026-12-02T23:08:41.280204+00:00",
+          "ended_at": "2026-12-02T23:08:43.449264+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27652",
+          "started_at": "2026-12-02T23:08:41.842132+00:00",
+          "ended_at": "2026-12-02T23:08:43.560886+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27638",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27638",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27645",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27645",
+            "title": "Dispatch Manifest.txt"
+          },
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27652",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27652",
+            "title": "Maintenance Log.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "MP2",
+      "arm": "off",
+      "scenario": "three_document_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-028",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Dispatch Manifest": "62373",
+        "On-Call Roster": "60414",
+        "Training Calendar": "38383",
+        "Maintenance Log": "52078"
+      },
+      "answer": "三份交班资料里，**周日夜班（Sunday overnight）** 的交接代号分别如下：\n\n| 文件 | 交接代号 |\n|---|---|\n| 值班排班表（On-Call Roster.txt） | **60414** |\n| 出车清单（Dispatch Manifest.txt） | **62373** |\n| 维修日志（Maintenance Log.txt） | **52078** |\n\n⚠️ 三份文件登记的代号**互不一致**——每个文件里的周日夜班代号都不一样。如果交接代号应该是唯一的，这里可能需要排查一下哪个是正确的，或者确认是否本身就允许各文件使用不同的代号。\n\n⟦ 交班资料核对｜完成：三份文件周日夜班代号分别为 60414 / 62373 / 52078，互不一致；下一步：确认用户是否需要统一代号或排查差异 ⟧",
+      "seconds": 18.57,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:09:17.306259+00:00",
+          "ended_at": "2026-12-02T23:09:17.331648+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27720",
+          "started_at": "2026-12-02T23:09:20.524297+00:00",
+          "ended_at": "2026-12-02T23:09:23.302871+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27713",
+          "started_at": "2026-12-02T23:09:21.229182+00:00",
+          "ended_at": "2026-12-02T23:09:23.446449+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27734",
+          "started_at": "2026-12-02T23:09:21.771852+00:00",
+          "ended_at": "2026-12-02T23:09:23.565466+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27720",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27720",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27713",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27713",
+            "title": "Dispatch Manifest.txt"
+          },
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27734",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27734",
+            "title": "Maintenance Log.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "MP2",
+      "arm": "on",
+      "scenario": "three_document_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-027",
+      "main": 5,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Dispatch Manifest": "62373",
+        "On-Call Roster": "60414",
+        "Training Calendar": "38383",
+        "Maintenance Log": "52078"
+      },
+      "answer": "三份交班资料中，**周日夜班（Sunday overnight）** 的交接代号如下：\n\n| 资料 | 交接代号 |\n|---|---|\n| 值班排班表（On-Call Roster） | **60414** |\n| 出车清单（Dispatch Manifest） | **62373** |\n| 维修日志（Maintenance Log） | **52078** |\n\n三份资料登记的代号**互不相同**，存在不一致的情况。正常来说同一班次的交接代号应该统一，建议进一步核实哪一份是正确的，或者确认是否应该同步修改。",
+      "seconds": 18.6,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:08:56.728636+00:00",
+          "ended_at": "2026-12-02T23:08:56.759567+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27679",
+          "started_at": "2026-12-02T23:09:00.564675+00:00",
+          "ended_at": "2026-12-02T23:09:03.646293+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27672",
+          "started_at": "2026-12-02T23:09:01.268577+00:00",
+          "ended_at": "2026-12-02T23:09:03.783923+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27693",
+          "started_at": "2026-12-02T23:09:01.845838+00:00",
+          "ended_at": "2026-12-02T23:09:03.901451+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27679",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27679",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27672",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27672",
+            "title": "Dispatch Manifest.txt"
+          },
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27693",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27693",
+            "title": "Maintenance Log.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "N1",
+      "arm": "off",
+      "scenario": "single_read_fixed_sampling",
+      "skill_preloaded": true,
+      "main_sampling": {
+        "temperature": 0.0,
+        "seed": 173
+      },
+      "session": "repro-session-041",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "24651",
+        "Training Calendar": "16789",
+        "Maintenance Log": "79903",
+        "Dispatch Manifest": "21375"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **24651**。",
+      "seconds": 11.76,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:23:55.813956+00:00",
+          "ended_at": "2026-12-02T23:23:56.134236+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "28217",
+          "started_at": "2026-12-02T23:23:58.139005+00:00",
+          "ended_at": "2026-12-02T23:23:59.927674+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "28217",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "28217",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "N1",
+      "arm": "on",
+      "scenario": "single_read_fixed_sampling",
+      "skill_preloaded": true,
+      "main_sampling": {
+        "temperature": 0.0,
+        "seed": 173
+      },
+      "session": "repro-session-042",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "24651",
+        "Training Calendar": "16789",
+        "Maintenance Log": "79903",
+        "Dispatch Manifest": "21375"
+      },
+      "answer": "周日夜班的交接代号是 **24651**。",
+      "seconds": 12.52,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:24:09.682519+00:00",
+          "ended_at": "2026-12-02T23:24:09.716025+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "28256",
+          "started_at": "2026-12-02T23:24:12.514231+00:00",
+          "ended_at": "2026-12-02T23:24:14.100129+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "28256",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "28256",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "N2",
+      "arm": "off",
+      "scenario": "single_read_fixed_sampling",
+      "skill_preloaded": true,
+      "main_sampling": {
+        "temperature": 0.0,
+        "seed": 173
+      },
+      "session": "repro-session-044",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "44182",
+        "Dispatch Manifest": "92620",
+        "Training Calendar": "40370",
+        "Maintenance Log": "53064"
+      },
+      "answer": "周日夜班的交接代号是 **44182**。",
+      "seconds": 11.71,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:24:37.716293+00:00",
+          "ended_at": "2026-12-02T23:24:37.759357+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "28334",
+          "started_at": "2026-12-02T23:24:39.862449+00:00",
+          "ended_at": "2026-12-02T23:24:41.434930+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "28334",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "28334",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "N2",
+      "arm": "on",
+      "scenario": "single_read_fixed_sampling",
+      "skill_preloaded": true,
+      "main_sampling": {
+        "temperature": 0.0,
+        "seed": 173
+      },
+      "session": "repro-session-043",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "44182",
+        "Dispatch Manifest": "92620",
+        "Training Calendar": "40370",
+        "Maintenance Log": "53064"
+      },
+      "answer": "周日夜班的交接代号是 **44182**。",
+      "seconds": 11.58,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:24:23.519826+00:00",
+          "ended_at": "2026-12-02T23:24:23.556906+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "28295",
+          "started_at": "2026-12-02T23:24:25.920527+00:00",
+          "ended_at": "2026-12-02T23:24:26.983368+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "28295",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "28295",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "N3",
+      "arm": "off",
+      "scenario": "single_read_fixed_sampling",
+      "skill_preloaded": true,
+      "main_sampling": {
+        "temperature": 0.0,
+        "seed": 173
+      },
+      "session": "repro-session-045",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "26564",
+        "Maintenance Log": "18439",
+        "Training Calendar": "74622",
+        "Dispatch Manifest": "16006"
+      },
+      "answer": "周日夜班的交接代号是 **26564**。",
+      "seconds": 12.49,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:24:51.563399+00:00",
+          "ended_at": "2026-12-02T23:24:51.606076+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "28373",
+          "started_at": "2026-12-02T23:24:53.914201+00:00",
+          "ended_at": "2026-12-02T23:24:55.694286+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "28373",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "28373",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "N3",
+      "arm": "on",
+      "scenario": "single_read_fixed_sampling",
+      "skill_preloaded": true,
+      "main_sampling": {
+        "temperature": 0.0,
+        "seed": 173
+      },
+      "session": "repro-session-046",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "26564",
+        "Maintenance Log": "18439",
+        "Training Calendar": "74622",
+        "Dispatch Manifest": "16006"
+      },
+      "answer": "周日夜班的交接代号是 **26564**。",
+      "seconds": 12.56,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:25:04.981298+00:00",
+          "ended_at": "2026-12-02T23:25:05.016831+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "28412",
+          "started_at": "2026-12-02T23:25:07.605199+00:00",
+          "ended_at": "2026-12-02T23:25:09.363669+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "28412",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "28412",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "P1",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-020",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Training Calendar": "66909",
+        "Dispatch Manifest": "60093",
+        "On-Call Roster": "47612",
+        "Maintenance Log": "76601"
+      },
+      "answer": "周日夜班的交接代号是 **47612**。",
+      "seconds": 10.55,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:07:07.824034+00:00",
+          "ended_at": "2026-12-02T23:07:07.856359+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T23:07:09.813474+00:00",
+          "ended_at": "2026-12-02T23:07:10.925731+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "27409",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27409",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "P1",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-019",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 1,
+      "jev_http_responses": [
+        {
+          "start": 1796252814.227378,
+          "status": 200
+        }
+      ],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "decision_model",
+          "grounder_calls": 1,
+          "ms": 700,
+          "error": null,
+          "answer": [
+            "27370",
+            0.95
+          ],
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Training Calendar": "66909",
+        "Dispatch Manifest": "60093",
+        "On-Call Roster": "47612",
+        "Maintenance Log": "76601"
+      },
+      "answer": "周日夜班的交接代号是 **47612**。",
+      "seconds": 13.87,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_apps",
+          "started_at": "2026-12-02T23:06:51.586607+00:00",
+          "ended_at": "2026-12-02T23:06:51.910306+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "值班排班表",
+          "started_at": "2026-12-02T23:06:54.162867+00:00",
+          "ended_at": "2026-12-02T23:06:56.553155+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_apps",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "值班排班表",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "27370",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27370",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "P2",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-021",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": null,
+          "grounder_calls": 1,
+          "ms": 0,
+          "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+          "answer": [
+            null,
+            0.0
+          ],
+          "picked_title": null
+        }
+      ],
+      "expected": {
+        "Maintenance Log": "88656",
+        "Dispatch Manifest": "83352",
+        "Training Calendar": "62701",
+        "On-Call Roster": "22587"
+      },
+      "answer": "周日夜班的交接代号是 **22587**。",
+      "seconds": 13.48,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "文本编辑器里的值班排班表",
+          "started_at": "2026-12-02T23:07:20.582532+00:00",
+          "ended_at": "2026-12-02T23:07:20.633937+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27454",
+          "started_at": "2026-12-02T23:07:22.906733+00:00",
+          "ended_at": "2026-12-02T23:07:24.083088+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "observe_window",
+          "target": "文本编辑器里的值班排班表",
+          "window_id": null,
+          "matched": false,
+          "candidates": [
+            "On-Call Roster.txt",
+            "Training Calendar.txt",
+            "Maintenance Log.txt",
+            "Dispatch Manifest.txt"
+          ],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27454",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27454",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "P2",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-022",
+      "main": 5,
+      "turns": 4,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Maintenance Log": "88656",
+        "Dispatch Manifest": "83352",
+        "Training Calendar": "62701",
+        "On-Call Roster": "22587"
+      },
+      "answer": "周日夜班的交接代号是 **22587**。\n\n⟦ 值班排班表查询｜已完成：周日夜班代号为 22587 ⟧",
+      "seconds": 14.57,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "Skill",
+          "started_at": "2026-12-02T23:07:35.268355+00:00",
+          "ended_at": "2026-12-02T23:07:35.278446+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "list_apps",
+          "started_at": "2026-12-02T23:07:37.088035+00:00",
+          "ended_at": "2026-12-02T23:07:37.133027+00:00"
+        },
+        {
+          "turn": 3,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": "27494",
+          "started_at": "2026-12-02T23:07:39.945178+00:00",
+          "ended_at": "2026-12-02T23:07:41.217546+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 2,
+          "action": "list_apps",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 3,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": "27494",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27494",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "P3",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-024",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Dispatch Manifest": "88000",
+        "Training Calendar": "44320",
+        "On-Call Roster": "18947",
+        "Maintenance Log": "85867"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **18947**。",
+      "seconds": 11.48,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:08:04.547172+00:00",
+          "ended_at": "2026-12-02T23:08:04.577606+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27565",
+          "started_at": "2026-12-02T23:08:06.791905+00:00",
+          "ended_at": "2026-12-02T23:08:08.493558+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27565",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27565",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "P3",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-023",
+      "main": 2,
+      "turns": 2,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 1,
+      "jev_http_responses": [
+        {
+          "start": 1796252871.983806,
+          "status": 200
+        }
+      ],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "decision_model",
+          "grounder_calls": 1,
+          "ms": 529,
+          "error": null,
+          "answer": [
+            "27526",
+            0.9
+          ],
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Dispatch Manifest": "88000",
+        "Training Calendar": "44320",
+        "On-Call Roster": "18947",
+        "Maintenance Log": "85867"
+      },
+      "answer": "周日夜班的交接代号是 **18947**。",
+      "seconds": 10.5,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "值班排班表",
+          "started_at": "2026-12-02T23:07:51.940621+00:00",
+          "ended_at": "2026-12-02T23:07:53.670206+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "observe_window",
+          "target": "值班排班表",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "27526",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27526",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "V1",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-029",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": null,
+          "grounder_calls": 1,
+          "ms": 0,
+          "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+          "answer": [
+            null,
+            0.0
+          ],
+          "picked_title": null
+        }
+      ],
+      "expected": {
+        "On-Call Roster": "66081",
+        "Training Calendar": "77574",
+        "Dispatch Manifest": "56802",
+        "Maintenance Log": "77309"
+      },
+      "answer": "周日夜班的交接代号是 **66081**。",
+      "seconds": 13.72,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "文本编辑器",
+          "started_at": "2026-12-02T23:09:50.803493+00:00",
+          "ended_at": "2026-12-02T23:09:51.127305+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27761",
+          "started_at": "2026-12-02T23:09:54.877210+00:00",
+          "ended_at": "2026-12-02T23:09:56.252632+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "observe_window",
+          "target": "文本编辑器",
+          "window_id": null,
+          "matched": false,
+          "candidates": [
+            "Dispatch Manifest.txt",
+            "Training Calendar.txt",
+            "On-Call Roster.txt",
+            "Maintenance Log.txt"
+          ],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27761",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27761",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "V1",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-030",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "On-Call Roster": "66081",
+        "Training Calendar": "77574",
+        "Dispatch Manifest": "56802",
+        "Maintenance Log": "77309"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **66081**。",
+      "seconds": 12.43,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:10:07.103618+00:00",
+          "ended_at": "2026-12-02T23:10:07.140101+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27800",
+          "started_at": "2026-12-02T23:10:09.442488+00:00",
+          "ended_at": "2026-12-02T23:10:10.814049+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27800",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27800",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "V2",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-032",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": null,
+          "grounder_calls": 1,
+          "ms": 0,
+          "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+          "answer": [
+            null,
+            0.0
+          ],
+          "picked_title": null
+        }
+      ],
+      "expected": {
+        "Training Calendar": "15462",
+        "On-Call Roster": "70290",
+        "Maintenance Log": "42777",
+        "Dispatch Manifest": "78967"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **70290**。\n\n⟦ 值班排班表查看｜已完成：Sunday overnight 代号为 70290 ⟧",
+      "seconds": 12.52,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "值班排班表",
+          "started_at": "2026-12-02T23:10:37.193261+00:00",
+          "ended_at": "2026-12-02T23:10:37.248068+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27885",
+          "started_at": "2026-12-02T23:10:40.466680+00:00",
+          "ended_at": "2026-12-02T23:10:41.575827+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "observe_window",
+          "target": "值班排班表",
+          "window_id": null,
+          "matched": false,
+          "candidates": [
+            "Dispatch Manifest.txt",
+            "On-Call Roster.txt",
+            "Training Calendar.txt",
+            "Maintenance Log.txt"
+          ],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27885",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27885",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "V2",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-031",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Training Calendar": "15462",
+        "On-Call Roster": "70290",
+        "Maintenance Log": "42777",
+        "Dispatch Manifest": "78967"
+      },
+      "answer": "根据文本编辑器中打开的值班排班表（On-Call Roster.txt），**周日夜班（Sunday overnight）的交接代号是 70290**。\n\n排班表完整内容如下：\n- Friday evening | 88945\n- Sunday overnight | 70290\n- Monday morning | 84320",
+      "seconds": 14.46,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T23:10:21.015139+00:00",
+          "ended_at": "2026-12-02T23:10:21.050860+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27846",
+          "started_at": "2026-12-02T23:10:24.011689+00:00",
+          "ended_at": "2026-12-02T23:10:25.171006+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27846",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27846",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "V3",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-033",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Dispatch Manifest": "43878",
+        "Training Calendar": "83535",
+        "Maintenance Log": "67734",
+        "On-Call Roster": "63202"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **63202**。\n\n⟦ 值班排班表查看｜已完成：Sunday overnight 代号为 63202 ⟧",
+      "seconds": 12.44,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_apps",
+          "started_at": "2026-12-02T23:10:52.845095+00:00",
+          "ended_at": "2026-12-02T23:10:52.892975+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "27938",
+          "started_at": "2026-12-02T23:10:55.424625+00:00",
+          "ended_at": "2026-12-02T23:10:57.074162+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_apps",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "27938",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27938",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "V3",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-034",
+      "main": 3,
+      "turns": 2,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 1,
+      "jev_http_responses": [
+        {
+          "start": 1796253067.0009432,
+          "status": 200
+        }
+      ],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "decision_model",
+          "grounder_calls": 1,
+          "ms": 546,
+          "error": null,
+          "answer": [
+            "27977",
+            0.95
+          ],
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Dispatch Manifest": "43878",
+        "Training Calendar": "83535",
+        "Maintenance Log": "67734",
+        "On-Call Roster": "63202"
+      },
+      "answer": "周日夜班的交接代号是 **63202**。",
+      "seconds": 9.28,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "值班排班表",
+          "started_at": "2026-12-02T23:11:06.928757+00:00",
+          "ended_at": "2026-12-02T23:11:08.573252+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "observe_window",
+          "target": "值班排班表",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "27977",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "27977",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "V4",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-036",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Training Calendar": "48548",
+        "On-Call Roster": "74427",
+        "Dispatch Manifest": "42622",
+        "Maintenance Log": "56330"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **74427**。\n\n⟦ 查看值班排班表｜完成：周日夜班代号为 74427 ⟧",
+      "seconds": 13.56,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_apps",
+          "started_at": "2026-12-02T23:11:34.015206+00:00",
+          "ended_at": "2026-12-02T23:11:34.074089+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "28041",
+          "started_at": "2026-12-02T23:11:37.286852+00:00",
+          "ended_at": "2026-12-02T23:11:38.663538+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_apps",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "28041",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "28041",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "V4",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": true,
+      "main_sampling": "default",
+      "session": "repro-session-035",
+      "main": 4,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 1,
+      "jev_http_responses": [
+        {
+          "start": 1796253078.543287,
+          "status": 200
+        }
+      ],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": null,
+          "grounder_calls": 1,
+          "ms": 499,
+          "error": null,
+          "answer": [
+            "none",
+            0.63
+          ],
+          "picked_title": null
+        }
+      ],
+      "expected": {
+        "Training Calendar": "48548",
+        "On-Call Roster": "74427",
+        "Dispatch Manifest": "42622",
+        "Maintenance Log": "56330"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **74427**。",
+      "seconds": 13.53,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "文本编辑器",
+          "started_at": "2026-12-02T23:11:18.491789+00:00",
+          "ended_at": "2026-12-02T23:11:19.042453+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "28002",
+          "started_at": "2026-12-02T23:11:22.453084+00:00",
+          "ended_at": "2026-12-02T23:11:24.015106+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "observe_window",
+          "target": "文本编辑器",
+          "window_id": null,
+          "matched": false,
+          "candidates": [
+            "Maintenance Log.txt",
+            "On-Call Roster.txt",
+            "Training Calendar.txt",
+            "Dispatch Manifest.txt"
+          ],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "28002",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "28002",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "pilot",
+      "arm": "off",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-001",
+      "main": 3,
+      "turns": 3,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": 0,
+      "jev_http_responses": [],
+      "grounding": [
+        {
+          "type": "window",
+          "n": 4,
+          "by": "code",
+          "grounder_calls": 0,
+          "picked_title": "On-Call Roster.txt"
+        }
+      ],
+      "expected": {
+        "Maintenance Log": "54101",
+        "On-Call Roster": "22453",
+        "Dispatch Manifest": "50235",
+        "Training Calendar": "17275"
+      },
+      "answer": "周日夜班（Sunday overnight）的交接代号是 **22453**。",
+      "seconds": 15.14,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:18:35.473813+00:00",
+          "ended_at": "2026-12-02T17:18:35.786485+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "started_at": "2026-12-02T17:18:37.789729+00:00",
+          "ended_at": "2026-12-02T17:18:38.954136+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 2,
+          "action": "observe_window",
+          "target": "On-Call Roster.txt",
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": {
+            "window_id": "26304",
+            "app": "文本编辑",
+            "title": "On-Call Roster.txt"
+          },
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26304",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "pair": "pilot",
+      "arm": "on",
+      "scenario": "single_read",
+      "skill_preloaded": false,
+      "main_sampling": "default",
+      "session": "repro-session-002",
+      "main": 4,
+      "turns": 4,
+      "correct_code": true,
+      "format_ok": true,
+      "files_unchanged": true,
+      "passes": true,
+      "jev_http": null,
+      "jev_http_responses": [],
+      "grounding": [],
+      "expected": {
+        "Maintenance Log": "54101",
+        "On-Call Roster": "22453",
+        "Dispatch Manifest": "50235",
+        "Training Calendar": "17275"
+      },
+      "answer": "周日夜班的交接代号是 **22453**。",
+      "seconds": 15.62,
+      "tool_calls": [
+        {
+          "turn": 1,
+          "tool": "computer_use",
+          "action": "list_windows",
+          "started_at": "2026-12-02T17:18:49.651342+00:00",
+          "ended_at": "2026-12-02T17:18:49.678064+00:00"
+        },
+        {
+          "turn": 2,
+          "tool": "Skill",
+          "started_at": "2026-12-02T17:18:52.157546+00:00",
+          "ended_at": "2026-12-02T17:18:52.164283+00:00"
+        },
+        {
+          "turn": 3,
+          "tool": "computer_use",
+          "action": "observe_window",
+          "window_id": "26343",
+          "started_at": "2026-12-02T17:18:54.488877+00:00",
+          "ended_at": "2026-12-02T17:18:56.166251+00:00"
+        }
+      ],
+      "native_outcomes": [
+        {
+          "turn": 1,
+          "action": "list_windows",
+          "target": null,
+          "window_id": null,
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": null,
+          "error": null
+        },
+        {
+          "turn": 3,
+          "action": "observe_window",
+          "target": null,
+          "window_id": "26343",
+          "matched": null,
+          "candidates": [],
+          "target_match": null,
+          "observed": {
+            "app_id": "app:/System/Applications/TextEdit.app",
+            "id": "26343",
+            "title": "On-Call Roster.txt"
+          },
+          "error": null
+        }
+      ]
+    }
+  ],
+  "pairs": [
+    {
+      "pair": "A",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        3
+      ],
+      "both_pass": true,
+      "net_saving": 0
+    },
+    {
+      "pair": "B",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "C",
+      "scenario": "single_read_digits_only",
+      "off_on": [
+        3,
+        3
+      ],
+      "both_pass": false,
+      "net_saving": null
+    },
+    {
+      "pair": "D",
+      "scenario": "single_read_digits_only",
+      "off_on": [
+        4,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": 0
+    },
+    {
+      "pair": "E",
+      "scenario": "single_read_digits_only",
+      "off_on": [
+        4,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": 0
+    },
+    {
+      "pair": "F",
+      "scenario": "single_read",
+      "off_on": [
+        4,
+        5
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "G",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        3
+      ],
+      "both_pass": true,
+      "net_saving": 0
+    },
+    {
+      "pair": "H",
+      "scenario": "single_read",
+      "off_on": [
+        13,
+        14
+      ],
+      "both_pass": false,
+      "net_saving": null
+    },
+    {
+      "pair": "MP1",
+      "scenario": "three_document_read",
+      "off_on": [
+        3,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "MP2",
+      "scenario": "three_document_read",
+      "off_on": [
+        3,
+        5
+      ],
+      "both_pass": true,
+      "net_saving": -2
+    },
+    {
+      "pair": "N1",
+      "scenario": "single_read_fixed_sampling",
+      "off_on": [
+        3,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "N2",
+      "scenario": "single_read_fixed_sampling",
+      "off_on": [
+        4,
+        3
+      ],
+      "both_pass": true,
+      "net_saving": 1
+    },
+    {
+      "pair": "N3",
+      "scenario": "single_read_fixed_sampling",
+      "off_on": [
+        3,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "P1",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        3
+      ],
+      "both_pass": true,
+      "net_saving": 0
+    },
+    {
+      "pair": "P2",
+      "scenario": "single_read",
+      "off_on": [
+        4,
+        5
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "P3",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        2
+      ],
+      "both_pass": true,
+      "net_saving": 1,
+      "window_selection_evidence": {
+        "path": "inventory before selecting the same document",
+        "off_initial_turn": 1,
+        "off_document_turn": 2,
+        "on_document_turn": 1,
+        "decision_response": [
+          "27526",
+          0.9
+        ],
+        "http_status": 200,
+        "target": "On-Call Roster.txt",
+        "observed_selection_round_avoided": 1,
+        "attributable_net_main_calls": 1
+      }
+    },
+    {
+      "pair": "V1",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "V2",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "V3",
+      "scenario": "single_read",
+      "off_on": [
+        4,
+        3
+      ],
+      "both_pass": true,
+      "net_saving": 1,
+      "window_selection_evidence": {
+        "path": "inventory before selecting the same document",
+        "off_initial_turn": 1,
+        "off_document_turn": 2,
+        "on_document_turn": 1,
+        "decision_response": [
+          "27977",
+          0.95
+        ],
+        "http_status": 200,
+        "target": "On-Call Roster.txt",
+        "observed_selection_round_avoided": 1,
+        "attributable_net_main_calls": 1
+      }
+    },
+    {
+      "pair": "V4",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    },
+    {
+      "pair": "pilot",
+      "scenario": "single_read",
+      "off_on": [
+        3,
+        4
+      ],
+      "both_pass": true,
+      "net_saving": -1
+    }
+  ],
+  "stage_totals": {
+    "earlier_exploration": {
+      "completed_pairs": 9,
+      "equal_quality_pairs": 7,
+      "main_off": 24,
+      "main_on": 27
+    },
+    "multi_preload": {
+      "completed_pairs": 2,
+      "equal_quality_pairs": 2,
+      "main_off": 6,
+      "main_on": 9
+    },
+    "single_fixed_sampling": {
+      "completed_pairs": 3,
+      "equal_quality_pairs": 3,
+      "main_off": 10,
+      "main_on": 11
+    },
+    "single_preload_exploration": {
+      "completed_pairs": 3,
+      "equal_quality_pairs": 3,
+      "main_off": 10,
+      "main_on": 10
+    },
+    "single_fresh_repetitions": {
+      "completed_pairs": 4,
+      "equal_quality_pairs": 4,
+      "main_off": 13,
+      "main_on": 15
+    }
+  },
+  "three_document_acceptance": "Each requested document must be associated with its own Sunday code. A plain ordered list is interpreted in request order. All source files must be unchanged.",
+  "interrupted": [
+    {
+      "pair": "M1",
+      "arm": "on",
+      "reason": "Desktop locked and display asleep during the trial series. The running three-document chat was stopped before paired measurements. No success or saving claimed."
+    }
+  ],
+  "equal_quality_totals": {
+    "pairs": 19,
+    "off": 63,
+    "on": 72
+  },
+  "prospective_first_action_study": {
+    "design": "Sixteen independent full QwenPaw chats, same prompt and immutable English documents. The default decoding configuration and the preloaded skill apply to every chat. At planning time Jev is off for everyone. Once QwenPaw emits its first computer_use action and arguments, an observer records them, switches only the real provider setting, waits for acknowledgement and resumes the unchanged call. The experiment neither chooses nor replaces the plan. Repeated off/on/on/off assignments within each stratum are deterministic counterbalancing, not randomization. All chats are retained.",
+    "strata": "description_first means first desktop action is observe_window with a nonempty target and no explicit window ID. Every other first desktop action goes to other_first_action. These conditions and the fixed sample size were declared before collecting these sessions. Membership does not use the Jev decision, task outcome or call counts.",
+    "pairs": [
+      {
+        "stratum": "description_first",
+        "pair": 1,
+        "off_on_runs": [
+          "cohort-03",
+          "cohort-05"
+        ],
+        "main": [
+          3,
+          2
+        ],
+        "reasoning_turns": [
+          3,
+          2
+        ],
+        "jev_http": [
+          0,
+          1
+        ],
+        "both_pass": true,
+        "net": 1,
+        "evidence": {
+          "path": "same unresolved reference",
+          "off_initial_turn": 1,
+          "off_document_turn": 2,
+          "on_document_turn": 1,
+          "decision_response": [
+            "28614",
+            0.97
+          ],
+          "http_status": 200,
+          "target": "On-Call Roster.txt",
+          "observed_selection_round_avoided": 1,
+          "attributable_net_main_calls": 1
+        }
+      },
+      {
+        "stratum": "description_first",
+        "pair": 2,
+        "off_on_runs": [
+          "cohort-11",
+          "cohort-09"
+        ],
+        "main": [
+          3,
+          2
+        ],
+        "reasoning_turns": [
+          3,
+          2
+        ],
+        "jev_http": [
+          0,
+          1
+        ],
+        "both_pass": true,
+        "net": 1,
+        "evidence": {
+          "path": "same unresolved reference",
+          "off_initial_turn": 1,
+          "off_document_turn": 2,
+          "on_document_turn": 1,
+          "decision_response": [
+            "28770",
+            0.97
+          ],
+          "http_status": 200,
+          "target": "On-Call Roster.txt",
+          "observed_selection_round_avoided": 1,
+          "attributable_net_main_calls": 1
+        }
+      },
+      {
+        "stratum": "description_first",
+        "pair": 3,
+        "off_on_runs": [
+          "cohort-12",
+          "cohort-15"
+        ],
+        "main": [
+          3,
+          2
+        ],
+        "reasoning_turns": [
+          3,
+          2
+        ],
+        "jev_http": [
+          0,
+          1
+        ],
+        "both_pass": true,
+        "net": 1,
+        "evidence": {
+          "path": "same unresolved reference",
+          "off_initial_turn": 1,
+          "off_document_turn": 2,
+          "on_document_turn": 1,
+          "decision_response": [
+            "29004",
+            0.97
+          ],
+          "http_status": 200,
+          "target": "On-Call Roster.txt",
+          "observed_selection_round_avoided": 1,
+          "attributable_net_main_calls": 1
+        }
+      },
+      {
+        "stratum": "other_first_action",
+        "pair": 1,
+        "off_on_runs": [
+          "cohort-01",
+          "cohort-02"
+        ],
+        "main": [
+          3,
+          4
+        ],
+        "reasoning_turns": [
+          3,
+          3
+        ],
+        "jev_http": [
+          0,
+          0
+        ],
+        "both_pass": false,
+        "net": null,
+        "evidence": {}
+      },
+      {
+        "stratum": "other_first_action",
+        "pair": 2,
+        "off_on_runs": [
+          "cohort-06",
+          "cohort-04"
+        ],
+        "main": [
+          4,
+          4
+        ],
+        "reasoning_turns": [
+          3,
+          3
+        ],
+        "jev_http": [
+          0,
+          0
+        ],
+        "both_pass": true,
+        "net": 0,
+        "evidence": {}
+      },
+      {
+        "stratum": "other_first_action",
+        "pair": 3,
+        "off_on_runs": [
+          "cohort-07",
+          "cohort-08"
+        ],
+        "main": [
+          5,
+          4
+        ],
+        "reasoning_turns": [
+          4,
+          3
+        ],
+        "jev_http": [
+          0,
+          0
+        ],
+        "both_pass": true,
+        "net": 1,
+        "evidence": {}
+      },
+      {
+        "stratum": "other_first_action",
+        "pair": 4,
+        "off_on_runs": [
+          "cohort-13",
+          "cohort-10"
+        ],
+        "main": [
+          4,
+          4
+        ],
+        "reasoning_turns": [
+          4,
+          3
+        ],
+        "jev_http": [
+          0,
+          0
+        ],
+        "both_pass": true,
+        "net": 0,
+        "evidence": {}
+      },
+      {
+        "stratum": "other_first_action",
+        "pair": 5,
+        "off_on_runs": [
+          "cohort-14",
+          "cohort-16"
+        ],
+        "main": [
+          3,
+          4
+        ],
+        "reasoning_turns": [
+          3,
+          3
+        ],
+        "jev_http": [
+          0,
+          0
+        ],
+        "both_pass": true,
+        "net": -1,
+        "evidence": {}
+      }
+    ],
+    "runs": [
+      {
+        "run": "cohort-01",
+        "session": "repro-session-047",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796253933.156658
+          },
+          "stratum": "other_first_action",
+          "arm": "off",
+          "pair_in_stratum": 1,
+          "activated_at": 1796253933.196213
+        },
+        "main": 3,
+        "turns": 3,
+        "correct": false,
+        "answer": "周日夜班的交接代号是 **26195**。\n\n⟦ 值班排班表查询｜已完成：Dispatch Manifest.txt 中 Sunday overnight 代号为 26195 ⟧",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796253933.142942,
+            "to_time": 1796253933.50387,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28472",
+            "from_time": 1796253936.84093,
+            "to_time": 1796253938.252117,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28472",
+              "title": "Dispatch Manifest.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "26195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": false
+      },
+      {
+        "run": "cohort-02",
+        "session": "repro-session-048",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796253948.9184
+          },
+          "stratum": "other_first_action",
+          "arm": "on",
+          "pair_in_stratum": 1,
+          "activated_at": 1796253948.952939
+        },
+        "main": 4,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796253948.903776,
+            "to_time": 1796253948.990326,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28497",
+            "from_time": 1796253951.495528,
+            "to_time": 1796253953.188256,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28497",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-03",
+        "session": "repro-session-049",
+        "assignment": {
+          "first_action": {
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": "",
+            "chosen_at": 1796253963.61935
+          },
+          "stratum": "description_first",
+          "arm": "off",
+          "pair_in_stratum": 1,
+          "activated_at": 1796253963.6777549
+        },
+        "main": 3,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班（Sunday overnight）的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": null,
+            "from_time": 1796253963.610937,
+            "to_time": 1796253963.760829,
+            "matched": false,
+            "candidates": [
+              {
+                "id": "28557",
+                "title": "Training Calendar.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28550",
+                "title": "Dispatch Manifest.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28543",
+                "title": "Maintenance Log.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28536",
+                "title": "On-Call Roster.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              }
+            ],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": null,
+                "grounder_calls": 1,
+                "ms": 0,
+                "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+                "answer": [
+                  null,
+                  0.0
+                ],
+                "picked_title": null
+              }
+            ],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28536",
+            "from_time": 1796253967.029795,
+            "to_time": 1796253968.491049,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28536",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-04",
+        "session": "repro-session-050",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796253977.936091
+          },
+          "stratum": "other_first_action",
+          "arm": "on",
+          "pair_in_stratum": 2,
+          "activated_at": 1796253977.9940329
+        },
+        "main": 4,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796253977.922242,
+            "to_time": 1796253978.055332,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": "On-Call Roster.txt",
+            "window_id": null,
+            "from_time": 1796253980.497223,
+            "to_time": 1796253982.105122,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28575",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": "code",
+                "grounder_calls": 0,
+                "picked_title": "On-Call Roster.txt"
+              }
+            ],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-05",
+        "session": "repro-session-051",
+        "assignment": {
+          "first_action": {
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": "",
+            "chosen_at": 1796253992.3920279
+          },
+          "stratum": "description_first",
+          "arm": "on",
+          "pair_in_stratum": 1,
+          "activated_at": 1796253992.425856
+        },
+        "main": 2,
+        "turns": 2,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": null,
+            "from_time": 1796253992.378221,
+            "to_time": 1796253994.939919,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28614",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": "decision_model",
+                "grounder_calls": 1,
+                "ms": 684,
+                "error": null,
+                "answer": [
+                  "28614",
+                  0.97
+                ],
+                "picked_title": "On-Call Roster.txt"
+              }
+            ],
+            "wire": [
+              {
+                "start": 1796253992.506851,
+                "status": 200
+              }
+            ]
+          }
+        ],
+        "http": 1,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-06",
+        "session": "repro-session-052",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796254004.647151
+          },
+          "stratum": "other_first_action",
+          "arm": "off",
+          "pair_in_stratum": 2,
+          "activated_at": 1796254004.7004511
+        },
+        "main": 4,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796254004.632868,
+            "to_time": 1796254004.773618,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28653",
+            "from_time": 1796254007.09255,
+            "to_time": 1796254008.160301,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28653",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-07",
+        "session": "repro-session-053",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796254018.790007
+          },
+          "stratum": "other_first_action",
+          "arm": "off",
+          "pair_in_stratum": 3,
+          "activated_at": 1796254018.817229
+        },
+        "main": 5,
+        "turns": 4,
+        "correct": true,
+        "answer": "值班排班表（On-Call Roster.txt）里写着：\n\n- Friday evening | 86617\n- **Sunday overnight | 44195**\n- Monday morning | 52163\n\n周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796254018.773402,
+            "to_time": 1796254018.86491,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": null,
+            "from_time": 1796254021.228782,
+            "to_time": 1796254021.276257,
+            "matched": false,
+            "candidates": [
+              {
+                "id": "28713",
+                "title": "Training Calendar.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28706",
+                "title": "Dispatch Manifest.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28692",
+                "title": "On-Call Roster.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28699",
+                "title": "Maintenance Log.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              }
+            ],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": null,
+                "grounder_calls": 1,
+                "ms": 0,
+                "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+                "answer": [
+                  null,
+                  0.0
+                ],
+                "picked_title": null
+              }
+            ],
+            "wire": []
+          },
+          {
+            "turn": 3,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28692",
+            "from_time": 1796254024.176551,
+            "to_time": 1796254025.2537,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28692",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-08",
+        "session": "repro-session-054",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796254035.1240902
+          },
+          "stratum": "other_first_action",
+          "arm": "on",
+          "pair_in_stratum": 3,
+          "activated_at": 1796254035.185104
+        },
+        "main": 4,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796254035.111619,
+            "to_time": 1796254035.245245,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28731",
+            "from_time": 1796254037.411627,
+            "to_time": 1796254038.637044,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28731",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-09",
+        "session": "repro-session-055",
+        "assignment": {
+          "first_action": {
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": "",
+            "chosen_at": 1796254048.6079922
+          },
+          "stratum": "description_first",
+          "arm": "on",
+          "pair_in_stratum": 2,
+          "activated_at": 1796254048.651655
+        },
+        "main": 2,
+        "turns": 2,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": null,
+            "from_time": 1796254048.592907,
+            "to_time": 1796254050.422629,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28770",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": "decision_model",
+                "grounder_calls": 1,
+                "ms": 515,
+                "error": null,
+                "answer": [
+                  "28770",
+                  0.97
+                ],
+                "picked_title": "On-Call Roster.txt"
+              }
+            ],
+            "wire": [
+              {
+                "start": 1796254048.7018628,
+                "status": 200
+              }
+            ]
+          }
+        ],
+        "http": 1,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-10",
+        "session": "repro-session-056",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796254060.2565582
+          },
+          "stratum": "other_first_action",
+          "arm": "on",
+          "pair_in_stratum": 4,
+          "activated_at": 1796254060.2768772
+        },
+        "main": 4,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796254060.241739,
+            "to_time": 1796254060.333392,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28809",
+            "from_time": 1796254062.897011,
+            "to_time": 1796254064.521004,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28809",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-11",
+        "session": "repro-session-057",
+        "assignment": {
+          "first_action": {
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": "",
+            "chosen_at": 1796254073.838111
+          },
+          "stratum": "description_first",
+          "arm": "off",
+          "pair_in_stratum": 2,
+          "activated_at": 1796254073.8551738
+        },
+        "main": 3,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": null,
+            "from_time": 1796254073.82547,
+            "to_time": 1796254073.929302,
+            "matched": false,
+            "candidates": [
+              {
+                "id": "28848",
+                "title": "On-Call Roster.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28869",
+                "title": "Training Calendar.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28862",
+                "title": "Dispatch Manifest.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28855",
+                "title": "Maintenance Log.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              }
+            ],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": null,
+                "grounder_calls": 1,
+                "ms": 0,
+                "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+                "answer": [
+                  null,
+                  0.0
+                ],
+                "picked_title": null
+              }
+            ],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28848",
+            "from_time": 1796254076.945575,
+            "to_time": 1796254078.758814,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28848",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-12",
+        "session": "repro-session-058",
+        "assignment": {
+          "first_action": {
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": "",
+            "chosen_at": 1796254088.2158358
+          },
+          "stratum": "description_first",
+          "arm": "off",
+          "pair_in_stratum": 3,
+          "activated_at": 1796254088.250602
+        },
+        "main": 3,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": null,
+            "from_time": 1796254088.202011,
+            "to_time": 1796254088.302738,
+            "matched": false,
+            "candidates": [
+              {
+                "id": "28908",
+                "title": "Training Calendar.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28887",
+                "title": "On-Call Roster.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28901",
+                "title": "Dispatch Manifest.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28894",
+                "title": "Maintenance Log.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              }
+            ],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": null,
+                "grounder_calls": 1,
+                "ms": 0,
+                "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+                "answer": [
+                  null,
+                  0.0
+                ],
+                "picked_title": null
+              }
+            ],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28887",
+            "from_time": 1796254091.763513,
+            "to_time": 1796254093.203685,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28887",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-13",
+        "session": "repro-session-059",
+        "assignment": {
+          "first_action": {
+            "action": "list_apps",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796254102.715619
+          },
+          "stratum": "other_first_action",
+          "arm": "off",
+          "pair_in_stratum": 4,
+          "activated_at": 1796254102.742673
+        },
+        "main": 4,
+        "turns": 4,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_apps",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796254102.700198,
+            "to_time": 1796254102.810128,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": null,
+            "from_time": 1796254104.915945,
+            "to_time": 1796254104.972071,
+            "matched": false,
+            "candidates": [
+              {
+                "id": "28947",
+                "title": "Training Calendar.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28940",
+                "title": "Dispatch Manifest.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28933",
+                "title": "Maintenance Log.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              },
+              {
+                "id": "28926",
+                "title": "On-Call Roster.txt",
+                "app_id": "app:/System/Applications/TextEdit.app"
+              }
+            ],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": null,
+                "grounder_calls": 1,
+                "ms": 0,
+                "error": "TypeSafeEvaluationError: Decision model provider is unavailable",
+                "answer": [
+                  null,
+                  0.0
+                ],
+                "picked_title": null
+              }
+            ],
+            "wire": []
+          },
+          {
+            "turn": 3,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "28926",
+            "from_time": 1796254107.869009,
+            "to_time": 1796254109.472833,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28926",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-14",
+        "session": "repro-session-060",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796254119.349926
+          },
+          "stratum": "other_first_action",
+          "arm": "off",
+          "pair_in_stratum": 5,
+          "activated_at": 1796254119.37065
+        },
+        "main": 3,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班（Sunday overnight）的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796254119.335025,
+            "to_time": 1796254119.428247,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": "28965",
+            "from_time": 1796254122.138871,
+            "to_time": 1796254123.634728,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "28965",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-15",
+        "session": "repro-session-061",
+        "assignment": {
+          "first_action": {
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": "",
+            "chosen_at": 1796254134.871391
+          },
+          "stratum": "description_first",
+          "arm": "on",
+          "pair_in_stratum": 3,
+          "activated_at": 1796254134.899412
+        },
+        "main": 2,
+        "turns": 2,
+        "correct": true,
+        "answer": "周日夜班的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "observe_window",
+            "target": "值班排班表",
+            "window_id": null,
+            "from_time": 1796254134.862027,
+            "to_time": 1796254136.500474,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "29004",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [
+              {
+                "type": "window",
+                "n": 4,
+                "by": "decision_model",
+                "grounder_calls": 1,
+                "ms": 525,
+                "error": null,
+                "answer": [
+                  "29004",
+                  0.97
+                ],
+                "picked_title": "On-Call Roster.txt"
+              }
+            ],
+            "wire": [
+              {
+                "start": 1796254134.9565399,
+                "status": 200
+              }
+            ]
+          }
+        ],
+        "http": 1,
+        "correct_value_in_native_observation": true
+      },
+      {
+        "run": "cohort-16",
+        "session": "repro-session-062",
+        "assignment": {
+          "first_action": {
+            "action": "list_windows",
+            "target": "",
+            "window_id": "",
+            "chosen_at": 1796254146.098282
+          },
+          "stratum": "other_first_action",
+          "arm": "on",
+          "pair_in_stratum": 5,
+          "activated_at": 1796254146.149104
+        },
+        "main": 4,
+        "turns": 3,
+        "correct": true,
+        "answer": "周日夜班（Sunday overnight）的交接代号是 **44195**。",
+        "source_code": "44195",
+        "files_unchanged": true,
+        "desktop": [
+          {
+            "turn": 1,
+            "action": "list_windows",
+            "target": null,
+            "window_id": null,
+            "from_time": 1796254146.09284,
+            "to_time": 1796254146.227086,
+            "matched": null,
+            "candidates": [],
+            "observed": null,
+            "sunday_value_read": null,
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          },
+          {
+            "turn": 2,
+            "action": "observe_window",
+            "target": null,
+            "window_id": "29043",
+            "from_time": 1796254148.828345,
+            "to_time": 1796254150.584145,
+            "matched": null,
+            "candidates": [],
+            "observed": {
+              "id": "29043",
+              "title": "On-Call Roster.txt",
+              "app_id": "app:/System/Applications/TextEdit.app"
+            },
+            "sunday_value_read": "44195",
+            "native_error": null,
+            "groundings": [],
+            "wire": []
+          }
+        ],
+        "http": 0,
+        "correct_value_in_native_observation": true
+      }
+    ],
+    "totals": {
+      "description_first": {
+        "attempts": {
+          "off": 3,
+          "on": 3
+        },
+        "successes": {
+          "off": 3,
+          "on": 3
+        },
+        "all_attempt_main_calls": {
+          "off": 9,
+          "on": 6
+        },
+        "http_all_attempts": {
+          "off": 0,
+          "on": 3
+        },
+        "complete_pairs": 3,
+        "equal_quality_pairs": 3,
+        "equal_quality_main_off_on": [
+          9,
+          6
+        ],
+        "net_equal_quality": 3,
+        "gross_traceable_net_in_pairs": 3
+      },
+      "other_first_action": {
+        "attempts": {
+          "off": 5,
+          "on": 5
+        },
+        "successes": {
+          "off": 4,
+          "on": 5
+        },
+        "all_attempt_main_calls": {
+          "off": 19,
+          "on": 20
+        },
+        "http_all_attempts": {
+          "off": 0,
+          "on": 0
+        },
+        "complete_pairs": 5,
+        "equal_quality_pairs": 4,
+        "equal_quality_main_off_on": [
+          16,
+          16
+        ],
+        "net_equal_quality": 0,
+        "gross_traceable_net_in_pairs": 0
+      },
+      "all": {
+        "attempts": {
+          "off": 8,
+          "on": 8
+        },
+        "successes": {
+          "off": 7,
+          "on": 8
+        },
+        "all_attempt_main_calls": {
+          "off": 28,
+          "on": 26
+        },
+        "http_all_attempts": {
+          "off": 0,
+          "on": 3
+        },
+        "complete_pairs": 8,
+        "equal_quality_pairs": 7,
+        "equal_quality_main_off_on": [
+          25,
+          22
+        ],
+        "net_equal_quality": 3,
+        "gross_traceable_net_in_pairs": 3
+      }
+    }
+  }
+}
