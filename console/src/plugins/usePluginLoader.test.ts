@@ -159,6 +159,21 @@ describe("frontend plugin loader", () => {
     expect(scripts[0]).toContain("active-harness/files/");
   });
 
+  it("reports a registered PawApp as starting without fetching its entry", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        jsonResponse([{ ...plugin("notes", "app"), status: "registered" }]),
+      )
+      .mockResolvedValueOnce(jsonResponse({ backends: [] }));
+
+    await expect(loadPawApp("notes")).rejects.toMatchObject({
+      name: "PawAppStartingError",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(loadHostUiDependencies).not.toHaveBeenCalled();
+  });
+
   it("loads a newly installed PawApp and exposes its route immediately", async () => {
     const runtimeGlobal = globalThis as typeof globalThis & {
       __registerNotes?: () => void;

@@ -22,6 +22,10 @@ export interface PluginLoadSummary {
   failed: string[];
 }
 
+export class PawAppStartingError extends Error {
+  name = "PawAppStartingError";
+}
+
 const loadingPlugins = new Map<string, Promise<void>>();
 let revision = 0;
 let stopChanges: (() => void) | undefined;
@@ -96,11 +100,16 @@ function canExecute(plugin: FrontendPluginInfo): boolean {
   );
 }
 
+function isHarnessFrontend(plugin: FrontendPluginInfo): boolean {
+  return (
+    Boolean(plugin.harnesses?.length) ||
+    harnessRegistry.getSnapshot().some((row) => row.plugin_id === plugin.id)
+  );
+}
+
 async function executePluginScript(plugin: FrontendPluginInfo): Promise<void> {
   const started = revision;
-  const harness =
-    Boolean(plugin.harnesses?.length) ||
-    harnessRegistry.getSnapshot().some((row) => row.plugin_id === plugin.id);
+  const harness = isHarnessFrontend(plugin);
   const entryUrl = resolveUrl(plugin.id, plugin.frontend_entry!);
   const response = await fetch(entryUrl, { headers: authHeaders() });
   if (!response.ok) {
@@ -201,9 +210,17 @@ function loadFrontendPlugin(
     try {
       await refreshHarnessCatalog().catch(() => {});
       if (!canExecute(plugin)) {
-        removePluginRuntime(pluginId);
-        if (options.expectedType === "app")
+        if (options.expectedType === "app") {
+          if (
+            plugin.status === "registered" &&
+            plugin.enabled !== false &&
+            !isHarnessFrontend(plugin)
+          ) {
+            throw new PawAppStartingError(`PawApp is starting: ${pluginId}`);
+          }
           throw new Error(`PawApp frontend plugin is unavailable: ${pluginId}`);
+        }
+        removePluginRuntime(pluginId);
         return;
       }
       await executePluginScript(plugin);

@@ -37,7 +37,11 @@ import { pawappApi } from "../../api/modules/pawapp";
 import type { InstallPluginResult } from "../../api/modules/plugin";
 import { useRoutes } from "../../plugins/registry/hooks";
 import { PawAppAccessGate } from "../../plugins/PawAppAccessGate";
-import { loadPawApp, reloadPawApp } from "../../plugins/usePluginLoader";
+import {
+  loadPawApp,
+  PawAppStartingError,
+  reloadPawApp,
+} from "../../plugins/usePluginLoader";
 import { removePluginAppState } from "../../os/osCleanup";
 import {
   getPawAppIdFromPath,
@@ -203,12 +207,14 @@ export default function AppCenterPage() {
     try {
       await loadPawApp(app.id, target);
     } catch (error) {
-      message.error(
-        error instanceof Error
-          ? error.message
-          : t("appCenter.appLoadFailed", "Failed to load app"),
-      );
-      return;
+      if (!(error instanceof PawAppStartingError)) {
+        message.error(
+          error instanceof Error
+            ? error.message
+            : t("appCenter.appLoadFailed", "Failed to load app"),
+        );
+        return;
+      }
     }
     if (isOsPath(window.location.pathname)) {
       window.history.pushState(
@@ -391,7 +397,10 @@ export default function AppCenterPage() {
         </div>
 
         <div className={styles.embedFrame}>
-          <PawAppAccessGate appId={activeApp.id} loadEntry>
+          <PawAppAccessGate
+            appId={activeApp.id}
+            entryPage={appTarget(activeApp)}
+          >
             {AppComponent ? (
               <ChunkErrorBoundary resetKey={activeApp.id}>
                 <AppComponent />

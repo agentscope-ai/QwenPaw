@@ -3,12 +3,20 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PawAppAccessGate } from "./PawAppAccessGate";
 
-const mocks = vi.hoisted(() => ({ prepare: vi.fn(), token: "user-a" }));
+const mocks = vi.hoisted(() => ({
+  prepare: vi.fn(),
+  load: vi.fn(),
+  StartingError: class extends Error {},
+  token: "user-a",
+}));
 vi.mock("./pawapp-sdk/browserSession", () => ({
   prepareBrowserSession: mocks.prepare,
 }));
 vi.mock("../api/config", () => ({ getApiToken: () => mocks.token }));
-vi.mock("./usePluginLoader", () => ({ loadPawApp: vi.fn() }));
+vi.mock("./usePluginLoader", () => ({
+  loadPawApp: mocks.load,
+  PawAppStartingError: mocks.StartingError,
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (s: string) => s }),
 }));
@@ -24,10 +32,39 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   mocks.prepare.mockReset();
+  mocks.load.mockReset();
   mocks.token = "user-a";
 });
 
 describe("PawApp mount authentication", () => {
+  it("waits for a starting PawApp and mounts it without refreshing", async () => {
+    vi.useFakeTimers();
+    mocks.prepare.mockResolvedValue(null);
+    mocks.load.mockRejectedValue(new mocks.StartingError("not active yet"));
+
+    await act(async () => {
+      render(
+        <PawAppAccessGate appId="my_app" entryPage="/apps/my_app">
+          <span>app content</span>
+        </PawAppAccessGate>,
+      );
+    });
+    expect(screen.getByText("appCenter.appStarting")).toBeTruthy();
+    expect(screen.queryByText("app content")).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(220_000);
+    });
+    expect(screen.getByText("appCenter.appStarting")).toBeTruthy();
+    mocks.load.mockResolvedValue(undefined);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(screen.getByText("app content")).toBeTruthy();
+    expect(mocks.load).toHaveBeenLastCalledWith("my_app", "/apps/my_app");
+    expect(mocks.prepare).toHaveBeenCalledTimes(1);
+  });
+
   it("waits before mounting iframe content and renews while mounted", async () => {
     vi.useFakeTimers();
     let resolve!: (seconds: number) => void;
