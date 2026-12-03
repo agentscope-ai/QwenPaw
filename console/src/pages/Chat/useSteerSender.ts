@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { request, ApiError } from "../../api/request";
 import { useSteerStore } from "../../stores/steerStore";
 import i18n from "../../i18n";
+import { createClientMessageId } from "../../utils/clientMessageId";
 import type { SteerContent, SteerReceipt } from "./steerTimeline";
 
 interface Status {
@@ -238,7 +239,7 @@ export function useSteerSender(
       }
       const receipt: SteerReceipt = previous?.receipt || {
         turn_id: status.turn_id!,
-        client_message_id: crypto.randomUUID(),
+        client_message_id: createClientMessageId(),
         user_message_id: "",
         content,
         append_seq: Number.MAX_SAFE_INTEGER,
