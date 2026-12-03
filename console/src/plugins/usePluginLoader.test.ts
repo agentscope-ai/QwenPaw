@@ -7,6 +7,7 @@ import { loadHostUiDependencies } from "./hostUiDependencies";
 import {
   loadAllPlugins,
   loadPawApp,
+  PawAppStartingError,
   reloadPawApp,
   resetPawAppLoaderForTests,
 } from "./usePluginLoader";
@@ -159,18 +160,39 @@ describe("frontend plugin loader", () => {
     expect(scripts[0]).toContain("active-harness/files/");
   });
 
+  it("waits for discovery only on the explicit backend signal", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json(
+          { detail: { code: "PAWAPP_DISCOVERING" } },
+          { status: 503 },
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse([]));
+
+    await expect(loadPawApp("creator")).rejects.toBeInstanceOf(
+      PawAppStartingError,
+    );
+    await expect(loadPawApp("creator")).rejects.toThrow("not found: creator");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining("/frontend_plugin?pawapp_id=creator"),
+      expect.any(Object),
+    );
+    expect(loadHostUiDependencies).not.toHaveBeenCalled();
+  });
+
   it("reports a registered PawApp as starting without fetching its entry", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         jsonResponse([{ ...plugin("notes", "app"), status: "registered" }]),
-      )
-      .mockResolvedValueOnce(jsonResponse({ backends: [] }));
+      );
 
     await expect(loadPawApp("notes")).rejects.toMatchObject({
       name: "PawAppStartingError",
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(loadHostUiDependencies).not.toHaveBeenCalled();
   });
 

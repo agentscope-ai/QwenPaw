@@ -3,7 +3,11 @@ import { Alert, Button, Spin } from "antd";
 import { useTranslation } from "react-i18next";
 import { getApiToken } from "../api/config";
 import { prepareBrowserSession } from "./pawapp-sdk/browserSession";
-import { loadPawApp, PawAppStartingError } from "./usePluginLoader";
+import {
+  checkPawAppFrontend,
+  loadPawApp,
+  PawAppStartingError,
+} from "./usePluginLoader";
 
 const STARTUP_RETRY_MS = 3_000;
 const STARTUP_TIMEOUT_MS = 5 * 60_000;
@@ -46,6 +50,10 @@ export function PawAppAccessGate({
     setStarting(false);
     async function prepare() {
       try {
+        if (entryPage && renewAt === 0) {
+          await checkPawAppFrontend(appId, entryPage);
+          if (cancelled) return;
+        }
         if (renewAt !== null && Date.now() >= renewAt) {
           const seconds = await prepareBrowserSession(appId);
           renewAt =

@@ -5,6 +5,7 @@ import { PawAppAccessGate } from "./PawAppAccessGate";
 
 const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
+  check: vi.fn(),
   load: vi.fn(),
   StartingError: class extends Error {},
   token: "user-a",
@@ -14,6 +15,7 @@ vi.mock("./pawapp-sdk/browserSession", () => ({
 }));
 vi.mock("../api/config", () => ({ getApiToken: () => mocks.token }));
 vi.mock("./usePluginLoader", () => ({
+  checkPawAppFrontend: mocks.check,
   loadPawApp: mocks.load,
   PawAppStartingError: mocks.StartingError,
 }));
@@ -32,6 +34,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   mocks.prepare.mockReset();
+  mocks.check.mockReset();
   mocks.load.mockReset();
   mocks.token = "user-a";
 });
@@ -39,8 +42,10 @@ afterEach(() => {
 describe("PawApp mount authentication", () => {
   it("waits for a starting PawApp and mounts it without refreshing", async () => {
     vi.useFakeTimers();
-    mocks.prepare.mockResolvedValue(null);
-    mocks.load.mockRejectedValue(new mocks.StartingError("not active yet"));
+    mocks.prepare.mockResolvedValue(900);
+    mocks.check.mockRejectedValue(
+      new mocks.StartingError("not discovered yet"),
+    );
 
     await act(async () => {
       render(
@@ -51,18 +56,21 @@ describe("PawApp mount authentication", () => {
     });
     expect(screen.getByText("appCenter.appStarting")).toBeTruthy();
     expect(screen.queryByText("app content")).toBeNull();
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.load).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(220_000);
     });
     expect(screen.getByText("appCenter.appStarting")).toBeTruthy();
-    mocks.load.mockResolvedValue(undefined);
+    mocks.check.mockResolvedValue(undefined);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(screen.getByText("app content")).toBeTruthy();
     expect(mocks.load).toHaveBeenLastCalledWith("my_app", "/apps/my_app");
     expect(mocks.prepare).toHaveBeenCalledTimes(1);
+    expect(mocks.prepare).toHaveBeenCalledBefore(mocks.load);
   });
 
   it("waits before mounting iframe content and renews while mounted", async () => {

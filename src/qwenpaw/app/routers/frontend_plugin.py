@@ -50,8 +50,62 @@ def _disk_frontends():
     return [
         row
         for row in _list_plugins_from_disk()
-        if row["enabled"] and not row.get("sdk_harnesses")
+        if row["enabled"]
+        and not row.get("sdk_harnesses")
+        and row["plugin_type"] != "app"
     ]
+
+
+def _has_installed_pawapp(pawapp_id: str) -> bool:
+    from ...config.utils import get_plugins_dir
+    from ...plugins.discovery import (
+        discover_plugins,
+        is_disabled_plugin_dir,
+        read_manifest,
+    )
+    from ...plugins.errors import SDKCompatibilityError
+    from ...plugins.settings import is_plugin_enabled, read_plugin_intent
+
+    plugins_dir = get_plugins_dir()
+    try:
+        if read_plugin_intent(pawapp_id, plugins_dir=plugins_dir):
+            return False
+        source = plugins_dir / pawapp_id
+        manifest_path = source / "plugin.json"
+        if manifest_path.is_file():
+            if is_disabled_plugin_dir(source):
+                return False
+            manifest = read_manifest(manifest_path)
+        else:
+            manifest = next(
+                (
+                    item
+                    for item, _ in discover_plugins([plugins_dir]).plugins
+                    if item.id == pawapp_id
+                ),
+                None,
+            )
+        return bool(
+            manifest
+            and manifest.id == pawapp_id
+            and manifest.plugin_type == "app"
+            and manifest.entry.frontend
+            and not _is_harness(manifest)
+            and is_plugin_enabled(_plugin_config_row(pawapp_id)),
+        )
+    except (OSError, ValueError, SDKCompatibilityError):
+        return False
+
+
+def _awaits_pawapp_scan(state, pawapp_id: str) -> bool:
+    loader = getattr(state, "plugin_loader", None)
+    return getattr(state, "pawapp_scan_pending", False) and (
+        loader is None
+        or (
+            loader.get_loaded_plugin(pawapp_id) is None
+            and pawapp_id not in loader.startup_blocked_plugins
+        )
+    )
 
 
 def _disk_frontend_source(plugin_id):
@@ -84,13 +138,29 @@ def _disk_frontend_source(plugin_id):
         "before the user has authenticated."
     ),
 )
-async def list_frontend_plugins(request: Request):
+async def list_frontend_plugins(
+    request: Request,
+    pawapp_id: str | None = None,
+):
     """Return every plugin that has a frontend entry point.
 
     Only fields required by the frontend loader are included.  Sensitive
     management data (install paths, etc.) is not exposed here.
+    A targeted PawApp lookup may return 503 while discovery is pending.
     """
-    loader = getattr(request.app.state, "plugin_loader", None)
+    state = request.app.state
+    if (
+        pawapp_id
+        and _awaits_pawapp_scan(state, pawapp_id)
+        and await run_sync_io(_has_installed_pawapp, pawapp_id)
+        and _awaits_pawapp_scan(state, pawapp_id)
+    ):
+        raise HTTPException(
+            503,
+            detail={"code": "PAWAPP_DISCOVERING"},
+            headers={"Cache-Control": "no-store"},
+        )
+    loader = getattr(state, "plugin_loader", None)
 
     if loader is None:
         return await run_sync_io(_disk_frontends)
