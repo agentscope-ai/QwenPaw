@@ -28,6 +28,10 @@ on:
         type: boolean
         required: false
         default: false
+      source_run_id:
+        description: "Workflow run containing the verified desktop artifacts (defaults to this run)"
+        type: string
+        default: ""
 
 permissions:
   actions: read
@@ -41,6 +45,7 @@ jobs:
       OSS_BUCKET: ${{ vars.OSS_BUCKET || 'qwenpaw-download' }}
       OSS_PUBLIC_BASE_URL: ${{ vars.OSS_PUBLIC_BASE_URL || 'https://download.qwenpaw.agentscope.io/files/apps/desktop' }}
       RELEASE_INFRA: ${{ github.workspace }}/.release-infra
+      DESKTOP_SOURCE_RUN_ID: ${{ inputs.source_run_id }}
     steps:
       - name: Checkout release target
         uses: actions/checkout@v4
@@ -54,13 +59,21 @@ jobs:
           # even when the release target predates those helpers.
           ref: ${{ github.workflow_sha }}
           path: .release-infra
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            src/qwenpaw/security
           persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Secure Python certificate dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade "pip>=26.2.2"
+          python -m pip install --upgrade "certifi>=2026.10.19"
 
       - name: Install packaging helper dependencies
         run: python -m pip install packaging
@@ -75,6 +88,7 @@ jobs:
         run: |
           bash "$RELEASE_INFRA/scripts/pack/download_desktop_artifacts.sh" \
             --attempts 2 \
+            --require-linux \
             --include-updater-metadata
 
       - name: Install ossutil
@@ -137,26 +151,37 @@ jobs:
       - name: Link artifacts into updater-meta dirs for manifest generation
         if: hashFiles('tauri-updater-meta-*/tauri-*-updater.json') != ''
         run: |
-          # The manifest generator expects the artifact binary alongside the
-          # sidecar JSON.  After artifact splitting the exe lives in a separate
-          # artifact directory, so we symlink it into the meta directory.
+          # The manifest generator expects the installer beside its sidecar.
           for f in QwenPaw-Desktop-Tauri-Windows-*/QwenPaw-Tauri-*-Windows-setup.exe; do
             [ -f "$f" ] && ln -sf "../$f" tauri-updater-meta-windows/ 2>/dev/null || true
           done
+          if [ -d tauri-updater-meta-linux ]; then
+            for f in QwenPaw-Desktop-Tauri-Linux-*/QwenPaw-Tauri-*-linux-x86_64.deb; do
+              ln -sf "../$f" tauri-updater-meta-linux/
+            done
+          fi
 
       - name: Generate and upload OSS updater manifest
         # The Tauri auto-updater uses OSS only; GitHub Releases only carry
-        # first-install artifacts.
+        # first-install artifacts. Match the web console's stable-only policy.
         if: hashFiles('tauri-updater-meta-*/tauri-*-updater.json') != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION="${{ steps.version.outputs.version }}"
+          IS_PRERELEASE=$(python -c \
+            'import sys; from packaging.version import Version; print(Version(sys.argv[1]).is_prerelease)' \
+            "$VERSION")
+          if [ "$IS_PRERELEASE" = "True" ]; then
+            echo "Skipping auto-update manifest for pre-release ${VERSION}"
+            exit 0
+          fi
           RELEASE_BODY="$(gh release view "${{ inputs.tag }}" --json body -q .body --repo "$GITHUB_REPOSITORY" 2>/dev/null || true)"
           OSS_BASE="${OSS_PUBLIC_BASE_URL%/}"
           metadata_args=()
           for f in tauri-updater-meta-windows/tauri-windows-*-updater.json \
-                   tauri-updater-meta-macos/tauri-darwin-*-updater.json; do
+                   tauri-updater-meta-macos/tauri-darwin-*-updater.json \
+                   tauri-updater-meta-linux/tauri-linux-x86_64-deb-updater.json; do
             [ -f "$f" ] && metadata_args+=(--metadata "$f")
           done
           if [ ${#metadata_args[@]} -eq 0 ]; then
@@ -169,6 +194,7 @@ jobs:
             --base-url "$OSS_BASE" \
             --target-base "windows-x86_64=${OSS_BASE}/win-tauri" \
             --target-base "darwin-aarch64=${OSS_BASE}/mac-tauri" \
+            --target-base "linux-x86_64-deb=${OSS_BASE}/linux-tauri" \
             "${metadata_args[@]}" \
             --notes "$NOTES" \
             --output qwenpaw-tauri-latest-oss.json
@@ -181,8 +207,9 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
 
           # Download existing desktop/index.json if exists
-          ossutil cp "oss://${OSS_BUCKET}/metadata/apps/desktop/index.json" \
-            desktop-index.json 2>/dev/null || cat > desktop-index.json << 'EOF'
+          if ! ossutil cp "oss://${OSS_BUCKET}/metadata/apps/desktop/index.json" desktop-index.json; then
+            if [[ -n "$DESKTOP_SOURCE_RUN_ID" ]]; then exit 1; fi
+            cat > desktop-index.json << 'EOF'
           {
             "product": "desktop",
             "updated_at": "",
@@ -190,6 +217,7 @@ jobs:
             "files": {}
           }
           EOF
+          fi
 
           merge_tauri_metadata() {
             local metadata="$1"
@@ -221,6 +249,11 @@ jobs:
             "QwenPaw-Desktop-Tauri-macOS-*" \
             "QwenPaw-Tauri-*-macOS.zip" \
             "mac-tauri"
+          merge_tauri_metadata \
+            "linux-tauri-metadata.json" \
+            "QwenPaw-Desktop-Tauri-Linux-*" \
+            "QwenPaw-Tauri-*-linux-x86_64.deb" \
+            "linux-tauri"
 
           # Upload updated desktop/index.json
           bash "$RELEASE_INFRA/scripts/pack/oss_copy_with_readback.sh" \
@@ -232,14 +265,16 @@ jobs:
       - name: Update main index
         run: |
           # Download main index if exists
-          ossutil cp "oss://${OSS_BUCKET}/metadata/index.json" \
-            main-index.json 2>/dev/null || cat > main-index.json << 'EOF'
+          if ! ossutil cp "oss://${OSS_BUCKET}/metadata/index.json" main-index.json; then
+            if [[ -n "$DESKTOP_SOURCE_RUN_ID" ]]; then exit 1; fi
+            cat > main-index.json << 'EOF'
           {
             "version": "1.0",
             "updated_at": "",
             "products": {}
           }
           EOF
+          fi
 
           # Ensure desktop product is in main index
           python3 << 'PYTHON'

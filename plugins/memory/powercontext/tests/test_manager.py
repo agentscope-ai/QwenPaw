@@ -23,6 +23,13 @@ from plugins.memory.powercontext.backend.prompts import (
     POWERCONTEXT_UNTRUSTED_HISTORY_NOTICE,
 )
 from qwenpaw.memory import MemoryBackendContext
+from qwenpaw.config.config import AgentProfileConfig
+from qwenpaw.app.chats.utils import agentscope_msg_to_message
+from qwenpaw.providers.capping_formatter import (
+    MAX_INLINE_MEDIA_BYTES,
+    _CappingAnthropicFormatter,
+    _CappingOpenAIFormatter,
+)
 from qwenpaw.governance import PolicyGuardedTool
 from qwenpaw.governance.policy import GovernanceAction, GovernancePolicy
 from qwenpaw.governance.tool_registry import DEFAULT_REGISTRY
@@ -563,7 +570,7 @@ async def test_runtime_builder_registers_powercontext_search_as_network(
     manager._client = object()
 
     toolkit = await AgentBuilder().build_toolkit(
-        SimpleNamespace(),
+        AgentProfileConfig(id="agent-1", name="Test Agent"),
         memory_tools=manager.list_memory_tools(),
     )
     search_tool = next(
@@ -675,22 +682,11 @@ async def test_auto_search_bounds_total_multibyte_context(tmp_path):
     assert POWERCONTEXT_UNTRUSTED_HISTORY_NOTICE in result["text"]
     assert result["text"].endswith("… [truncated]")
     synthetic = result["msg"][-1]
-    total_injected_bytes = sum(
-        len(str(getattr(block, "text", "")).encode("utf-8"))
-        + len(str(getattr(block, "thinking", "")).encode("utf-8"))
-        + len(
-            (
-                str(getattr(block, "name", ""))
-                + str(getattr(block, "input", ""))
-            ).encode("utf-8"),
-        )
-        + sum(
-            len(str(getattr(output, "text", "")).encode("utf-8"))
-            for output in getattr(block, "output", [])
-        )
-        for block in synthetic.content
-    )
-    assert total_injected_bytes <= 1024
+    assert len(synthetic.content) == 1
+    hint_text = synthetic.content[0].hint
+    assert hint_text.startswith("<auto_memory_recall>")
+    assert POWERCONTEXT_UNTRUSTED_HISTORY_NOTICE in hint_text
+    assert len(hint_text.encode("utf-8")) <= 1024
     manager._client.search.assert_awaited_once_with(
         query="what did we decide?",
         limit=50,
@@ -949,6 +945,48 @@ async def test_atomic_memory_citation_keeps_artifact_and_zero_state_version(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "formatter_cls",
+    [_CappingAnthropicFormatter, _CappingOpenAIFormatter],
+)
+async def test_prepare_recall_is_hidden_from_history_and_sent_as_user_context(
+    tmp_path,
+    formatter_cls,
+):
+    manager = _manager(tmp_path)
+    manager._config = PowerContextMemoryConfig()
+    prepared = " \nServer trust notice\n## 项目上下文\nexact content\n "
+    manager._client = SimpleNamespace(
+        prepare_context=AsyncMock(
+            return_value={"status": "ready", "content": prepared},
+        ),
+    )
+    incoming = user("current task")
+    result = await manager.auto_memory_search(incoming)
+    recall = result["msg"][-1]
+    reply = Msg(
+        name="agent",
+        role="assistant",
+        content=[TextBlock(text="normal reply")],
+    )
+
+    transcript = agentscope_msg_to_message([incoming, recall, reply])
+
+    assert len(transcript) == 2
+    formatter = formatter_cls(max_bytes=MAX_INLINE_MEDIA_BYTES)
+    formatted = await formatter.format(result["msg"])
+    assert formatted[-1]["role"] == "user"
+    content = formatted[-1]["content"]
+    text = (
+        content
+        if isinstance(content, str)
+        else "".join(block.get("text", "") for block in content)
+    )
+    assert prepared in text
+    assert not any(turn["role"] == "assistant" for turn in formatted)
+
+
+@pytest.mark.asyncio
 async def test_prepare_default_preserves_content_and_complete_query(tmp_path):
     manager = _manager(tmp_path)
     manager._config = PowerContextMemoryConfig()
@@ -969,7 +1007,11 @@ async def test_prepare_default_preserves_content_and_complete_query(tmp_path):
     assert result is not None
     assert result["query"] == query
     assert result["text"].encode("utf-8") == prepared.encode("utf-8")
-    output = result["msg"][-1].content[-1].output[0].text
+    hint = result["msg"][-1].content[0].hint
+    output = hint.split("result:\n", 1)[1].rsplit(
+        "\n</auto_memory_recall>",
+        1,
+    )[0]
     assert output.encode("utf-8") == prepared.encode("utf-8")
     manager._client.prepare_context.assert_awaited_once_with(
         query=query,
@@ -1110,21 +1152,7 @@ async def test_prepare_accounts_for_entire_multibyte_message_budget(tmp_path):
     result = await manager.auto_memory_search(user("项目约束"))
     assert result is not None
     message = result["msg"][-1]
-    total = sum(
-        len(str(getattr(block, "text", "")).encode("utf-8"))
-        + len(str(getattr(block, "thinking", "")).encode("utf-8"))
-        + len(
-            (
-                str(getattr(block, "name", ""))
-                + str(getattr(block, "input", ""))
-            ).encode("utf-8"),
-        )
-        + sum(
-            len(str(getattr(output, "text", "")).encode("utf-8"))
-            for output in getattr(block, "output", [])
-        )
-        for block in message.content
-    )
+    total = len(message.content[0].hint.encode("utf-8"))
     assert total <= 1024
     assert len(result["text"].encode("utf-8")) == (
         manager._client.prepare_context.await_args.kwargs["max_bytes"]
@@ -1152,27 +1180,20 @@ async def test_prepare_wrapper_describes_actual_request_and_ignores_hit_limit(
         result = await manager.auto_memory_search(user("context query"))
 
         message = result["msg"][-1]
-        call, response = message.content[-2:]
+        assert len(message.content) == 1
+        block = message.content[0]
         request = manager._client.prepare_context.await_args.kwargs
-        assert call.name == "prepare_context"
-        assert response.name == "prepare_context"
-        assert json.loads(call.input) == {
-            "query": request["query"],
-            "max_bytes": request["max_bytes"],
-        }
-        assert response.output[0].text == prepared
+        assert block.source == "prepare_context"
+        assert block.hint.startswith(
+            "<auto_memory_recall>\n"
+            f"query: {request['query']}\n"
+            f"max_bytes: {request['max_bytes']}\n"
+            f"result:\n{prepared}\n</auto_memory_recall>",
+        )
         assert manager.message_without_auto_memory_search(message) is None
-        tokens = sum(
-            manager._estimate_message_text_tokens(
-                value,
-                manager.context.token_estimate_divisor,
-            )
-            for value in (
-                getattr(message.content[0], "text", ""),
-                getattr(message.content[1], "thinking", ""),
-                call.name + call.input,
-                response.name + prepared,
-            )
+        tokens = manager._estimate_message_text_tokens(
+            block.hint,
+            manager.context.token_estimate_divisor,
         )
         assert message.usage.input_tokens == tokens
         assert message.metadata["auto_memory_search_usage"] == {
@@ -1181,15 +1202,7 @@ async def test_prepare_wrapper_describes_actual_request_and_ignores_hit_limit(
             "output_tokens": 0,
             "estimate_divisor": manager.context.token_estimate_divisor,
         }
-        snapshots.append(
-            (
-                message.name,
-                message.content[0].text,
-                message.content[1].thinking,
-                call.input,
-                response.output[0].text,
-            ),
-        )
+        snapshots.append((message.name, block.source, block.hint))
         requests.append(request)
     assert requests[0] == requests[1]
     assert snapshots[0] == snapshots[1]

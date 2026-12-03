@@ -171,7 +171,9 @@ QwenPaw 规范工作目录下的 `plugin-state/memory-powercontext/installation-
 
 启动时绑定作用域若遇到网络故障或 HTTP 5xx，同一个管理器会在后台重试，等待间隔从
 1 秒指数递增，最长 30 秒。绑定成功前，记忆工具、自动召回和自动写入均不可用。
-鉴权、配置和无效作用域错误会明确报告，不会自动重试；请修正配置后重新加载 Agent。
+鉴权、配置和无效作用域错误会明确报告，不会自动重试。修正配置，或在服务端修复作用域与
+访问权限后，重新加载 Agent 即会创建新管理器并重新绑定，即使 QwenPaw 配置没有变化。
+健康的管理器和仍在重试暂态故障的管理器会继续复用。
 关闭管理器会取消待执行的重试。恢复后，从后续回合开始正常工作，不会补写故障期间跳过的回合。
 
 创建默认作用域和重放创建请求都需要 `server.admin` 权限。读取显式作用域需要
@@ -203,8 +205,13 @@ qwenpaw plugin install plugins/memory/powercontext --force
 
 已使用正式发布的 [PowerContext v1.4.1 包](https://pypi.org/project/powercontext/1.4.1/)，
 在全新、隔离的 SQLite 数据库上通过全部 13 项真实 HTTP 测试，测试服务关闭认证且未配置
-推理模型。249 项非集成插件测试和 6 项宿主 memory-backend 契约测试也全部通过。
+推理模型。256 项非集成插件测试和 6 项宿主 memory-backend 契约测试也全部通过。
 该结果验证适配器与新建服务数据库的兼容性，不代表现有数据库迁移通过验收。
+
+其中 5 项插件测试通过受控 HTTP 故障服务运行真实的工作区记忆服务生命周期：作用域绑定
+进入终态失败后可以通过重载恢复，健康实例与正在恢复暂态故障的实例继续复用。另有测试运行
+宿主的历史转换及 Anthropic/OpenAI 格式化器，验证 prepare context 不显示在会话历史中，
+并以服务端原文传递给模型。这些检查不包含真实模型会话。
 
 旧版
 [v0.2（`685b31dd`）](https://github.com/oceanbase/powercontext/commit/685b31dd2961df5e31daa565f87d004755ebd2cf)

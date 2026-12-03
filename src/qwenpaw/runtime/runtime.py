@@ -17,17 +17,26 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from contextlib import aclosing
 from typing import Any, AsyncGenerator
 
-from ..agents.acp.meta import ACP_EPHEMERAL_META_KEY
+from .._session_request import is_ephemeral_request
+from .._session_signals import (
+    TRANSCRIPT_RECORDING_READY_KEY,
+    TRANSCRIPT_TURN_ID_CONTEXT_KEY,
+    TURN_COMMIT_KEY,
+)
 from ..exceptions import ConfigurationException
 from ..utils.daily_telemetry import record_agent_activity
+from ..utils.io_utils import run_async_to_completion
 from .builder import AgentBuilder
 from .envelope import Envelope
 from .executor import AgentExecutor
+from .steer import current_steer
 from .hooks import HookAction, HookContext
 from .message_convert import _get_last_user_text, _request_input_to_msgs
 from .phases import Phase
+from .provider_turn import ProviderTurn
 
 logger = logging.getLogger(__name__)
 
@@ -49,25 +58,75 @@ class Runtime:
         self.workspace = workspace
         self.app_services = app_services
 
-    async def run(  # pylint: disable=too-many-branches,too-many-statements
+    async def run(self, request: Any) -> AsyncGenerator[Any, None]:
+        """Stream one agent turn and release its Provider resources."""
+        provider_uses = ProviderTurn()
+        events = self._run(request)
+        exhausted = object()
+        try:
+            while True:
+                with provider_uses.bind():
+                    event = await anext(events, exhausted)
+                if event is exhausted:
+                    break
+                yield event
+        finally:
+            try:
+                with provider_uses.bind():
+                    await events.aclose()
+            finally:
+                await provider_uses.close()
+
+    async def _run(  # pylint: disable=too-many-branches,too-many-statements
         self,
         request: Any,
     ) -> AsyncGenerator[Any, None]:
         """8-phase lifecycle orchestration."""
-        request = self._normalize(request)
+        request = self.normalize_request(request)
+        from ..schemas import AgentRequest, AgentResponse, RunStatus
+
+        if (
+            isinstance(request, AgentRequest)
+            and request._channel_control_state
+            is not None  # pylint: disable=protected-access
+        ):
+            # Runtime owns this non-serialized channel authorization state.
+            request._channel_control_state.resolution = (
+                None  # pylint: disable=protected-access
+            )
         ctx = self._build_context(request)
         hooks = self.workspace.plugins.hook_registry
 
         envelope = Envelope(session_id=ctx.session_id)
+        control = current_steer.get()
+        if control is not None and control.owns_request(request):
+            control.envelope = envelope
+            inputs = getattr(request, "input", None) or []
+            if inputs:
+                envelope.bind_turn(
+                    control.turn_id,
+                    inputs[-1].id,
+                    control.scope,
+                )
         ctx._envelope = envelope  # pylint: disable=protected-access
         skip_agent = False
+        response_completed = False
+
+        def observe_completion(value: Any) -> Any:
+            nonlocal response_completed
+            if (
+                isinstance(value, AgentResponse)
+                and value.status == RunStatus.Completed
+            ):
+                response_completed = True
+            return value
 
         try:
             # --- [phase 1] PRE_DISPATCH ---
             r = await hooks.run(Phase.PRE_DISPATCH, ctx)
             if r.action == HookAction.SHORT_CIRCUIT:
                 async for ev in envelope.from_msg(r.payload):
-                    yield ev
+                    yield observe_completion(ev)
                 return
             if r.action == HookAction.SKIP_AGENT:
                 skip_agent = True
@@ -78,14 +137,14 @@ class Runtime:
             cmd_msg = await cmd_registry.dispatch(text or "", ctx)
             if cmd_msg is not None:
                 async for ev in envelope.from_msg(cmd_msg):
-                    yield ev
+                    yield observe_completion(ev)
                 skip_agent = True
             else:
                 # --- [phase 2] POST_DISPATCH ---
                 r = await hooks.run(Phase.POST_DISPATCH, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
                     async for ev in envelope.from_msg(r.payload):
-                        yield ev
+                        yield observe_completion(ev)
                     skip_agent = True
                 elif r.action == HookAction.SKIP_AGENT:
                     skip_agent = True
@@ -95,7 +154,7 @@ class Runtime:
                 r = await hooks.run(Phase.PRE_AGENT_BUILD, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
                     async for ev in envelope.from_msg(r.payload):
-                        yield ev
+                        yield observe_completion(ev)
                     skip_agent = True
                 elif r.action == HookAction.SKIP_AGENT:
                     skip_agent = True
@@ -115,7 +174,7 @@ class Runtime:
                 r = await hooks.run(Phase.PRE_EXECUTE, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
                     async for ev in envelope.from_msg(r.payload):
-                        yield ev
+                        yield observe_completion(ev)
                     skip_agent = True
                 elif r.action == HookAction.SKIP_AGENT:
                     skip_agent = True
@@ -134,21 +193,41 @@ class Runtime:
                     or "(empty)",
                 )
                 await record_agent_activity()
-                async for ev in executor.run(ctx.input_msgs):
-                    yield ev
+                from ..providers.model_selection import runtime_model_context
+                from ..plugins._identity import from_runtime, request_identity
+
+                exhausted = object()
+                async with aclosing(executor.run(ctx.input_msgs)) as events:
+                    while True:
+                        # Reset before yielding: consumers and finalizers may
+                        # resume/close this generator in a different task.
+                        with runtime_model_context(
+                            getattr(ctx.agent, "model", None),
+                        ):
+                            identity_token = request_identity.set(
+                                from_runtime(ctx),
+                            )
+                            try:
+                                ev = await anext(events, exhausted)
+                            finally:
+                                request_identity.reset(identity_token)
+                        if ev is exhausted:
+                            break
+                        yield ev
 
             # --- [phase 6] POST_RESPONSE ---
             await hooks.run(Phase.POST_RESPONSE, ctx)
 
             # Finalize envelope (complete message + response).
             async for ev in envelope.finalize():
-                yield ev
+                yield observe_completion(ev)
 
         except GeneratorExit:
             # The consumer closed the stream; persist without yielding an
             # error envelope into a generator that is already closing.
-            ctx.error = asyncio.CancelledError()
-            await self._try_save_on_cancel(ctx)
+            if not response_completed:
+                ctx.error = asyncio.CancelledError()
+                await self._try_save_on_cancel(ctx)
             raise
         except (asyncio.CancelledError, KeyboardInterrupt) as e:
             ctx.error = e
@@ -215,17 +294,23 @@ class Runtime:
             # Close agent first so governor can flush audit log and persist
             # policy before downstream FINALLY hooks observe the context.
             # See ``QwenPawAgent.close`` (agents/react_agent.py).
-            agent = getattr(ctx, "agent", None)
-            if agent is not None and hasattr(agent, "close"):
-                try:
-                    await agent.close()
-                except Exception:  # pylint: disable=broad-except
-                    logger.warning(
-                        "runtime: agent.close() failed session=%s",
-                        getattr(ctx, "session_id", ""),
-                        exc_info=True,
+            try:
+                agent = getattr(ctx, "agent", None)
+                if agent is not None and hasattr(agent, "close"):
+                    try:
+                        await agent.close()
+                    except Exception:  # pylint: disable=broad-except
+                        logger.warning(
+                            "runtime: agent.close() failed session=%s",
+                            getattr(ctx, "session_id", ""),
+                            exc_info=True,
+                        )
+                await hooks.run(Phase.FINALLY, ctx)
+            finally:
+                if isinstance(request, AgentRequest):
+                    request._channel_control_state = (
+                        None  # pylint: disable=protected-access
                     )
-            await hooks.run(Phase.FINALLY, ctx)
 
     # ----------------------------------------------------------------- helpers
 
@@ -242,20 +327,16 @@ class Runtime:
                 )
 
     async def _try_save_on_cancel(self, ctx: HookContext) -> None:
-        """Best-effort session save on cancellation.
+        """Persist session state on cancellation.
 
         Before snapshotting, any partial streaming content accumulated in
         the ``Envelope`` is injected into the agent's context so the
         interrupted turn's text is not lost on reload.
 
         ``state_dict()`` is called synchronously to snapshot the agent
-        state *before* any further event-loop iteration.  The I/O write
-        is wrapped in ``asyncio.shield`` so it completes even when the
-        outer task's ``_must_cancel`` flag triggers a re-cancellation on
-        the next ``await``.  In that case the shielded inner task still
-        runs to completion in the background; the ``proxy`` owns an
-        independent copy of the data so ``agent.close()`` in the
-        ``finally`` block cannot corrupt it.
+        state *before* any further event-loop iteration. Persistence is
+        awaited through repeated cancellation so draining a native request
+        also drains its final save before Scroll migration can complete.
 
         .. note:: Why hardcoded instead of a hook?
 
@@ -263,7 +344,7 @@ class Runtime:
            ``hooks.run(Phase.ON_ERROR)``, so it executes even when
            re-cancellation skips all ON_ERROR hooks.  The synchronous
            parts (inject + restore + state_dict) complete before any ``await``,
-           and ``asyncio.shield`` protects the I/O — guarantees that a
+           and cancellation protection covers the I/O — guarantees that a
            generic hook framework cannot provide.
 
         TODO: Session saving and cron history restoration have cancel-path
@@ -276,13 +357,8 @@ class Runtime:
         """
         request = getattr(ctx, "request", None)
         request_context = getattr(request, "request_context", None)
-        if isinstance(request_context, dict):
-            ephemeral = request_context.get(ACP_EPHEMERAL_META_KEY)
-            if ephemeral is True or (
-                isinstance(ephemeral, str)
-                and ephemeral.lower() in {"1", "true", "yes"}
-            ):
-                return
+        if is_ephemeral_request(request):
+            return
 
         agent = getattr(ctx, "agent", None)
         if agent is None:
@@ -330,12 +406,32 @@ class Runtime:
             )
             user_id = getattr(request, "user_id", "") or ctx.session_id
             channel = getattr(request, "channel", "") or ""
-            await asyncio.shield(
-                session.save_session_state(
+            save = session.save_session_state
+            save_kwargs = {}
+            turn_id = (request_context or {}).get(
+                TRANSCRIPT_TURN_ID_CONTEXT_KEY,
+            )
+            if (
+                turn_id
+                and isinstance(request_context, dict)
+                and request_context.get(TRANSCRIPT_RECORDING_READY_KEY)
+                and callable(
+                    getattr(type(session), "save_turn_session_state", None),
+                )
+            ):
+                save = session.save_turn_session_state
+                save_kwargs["turn_id"] = str(turn_id)
+                if TURN_COMMIT_KEY in request_context:
+                    save_kwargs["pending_commit"] = request_context[
+                        TURN_COMMIT_KEY
+                    ]
+            await run_async_to_completion(
+                save(
                     session_id=ctx.session_id,
                     user_id=user_id,
                     channel=channel,
                     agent=proxy,
+                    **save_kwargs,
                 ),
             )
             logger.info(
@@ -346,8 +442,8 @@ class Runtime:
             )
         except asyncio.CancelledError:
             logger.info(
-                "cancel-save: outer await re-cancelled, inner save "
-                "continues in background (session=%s)",
+                "cancel-save: finished waiting for persistence after "
+                "repeated cancellation (session=%s)",
                 ctx.session_id,
             )
         except Exception:
@@ -356,6 +452,7 @@ class Runtime:
                 ctx.session_id,
                 exc_info=True,
             )
+            raise
 
     # pylint: disable=too-many-branches
     @staticmethod
@@ -526,12 +623,9 @@ class Runtime:
     @staticmethod
     def _cancellation_reason(error: BaseException | None) -> str | None:
         """Read the reason attached by ``Task.cancel(reason)``."""
-        if not isinstance(error, asyncio.CancelledError) or not error.args:
-            return None
-        reason = error.args[0]
-        if reason in {"user", "timeout", "agent", "shutdown"}:
-            return str(reason)
-        return None
+        from ..tool_calls import cancellation_reason
+
+        return cancellation_reason(error)
 
     @staticmethod
     def _runtime_cancel_message(cancel_reason: str | None) -> str:
@@ -549,14 +643,20 @@ class Runtime:
         return f"<system-reminder>{detail}</system-reminder>"
 
     @staticmethod
-    def _normalize(request: Any) -> Any:
+    def normalize_request(request: Any) -> Any:
+        """Resolve request identity before leasing or recording a turn."""
         from ..schemas import AgentRequest
 
         if isinstance(request, dict):
             request = AgentRequest(**request)
         if not getattr(request, "session_id", None):
             request.session_id = uuid.uuid4().hex
-        if not getattr(request, "user_id", None):
+        if not getattr(request, "user_id", None) and not (
+            isinstance(request, AgentRequest)
+            and request._channel_actor_unknown
+            is True  # pylint: disable=protected-access
+            and request.user_id == ""
+        ):
             request.user_id = request.session_id
         return request
 

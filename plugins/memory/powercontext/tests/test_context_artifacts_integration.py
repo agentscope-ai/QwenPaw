@@ -321,21 +321,22 @@ async def test_prepare_injects_four_families_with_exact_server_content(
         explicit = await manager.prepare_context(query, max_bytes=budget)
         assert explicit.state == ToolResultState.SUCCESS
         assert _text(explicit) == content
-        calls = [
-            block
-            for block in injected["msg"][-1].content
-            if getattr(block, "type", "") == "tool_call"
-        ]
-        assert len(calls) == 1
-        assert calls[0].name == "prepare_context"
-        assert json.loads(calls[0].input) == {
-            "query": query,
-            "max_bytes": budget,
-        }
-        result_blocks = [
-            block
-            for block in injected["msg"][-1].content
-            if getattr(block, "type", "") == "tool_result"
-        ]
-        assert result_blocks
-        assert result_blocks[0].output[0].text == content
+        blocks = injected["msg"][-1].content
+        assert len(blocks) == 1
+        block = blocks[0]
+        assert block.type == "hint"
+        assert block.source == "prepare_context"
+        assert block.hint.startswith(
+            "<auto_memory_recall>\n"
+            f"query: {query}\n"
+            f"max_bytes: {budget}\n"
+            "result:\n",
+        )
+        rendered = block.hint.split("result:\n", 1)[1].rsplit(
+            "\n</auto_memory_recall>",
+            1,
+        )[0]
+        assert rendered.encode("utf-8") == content.encode("utf-8")
+        assert (
+            len(block.hint.encode("utf-8")) <= search_config.max_context_bytes
+        )

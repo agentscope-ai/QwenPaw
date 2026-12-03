@@ -1,4 +1,11 @@
+import { STEER_SUBMIT_QUEUE } from "./chatFeatures";
+import {
+  createEmptyInputQueueState,
+  enqueueInputQueueState,
+  getInputQueueStorageKey,
+} from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/InputQueue";
 import { ChatSessionActivation } from "./components/ChatSessionActivation";
+import { ChatSessionTransition } from "./components/ChatSessionTransition";
 import SdkRef from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Ref";
 /**
  * Installed-SDK protocol integration, NOT browser/backend/model E2E.
@@ -16,8 +23,9 @@ import SdkRef from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Ref";
  * Observed-path regression tests independently require loading=false.
  * Run: npm run test:run -- src/pages/Chat/sdkSessionLifecycle.integration.test.tsx
  */
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useContextSelector } from "use-context-selector";
@@ -43,10 +51,10 @@ import {
   useSessionListStore,
 } from "../../stores/sessionListStore";
 import { ApiError } from "../../api/request";
+import i18n, { i18nReady } from "../../i18n";
 import { useMessageQueueStore } from "../../stores/messageQueueStore";
 import { useCreateNewSession } from "./hooks/useCreateNewSession";
 import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
-import { ChatSessionTransition } from "./components/ChatSessionTransition";
 import { menuRegistry } from "../../plugins/registry/store";
 import sessionApi from "./sessionApi";
 import { createSdkSessionAdapter } from "./sdkSessionAdapter";
@@ -90,7 +98,9 @@ function createFixture() {
     close: () => void;
     emit: (event: Record<string, unknown>) => void;
   }> = [];
-  const stop = vi.fn<(id: string) => Promise<void>>(async () => {});
+  const stop = vi
+    .fn<(id: string) => Promise<{ stopped: boolean }>>()
+    .mockResolvedValue({ stopped: true });
   const create = vi
     .spyOn(api, "createChat")
     .mockImplementation(async (draft) => {
@@ -169,6 +179,8 @@ function mountHost(
   fixture: Fixture,
   creationGate?: ReturnType<typeof deferred>,
   observeIdle = false,
+  withRetryTransition = false,
+  borrowQueueEntry = false,
 ) {
   let probe!: Probe;
   const sdkRef = {
@@ -255,12 +267,13 @@ function mountHost(
         controller,
       };
     });
-    return null;
+    return withRetryTransition ? <div data-testid="sdk-loader-probe" /> : null;
   }
 
   function RouterHost() {
     const { pathname } = useLocation();
     const navigate = useNavigate();
+    const [refreshKey, setRefreshKey] = useState(0);
     const currentSessionId = pathname.split("/")[2] || undefined;
     useLayoutEffect(() => {
       sessionApi.invalidateSessionCreation();
@@ -285,15 +298,16 @@ function mountHost(
           api: adapter.api,
           onCurrentSessionChange: (id) => sessionApi.activateCreatedSession(id),
         },
-        sender: { queue: false },
+        sender: { queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false },
         api: {
           fetch: fixture.transport,
-          cancel: (data) =>
-            cancelSdkChatRequest(data, {
+          cancel: async (data) => {
+            await cancelSdkChatRequest(data, {
               resolveBackendSessionId: (id) =>
                 sessionApi.getRealIdForSession(id),
               stopChat: fixture.stop,
-            }),
+            });
+          },
           reconnect: (data) => fixture.transport({ ...data, input: [] }),
         },
       }),
@@ -306,7 +320,17 @@ function mountHost(
           sdkRef={sdkRef}
           adapter={adapter}
         />
-        <ProbeView />
+        {withRetryTransition ? (
+          <ChatSessionTransition
+            adapter={adapter}
+            sessionId={currentSessionId}
+            onRetry={() => setRefreshKey((current) => current + 1)}
+          >
+            <ProbeView key={refreshKey} />
+          </ChatSessionTransition>
+        ) : (
+          <ProbeView />
+        )}
         <SdkRef ref={sdkRef} />
       </ComposedProvider>
     );
@@ -592,13 +616,20 @@ describe("installed SDK activation after route ownership resolution", () => {
     const host = mountLinkedHost(`/chat/${B}`);
 
     expect(fixture.history).not.toHaveBeenCalled();
-    expect(screen.getByTestId("linked-messages")).not.toBeVisible();
+    expect(screen.getByTestId("linked-messages")).toBeVisible();
+    expect(screen.getByTestId("linked-messages").parentElement).toHaveProperty(
+      "inert",
+      true,
+    );
     await act(async () => resolveGate.resolve());
     await waitFor(() => {
       expect(screen.getByTestId("linked-messages")).toHaveTextContent(
         `linked-history-${B}`,
       );
       expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveProperty("inert", false);
     });
     expect(host.current().sessions.currentSessionId).toBe(B);
     expect(host.current().path).toBe(`/chat/${B}`);
@@ -676,7 +707,10 @@ describe("installed SDK activation after route ownership resolution", () => {
 
       await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
       expect(resolve).toHaveBeenCalledTimes(coldResolved ? 2 : 1);
-      expect(screen.getByTestId("linked-messages")).not.toBeVisible();
+      expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveProperty("inert", true);
       expect(host.current().path).toBe(`/chat/${B}`);
       expect(fixture.create).not.toHaveBeenCalled();
     },
@@ -726,7 +760,7 @@ describe("installed SDK activation after route ownership resolution", () => {
   );
 
   it.each([404, 409])(
-    "hides repeated-alias history while a new resolution awaits %s",
+    "keeps repeated-alias history inert while resolution awaits %s",
     async (status) => {
       const alias = `runtime-${B}`;
       const gate = deferred();
@@ -754,12 +788,18 @@ describe("installed SDK activation after route ownership resolution", () => {
       await act(async () => host.current().navigate(`/chat/${alias}`));
 
       expect(resolve).toHaveBeenCalledTimes(2);
-      expect(screen.getByRole("status")).toBeVisible();
-      expect(screen.getByTestId("linked-messages")).not.toBeVisible();
+      expect(screen.getByText(i18n.t("common.loading"))).toBeVisible();
+      expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveProperty("inert", true);
       expect(fixture.history).toHaveBeenCalledOnce();
       await act(async () => gate.resolve());
       await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
-      expect(screen.getByTestId("linked-messages")).not.toBeVisible();
+      expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveProperty("inert", true);
       expect(host.current().path).toBe(`/chat/${alias}`);
       expect(fixture.create).not.toHaveBeenCalled();
     },
@@ -837,6 +877,140 @@ describe("installed SDK activation after route ownership resolution", () => {
 });
 
 describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
+  it.each(["/clear", "/new"])(
+    "refreshes a running %s preload before the cache expires",
+    async (command) => {
+      const localId = "1700000000000-reset";
+      fixture.records[0].session_id = localId;
+      fixture.records.push(record(B));
+      sessionApi.preferredChatId = localId;
+      await sessionApi.getSessionList();
+      fixture.history.mockResolvedValue({
+        status: "running",
+        messages: [
+          {
+            id: "reset-command",
+            role: "user",
+            type: "message",
+            content: [{ type: "text", text: command }],
+          },
+        ],
+      });
+      const preloaded = await sessionApi.preloadSession(localId);
+      expect(preloaded.realId).toBe(A);
+      expect(preloaded.session.generating).toBe(true);
+      expect(JSON.stringify(preloaded.session.messages)).toContain(command);
+
+      fixture.history.mockResolvedValue({ status: "idle", messages: [] });
+      const host = mountHost(fixture);
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      expect(host.current().messages.getMessages()).toEqual([]);
+      for (const id of [A, localId]) {
+        expect(
+          localStorage.getItem(`qwenpaw_pending_user_msg_${id}`),
+        ).toBeNull();
+      }
+
+      await act(async () => host.current().navigate(`/chat/${B}`));
+      await waitFor(() => expect(host.adapter.isReady(B)).toBe(true));
+      await act(async () => host.current().navigate(`/chat/${A}`));
+      await waitFor(() => {
+        expect(host.current().sessions.currentSessionId).toBe(A);
+        expect(host.adapter.isReady(A)).toBe(true);
+      });
+      expect(host.current().messages.getMessages()).toEqual([]);
+      expect(fixture.transport).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["/clear", "/new"])(
+    "keeps cleared history empty after %s across navigation and remount",
+    async () => {
+      fixture.records.push(record(B));
+      // The server projection is authoritative after reset completion.
+      fixture.history.mockResolvedValue({ status: "idle", messages: [] });
+      const host = mountHost(fixture);
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      expect(host.current().messages.getMessages()).toEqual([]);
+      expect(localStorage.getItem(`qwenpaw_pending_user_msg_${A}`)).toBeNull();
+
+      await act(async () => host.current().navigate(`/chat/${B}`));
+      await waitFor(() => expect(host.adapter.isReady(B)).toBe(true));
+      await act(async () => host.current().navigate(`/chat/${A}`));
+      await waitFor(() => {
+        expect(host.current().sessions.currentSessionId).toBe(A);
+        expect(host.adapter.isReady(A)).toBe(true);
+      });
+      expect(host.current().messages.getMessages()).toEqual([]);
+
+      cleanup();
+      host.unsubscribe();
+      sessionApi.resetForTests();
+      const reloaded = mountHost(fixture);
+      await waitFor(() => expect(reloaded.adapter.isReady(A)).toBe(true));
+      expect(reloaded.current().messages.getMessages()).toEqual([]);
+      expect(fixture.transport).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retries the real SDK loader and commits recovered history", async () => {
+    await i18nReady;
+    const user = userEvent.setup();
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    fixture.history
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline"))
+      .mockResolvedValueOnce({
+        status: "idle",
+        messages: [
+          {
+            id: "recovered-message",
+            role: "assistant",
+            type: "message",
+            content: "Recovered history",
+            metadata: null,
+          },
+        ],
+      });
+    const host = mountHost(fixture, undefined, false, true);
+
+    await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
+    let surface = screen.getByTestId("sdk-loader-probe").parentElement!;
+    expect(surface.inert).toBe(true);
+    expect(surface).toBeVisible();
+    expect(host.current().sessions.currentSessionId).toBe(A);
+
+    await user.click(
+      screen.getByRole("button", { name: i18n.t("common.retry") }),
+    );
+    await waitFor(() => expect(fixture.history).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("alert")).toBeVisible();
+    surface = screen.getByTestId("sdk-loader-probe").parentElement!;
+    expect(surface.inert).toBe(true);
+    expect(surface).toBeVisible();
+
+    await user.click(
+      screen.getByRole("button", { name: i18n.t("common.retry") }),
+    );
+    await waitFor(() =>
+      expect(
+        JSON.stringify(host.current().messages.getSessionMessages(A)),
+      ).toContain("Recovered history"),
+    );
+    expect(fixture.history).toHaveBeenCalledTimes(3);
+    expect(host.current().sessions.currentSessionId).toBe(A);
+    expect(host.adapter.isReady(A)).toBe(true);
+    expect(fixture.create).not.toHaveBeenCalled();
+    expect(fixture.transport).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    surface = screen.getByTestId("sdk-loader-probe").parentElement!;
+    expect(surface.inert).toBe(false);
+    await waitFor(() => expect(surface).toBeVisible());
+    consoleError.mockRestore();
+  });
+
   it("lets the original SDK clear the target while the host waits for readiness", async () => {
     const host = mountHost(fixture);
     await waitFor(() =>
@@ -1282,4 +1456,72 @@ describe("published SDK cancellation with CoPaw adapter", () => {
       expect(host.current().input.getSessionLoading?.(A)).toBe(false);
     },
   );
+});
+
+it("borrows the queue entry without storing, restoring or draining queued inputs", async () => {
+  const stored = JSON.stringify(
+    enqueueInputQueueState(
+      createEmptyInputQueueState(),
+      { query: "old queued input", fileList: [] },
+      { ownerTabId: "old-tab" },
+    ).state,
+  );
+  const keys = [
+    getInputQueueStorageKey(A),
+    getInputQueueStorageKey(`default::${A}`),
+  ];
+  keys.forEach((key) => localStorage.setItem(key, stored));
+  const host = mountHost(fixture, undefined, false, false, true);
+  await waitFor(() =>
+    expect(host.loaded).toContainEqual({ id: A, generating: false }),
+  );
+  expect(host.current().controller.inputQueueEnabled).toBe(true);
+  expect(host.current().controller.inputQueue).toEqual([]);
+  await act(async () => {
+    const result = await host
+      .current()
+      .controller.enqueueQueuedInput({ query: "forced enqueue", fileList: [] });
+    expect(result).toMatchObject({ ok: false, reason: "session-not-ready" });
+  });
+  expect(fixture.transport).not.toHaveBeenCalled();
+  act(() => {
+    pendingSubmissions.push(
+      Promise.resolve(
+        host.current().controller.handleSubmit({
+          query: "ordinary attachment",
+          fileList: [
+            {
+              uid: "f1",
+              name: "probe.txt",
+              status: "done",
+              response: { url: "/media/probe.txt" },
+              type: "text/plain",
+            },
+          ],
+        }),
+      ),
+    );
+  });
+  await waitFor(() => expect(fixture.transport).toHaveBeenCalledTimes(1));
+  expect(JSON.stringify(fixture.streams[0].data.input)).toContain(
+    "/media/probe.txt",
+  );
+  await act(async () => {
+    const result = await host.current().controller.enqueueQueuedInput({
+      query: "busy forced enqueue",
+      fileList: [],
+    });
+    expect(result).toMatchObject({ ok: false, reason: "session-not-ready" });
+    fixture.streams[0].close();
+    await Promise.all(pendingSubmissions);
+  });
+  expect(host.current().controller.inputQueue).toEqual([]);
+  expect(fixture.transport).toHaveBeenCalledTimes(1);
+  keys.forEach((key) => expect(localStorage.getItem(key)).toBe(stored));
+  act(() => host.current().navigate(`/chat/${B}`));
+  await waitFor(() => expect(host.current().path).toBe(`/chat/${B}`));
+  expect(host.current().controller.inputQueue).toEqual([]);
+  expect(fixture.transport).toHaveBeenCalledTimes(1);
+  keys.forEach((key) => expect(localStorage.getItem(key)).toBe(stored));
+  host.unsubscribe();
 });

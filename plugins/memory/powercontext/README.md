@@ -195,8 +195,11 @@ If startup Scope binding fails because of a transport error or an HTTP 5xx
 response, the same manager retries in the background with exponential delays
 from 1 to 30 seconds. Memory tools, automatic recall, and persistence stay
 disabled until binding succeeds. Authentication, configuration, and invalid
-Scope errors are reported without automatic retries; correct the configuration
-and reload the Agent. Closing the manager cancels pending retries. Recovery
+Scope errors are reported without automatic retries. After correcting the
+configuration or repairing the server-side Scope/access, reload the Agent to
+create a fresh manager and retry binding, even if the QwenPaw configuration is
+unchanged. Healthy managers and managers still retrying a transient failure are
+reused on reload. Closing the manager cancels pending retries. Recovery
 enables future turns; turns skipped during the outage are not backfilled.
 
 Default Scope creation and replay of the creation request require
@@ -234,9 +237,17 @@ qwenpaw plugin install plugins/memory/powercontext --force
 All 13 real HTTP tests passed against the published
 [PowerContext v1.4.1 package](https://pypi.org/project/powercontext/1.4.1/), using
 a fresh, isolated SQLite database with authentication and inference models
-disabled. The 249 non-integration plugin tests and six host memory-backend
+disabled. The 256 non-integration plugin tests and six host memory-backend
 contract tests also passed. This verifies adapter compatibility with a new
 server database, not migration of an existing database.
+
+Five plugin tests exercise the real workspace memory-service lifecycle against
+a controlled HTTP fault server: terminal Scope failures recover on reload,
+while healthy bindings and transient recovery remain reusable. Separate tests
+run the host's history conversion and Anthropic/OpenAI formatters to verify
+that prepared context stays hidden from the transcript and reaches the model
+without changing the server's content. These checks do not run a live-model
+conversation.
 
 The four legacy memory tests also passed on
 [v0.2 (`685b31dd`)](https://github.com/oceanbase/powercontext/commit/685b31dd2961df5e31daa565f87d004755ebd2cf)

@@ -10,11 +10,20 @@ injects all dependencies into the agent constructor.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
+from functools import partial
 from typing import Any, Iterable
 
+from .steer import current_steer, SteerMiddleware
+
+from .._session_request import is_ephemeral_request
 from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
+from ..providers.model_selection import (
+    request_model_override,
+    resolve_model_slot_override,
+)
 from ..services.session_thinking import apply_session_thinking
 from ..utils.io_utils import run_sync_io
 from ..utils.logging import sanitize_log_value
@@ -172,7 +181,18 @@ class AgentBuilder:
 
         # Final pass: cover workspace + extras + memory in one filter.
         tools = self.apply_subagent_tool_whitelist(tools, request_context)
+        coding = agent_config.coding_mode.enabled
         tools.sort(key=self._tool_name)
+        make_toolkit = partial(Toolkit, tools=tools)
+        if coding:
+            from ..modes.coding.code_mode import build_code_mode_toolkit
+
+            make_toolkit = partial(
+                build_code_mode_toolkit,
+                tools=tools,
+                governor=governor,
+                request_context=request_context,
+            )
 
         skills = await run_sync_io(
             self._load_runtime_skills,
@@ -181,7 +201,7 @@ class AgentBuilder:
             tools,
         )
         if ctx is None:
-            return Toolkit(tools=tools, skills_or_loaders=skills)
+            return make_toolkit(skills_or_loaders=skills)
 
         from ..agents.skill_system import (
             get_workspace_skills_dir,
@@ -216,7 +236,7 @@ class AgentBuilder:
             if skill.name not in preloaded_skills
         ]
         ctx.extras["preloaded_skills"] = list(preloaded_skills.values())
-        return Toolkit(tools=tools, skills_or_loaders=viewer_skills)
+        return make_toolkit(skills_or_loaders=viewer_skills)
 
     @staticmethod
     def _tool_name(tool: Any) -> str:
@@ -341,17 +361,32 @@ class AgentBuilder:
         from ..providers.provider_manager import ProviderManager
 
         agent_id = getattr(ctx, "agent_id", None) or "default"
-        agent_config = await run_sync_io(load_agent_config, agent_id)
+        agent_config = getattr(ctx, "agent_config", None)
+        if agent_config is None:
+            agent_config = await run_sync_io(load_agent_config, agent_id)
+        else:
+            # Callers may supply an invocation snapshot, such as a local task's
+            # model and iteration settings. Never mutate the caller's copy.
+            agent_config = agent_config.model_copy(deep=True)
         request_context = self._build_request_context(ctx)
         agent_config = self._apply_request_project(
             agent_config,
             request_context,
         )
+        if request_context.get(f"coding_mode") is True:
+            agent_config = agent_config.model_copy(deep=True)
+            agent_config.coding_mode.enabled = True
         agent_config = await apply_session_thinking(ctx, agent_config)
         ctx.agent_config = agent_config
 
         # Validate model availability.
-        active = agent_config.active_model
+        model_slot_override = request_model_override(
+            getattr(ctx, "request", None),
+        )
+        active = (
+            resolve_model_slot_override(model_slot_override)
+            or agent_config.active_model
+        )
         if not (active and active.provider_id and active.model):
             active = await run_sync_io(
                 ProviderManager.get_instance().get_active_model,
@@ -424,20 +459,11 @@ class AgentBuilder:
             local_ws.set_governor(governor)
 
         # Toolkit.
-        extra_tools = self._collect_coding_mode_tools(
+        extra_tools = self._collect_context_recall_tools(
             agent_config,
-            workspace_dir,
             agent_id,
             request_context,
             governor,
-        )
-        extra_tools.extend(
-            self._collect_context_recall_tools(
-                agent_config,
-                agent_id,
-                request_context,
-                governor,
-            ),
         )
         (
             driver_tools,
@@ -453,9 +479,6 @@ class AgentBuilder:
 
         # Model + formatter (built before the toolkit so the scroll context
         # strategy, which needs the model for token counting, can wire in).
-        model_slot_override = getattr(ctx.request, "model_slot_override", None)
-        if model_slot_override is None:
-            model_slot_override = request_context.get("model_slot_override")
         model, _formatter = await run_sync_io(
             self.build_model,
             agent_config,
@@ -494,6 +517,7 @@ class AgentBuilder:
                 "allow_unsandboxed is off) — falling back to native context "
                 "management so evicted history stays accessible",
             )
+            await run_sync_io(scroll.context_manager.close)
             scroll = None
         if scroll is not None:
             self._append_scroll_recall_tools(
@@ -567,6 +591,15 @@ class AgentBuilder:
             governor=governor,
         )
 
+        if agent_config.coding_mode.enabled:
+            code_tool = await toolkit.get_tool("run_code")
+            code_tool.check_permission = (
+                agent._check_permission  # pylint: disable=protected-access
+            )
+            code_tool.acting = (  # pylint: disable=protected-access
+                agent._acting
+            )
+
         # Load session state if SessionLoadHook populated it.
         if ctx.session_state:
             agent.load_state_dict(ctx.session_state)
@@ -608,6 +641,9 @@ class AgentBuilder:
         prompt_ctx = SimpleNamespace(
             workspace_dir=workspace_dir,
             agent_id=getattr(ctx, "agent_id", None),
+            session_id=getattr(ctx, "session_id", ""),
+            request=getattr(ctx, "request", None),
+            input_msgs=getattr(ctx, "input_msgs", ()),
             extras={
                 "language": agent_config.language,
                 "heartbeat_enabled": heartbeat_enabled,
@@ -746,7 +782,12 @@ class AgentBuilder:
             getattr(request, "request_context", None) if request else None
         )
         if isinstance(_payload_ctx, dict):
-            rc.update(_payload_ctx)
+            # A request's extra options must not change the execution identity.
+            rc.update(
+                (key, value)
+                for key, value in _payload_ctx.items()
+                if key not in {"agent_id", "session_id", "user_id", "channel"}
+            )
         mode_state = getattr(ctx, "mode_state", {}) or {}
         mission_state = mode_state.get("mission", {})
         if isinstance(mission_state, dict) and mission_state.get("active"):
@@ -916,9 +957,19 @@ class AgentBuilder:
             or os.environ.get("SHELL")
             or ("cmd.exe" if sys.platform == "win32" else "/bin/sh")
         )
-        _model_name = (getattr(ctx, f"extras", None) or {}).get(
+        _extras = getattr(ctx, "extras", None) or {}
+        _model_name = _extras.get(
             f"active_model_display_name",
         )
+        if "active_model_display_name" not in _extras:
+            # Standalone commands rebuild prompts without building a model.
+            # A built model's absent name is authoritative, and managed IDs
+            # are internal routing keys rather than public model identities.
+            from ..providers.hub_managed import PROVIDER_ID
+
+            slot = getattr(agent_config, "active_model", None)
+            if slot is not None and slot.provider_id != PROVIDER_ID:
+                _model_name = slot.model
         return build_env_context(
             agent_id=getattr(agent_config, "id", None),
             session_id=getattr(ctx, "session_id", ""),
@@ -929,24 +980,6 @@ class AgentBuilder:
             default_shell=_default_shell,
             project_dir=_project_dir,
             active_model_name=_model_name,
-        )
-
-    @staticmethod
-    def _collect_coding_mode_tools(
-        agent_config: Any,
-        workspace_dir: Any,
-        agent_id: str,
-        request_context: dict[str, Any],
-        governor: Any = None,
-    ) -> list[Any]:
-        from ..modes.coding import collect_coding_tools
-
-        return collect_coding_tools(
-            agent_config,
-            workspace_dir,
-            agent_id=agent_id,
-            request_context=request_context,
-            governor=governor,
         )
 
     @staticmethod
@@ -995,8 +1028,8 @@ class AgentBuilder:
     ) -> tuple[list[Any], list[str]]:
         """Build request-time Driver tools and prompt hints.
 
-        MCP is exposed through Driver capabilities only, so a server cannot
-        be exposed twice through separate runtime paths.
+        The workspace facade returns an empty catalog without constructing
+        a runtime when no registered source is active.
         """
         workspace = getattr(ctx, "workspace", None)
         driver_manager = (
@@ -1088,6 +1121,21 @@ class AgentBuilder:
             else ""
         )
         session_id = getattr(ctx, "session_id", None) or "local"
+        request = getattr(ctx, "request", None)
+        user_id = (
+            getattr(request, "user_id", None) if request is not None else None
+        ) or session_id
+        channel = (
+            getattr(request, "channel", None) if request is not None else None
+        ) or ""
+        raw_generation = (getattr(ctx, "session_state", None) or {}).get(
+            "_context_generation",
+            0,
+        )
+        try:
+            context_generation = max(int(raw_generation), 0)
+        except (TypeError, ValueError):
+            context_generation = 0
         agent_id = (
             getattr(agent_config, "id", None)
             or getattr(ctx, "agent_id", None)
@@ -1096,18 +1144,33 @@ class AgentBuilder:
 
         from ..agents.context import build_scroll_components
 
-        # history.db is shared across sessions in this workspace; rows are
-        # keyed by session_id (the conversation) and agent_id (which agent
-        # wrote them).
-        return await run_sync_io(
-            build_scroll_components,
-            agent_config=agent_config,
-            workspace_dir=workspace_dir,
-            model=model,
-            session_id=session_id,
-            agent_id=agent_id,
-            offloader=offloader,
-        )
+        # Recall is projected inside the exact conversation database. The
+        # full identity prevents group-channel session collisions.
+        components = None
+
+        def build():
+            nonlocal components
+            components = build_scroll_components(
+                agent_config=agent_config,
+                workspace_dir=workspace_dir,
+                model=model,
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+                context_generation=context_generation,
+                ephemeral=is_ephemeral_request(request),
+                agent_id=agent_id,
+                offloader=offloader,
+            )
+            return components
+
+        try:
+            return await run_sync_io(build)
+        except asyncio.CancelledError:
+            # run_sync_io waits for construction before raising cancellation.
+            if components is not None:
+                await run_sync_io(components.context_manager.close)
+            raise
 
     @staticmethod
     def _scroll_recall_runnable(agent_config: Any, governor: Any) -> bool:
@@ -1343,7 +1406,12 @@ class AgentBuilder:
         5. Mode-contributed middlewares — e.g. AdvisorMiddleware from
            Advisor Mode (innermost)
         """
-        mws: list[Any] = []
+        control = current_steer.get()
+        mws: list[Any] = (
+            [SteerMiddleware(control)]
+            if control and control.owns_request(ctx.request)
+            else []
+        )
 
         pruning_middleware = None
         try:
@@ -1421,12 +1489,18 @@ class AgentBuilder:
             try:
                 mw = reg.factory(ctx, agent_config)
                 if mw is not None:
-                    mws.append(mw)
-            except Exception:
+                    mws.append(_wrap_plugin_middleware(mw, reg.plugin_id))
+            except Exception as exc:
                 _logger.warning(
                     "plugin %s middleware factory failed",
                     reg.plugin_id,
                     exc_info=True,
+                )
+                from qwenpaw.plugins.lifecycle import note_plugin_diagnostic
+
+                note_plugin_diagnostic(
+                    reg.plugin_id,
+                    f"middleware factory: {exc}",
                 )
 
         # Visual compression is a request-boundary middleware. It reads the
@@ -1466,6 +1540,53 @@ class AgentBuilder:
                     exc_info=True,
                 )
         return collected
+
+
+def _wrap_plugin_middleware(mw: Any, plugin_id: str) -> Any:
+    """Keep plugin middleware faults in the plugin, not the request loop."""
+
+    from agentscope.middleware import MiddlewareBase
+    from .plugin_middleware import PluginMiddlewareGuard
+
+    if isinstance(mw, MiddlewareBase):
+        return PluginMiddlewareGuard(mw, plugin_id)
+
+    if callable(mw) and not hasattr(mw, "wrap"):
+
+        def _guarded(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return mw(*args, **kwargs)
+            except Exception:
+                _logger.exception(
+                    "Plugin '%s' middleware failed; skipping",
+                    plugin_id,
+                )
+                if args:
+                    return args[0]
+                return None
+
+        return _guarded
+
+    original_wrap = getattr(mw, "wrap", None)
+    if callable(original_wrap):
+
+        def _guarded_wrap(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return original_wrap(*args, **kwargs)
+            except Exception:
+                _logger.exception(
+                    "Plugin '%s' middleware wrap failed; skipping",
+                    plugin_id,
+                )
+                if args:
+                    return args[0]
+                return None
+
+        try:
+            object.__setattr__(mw, "wrap", _guarded_wrap)
+        except Exception:
+            setattr(mw, "wrap", _guarded_wrap)
+    return mw
 
 
 __all__ = ["AgentBuilder"]

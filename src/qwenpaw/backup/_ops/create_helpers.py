@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import sqlite3
 import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
 
-from ...agents.context.scroll.history import backup_history_database
 from .._utils.constants import (
     PREFIX_CONFIG,
     PREFIX_SECRETS,
@@ -20,15 +21,127 @@ from .._utils.history_sqlite import (
     archive_history_db_filename,
     configured_history_db_path,
     history_agent_config_bytes,
-    history_sidecar_paths,
 )
 from ...constant import CONFIG_FILE, SECRET_DIR, WORKING_DIR
+from ...utils.sqlite_uri import sqlite_uri
+from ...agents.context.scroll.history import (
+    backup_history_database,
+    validate_history_database,
+)
+from .sqlite_snapshot import stage_workspace_files
 
 logger = logging.getLogger(__name__)
 
 
 class BackupCancelled(Exception):
     """Raised when cooperative cancellation stops archive creation."""
+
+
+def _session_manifest(workspace: Path) -> tuple:
+    """Capture directory metadata so concurrent changes fail the backup."""
+    staged = tuple((workspace / "transcripts").glob(".deleting-*.db"))
+    if staged:
+        raise RuntimeError("conversation deletion cleanup is pending")
+    paths = frozenset((workspace / "transcripts").glob("*.db"))
+    catalog = workspace / "transcript_catalog.db"
+    rows: tuple[tuple[str, str, str, str], ...] = ()
+    if catalog.exists():
+        connection = sqlite3.connect(
+            sqlite_uri(catalog.resolve(), "ro"),
+            uri=True,
+        )
+        try:
+            has_deletion_operations = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'deletion_operations'",
+            ).fetchone()
+            if has_deletion_operations is not None:
+                pending = connection.execute(
+                    "SELECT operation_id FROM deletion_operations LIMIT 1",
+                ).fetchone()
+                if pending is not None:
+                    raise RuntimeError(
+                        "conversation deletion cleanup is pending",
+                    )
+            rows = tuple(
+                connection.execute(
+                    "SELECT storage_id, session_id, user_id, channel "
+                    "FROM transcript_files ORDER BY storage_id",
+                ),
+            )
+        finally:
+            connection.close()
+        if any(
+            workspace / "transcripts" / (row[0] + ".db") not in paths
+            for row in rows
+        ):
+            raise RuntimeError("conversation catalog references missing DB")
+        owned_storage_ids = {row[0] for row in rows}
+        if any(path.stem not in owned_storage_ids for path in paths):
+            raise RuntimeError("unowned transcript database")
+    chats = workspace / "chats.json"
+    chat_bytes = chats.read_bytes() if chats.exists() else None
+    chat_identities = set()
+    if chat_bytes is not None:
+        by_identity = {tuple(row[1:]): row[0] for row in rows}
+        for chat in json.loads(chat_bytes).get("chats", []):
+            identity = (
+                chat.get("session_id", ""),
+                chat.get("user_id", ""),
+                chat.get("channel", "console"),
+            )
+            storage_id = by_identity.get(identity)
+            if storage_id is not None and chat.get("storage_id") != storage_id:
+                raise RuntimeError("chat directory and catalog disagree")
+            chat_identities.add((*identity, chat.get("storage_id")))
+    return (
+        paths,
+        catalog.exists(),
+        rows,
+        chat_bytes,
+        frozenset(chat_identities),
+    )
+
+
+def _validate_session_snapshots(
+    workspace: Path,
+    snapshots: dict[str, str],
+    manifest: tuple,
+) -> None:
+    """Verify staged conversation identities against the captured manifest."""
+    databases = sorted(manifest[0])
+    catalog = workspace / "transcript_catalog.db"
+    if manifest[1]:
+        databases.append(catalog)
+    for database in databases:
+        snapshot = snapshots.get(str(database))
+        if snapshot is None:
+            raise RuntimeError("conversation database snapshot missing")
+        connection = sqlite3.connect(snapshot)
+        try:
+            if database == catalog:
+                rows = tuple(
+                    connection.execute(
+                        "SELECT storage_id, session_id, user_id, channel "
+                        "FROM transcript_files ORDER BY storage_id",
+                    ),
+                )
+                if rows != manifest[2]:
+                    raise RuntimeError("conversation catalog changed")
+            else:
+                expected = next(
+                    (row for row in manifest[2] if row[0] == database.stem),
+                    None,
+                )
+                if expected is not None:
+                    actual = connection.execute(
+                        "SELECT storage_id, session_id, user_id, channel "
+                        "FROM transcript_sessions",
+                    ).fetchall()
+                    if actual != [expected]:
+                        raise RuntimeError("conversation DB identity mismatch")
+        finally:
+            connection.close()
 
 
 def add_agent_workspaces(  # pylint: disable=too-many-branches
@@ -66,62 +179,88 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
 
         ws = Path(ref.workspace_dir).expanduser().resolve()
         if ws.is_dir():
+            manifest = _session_manifest(ws)
             file_count = 0
             skipped = 0
-            history_db = configured_history_db_path(ws)
-            sidecars = history_sidecar_paths(history_db)
-            history_filename = archive_history_db_filename(ws, history_db)
             with tempfile.TemporaryDirectory(
                 prefix=f"qwenpaw-history-{aid}-",
             ) as snapshot_dir:
-                history_snapshot = Path(snapshot_dir) / "history.db"
-                if history_db.is_file():
+                staging = Path(snapshot_dir)
+                entries = [
+                    entry for entry in sorted(ws.rglob("*")) if entry.is_file()
+                ]
+                staged = stage_workspace_files(entries, staging, stop_event)
+                if staged is None:
+                    return False
+                snapshots, sidecars = staged
+                config_path = Path(
+                    snapshots.get(str(ws / "agent.json"), staging / "absent"),
+                )
+                history_db = configured_history_db_path(
+                    ws,
+                    config_path=config_path,
+                )
+                history_filename = archive_history_db_filename(ws, history_db)
+                if history_db.is_relative_to(ws):
+                    history_snapshot = snapshots.get(str(history_db))
+                    if history_snapshot is not None:
+                        validate_history_database(
+                            history_snapshot,
+                            check_integrity=False,
+                        )
+                elif history_db.is_file():
+                    external_snapshot = staging / "history.db"
                     backup_history_database(
                         history_db,
-                        history_snapshot,
+                        external_snapshot,
                         check_cancelled=check_cancelled,
                     )
                     zf.write(
-                        history_snapshot,
+                        external_snapshot,
                         f"{PREFIX_WORKSPACES}{aid}/{history_filename}",
                     )
                     file_count += 1
-                for entry in sorted(ws.rglob("*")):
+                _validate_session_snapshots(ws, snapshots, manifest)
+                if manifest[3] is not None:
+                    zf.writestr(
+                        f"{PREFIX_WORKSPACES}{aid}/chats.json",
+                        manifest[3],
+                    )
+                    file_count += 1
+                for entry in entries:
                     if stop_event and stop_event.is_set():
                         return False
-                    resolved_entry = entry.resolve()
-                    if (
-                        not entry.is_file()
-                        or resolved_entry in sidecars
-                        or resolved_entry == history_db
-                    ):
+                    if str(entry) in sidecars or entry == ws / "chats.json":
                         continue
-                    relative = entry.relative_to(ws)
-                    rel = relative.as_posix()
-                    arcname = f"{PREFIX_WORKSPACES}{aid}/{rel}"
-                    try:
-                        if rel == f"agent.json":
-                            zf.writestr(
-                                arcname,
-                                history_agent_config_bytes(
-                                    ws,
-                                    history_filename,
-                                ),
-                            )
-                        else:
-                            zf.write(entry, arcname)
-                    except (PermissionError, OSError) as exc:
-                        # A file that can't be added (e.g. an open Chromium
-                        # cache file the backend has locked) must not abort
-                        # the whole backup; skip it and continue (#4916).
+                    source = snapshots.get(str(entry))
+                    if source is None:
                         skipped += 1
                         logger.warning(
-                            "Skipping %s (could not be added to backup): %s",
+                            "Skipping inaccessible backup file: %s",
                             entry,
-                            exc,
                         )
                         continue
+                    rel = entry.relative_to(ws).as_posix()
+                    arcname = f"{PREFIX_WORKSPACES}{aid}/{rel}"
+                    if rel == "agent.json":
+                        zf.writestr(
+                            arcname,
+                            history_agent_config_bytes(
+                                Path(source).read_bytes(),
+                                history_filename,
+                            ),
+                        )
+                    else:
+                        zf.write(source, arcname)
                     file_count += 1
+                current_manifest = _session_manifest(ws)
+                if (
+                    current_manifest[:3] != manifest[:3]
+                    or current_manifest[4] != manifest[4]
+                ):
+                    raise RuntimeError(
+                        "conversation metadata changed; retry backup",
+                    )
             if skipped:
                 logger.warning(
                     "Agent '%s': skipped %d file(s) that could not be "
@@ -165,7 +304,7 @@ def add_secrets(zf: zipfile.ZipFile, stop_event=None) -> bool:
     (cancelled), ``True`` otherwise.
     """
     if not SECRET_DIR.is_dir():
-        logger.warning("Secrets directory not found: %s", SECRET_DIR)
+        logger.warning("Secrets directory not found")
         return True
     file_count = 0
     for entry in sorted(SECRET_DIR.rglob("*")):
@@ -177,11 +316,7 @@ def add_secrets(zf: zipfile.ZipFile, stop_event=None) -> bool:
             )
             zf.write(entry, arcname)
             file_count += 1
-    logger.info(
-        "Secrets backed up: %d file(s) from %s",
-        file_count,
-        SECRET_DIR,
-    )
+    logger.info("Secrets backed up: %d file(s)", file_count)
     return True
 
 

@@ -15,6 +15,7 @@ from plugins.memory.powercontext.backend.client import PowerContextHTTPError
 from plugins.memory.powercontext.backend.manager import (
     PowerContextMemoryManager,
 )
+from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.governance.policy import GovernanceAction, GovernancePolicy
 from qwenpaw.governance.tool_registry import DEFAULT_REGISTRY
 from qwenpaw.memory import MemoryBackendContext
@@ -159,7 +160,7 @@ async def test_artifact_tools_register_real_agent_schemas_and_network_policy(
     manager = manager_for(tmp_path)
     manager._client = object()
     toolkit = await AgentBuilder().build_toolkit(
-        SimpleNamespace(),
+        AgentProfileConfig(id="agent-1", name="Test Agent"),
         memory_tools=manager.list_memory_tools(),
     )
     registered = {tool.name: tool for tool in toolkit.tool_groups[0].tools}

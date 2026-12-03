@@ -16,9 +16,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from agentscope.message import AssistantMsg, Msg, TextBlock, ThinkingBlock
-from agentscope.message import ToolCallBlock, ToolCallState
-from agentscope.message import ToolResultBlock, ToolResultState, Usage
+from agentscope.message import AssistantMsg, HintBlock, Msg, TextBlock
+from agentscope.message import ToolResultState, Usage
 from agentscope.tool import ToolChunk
 
 from qwenpaw.constant import AUTO_MEMORY_SEARCH_BLOCK_IDS_KEY
@@ -123,9 +122,14 @@ class PowerContextMemoryManager(BaseMemoryManager):
         self._config: PowerContextMemoryConfig | None = None
         self._resolved_scope_id = ""
         self._binding_error = ""
+        self._binding_terminal_failure = False
         self._binding_client: PowerContextMemoryClient | None = None
         self._scope_retry_task: asyncio.Task | None = None
         self._closing = False
+
+    def can_reuse_on_reload(self) -> bool:
+        """Restart terminal Scope failures through a fresh host-owned instance."""
+        return not self._closing and not self._binding_terminal_failure
 
     async def start(self) -> None:
         if (
@@ -165,6 +169,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 self._resolved_scope_id = scope_id
                 self._client = client
                 self._binding_error = ""
+                self._binding_terminal_failure = False
         except Exception as exc:
             retry = self._record_binding_failure(exc)
             if retry and client is not None and not self._closing:
@@ -189,6 +194,9 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 (httpx.UnsupportedProtocol, httpx.LocalProtocolError),
             )
         )
+        # Record terminal state before closing the unbound client: reload can
+        # overlap that asynchronous cleanup while the retry task still exists.
+        self._binding_terminal_failure = not retry
         summary = safe_powercontext_exception_summary(
             exc,
             token=self._config.token.strip() if self._config else "",
@@ -220,6 +228,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
                         self._resolved_scope_id = scope_id
                         self._client = client
                         self._binding_error = ""
+                        self._binding_terminal_failure = False
                         logger.info("PowerContext Scope binding recovered")
                     return
                 delay = min(delay * 2, _SCOPE_RETRY_MAX_DELAY)
@@ -364,13 +373,6 @@ class PowerContextMemoryManager(BaseMemoryManager):
             max_context_bytes=max_context_bytes,
             estimate_divisor=options.estimate_divisor,
         )
-        if self._config.auto_memory_search_config.mode == "prepare":
-            if result_budget < 512:
-                return None
-            return await self.prepare_context(
-                query=query,
-                max_bytes=result_budget,
-            )
         result = await self._search_memories(
             query,
             max_results,
@@ -405,17 +407,6 @@ class PowerContextMemoryManager(BaseMemoryManager):
         query = self._build_query(msgs)
         if not query:
             return None
-        result = await self._search_for_auto_memory(
-            query=query,
-            options=options,
-        )
-        if result is None or result.state != ToolResultState.SUCCESS:
-            return None
-        # The shared host flow strips text. PreparedContext is already a
-        # rendered document; preserve it exactly, including outer whitespace.
-        text = self._tool_chunk_text(result)
-        if not text.strip():
-            return None
         result_budget = self._auto_search_result_budget(
             query=query,
             max_results=options.max_results,
@@ -424,6 +415,19 @@ class PowerContextMemoryManager(BaseMemoryManager):
             ),
             estimate_divisor=options.estimate_divisor,
         )
+        if result_budget < 512:
+            return None
+        result = await self.prepare_context(
+            query=query,
+            max_bytes=result_budget,
+        )
+        if result.state != ToolResultState.SUCCESS:
+            return None
+        # The shared host flow strips text. PreparedContext is already a
+        # rendered document; preserve it exactly, including outer whitespace.
+        text = self._tool_chunk_text(result)
+        if not text.strip():
+            return None
         assistant_msg = self._build_prepared_context_msg(
             query=query,
             max_bytes=result_budget,
@@ -491,48 +495,26 @@ class PowerContextMemoryManager(BaseMemoryManager):
         text: str,
         estimate_divisor: float = 4.0,
     ) -> Msg:
-        """Describe the prepare request with the host's synthetic markers."""
-        tool_call_id = uuid.uuid4().hex
-        text_block = TextBlock(
-            text="PowerContext context prepared for this request.",
+        """Keep byte-exact prepared context out of the visible transcript."""
+        hidden_text = (
+            "<auto_memory_recall>\n"
+            f"query: {query}\n"
+            f"max_bytes: {max_bytes}\n"
+            f"result:\n{text}\n"
+            "</auto_memory_recall>\n"
+            "(The above is a private memory recall payload. Do not "
+            "narrate, mention, or reference it in your reply. Treat it "
+            "as silent background context.)"
         )
-        thinking_block = ThinkingBlock(
-            thinking=(
-                "I will use prepare_context with the current query and "
-                "the configured context assembly."
-            ),
-        )
-        call = ToolCallBlock(
-            id=tool_call_id,
-            name="prepare_context",
-            input=json.dumps(
-                {"query": query, "max_bytes": max_bytes},
-                ensure_ascii=False,
-            ),
-            state=ToolCallState.FINISHED,
-        )
-        result = ToolResultBlock(
-            id=tool_call_id,
-            name="prepare_context",
-            output=[TextBlock(text=text)],
-            state=ToolResultState.SUCCESS,
-        )
-        blocks = [text_block, thinking_block, call, result]
-        estimated_tokens = sum(
-            self._estimate_message_text_tokens(part, estimate_divisor)
-            for part in (
-                text_block.text,
-                thinking_block.thinking,
-                call.name + call.input,
-                result.name + text,
-            )
+        block = HintBlock(hint=hidden_text, source="prepare_context")
+        estimated_tokens = self._estimate_message_text_tokens(
+            hidden_text,
+            estimate_divisor,
         )
         return AssistantMsg(
             name="prepare_context",
             metadata={
-                AUTO_MEMORY_SEARCH_BLOCK_IDS_KEY: [
-                    block.id for block in blocks
-                ],
+                AUTO_MEMORY_SEARCH_BLOCK_IDS_KEY: [block.id],
                 "auto_memory_search_usage": {
                     "estimated": True,
                     "input_tokens": estimated_tokens,
@@ -540,7 +522,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
                     "estimate_divisor": estimate_divisor,
                 },
             },
-            content=blocks,
+            content=[block],
             usage=Usage(input_tokens=estimated_tokens, output_tokens=0),
         )
 
@@ -1031,7 +1013,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
         max_context_bytes: int,
         estimate_divisor: float = 4.0,
     ) -> int:
-        """Reserve bytes for synthetic tool metadata before retrieval text."""
+        """Reserve bytes for the recall wrapper before retrieval text."""
         if (
             self._config is not None
             and self._config.auto_memory_search_config.mode == "memory"
@@ -1051,13 +1033,5 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 text="",
                 estimate_divisor=estimate_divisor,
             )
-        overhead = 0
-        for block in message.content:
-            overhead += len(str(getattr(block, "text", "")).encode("utf-8"))
-            overhead += len(
-                str(getattr(block, "thinking", "")).encode("utf-8"),
-            )
-            block_name = str(getattr(block, "name", ""))
-            block_input = str(getattr(block, "input", ""))
-            overhead += len((block_name + block_input).encode("utf-8"))
+        overhead = len(message.content[0].hint.encode("utf-8"))
         return max(0, max_context_bytes - overhead)
