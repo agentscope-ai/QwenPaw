@@ -17,6 +17,7 @@ from plugins.bundle.chrome import extension_setup
 # pylint: disable=protected-access,unused-argument
 
 
+@pytest.mark.p1
 @pytest.mark.parametrize(
     ("base_path", "expected_path"),
     [("/app", "/app"), ("/my console", "/my%20console")],
@@ -52,6 +53,7 @@ def legacy_extension_setup(monkeypatch: pytest.MonkeyPatch):
     return installer
 
 
+@pytest.mark.p1
 @pytest.mark.parametrize("base_path", [None, "", " / "])
 def test_legacy_core_keeps_root_bridge_endpoint(
     monkeypatch: pytest.MonkeyPatch,
@@ -68,6 +70,7 @@ def test_legacy_core_keeps_root_bridge_endpoint(
     )
 
 
+@pytest.mark.p2
 def test_legacy_core_rejects_prefix_before_installing(
     monkeypatch: pytest.MonkeyPatch,
     legacy_extension_setup,
@@ -82,6 +85,7 @@ def test_legacy_core_rejects_prefix_before_installing(
     assert not (tmp_path / ".qwenpaw").exists()
 
 
+@pytest.mark.p2
 def test_prefix_capable_core_rejects_invalid_bridge_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -256,7 +260,7 @@ def test_windows_chrome_locator_uses_local_appdata_install(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     chrome = tmp_path / "Google" / "Chrome" / "Application" / "chrome.exe"
-    chrome.parent.mkdir(parents=True)
+    chrome.parent.mkdir(parents=True, exist_ok=True)
     chrome.touch()
 
     class MissingRegistry:

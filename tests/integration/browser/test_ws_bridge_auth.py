@@ -13,6 +13,7 @@ from qwenpaw.browser.control_link.chrome import ws_handler
 from qwenpaw.browser.control_link.chrome.bridge import NMBridge
 
 
+@pytest.mark.p1
 @pytest.mark.parametrize(
     ("base_path", "expected_path"),
     [("/app", "/app"), ("/my console", "/my%20console")],
