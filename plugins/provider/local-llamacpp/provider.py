@@ -95,6 +95,9 @@ class LocalProvider:
         if not self._started:
             return {"running": False, "initialized": False}
         describe = getattr(self._manager, "get_engine_server_status", None)
+        # The engine-aware status method is optional so a manager built by an
+        # older plugin copy still reports through the engine-agnostic call.
+        # pylint: disable=not-callable
         status = (
             describe(engine)
             if callable(describe)
