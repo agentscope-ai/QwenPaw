@@ -578,7 +578,7 @@ def test_session_switch_abandoned_target_cannot_navigate(page, destination):
 @pytest.mark.chat
 def test_session_switch_browser_back_releases_submission_lock(page: Page):
     page.set_viewport_size({"width": 1280, "height": 844})
-    held, submissions, history = _switch_fixture(page)
+    held, submissions, history = _switch_fixture(page, running=True)
     page.add_init_script(
         "localStorage.setItem('qwenpaw_auth_token', 'switch-smoke-token');"
         "localStorage.setItem('qwenpaw_sidebar_collapsed', 'false');"
@@ -590,25 +590,38 @@ def test_session_switch_browser_back_releases_submission_lock(page: Page):
 
     target.click()
     page.wait_for_function("window.__heldSwitchCount >= 1")
+    # A running chat is not cached by preload, so SDK adoption fetches again.
+    held.pop(0).fulfill(json=history(SWITCH_B))
     expect(page).to_have_url(re.compile(rf"/chat/{SWITCH_B}$"))
+    page.wait_for_function("window.__heldSwitchCount >= 2")
+    opening = page.get_by_role("status").filter(has_text="Switch target B")
+    expect(opening).to_be_visible()
 
     page.go_back()
     expect(page).to_have_url(re.compile(rf"/chat/{CHAT_ID}$"))
+    expect(opening).to_have_count(0)
+    target_history = {**history(SWITCH_B), "status": "idle"}
+    for route in held:
+        route.fulfill(json=target_history)
     expect(composer).to_be_editable()
     composer.fill("Submit from source A after Back")
-    with page.expect_request(
-        lambda request: "/api/console/chat" in request.url
-        and request.method == "POST"
+    with page.expect_response(
+        lambda response: "/api/console/chat" in response.url
+        and response.request.method == "POST"
     ) as sent:
         composer.press("Enter")
-    assert sent.value.post_data_json["session_id"] == CHAT_ID
-    assert submissions[-1]["session_id"] == CHAT_ID
+    assert sent.value.request.post_data_json["session_id"] == CHAT_ID
+    assert [item["session_id"] for item in submissions] == [CHAT_ID]
 
+    page.route(
+        re.compile(rf"/api/chats/{SWITCH_B}(?:\?|$)"),
+        lambda route: route.fulfill(json=target_history),
+    )
     target.click()
-    page.wait_for_function("window.__heldSwitchCount >= 2")
-    for route in held:
-        route.fulfill(json=history(SWITCH_B))
     expect(page).to_have_url(re.compile(rf"/chat/{SWITCH_B}$"))
+    expect(
+        page.get_by_text(f"History for {SWITCH_B}", exact=True)
+    ).to_be_visible()
     expect(composer).to_be_editable()
 
 
