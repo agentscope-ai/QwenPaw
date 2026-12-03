@@ -429,8 +429,8 @@ jobs:
       dry-run: ${{ inputs.dry_run }}
     secrets:
       OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
-      OSS_ACCESS_KEY_ID: ${{ secrets.OSS_PREFLIGHT_ACCESS_KEY_ID }}
-      OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_PREFLIGHT_ACCESS_KEY_SECRET }}
+      OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+      OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
 
   # ── Gate: publish jobs below run only if every prepare job above is green ──
 
