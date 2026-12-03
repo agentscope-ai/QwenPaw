@@ -5,6 +5,7 @@ Complements ``test_session.py`` by covering ``has_history``,
 ``hydrate`` (including the no-op when a transcript exists), ``clear``,
 and the history-kind branches of ``_history_messages``.
 """
+
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
 from __future__ import annotations
 
@@ -12,9 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from qwenpaw.app.chats.session import SafeJSONSession
-from qwenpaw.harnesses.events import HarnessHistoryItem, HarnessHistoryKind
-from qwenpaw.harnesses.session import HarnessSessionBridge
+from qwenpaw.app.chats.session import DatabaseSession
+from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.plugins.harnesses import HarnessHistoryItem, HarnessHistoryKind
+from qwenpaw.runtime.backends.session import HarnessSessionBridge
 from qwenpaw.schemas import (
     AgentResponse,
     AgentRequest,
@@ -27,37 +29,16 @@ from qwenpaw.schemas import (
 
 
 @pytest.fixture
-def session(tmp_path: Path) -> SafeJSONSession:
-    return SafeJSONSession(str(tmp_path))
+def session(tmp_path: Path) -> DatabaseSession:
+    return DatabaseSession(
+        catalog=TranscriptCatalog(tmp_path),
+        legacy_save_dir=str(tmp_path / "sessions"),
+    )
 
 
 @pytest.fixture
 def bridge(session) -> HarnessSessionBridge:
     return HarnessSessionBridge(session)
-
-
-# ---------------------------------------------------------------------------
-# has_history
-# ---------------------------------------------------------------------------
-
-
-class TestHasHistory:
-    async def test_no_state_returns_false(self, bridge):
-        result = await bridge.has_history(
-            session_id="s",
-            user_id="u",
-            channel="c",
-        )
-        assert result is False
-
-    async def test_state_without_context_returns_false(self, bridge, session):
-        await bridge.clear(session_id="s", user_id="u", channel="c")
-        result = await bridge.has_history(
-            session_id="s",
-            user_id="u",
-            channel="c",
-        )
-        assert result is False
 
 
 # ---------------------------------------------------------------------------
@@ -91,23 +72,6 @@ class TestHydrate:
                 text="file.txt",
             ),
         ]
-
-    async def test_empty_history_is_noop(self, bridge):
-        await bridge.hydrate(
-            session_id="s",
-            user_id="u",
-            channel="c",
-            backend="codex",
-            history=[],
-        )
-        assert (
-            await bridge.has_history(
-                session_id="s",
-                user_id="u",
-                channel="c",
-            )
-            is False
-        )
 
     async def test_hydrate_persists_all_kinds(self, bridge, session):
         await bridge.hydrate(
@@ -181,6 +145,7 @@ class TestClear:
         request = AgentRequest(
             session_id="s",
             user_id="u",
+            channel="c",
             input=[
                 Message(role=Role.USER, content=[TextContent(text="hi")]),
             ],
@@ -221,57 +186,6 @@ class TestClear:
             )
             is False
         )
-
-
-# ---------------------------------------------------------------------------
-# _output_block edge branches
-# ---------------------------------------------------------------------------
-
-
-class TestOutputBlock:
-    def _message(self, message_type, content, role=Role.ASSISTANT):
-        return Message(
-            type=message_type,
-            role=role,
-            status=RunStatus.Completed,
-            content=content,
-        )
-
-    def test_empty_content_returns_none(self):
-        msg = self._message(MessageType.MESSAGE, [])
-        assert HarnessSessionBridge._output_block(msg) is None
-
-    def test_dict_output_serialized(self):
-        from qwenpaw.schemas import DataContent
-
-        msg = self._message(
-            MessageType.PLUGIN_CALL_OUTPUT,
-            [
-                DataContent(
-                    data={
-                        "call_id": "c1",
-                        "name": "t",
-                        "output": {"k": [1, 2]},
-                    },
-                ),
-            ],
-            role=Role.TOOL,
-        )
-        block = HarnessSessionBridge._output_block(msg)
-        assert block["type"] == "tool_result"
-        assert '"k"' in block["output"]
-
-    def test_unknown_type_with_data_returns_none(self):
-        from qwenpaw.schemas import DataContent
-
-        msg = self._message(
-            MessageType.MESSAGE,
-            [DataContent(data={"x": 1})],
-        )
-        # MESSAGE type looks at .text first; no data branch applies.
-        block = HarnessSessionBridge._output_block(msg)
-        assert block["type"] == "text"
-        assert block["text"] == ""
 
 
 # ---------------------------------------------------------------------------

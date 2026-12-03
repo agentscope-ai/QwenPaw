@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import runpy
 import sqlite3
 import time
 from collections import deque
@@ -21,6 +22,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+if __package__:
+    from ....utils.sqlite_uri import sqlite_uri
+else:
+    # The isolated REPL imports this file without importing qwenpaw.
+    sqlite_uri = runpy.run_path(
+        str(Path(__file__).resolve().parents[3] / "utils/sqlite_uri.py"),
+    )["sqlite_uri"]
 
 _DEFAULT_ROW_CAP = 1000
 _DEFAULT_SEARCH_TURN_MAX_BYTES = 4 * 1024 * 1024
@@ -322,12 +331,22 @@ def _authorize(  # noqa: ANN001  # pylint: disable=unused-argument
     * ``INSERT``/``UPDATE``/``DELETE`` on ``hist`` — defense-in-depth over the
       read-only file handle (and these transitively block DDL on ``hist``).
 
+    * Immutable event/content tables are not model-facing Recall data.
+
     Everything else (scratch reads/writes, ``SELECT`` and read pragmas such as
     ``data_version`` on ``hist``, functions, transactions) is allowed.
     """
     if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
         return sqlite3.SQLITE_DENY
     if db_name == "hist" and action in _HIST_WRITE_ACTIONS:
+        return sqlite3.SQLITE_DENY
+    if (
+        db_name == "hist"
+        and action == sqlite3.SQLITE_READ
+        and arg1 in {"content_objects", "event_log"}
+    ):
+        # Immutable facts can contain quarantined originals. Recall reads
+        # the safe projection, never the conflict archive behind it.
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
 
@@ -388,7 +407,7 @@ class MemorySpace:
             self._history_root = abs_path.parent
             self._conn.execute(
                 "ATTACH DATABASE ? AS hist",
-                (f"file:{abs_path}?mode=ro",),
+                (sqlite_uri(abs_path, "ro"),),
             )
         # Lock the connection down AFTER our own ATTACH: the model runs
         # arbitrary SQL through sql_query/sql_exec, so guard at the engine

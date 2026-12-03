@@ -10,6 +10,145 @@ import {
 import { resetSessionModel } from "../session-settings/sessionModel";
 import { dispatchSessionModelChanged } from "../session-settings/sessionModelEvents";
 import { SessionThinking } from "./SessionThinking";
+import type { ThinkingView } from "./types";
+
+beforeEach(() => {
+  vi.mocked(sessionThinkingApi.get).mockReset();
+  vi.mocked(sessionThinkingApi.set).mockReset();
+  vi.mocked(resetSessionModel).mockReset();
+});
+
+const effortView: ThinkingView = {
+  model: "reasoning-model",
+  model_name: "Reasoning model",
+  model_key: "fixture:reasoning-model",
+  control: {
+    kind: "effort",
+    efforts: ["low", "medium", "high"],
+    supports_off: true,
+  },
+  value: { level: "low" },
+  effective: { level: "low" },
+  source: "session",
+  reason: null,
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function chooseEffort(key: string, keyCode: number) {
+  const slider = screen.getByRole("slider");
+  fireEvent.keyDown(slider, { key, keyCode });
+  fireEvent.keyUp(slider, { key, keyCode });
+}
+
+it("keeps the panel and latest effort stable across slow, ordered saves", async () => {
+  vi.mocked(sessionThinkingApi.get).mockResolvedValue(effortView);
+  const first = deferred<ThinkingView>();
+  const second = deferred<ThinkingView>();
+  vi.mocked(sessionThinkingApi.set)
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  const { container } = renderWithProviders(
+    <SessionThinking agentId="a" sessionId="s" chatId="c" />,
+  );
+  const slider = await screen.findByRole("slider");
+  await waitFor(() =>
+    expect(slider).not.toHaveAttribute("aria-disabled", "true"),
+  );
+  const title = container.querySelector("section strong")!;
+  chooseEffort("End", 35);
+  await waitFor(() => expect(sessionThinkingApi.set).toHaveBeenCalledTimes(1));
+  expect(title).toHaveTextContent("thinkingControl.high");
+  expect(slider).toHaveAttribute("aria-valuenow", "3");
+  expect(slider).not.toHaveAttribute("aria-disabled", "true");
+  expect(container.querySelector('[class*="spin-blur"]')).toBeNull();
+
+  chooseEffort("ArrowLeft", 37);
+  expect(title).toHaveTextContent("thinkingControl.medium");
+  expect(slider).toHaveAttribute("aria-valuenow", "2");
+  expect(sessionThinkingApi.set).toHaveBeenCalledTimes(1);
+  await act(async () =>
+    first.resolve({ ...effortView, value: { level: "high" } }),
+  );
+  await waitFor(() => expect(sessionThinkingApi.set).toHaveBeenCalledTimes(2));
+  expect(title).toHaveTextContent("thinkingControl.medium");
+  expect(slider).toHaveAttribute("aria-valuenow", "2");
+  await act(async () =>
+    second.resolve({ ...effortView, value: { level: "medium" } }),
+  );
+  expect(title).toHaveTextContent("thinkingControl.medium");
+  expect(slider).toHaveAttribute("aria-valuenow", "2");
+  expect(
+    vi.mocked(sessionThinkingApi.set).mock.calls.map((call) => call[2]),
+  ).toEqual([{ level: "high" }, { level: "medium" }]);
+});
+
+it("restores the last confirmed effort if the latest queued save fails", async () => {
+  vi.mocked(sessionThinkingApi.get).mockResolvedValue(effortView);
+  const first = deferred<ThinkingView>();
+  const second = deferred<ThinkingView>();
+  vi.mocked(sessionThinkingApi.set)
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  const { container } = renderWithProviders(
+    <SessionThinking agentId="a" sessionId="s" chatId="c" />,
+  );
+  const slider = await screen.findByRole("slider");
+  await waitFor(() =>
+    expect(slider).not.toHaveAttribute("aria-disabled", "true"),
+  );
+  chooseEffort("End", 35);
+  await waitFor(() => expect(sessionThinkingApi.set).toHaveBeenCalledTimes(1));
+  chooseEffort("ArrowLeft", 37);
+  await act(async () =>
+    first.resolve({ ...effortView, value: { level: "high" } }),
+  );
+  await waitFor(() => expect(sessionThinkingApi.set).toHaveBeenCalledTimes(2));
+  await act(async () => second.reject(new Error("save failed")));
+  expect(container.querySelector("section strong")).toHaveTextContent(
+    "thinkingControl.high",
+  );
+  expect(slider).toHaveAttribute("aria-valuenow", "3");
+});
+
+it("discards queued writes and responses when switching chats", async () => {
+  vi.mocked(sessionThinkingApi.get).mockResolvedValue(effortView);
+  const first = deferred<ThinkingView>();
+  vi.mocked(sessionThinkingApi.set)
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ ...effortView, value: { level: "medium" } });
+  const { rerender } = renderWithProviders(
+    <SessionThinking agentId="a" sessionId="s" chatId="c" />,
+  );
+  const slider = await screen.findByRole("slider");
+  await waitFor(() =>
+    expect(slider).not.toHaveAttribute("aria-disabled", "true"),
+  );
+  chooseEffort("End", 35);
+  await waitFor(() => expect(sessionThinkingApi.set).toHaveBeenCalledTimes(1));
+  chooseEffort("ArrowLeft", 37);
+  rerender(<SessionThinking agentId="a" sessionId="other" chatId="other" />);
+  await waitFor(() =>
+    expect(sessionThinkingApi.get).toHaveBeenLastCalledWith(
+      "a",
+      "other",
+      "other",
+    ),
+  );
+  await act(async () =>
+    first.resolve({ ...effortView, value: { level: "high" } }),
+  );
+  await waitFor(() => expect(sessionThinkingApi.set).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("slider")).toHaveAttribute("aria-valuenow", "1");
+});
 
 const { messageError } = vi.hoisted(() => ({ messageError: vi.fn() }));
 
@@ -40,6 +179,30 @@ vi.mock("../../pages/Chat/ModelSelector/ModelPickerPopover", () => ({
     </>
   ),
 }));
+
+it("reports decision configuration without a second decision-model switch", async () => {
+  const onDecisionConfiguredChange = vi.fn();
+  vi.mocked(sessionThinkingApi.get).mockResolvedValue({
+    ...effortView,
+    decision_model_configured: true,
+  });
+  renderWithProviders(
+    <SessionThinking
+      agentId="agent"
+      sessionId="session"
+      onDecisionConfiguredChange={onDecisionConfiguredChange}
+    />,
+  );
+  await screen.findByRole("slider");
+  expect(onDecisionConfiguredChange).toHaveBeenLastCalledWith(true);
+  const advanced = screen.queryByText("chat.sessionSettings.advanced");
+  if (advanced) fireEvent.click(advanced);
+  expect(
+    screen.queryByRole("switch", {
+      name: "chat.sessionSettings.decisionEnabled",
+    }),
+  ).not.toBeInTheDocument();
+});
 
 const thinkingView = {
   model: "qwen",

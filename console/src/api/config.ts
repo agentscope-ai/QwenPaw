@@ -1,7 +1,20 @@
 declare const VITE_API_BASE_URL: string;
 declare const TOKEN: string;
+import { isPlatformWebApp } from "../features/platform-web/client";
+import { consoleHost } from "../features/platform-web/context";
 
 const AUTH_TOKEN_KEY = "qwenpaw_auth_token";
+let runtimeApiBaseUrl: string | null = null;
+
+/** Desktop clients receive their host address from the native supervisor. */
+export function setRuntimeApiBaseUrl(url: string): void {
+  runtimeApiBaseUrl = url;
+}
+
+export function getApiBaseUrl(): string {
+  return consoleHost?.apiBase ?? runtimeApiBaseUrl ?? VITE_API_BASE_URL ?? "";
+}
+
 let authCleanup: Promise<unknown> = Promise.resolve();
 
 /** Serialize cookie updates so a late old-account response cannot win. */
@@ -28,7 +41,7 @@ function clearBrowserSessions(): void {
  * @returns Full API URL (e.g., "http://localhost:8088/api/models" or "/api/models")
  */
 export function getApiUrl(path: string): string {
-  const base = VITE_API_BASE_URL || "";
+  const base = getApiBaseUrl();
   const apiPrefix = "/api";
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   return `${base}${apiPrefix}${normalizedPath}`;
@@ -40,6 +53,7 @@ export function getApiUrl(path: string): string {
  * @returns API token string or empty string
  */
 export function getApiToken(): string {
+  if (isPlatformWebApp) return "";
   const stored = localStorage.getItem(AUTH_TOKEN_KEY);
   if (stored) return stored;
   return typeof TOKEN !== "undefined" ? TOKEN : "";
@@ -69,7 +83,7 @@ export function clearAuthToken(): void {
  * port and finally the default desktop backend port.
  */
 export function getApiPort(): number {
-  const base = VITE_API_BASE_URL || "";
+  const base = getApiBaseUrl();
   if (base) {
     try {
       const url = new URL(base);

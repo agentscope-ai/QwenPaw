@@ -26,8 +26,10 @@ from agentscope.tool import ToolChunk
 
 from ...config.context import get_current_workspace_dir
 from ...constant import EnvVarLoader, WORKING_DIR
+from ...runtime.turn_context import detached_turn_context
 from ...runtime.tool_registry import tool_descriptor
 from ...utils.io_utils import make_dirs_async, run_sync_io, write_bytes_async
+from ...utils.outbound_media import stage_outbound_file
 from ...providers.capping_formatter import MAX_INLINE_MEDIA_BYTES
 from .file_io import _path_to_file_url, _resolve_file_path
 from ..utils.image_freezing import (
@@ -504,36 +506,22 @@ async def _probe_multimodal_if_needed(
     For ``video``: runs the full probe and waits for the video result,
     since video support cannot be inferred from the image probe alone.
 
-    Uses the same agent-specific model resolution as
-    ``_get_active_model_info`` so that per-agent model overrides are
-    respected.
+    Uses the same executing-model resolution as ``_get_active_model_info``
+    so capability checks and probes target the same provider/model.
 
     Returns the probe result (True/False) for the requested media type,
     or None if no probe was needed or the probe failed.
     """
     try:
-        from ..prompt import _get_active_model_info
+        from ..prompt import _get_active_model_info, _get_active_model_slot
         from ...providers.provider_manager import ProviderManager
 
         model_info, _ = await run_sync_io(_get_active_model_info)
         if model_info is None or model_info.supports_multimodal is not None:
             return None
 
-        # Resolve agent-specific active model (mirrors _get_active_model_info)
         manager = ProviderManager.get_instance()
-        active = None
-        try:
-            from ...app.agent_context import get_current_agent_id
-            from ...config.config import load_agent_config
-
-            agent_id = get_current_agent_id()
-            agent_config = load_agent_config(agent_id)
-            if agent_config.active_model:
-                active = agent_config.active_model
-        except Exception:
-            pass
-        if not active:
-            active = await run_sync_io(manager.get_active_model)
+        active = await run_sync_io(_get_active_model_slot)
         if not active:
             return None
 
@@ -562,6 +550,7 @@ async def _probe_multimodal_if_needed(
                     active.provider_id,
                     active.model,
                 ),
+                context=detached_turn_context(),
             )
         else:
             # video: must run full probe to get video result
@@ -592,7 +581,9 @@ def _check_multimodal_support(media_type: str = "image") -> bool:
     """Check whether the active model supports the given media type (sync).
 
     For ``image``: returns True when supports_image or supports_multimodal
-    is explicitly True.
+    is explicitly True. A negative persisted verdict is checked against
+    resolved image metadata, but generic resolved multimodal support does
+    not authorize images.
     For ``video``: returns True only when supports_video is explicitly True.
 
     Returns False for unknown (None) or explicitly unsupported (False).
@@ -607,11 +598,31 @@ def _check_multimodal_support(media_type: str = "image") -> bool:
             return True
         if media_type == "video":
             return model_info.supports_video is True
-        # image: True if supports_image or the combined supports_multimodal
-        return (
+        if (
             model_info.supports_image is True
             or model_info.supports_multimodal is True
-        )
+        ):
+            return True
+        try:
+            from ..prompt import _get_active_model_slot
+            from ...providers.provider_manager import ProviderManager
+
+            active = _get_active_model_slot()
+            if not active:
+                return False
+            provider = ProviderManager.get_instance().get_provider(
+                active.provider_id,
+            )
+            if provider is None:
+                return False
+            resolved = provider.resolve_model_info(active.model)
+            return resolved.supports_image is True
+        except Exception:
+            logger.debug(
+                "Resolved image capability check failed",
+                exc_info=True,
+            )
+            return False
     except Exception:
         return True
 
@@ -880,7 +891,15 @@ async def view_video(video_path: str) -> ToolChunk:
     if err is not None:
         return err
 
-    file_url = _path_to_file_url(str(resolved))
+    try:
+        snapshot = await stage_outbound_file(resolved)
+    except (OSError, ValueError) as exc:
+        return ToolChunk(
+            is_last=True,
+            state=ToolResultState.SUCCESS,
+            content=[TextBlock(text=f"Error: failed to stage video: {exc}")],
+        )
+    file_url = _path_to_file_url(str(snapshot))
     text_msg = (
         fallback_hint if fallback_hint else f"Video loaded: {resolved.name}"
     )
@@ -988,7 +1007,17 @@ async def view_audio(audio_path: str) -> ToolChunk:
                 ],
             )
 
-        file_url = _path_to_file_url(audio_file)
+        try:
+            snapshot = await stage_outbound_file(audio_file)
+        except (OSError, ValueError) as exc:
+            return ToolChunk(
+                is_last=True,
+                state=ToolResultState.SUCCESS,
+                content=[
+                    TextBlock(text=f"Error: failed to stage audio: {exc}"),
+                ],
+            )
+        file_url = _path_to_file_url(str(snapshot))
         return ToolChunk(
             is_last=True,
             state=ToolResultState.SUCCESS,

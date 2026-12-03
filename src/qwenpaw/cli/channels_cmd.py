@@ -12,9 +12,11 @@ from qwenpaw.exceptions import (
     AppBaseException,
 )
 
+from ..app.channels.catalog import get_configurable_channel_catalog
 from ..app.channels.registry import get_channel_registry
 from ..config import get_available_channels, load_config
 from ..config.config import (
+    BaseChannelConfig,
     Config,
     ConsoleConfig,
     DiscordConfig,
@@ -59,7 +61,7 @@ _ALL_CHANNEL_NAMES = {
 CHANNEL_NAMES = _ALL_CHANNEL_NAMES
 
 
-def _get_channel_names() -> dict[str, str]:
+def _get_channel_names(catalog) -> dict[str, str]:
     """Return channel key -> display name (built-in + plugins)."""
     available = get_available_channels()
     registry = get_channel_registry()
@@ -69,11 +71,15 @@ def _get_channel_names() -> dict[str, str]:
             cls = registry[key]
             out[key] = (
                 getattr(cls, "display_name", None)
-                or key.replace(
-                    "_",
-                    " ",
-                ).title()
+                or key.replace("_", " ").title()
             )
+    from ..plugins.registry import PluginRegistry
+
+    for key, row in PluginRegistry().get_channel_catalog().items():
+        if row.description_record is not None:
+            out[key] = row.label or key.replace("_", " ").title()
+    for key, row in catalog.items():
+        out.setdefault(key, row.get("label") or key.replace("_", " ").title())
     return out
 
 
@@ -327,11 +333,15 @@ def configure_wechat(current_config: WeChatConfig) -> WeChatConfig:
         "persisted to bot_token_file; it is not prompted here.",
     )
 
+    click.echo(
+        f"Leave the token file path blank to use wechat/wechat_bot_token "
+        f"in this agent's workspace.\n"
+        f"Example for the default agent in a standard installation:\n"
+        f"  ~/.qwenpaw/workspaces/default/wechat/wechat_bot_token",
+    )
     bot_token_file = click.prompt(
-        "bot_token file path",
-        default=(
-            current_config.bot_token_file or "~/.qwenpaw/wechat_bot_token"
-        ),
+        f"Bot Token file path",
+        default=current_config.bot_token_file or f"",
         type=str,
     )
     current_config.bot_token_file = bot_token_file
@@ -633,6 +643,11 @@ _CLI_CHANNEL_PLUGINS_LOADED = False
 
 def _load_channel_plugins_for_cli() -> None:
     """Load installed channel plugins before building the CLI menu."""
+    if click.get_current_context(silent=True) is not None:
+        from .plugin_resources import ensure_resources
+
+        ensure_resources("channels")
+        return
     global _CLI_CHANNEL_PLUGINS_LOADED
     if _CLI_CHANNEL_PLUGINS_LOADED:
         return
@@ -644,6 +659,7 @@ def _load_channel_plugins_for_cli() -> None:
         loader.load_all_plugins(
             configs=config.plugins,
             types=["channel"],
+            activate=False,
         ),
     )
     _CLI_CHANNEL_PLUGINS_LOADED = True
@@ -669,10 +685,20 @@ def _plugin_configure(
     return current
 
 
-def get_channel_configurators() -> dict:
+def get_channel_configurators(catalog=None) -> dict:
     """Return channel configurators (built-in + plugin get_configurator)."""
     available = get_available_channels()
     registry = get_channel_registry()
+    from ..plugins.registry import PluginRegistry
+
+    descriptors = {
+        key: row
+        for key, row in PluginRegistry().get_channel_catalog().items()
+        if row.description_record is not None
+    }
+    if catalog is None:
+        catalog = get_configurable_channel_catalog()
+    available = tuple(dict.fromkeys((*available, *descriptors, *catalog)))
     out = {
         k: v for k, v in _ALL_CHANNEL_CONFIGURATORS.items() if k in available
     }
@@ -715,10 +741,12 @@ def get_channel_configurators() -> dict:
         if key in out:
             continue
         ch_cls = registry.get(key)
-        if ch_cls is None:
+        if ch_cls is None and key not in descriptors and key not in catalog:
             continue
         display = (
             getattr(ch_cls, "display_name", None)
+            or (descriptors[key].label if key in descriptors else None)
+            or catalog.get(key, {}).get("label")
             or key.replace(
                 "_",
                 " ",
@@ -755,7 +783,8 @@ def configure_channels_interactive(config: Config) -> None:
     Mutates *config.channels* in-place.
     """
     _load_channel_plugins_for_cli()
-    configurators = get_channel_configurators()
+    catalog = get_configurable_channel_catalog()
+    configurators = get_channel_configurators(catalog)
     registry = get_channel_registry()
     click.echo("\n=== Channel Configuration ===")
 
@@ -791,7 +820,10 @@ def configure_channels_interactive(config: Config) -> None:
                 if ch_cls
                 else None
             )
-            current_config = default or {"enabled": False, "bot_prefix": ""}
+            current_config = default or dict(
+                catalog.get(choice, {}).get("defaults")
+                or {"enabled": False, "bot_prefix": ""},
+            )
         updated_config = configure_func(current_config)
         setattr(config.channels, choice, updated_config)
 
@@ -813,7 +845,19 @@ def configure_channels_interactive(config: Config) -> None:
 # ── CLI commands ───────────────────────────────────────────────────
 
 
-@click.group("channels")
+class _ChannelsGroup(click.Group):
+    def list_commands(self, ctx):
+        return sorted(set(super().list_commands(ctx)) | {"receipts"})
+
+    def get_command(self, ctx, name):
+        if name == "receipts":
+            from .receipts_cmd import receipts_group
+
+            return receipts_group
+        return super().get_command(ctx, name)
+
+
+@click.group("channels", cls=_ChannelsGroup)
 def channels_group() -> None:
     """Manage channel configuration
     (iMessage/Discord/DingTalk/Feishu/QQ/Console)."""
@@ -849,6 +893,27 @@ def _channel_enabled(ch) -> bool:
     return False
 
 
+def _channel_display_fields(config, metadata):
+    """Show declared settings and mask fields marked as credentials."""
+    fields = {
+        field["name"]: field.get("type")
+        for field in (metadata.get("config_fields") or ())
+    }
+    properties = metadata.get("config_schema", {}).get("properties", {})
+    public_fields = fields.keys() | BaseChannelConfig.model_fields.keys()
+    for name, value in _channel_config_fields(config):
+        if isinstance(config, dict) and name not in public_fields:
+            continue
+        schema = properties.get(name, {})
+        secret = (
+            name in _SECRET_FIELDS
+            or fields.get(name) == "password"
+            or schema.get("writeOnly") is True
+            or schema.get("format") == "password"
+        )
+        yield name, _mask(str(value)) if secret else value
+
+
 @channels_group.command("list")
 @click.option(
     "--agent-id",
@@ -858,6 +923,7 @@ def _channel_enabled(ch) -> bool:
 def list_cmd(agent_id: str) -> None:
     """Show current channel configuration."""
     try:
+        _load_channel_plugins_for_cli()
         agent_config = load_agent_config(agent_id)
         click.echo(f"Channels for agent: {agent_id}\n")
 
@@ -868,7 +934,12 @@ def list_cmd(agent_id: str) -> None:
         extra = (
             getattr(agent_config.channels, "__pydantic_extra__", None) or {}
         )
-        for key, name in _get_channel_names().items():
+        catalog = get_configurable_channel_catalog()
+        names = _get_channel_names(catalog)
+        unavailable = set(extra) - names.keys()
+        for key in unavailable:
+            names[key] = key
+        for key, name in names.items():
             ch = getattr(agent_config.channels, key, None)
             if ch is None:
                 ch = extra.get(key)
@@ -880,15 +951,18 @@ def list_cmd(agent_id: str) -> None:
                 else click.style("disabled", fg="red")
             )
             click.echo(f"\n{'─' * 40}")
-            click.echo(f"  {name}  [{status}]")
+            availability = (
+                " [plugin unavailable]" if key in unavailable else ""
+            )
+            click.echo(f"  {name}  [{status}]{availability}")
             click.echo(f"{'─' * 40}")
 
-            for field_name, value in _channel_config_fields(ch):
-                display = (
-                    _mask(str(value))
-                    if field_name in _SECRET_FIELDS
-                    else value
-                )
+            if key in unavailable:
+                continue
+            for field_name, display in _channel_display_fields(
+                ch,
+                catalog.get(key, {}),
+            ):
                 click.echo(f"  {field_name:20s}: {display}")
 
         click.echo()

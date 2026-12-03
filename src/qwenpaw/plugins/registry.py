@@ -2,22 +2,29 @@
 # pylint:disable=too-many-nested-blocks
 """Central plugin registry."""
 
-from __future__ import annotations
-
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Type
 from dataclasses import dataclass, field
 import logging
 
 from fastapi import APIRouter
 
+from ..memory.registry import memory_registry
+from .doctor import DOCTOR
+from .extensions import ExtensionPoint
+from .errors import SDKError
+
 if TYPE_CHECKING:
     from ..governance.tool_policy import ToolPolicyHookRegistration
+    from ._contributions import _Contribution
+    from .channel_adapter import ChannelDescription
 
 logger = logging.getLogger(__name__)
+_BUILTIN_EXTENSION_POINTS = (DOCTOR,)
 
 # Registered on the console SPA catch-all in ``_app.py`` so plugin HTTP
 # routes can be inserted *before* it (routes appended later would lose).
 _CONSOLE_SPA_CATCHALL_ROUTE_NAME = "qwenpaw_console_spa_catchall"
+_TRANSCRIPTION_BACKEND_OWNERS = {"local_whisper": "local-whisper"}
 
 
 def _find_console_spa_route_index(app: Any) -> Optional[int]:
@@ -69,15 +76,30 @@ class ProviderRegistration:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class DriverProtocolState:
+    """In-memory runtime facts; registration is an opaque identity token."""
+
+    plugin_id: str
+    generation: int
+    active: bool
+    blocked: bool
+    revoked: bool
+    registration: object = field(repr=False)
+
+
 @dataclass
 class HookRegistration:
-    """Hook registration record."""
+    """Owned hook, including host setup that may write persistent state."""
 
     plugin_id: str
     hook_name: str
     callback: Callable
     priority: int = 100
     reload_safe: bool = False
+    # TODO: Separate host preparation/commit from runtime activation.
+    # installation currently classifies mixed Tool/Skill setup callbacks.
+    installation: bool = False
 
 
 @dataclass
@@ -104,12 +126,17 @@ class ChannelRegistration:
 
     plugin_id: str
     channel_key: str
-    channel_class: Type
+    channel_class: Optional[Type] = None
     label: str = ""
     description: str = ""
     config_fields: List[Dict[str, Any]] = field(default_factory=list)
     icon: str = ""
     doc_url: Any = ""
+    description_record: Optional["ChannelDescription"] = None
+    runtime_settings: Any = None
+    global_enabled: bool = True
+    dependency_token: Any = None
+    owns_dependency_token: bool = False
 
 
 @dataclass
@@ -160,15 +187,34 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             return
 
         self._providers: Dict[str, ProviderRegistration] = {}
+        self.cli_contributions: Dict[tuple[str, str], "_Contribution"] = {}
+        self.extension_points: Dict[str, "ExtensionPoint[Any]"] = {
+            point.id: point for point in _BUILTIN_EXTENSION_POINTS
+        }
+        self.extensions: Dict[tuple[str, str, str], "_Contribution"] = {}
+        self._transcription_backends: Dict[str, Any] = {}
         self._startup_hooks: List[HookRegistration] = []
         self._shutdown_hooks: List[HookRegistration] = []
-        self._tool_policy_hooks: List[ToolPolicyHookRegistration] = []
+        self._tool_policy_hooks: List["ToolPolicyHookRegistration"] = []
         self._uninstall_hooks: List[HookRegistration] = []
         self._workspace_created_hooks: List[HookRegistration] = []
         self._control_commands: List[ControlCommandRegistration] = []
+        from .ownership import RuntimeOwners
+
+        self.runtime_owners = RuntimeOwners()
+        from .dependency_usage import DependencyUsageRegistry
+
+        self.dependency_usage = DependencyUsageRegistry(self.runtime_owners)
         self._channels: Dict[str, ChannelRegistration] = {}
+        self._driver_protocols: dict[str, Any] = {}
+        self._protocol_preparation = None
+        self.protocol_resolver: Optional[Callable] = None
+        self.protocol_eligibility: Optional[Callable] = None
+        self.channel_runtime = None
         self._runtime_helpers = None
         self._plugin_manifests: Dict[str, Dict[str, Any]] = {}
+        self._harness_manifests: Dict[str, Dict[str, Any]] = {}
+        self._harness_states: Dict[str, str] = {}
         self._middleware_registrations: List[MiddlewareRegistration] = []
         self._plugin_http_app: Optional[Any] = None
         self._http_router_registrations: List[HttpRouterRegistration] = []
@@ -176,12 +222,100 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         self._prompt_sections: List[PromptSectionRegistration] = []
         self._prompt_section_names: set = set()
         self._workspace_manager: Optional[Any] = None
+        self._backend_registry = None
         from .workspace_projector import WorkspaceProjector
 
         self.projector = WorkspaceProjector()
         self._stop_workspaces: dict[str, Any] = {}
 
         self._initialized = True
+
+    def register_driver_protocol(self, owner, spec) -> None:
+        """Reject duplicate protocol names before recording the exact owner."""
+        from .errors import SDKError
+
+        if spec.protocol in self._driver_protocols:
+            previous = self._driver_protocols[spec.protocol].owner
+            raise SDKError(
+                f"Driver protocol {spec.protocol!r} is already registered "
+                f"by plugin {previous.plugin_id!r}",
+            )
+        self._driver_protocols[spec.protocol] = owner
+
+    def unregister_driver_protocol(self, protocol, *, expected_owner) -> None:
+        """A retained handle may release only its own registration."""
+        current = self._driver_protocols.get(protocol)
+        if current is not None and current.owner is expected_owner:
+            del self._driver_protocols[protocol]
+
+    def register_protocol_preparation(self, service) -> None:
+        """Bind preparation and its callbacks to one explicit host owner."""
+        self._protocol_preparation = service
+        self.protocol_resolver = service.ensure_protocol
+        self.protocol_eligibility = service.eligible
+
+    def get_protocol_preparation(self):
+        return self._protocol_preparation
+
+    def unregister_protocol_preparation(self, service) -> None:
+        if self._protocol_preparation is service:
+            self._protocol_preparation = None
+            self.protocol_resolver = None
+            self.protocol_eligibility = None
+
+    def driver_protocol_loader(self, protocol, *, plugin_id):
+        """Find an existing owner's loader for host preparation bootstrap."""
+        descriptor = self._driver_protocols.get(protocol)
+        if descriptor is not None and descriptor.owner.plugin_id == plugin_id:
+            return descriptor.plugin._loader
+        return None
+
+    def describe_driver_protocol(self, protocol, *, loader=None):
+        """Read runtime ownership without discovery, I/O or admission changes."""
+        from .errors import SDKError
+
+        descriptor = self._driver_protocols.get(protocol)
+        if descriptor is None:
+            return None
+        owner = descriptor.owner
+        owner_loader = descriptor.plugin._loader
+        record = owner_loader.get_loaded_plugin(owner.plugin_id)
+        active = bool(
+            (loader is None or loader is owner_loader)
+            and record is not None
+            and record.enabled
+            and record.status == "active",
+        )
+        if active:
+            try:
+                descriptor.guard()
+            except SDKError:
+                active = False
+        return DriverProtocolState(
+            owner.plugin_id,
+            owner.generation,
+            active,
+            owner.plugin_id in owner_loader.startup_blocked_plugins,
+            descriptor.revoked,
+            descriptor,
+        )
+
+    @property
+    def backend_registry_initialized(self):
+        """Check declaration presence without importing backend machinery."""
+        return self._backend_registry is not None
+
+    @property
+    def backend_registry(self):
+        """Load only the declaration registry when harnesses are used."""
+        if self._backend_registry is None:
+            from ..runtime.backends.registry import BackendRegistry
+
+            self._backend_registry = BackendRegistry(
+                self.get_harness_manifests,
+                self.get_harness_states,
+            )
+        return self._backend_registry
 
     def register_tool_policy_hook(
         self,
@@ -212,7 +346,7 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         self._tool_policy_hooks.append(registration)
         self._tool_policy_hooks.sort(key=lambda hook: hook.priority)
 
-    def get_tool_policy_hooks(self) -> List[ToolPolicyHookRegistration]:
+    def get_tool_policy_hooks(self) -> List["ToolPolicyHookRegistration"]:
         """Return a priority-ordered snapshot of active tool policy hooks."""
         return self._tool_policy_hooks.copy()
 
@@ -264,6 +398,11 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             app: The root ``FastAPI`` instance.
         """
         self._plugin_http_app = app
+        if app is None:
+            return
+        from ._harness_http import install_gateway
+
+        install_gateway(self, app)
 
     def get_plugin_http_app(self) -> Optional[Any]:
         """Return the application that owns the native plugin lifecycle."""
@@ -377,6 +516,37 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             if r.plugin_id != plugin_id
         ]
 
+    def register_transcription_backend(self, backend_id: str, adapter) -> None:
+        """Reserve a backend ID until its owning plugin releases it."""
+        owner = _TRANSCRIPTION_BACKEND_OWNERS.get(backend_id)
+        if owner is not None and adapter.plugin_id != owner:
+            raise SDKError(
+                f"Transcription backend '{backend_id}' is reserved for '{owner}'",
+            )
+        if backend_id in self._transcription_backends:
+            raise ValueError(
+                f"Transcription backend '{backend_id}' already registered",
+            )
+        self._transcription_backends[backend_id] = adapter
+
+    def get_transcription_backend(self, backend_id: str):
+        backend = self._transcription_backends.get(backend_id)
+        owner = _TRANSCRIPTION_BACKEND_OWNERS.get(backend_id)
+        if (
+            backend is not None
+            and owner is not None
+            and backend.plugin_id != owner
+        ):
+            return None
+        return backend
+
+    def get_transcription_backends(self) -> Dict[str, Any]:
+        return self._transcription_backends.copy()
+
+    def drop_transcription_backend(self, backend_id: str, expected) -> None:
+        if self._transcription_backends.get(backend_id) is expected:
+            del self._transcription_backends[backend_id]
+
     def register_provider(
         self,
         plugin_id: str,
@@ -472,6 +642,12 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         """
         return self._workspace_manager
 
+    def get_driver_workspace(self, agent_id):
+        """Resolve the live or standalone owner, without starting a workspace."""
+        manager = self._workspace_manager
+        live = getattr(manager, "agents", getattr(manager, "workspaces", {}))
+        return live.get(agent_id) or self._stop_workspaces.get(agent_id)
+
     def register_stop_workspace(self, agent_id: str, workspace: Any) -> None:
         """Expose a standalone workspace without replacing the app manager."""
         existing = self._stop_workspaces.get(agent_id)
@@ -541,6 +717,7 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         hook_name: str,
         callback: Callable,
         priority: int = 100,
+        installation: bool = False,
     ):
         """Register a startup hook.
 
@@ -549,12 +726,14 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             hook_name: Hook name
             callback: Callback function
             priority: Priority (lower = earlier execution)
+            installation: Host setup that may write persistent state.
         """
         hook = HookRegistration(
             plugin_id=plugin_id,
             hook_name=hook_name,
             callback=callback,
             priority=priority,
+            installation=installation,
         )
         self._startup_hooks.append(hook)
         # Sort by priority (lower = earlier)
@@ -878,7 +1057,7 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         config_fields: Optional[List[Dict[str, Any]]] = None,
         icon: str = "",
         doc_url: Any = "",
-    ) -> None:
+    ) -> ChannelRegistration:
         """Register a custom channel from a plugin.
 
         Args:
@@ -937,10 +1116,14 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
                 )
 
         # Prevent overriding built-in channels
-        if normalized_key in BUILTIN_CHANNEL_KEYS:
+        from .official_channel_catalog import official_channel_owners
+
+        owners = official_channel_owners()
+        if normalized_key in BUILTIN_CHANNEL_KEYS or normalized_key in owners:
+            owner = owners.get(normalized_key, "builtin")
             raise ValueError(
-                f"Channel '{normalized_key}' conflicts with a built-in "
-                f"channel and cannot be registered by a plugin",
+                f"Channel '{normalized_key}' is reserved by owner '{owner}' "
+                f"and cannot be registered by plugin '{plugin_id}'",
             )
 
         if normalized_key in self._channels:
@@ -975,13 +1158,19 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             f"'{plugin_id}'",
         )
 
+        return self._channels[normalized_key]
+
     def get_registered_channels(self) -> Dict[str, ChannelRegistration]:
         """Get all plugin-registered channels.
 
         Returns:
             Dictionary of channel_key -> ChannelRegistration.
         """
-        return self._channels.copy()
+        return {
+            key: row
+            for key, row in self._channels.items()
+            if row.channel_class is not None
+        }
 
     def get_channel_registration(
         self,
@@ -995,13 +1184,132 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         Returns:
             ChannelRegistration or None.
         """
+        row = self._channels.get(channel_key)
+        return (
+            row
+            if row is not None
+            and (
+                row.channel_class is not None
+                or row.runtime_settings is not None
+            )
+            else None
+        )
+
+    def get_channel_catalog(self) -> Dict[str, ChannelRegistration]:
+        """Return static candidates and active class registrations."""
+        return self._channels.copy()
+
+    def get_channel_catalog_entry(
+        self,
+        channel_key: str,
+    ) -> Optional[ChannelRegistration]:
+        """Look up an owned row without claiming it is runtime-ready."""
         return self._channels.get(channel_key)
 
-    def unregister_channel(self, channel_key: str) -> bool:
+    def configure_channel_runtime(self, settings) -> None:
+        """Reserve selected keys independently of installed artifacts."""
+        if (
+            self.channel_runtime is not None
+            and self.channel_runtime != settings
+        ):
+            raise RuntimeError("CHANNEL_RUNTIME_ALREADY_CONFIGURED")
+        self.channel_runtime = settings
+
+    def has_channel_owners(self, plugin_id: str) -> bool:
+        """Compatibility query over the sole runtime custody authority."""
+        return any(
+            lease.key.kind == "channel"
+            for lease in self.runtime_owners.leases(plugin_id)
+        )
+
+    def register_channel_descriptor(
+        self,
+        plugin_id: str,
+        description: "ChannelDescription",
+        *,
+        runtime_settings=None,
+        global_enabled: bool = True,
+        dependency_token=None,
+    ) -> ChannelRegistration:
+        """Register host-owned static metadata without loading a driver."""
+        from ..app.channels.registry import BUILTIN_CHANNEL_KEYS
+
+        descriptor = description.descriptor
+        key = descriptor.channel_key
+        if plugin_id != description.plugin_id:
+            raise ValueError("Channel descriptor owner mismatch")
+        from ..app.channels.catalog import config_fields
+        from .official_channel_catalog import official_channel_owners
+
+        owner = official_channel_owners().get(key)
+        if key in BUILTIN_CHANNEL_KEYS or (owner and owner != plugin_id):
+            occupying = "builtin" if key in BUILTIN_CHANNEL_KEYS else owner
+            raise ValueError(
+                f"Channel '{key}' owner '{occupying}' conflicts with "
+                f"plugin '{plugin_id}'",
+            )
+        if key in self._channels:
+            owner = self._channels[key].plugin_id
+            raise ValueError(
+                f"Channel '{key}' is already registered by plugin '{owner}'",
+            )
+        fields = config_fields(
+            descriptor.config_schema,
+            descriptor.config_fields,
+        )
+        row = ChannelRegistration(
+            plugin_id=plugin_id,
+            channel_key=key,
+            label=descriptor.label["en"],
+            description=description.description,
+            config_fields=fields,
+            description_record=description,
+            runtime_settings=runtime_settings,
+            global_enabled=global_enabled,
+            dependency_token=dependency_token,
+        )
+        if (
+            global_enabled
+            and runtime_settings is not None
+            and dependency_token is None
+        ):
+            from .dependency_usage import DependencyDeclaration
+
+            row.dependency_token = self.dependency_usage.declare(
+                DependencyDeclaration(
+                    plugin_id,
+                    description.source_revision,
+                    description.requirements,
+                    None,
+                ),
+                pending=False,
+            )
+            row.owns_dependency_token = True
+        self._channels[key] = row
+        return row
+
+    def unregister_channel(
+        self,
+        channel_key: str,
+        *,
+        expected: Optional[ChannelRegistration] = None,
+    ) -> bool:
         """Drop one channel registration by key."""
-        if channel_key not in self._channels:
+        current = self._channels.get(channel_key)
+        if current is None or (
+            expected is not None and current is not expected
+        ):
             return False
+        if current.runtime_settings is not None and any(
+            lease.key.kind == "channel" and lease.key.name == channel_key
+            for lease in self.runtime_owners.leases(current.plugin_id)
+        ):
+            from .lifecycle import QuiescenceError
+
+            raise QuiescenceError("CHANNEL_INSTANCE_STILL_OWNED")
         del self._channels[channel_key]
+        if current.owns_dependency_token:
+            self.dependency_usage.withdraw(current.dependency_token)
         logger.info("Unregistered channel '%s'", channel_key)
         return True
 
@@ -1078,9 +1386,35 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         ]
         self._prompt_section_names.discard(name)
 
+    def get_cli(self, plugin_id, contribution_id):
+        """Return a revocable host reference to a registered CLI contribution."""
+        from ._contributions import get_cli
+
+        return get_cli(self, plugin_id, contribution_id)
+
+    def get_extensions(self, point, plugin_id=None):
+        """Return revocable host references for one supported contract."""
+        from ._contributions import get_extensions
+
+        return get_extensions(self, point, plugin_id=plugin_id)
+
     def leftover_registrations(self, plugin_id: str) -> List[str]:
         """Ledgered rows that are still present after teardown."""
-        leftovers: List[str] = []
+        leftovers: List[str] = [
+            f"transcription:{key}"
+            for key, item in self._transcription_backends.items()
+            if item.plugin_id == plugin_id
+        ]
+        leftovers.extend(
+            f"cli:{name}"
+            for owner, name in self.cli_contributions
+            if owner == plugin_id
+        )
+        leftovers.extend(
+            f"extension:{point}:{name}"
+            for point, owner, name in self.extensions
+            if owner == plugin_id
+        )
         leftovers.extend(
             f"http:{reg.prefix}"
             for reg in self._http_router_registrations
@@ -1150,11 +1484,37 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             manifest: Plugin manifest dictionary
         """
         self._plugin_manifests[plugin_id] = manifest
+        self.remember_harness_manifest(plugin_id, manifest)
         logger.debug(f"Registered manifest for plugin '{plugin_id}'")
 
     def drop_plugin_manifest(self, plugin_id: str) -> None:
         """Remove a stored manifest if present."""
         self._plugin_manifests.pop(plugin_id, None)
+        if plugin_id in self._harness_states:
+            self._harness_states[plugin_id] = "disabled"
+
+    def remember_harness_manifest(
+        self,
+        plugin_id,
+        manifest,
+        status="disabled",
+    ):
+        """Retain discovery metadata without granting runtime admission."""
+        if (manifest.get("meta") or {}).get("harnesses") is not None:
+            self._harness_manifests[plugin_id] = manifest
+            self._harness_states[plugin_id] = status
+        else:
+            self.forget_harness_manifest(plugin_id)
+
+    def forget_harness_manifest(self, plugin_id):
+        self._harness_manifests.pop(plugin_id, None)
+        self._harness_states.pop(plugin_id, None)
+
+    def get_harness_manifests(self):
+        return {**self._harness_manifests, **self._plugin_manifests}
+
+    def get_harness_states(self):
+        return self._harness_states.copy()
 
     def get_all_plugin_manifests(self) -> Dict[str, Dict[str, Any]]:
         """Get all plugin manifests.
@@ -1181,14 +1541,13 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
     def unregister_plugin(self, plugin_id: str) -> None:
         """Remove all in-memory registrations for a plugin.
 
-        Clears manifest, providers, hooks, channels, and control commands
-        that were registered under the given plugin_id.  Does not
-        touch disk or agent configurations.
+        Revokes owned contributions and removes manifest, providers, hooks,
+        channels, and control commands. Does not touch disk or agent
+        configurations.
 
         Args:
             plugin_id: Plugin identifier to remove
         """
-        from qwenpaw.memory import memory_registry
         from qwenpaw.market import market_registry
 
         self.assert_memory_backends_not_in_use(plugin_id)
@@ -1223,7 +1582,18 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
                 exc_info=True,
             )
 
-        self._plugin_manifests.pop(plugin_id, None)
+        for key, item in tuple(self._transcription_backends.items()):
+            if item.plugin_id == plugin_id:
+                item.closed = True
+                self.drop_transcription_backend(key, item)
+        self.drop_plugin_manifest(plugin_id)
+
+        for cli_key in tuple(self.cli_contributions):
+            if cli_key[0] == plugin_id:
+                del self.cli_contributions[cli_key]
+        for extension_key in tuple(self.extensions):
+            if extension_key[1] == plugin_id:
+                del self.extensions[extension_key]
 
         providers_to_remove = [
             pid
@@ -1369,8 +1739,6 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
 
     def assert_memory_backends_not_in_use(self, plugin_id: str) -> None:
         """Protect selected, starting, and draining memory backends."""
-        from qwenpaw.memory import memory_registry
-
         owned_memory = set(memory_registry.owned_by(plugin_id))
         if not owned_memory:
             return

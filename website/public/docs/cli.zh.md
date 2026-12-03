@@ -184,15 +184,12 @@ qwenpaw doctor fix -y --only seed-missing-agent-json,reset-invalid-agent-json
 
 管理 LLM 提供商和活跃模型。
 
-| 命令                                     | 说明                                   |
-| ---------------------------------------- | -------------------------------------- |
-| `qwenpaw models list`                    | 查看所有提供商、API Key 状态和当前模型 |
-| `qwenpaw models config`                  | 完整交互式配置：API Key → 选择模型     |
-| `qwenpaw models config-key [provider]`   | 单独配置某个提供商的 API Key           |
-| `qwenpaw models set-llm`                 | 只切换活跃模型（不改 API Key）         |
-| `qwenpaw models local`                   | 查看已下载的本地模型                   |
-| `qwenpaw models download <repo_id>`      | 下载一个本地模型（llama.cpp）          |
-| `qwenpaw models remove-local <model_id>` | 删除已下载的本地模型                   |
+| 命令                                   | 说明                                   |
+| -------------------------------------- | -------------------------------------- |
+| `qwenpaw models list`                  | 查看所有提供商、API Key 状态和当前模型 |
+| `qwenpaw models config`                | 完整交互式配置：API Key → 选择模型     |
+| `qwenpaw models config-key [provider]` | 单独配置某个提供商的 API Key           |
+| `qwenpaw models set-llm`               | 只切换活跃模型（不改 API Key）         |
 
 ```bash
 qwenpaw models list                    # 看当前状态
@@ -205,34 +202,11 @@ qwenpaw models set-llm                 # 只切换模型
 
 #### 本地模型
 
-QwenPaw 也支持通过 llama.cpp，Ollama 或 LM Studio 在本地运行模型——无需 API Key。
-但在此之前需要先下载对应的应用，例如 [Ollama](https://ollama.com/download) 或 [LM Studio](https://lmstudio.ai/download)。
-
-```bash
-# 下载模型（自动选择 Q4_K_M GGUF）
-qwenpaw models download Qwen/Qwen3-4B-GGUF
-
-# 从 ModelScope 下载
-qwenpaw models download Qwen/Qwen2-0.5B-Instruct-GGUF --source modelscope
-
-# 查看已下载模型
-qwenpaw models local
-
-# 删除已下载模型
-qwenpaw models remove-local <model_id>
-qwenpaw models remove-local <model_id> --yes   # 跳过确认
-```
-
-| 选项       | 简写 | 默认值        | 说明                                           |
-| ---------- | ---- | ------------- | ---------------------------------------------- |
-| `--source` | `-s` | `huggingface` | 下载源（`huggingface` 或 `modelscope`）        |
-| `--file`   | `-f` | _（自动）_    | 指定文件名。省略时自动选择（GGUF 优先 Q4_K_M） |
+启用 QwenPaw Local 插件后，可以在控制台管理 GGUF 模型，也可以用 `qwenpaw models download <仓库名>` 下载、`qwenpaw models local` 列出、`qwenpaw models remove-local <模型 ID>` 删除。插件安装、权重导入及启动见[QwenPaw Local 配置](./models#QwenPaw-Local-llamacpp-配置)。Ollama 和 LM Studio 的权重由各自的服务管理。
 
 #### Ollama 模型
 
 QwenPaw 集成 Ollama 以在本地运行模型。模型从 Ollama 守护进程动态加载——请先从 [ollama.com](https://ollama.com) 安装 Ollama。
-
-安装 Ollama SDK：`pip install 'qwenpaw[ollama]'`（或使用 `--extras ollama` 重新运行安装脚本）
 
 ```bash
 # 下载 Ollama 模型
@@ -250,11 +224,11 @@ qwenpaw models config           # 选择 Ollama → 从模型列表中选择
 qwenpaw models set-llm          # 切换到其他 Ollama 模型
 ```
 
-**与本地模型的主要区别：**
+**Ollama 和 QwenPaw Local 的区别：**
 
 - 模型来自 Ollama 守护进程（不由 QwenPaw 下载）
 - 使用 `ollama` 命令管理模型（非 `qwenpaw models`）
-- 通过 Ollama CLI 或 QwenPaw 添加/删除模型时，模型列表自动更新
+- 在 Ollama 中添加或删除权重后，在控制台点击 **更新模型列表** 同步候选模型
 
 > **注意：** API Key 的有效性需要用户自行保证，QwenPaw 不会验证。
 > 详见 [配置 — 模型提供商](./config#模型提供商)。
@@ -662,20 +636,21 @@ qwenpaw chats delete <chat_id>
 
 ### qwenpaw skills
 
-| 用法                                   | 位置参数                             | 选项                                                                                                                                                             |
-| -------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `qwenpaw skills list`                  | 无                                   | `--agent-id ID`（默认 `default`）或 `--pool`；workspace 支持 `--status all\|enabled\|disabled`（默认 `all`），Pool 不支持状态筛选                                |
-| `qwenpaw skills config`                | 无                                   | `--agent-id ID`（默认 `default`）；仅支持 workspace                                                                                                              |
-| `qwenpaw skills enable SKILL_NAME...`  | 一个或多个精确的 workspace 技能名    | `--agent-id ID`（默认 `default`）                                                                                                                                |
-| `qwenpaw skills disable SKILL_NAME...` | 一个或多个精确的 workspace 技能名    | `--agent-id ID`（默认 `default`）                                                                                                                                |
-| `qwenpaw skills info SKILL_NAME`       | 一个精确的技能名                     | `--agent-id ID`（默认 `default`）或 `--pool`                                                                                                                     |
-| `qwenpaw skills install BUNDLE_URL`    | 支持来源的技能 URL                   | `--pool` 导入 Pool；`--agent-id ID` 直接安装到该 workspace；二者互斥；为兼容旧用法，两者都不传时仍导入 Pool；`--enable/--no-enable` 仅支持 workspace（默认启用） |
-| `qwenpaw skills uninstall SKILL_NAME`  | 一个精确的技能名                     | `--pool` 从 Pool 删除；`--agent-id ID` 从该 workspace 删除；二者互斥；为兼容旧用法，两者都不传时仍操作 Pool                                                      |
-| `qwenpaw skills test SKILL`            | 本地技能目录，或作用域内的精确技能名 | `--agent-id ID`（按名称查找时默认 `default`）或 `--pool`；命令检查可用 `--base-url URL` 指定服务                                                                 |
+| 用法                                   | 位置参数                             | 选项                                                                                                                                                 |
+| -------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `qwenpaw skills list`                  | 无                                   | `--agent-id ID`（默认 `default`）或 `--pool`；workspace 支持 `--status all\|enabled\|disabled`（默认 `all`），Pool 不支持状态筛选                    |
+| `qwenpaw skills config`                | 无                                   | `--agent-id ID`（默认 `default`）；仅支持 workspace                                                                                                  |
+| `qwenpaw skills enable SKILL_NAME...`  | 一个或多个精确的 workspace 技能名    | `--agent-id ID`（默认 `default`）                                                                                                                    |
+| `qwenpaw skills disable SKILL_NAME...` | 一个或多个精确的 workspace 技能名    | `--agent-id ID`（默认 `default`）                                                                                                                    |
+| `qwenpaw skills info SKILL_NAME`       | 一个精确的技能名                     | `--agent-id ID`（默认 `default`）或 `--pool`                                                                                                         |
+| `qwenpaw skills install LOCATION`      | 支持来源的技能 URL，或本地技能目录   | `--pool`（URL 默认）、`--agent-id ID` 或 `--workspace PATH`（仅本地目录）；`--enable/--no-enable` 仅支持 workspace（默认启用）；`--json`             |
+| `qwenpaw skills uninstall SKILL_NAME`  | 一个精确的技能名                     | `--pool` 从 Pool 删除；`--agent-id ID` 从该 workspace 删除；二者互斥；为兼容旧用法，两者都不传时仍操作 Pool                                          |
+| `qwenpaw skills test SKILL`            | 本地技能目录，或作用域内的精确技能名 | `--agent-id ID`（按名称查找时默认 `default`）、`--pool` 或 `--workspace PATH`；agent 命令检查可用 `--base-url URL` 指定服务；`--json` 返回结构化结果 |
 
 ```bash
 qwenpaw skills install https://skills.sh/owner/repo/skill --pool  # 导入到本地技能池
 qwenpaw skills install https://skills.sh/owner/repo/skill --agent-id abc123  # 直接导入到特定智能体工作区
+qwenpaw skills install ./my_skill --agent-id abc123  # 导入本地编写或解压好的技能
 qwenpaw skills uninstall skill-creator --pool  # 从本地技能池移除
 qwenpaw skills uninstall skill-creator --agent-id abc123  # 从特定智能体工作区移除
 qwenpaw skills list --status enabled      # 只列出默认智能体已启用的技能
@@ -697,7 +672,21 @@ qwenpaw skills test ./my_skill
 
 # 同时检查目标 MCP 配置和命令名称
 qwenpaw skills test ./my_skill --agent-id abc123
+
+# 使用明确的工作区，返回机器可读结果
+qwenpaw skills test ./my_skill --workspace /path/to/workspace --json
 ```
+
+`install` 下载 URL 指向的技能，或将本地目录复制到工作区并登记。本地目录必须指定
+`--agent-id` 或 `--workspace`，不覆盖已有技能。`--workspace` 不能与 `--agent-id`
+或 `--pool` 同时使用。
+
+`test` 检查包格式、安全和声明的依赖，不执行技能。`test` 和 `install` 支持
+`--json`，结果包含 `ok`，失败时返回非零退出码。
+
+安全检查（包括 make-skill 发布）遵循 `security.skill_scanner.mode`：`block`
+阻止不安全结果，`warn` 告警但允许继续，`off` 不扫描。环境变量
+`QWENPAW_SKILL_SCAN_MODE` 可覆盖该设置。
 
 `skills config` 的复选框中可直接输入连续文本，即时缩小候选范围，无需用 ↑/↓
 逐条寻找；↑/↓ 仍可移动，空格切换，回车确认。
@@ -787,7 +776,7 @@ qwenpaw --host 0.0.0.0 --port 9090 cron list
 | `qwenpaw skills`    | `install` · `uninstall` · `list` · `config` · `enable` · `disable` · `info` · `test` |        否         |
 | `qwenpaw task`      | —                                                                                    |        否         |
 | `qwenpaw auth`      | `reset-password`                                                                     |        否         |
-| `qwenpaw plugin`    | `install` · `list` · `info` · `uninstall` · `validate`                               |        否         |
+| `qwenpaw plugin`    | `install` · `list` · `info` · `uninstall` · `validate` · `dependency-upgrade`        |        否         |
 | `qwenpaw acp`       | —                                                                                    |        否         |
 | `qwenpaw clean`     | —                                                                                    |        否         |
 | `qwenpaw shutdown`  | —                                                                                    |        否         |
@@ -804,6 +793,7 @@ qwenpaw --host 0.0.0.0 --port 9090 cron list
 - [控制台](./console) —— Web 管理界面
 - [频道配置](./channels) —— 钉钉、飞书、iMessage、Discord、QQ 详细步骤
 - [心跳](./heartbeat) —— 定时自检/摘要
+- [插件管理](./plugins#插件管理) —— 安装插件和确认共享包升级
 - [技能](./skills) —— 内置技能与自定义技能
 - [配置与工作目录](./config) —— 工作目录与 config.json
 - [多智能体](./multi-agent) —— 多智能体配置、管理与协作
