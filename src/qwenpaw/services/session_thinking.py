@@ -153,7 +153,7 @@ def session_preference(
     return ThinkingPreference.model_validate(raw) if raw is not None else None
 
 
-def _with_session_model(config, selected):
+def _with_session_model(config, selected, *, source: str | None = None):
     """Keep agent reasoning defaults attached to the agent's own model."""
     if selected is None:
         return config
@@ -163,7 +163,11 @@ def _with_session_model(config, selected):
     update = {f"active_model": selected}
     if default != selected:
         update.update(thinking_level=f"inherit", thinking_budget=None)
-    return config.model_copy(update=update)
+    copied = config.model_copy(update=update)
+    record_source = getattr(copied, f"record_active_model_source", None)
+    if callable(record_source):
+        record_source(source or f"session")
+    return copied
 
 
 def decision_model_configured(config) -> bool:
@@ -406,8 +410,10 @@ async def get_session_chat(ctx, *, chat=None):
 
 async def apply_chat_model_settings(config, meta=None, *, model_override=None):
     """Resolve thinking for the final model: request > session > defaults."""
-    selected, _source = select_chat_model(meta, model_override=model_override)
-    config = await run_sync_io(_with_session_model, config, selected)
+    selected, source = select_chat_model(meta, model_override=model_override)
+    config = await run_sync_io(
+        lambda: _with_session_model(config, selected, source=source),
+    )
     if meta:
 
         def selected_key():

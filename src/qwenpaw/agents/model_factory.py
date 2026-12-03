@@ -2515,6 +2515,7 @@ class _AgentModelSettings:
     """Model routing settings loaded for one agent."""
 
     model_slot: Any = None
+    explicit_model_slot: bool = False
     retry_config: RetryConfig | None = None
     rate_limit_config: RateLimitConfig | None = None
     fallback_slots: list[Any] = field(default_factory=list)
@@ -2540,6 +2541,12 @@ def _load_agent_model_settings(
                 return settings
             agent_config = load_agent_config(agent_id)
         settings.model_slot = agent_config.active_model
+        source_getter = getattr(agent_config, f"active_model_source", None)
+        model_source = source_getter() if callable(source_getter) else None
+        settings.explicit_model_slot = model_source in {
+            f"request",
+            f"session",
+        }
         settings.thinking_level = getattr(
             agent_config,
             "thinking_level",
@@ -2742,6 +2749,7 @@ def _resolve_effective_model_slot(
     agent_slot: Any,
     agent_label: str,
     is_hub: bool,
+    allow_disabled_fallback: bool = True,
 ) -> tuple[Any, Any]:
     """Resolve the effective model slot and provider before builder dispatch.
 
@@ -2776,9 +2784,9 @@ def _resolve_effective_model_slot(
 
     # Fix #8579: an agent's persisted run-config model may point at a
     # provider disabled after selection. Fall back to the global default
-    # instead of failing every request, while keeping complete per-request
-    # overrides strict.
-    if explicit:
+    # instead of failing every request, while keeping explicit per-request
+    # and saved session model selections strict.
+    if explicit or not allow_disabled_fallback:
         raise ProviderError(
             message=(
                 f"Provider '{model_slot.provider_id}' is disabled; "
@@ -2861,6 +2869,7 @@ def create_model_and_formatter(
         agent_slot=settings.model_slot,
         agent_label=agent_id or f"default",
         is_hub=is_hub,
+        allow_disabled_fallback=not settings.explicit_model_slot,
     )
 
     if provider is None:

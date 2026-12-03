@@ -141,25 +141,28 @@ def _active_models_info(
     )
 
 
+def _hub_active_models_info_sync(
+    manager: ProviderManager,
+    selected: ModelSlotConfig,
+) -> ActiveModelsInfo:
+    """Validate a Hub-managed slot against the catalog in one sync call."""
+    catalog = directory()
+    if selected.model not in {model[f"id"] for model in catalog[f"models"]}:
+        return _active_models_info(manager, None)
+    slot = ModelSlotConfig(provider_id=PROVIDER_ID, model=selected.model)
+    provider = managed_provider(catalog)
+    return _active_models_info(manager, slot, provider=provider)
+
+
 async def _hub_active_models_info(
     manager: ProviderManager,
     selected: ModelSlotConfig,
 ) -> ActiveModelsInfo:
-    """Validate a Hub-managed slot against the catalog in a single fetch."""
-    catalog = await run_sync_io(directory)
-    if selected.model not in {model[f"id"] for model in catalog[f"models"]}:
-        return _active_models_info(manager, None)
-    slot, _ = await run_sync_io(
-        managed_slot,
-        selected,
-        catalog=catalog,
-    )
-    provider = await run_sync_io(managed_provider, catalog)
+    """Validate a Hub-managed slot against the catalog in a single hop."""
     return await run_sync_io(
-        _active_models_info,
+        _hub_active_models_info_sync,
         manager,
-        slot,
-        provider=provider,
+        selected,
     )
 
 
@@ -1102,20 +1105,14 @@ async def get_active_models(
             await _load_agent_model(request, agent_id),
         )
 
+    agent_model: ModelSlotConfig | None = None
+    target_agent_id = agent_id
     try:
-        target_agent_id = agent_id
         if target_agent_id is None:
             workspace = await get_agent_for_request(request)
             target_agent_id = workspace.agent_id
 
         agent_model = await _load_agent_model(request, target_agent_id)
-        if agent_model:
-            return await _effective_agent_models_info(
-                manager,
-                target_agent_id,
-                agent_model,
-                is_hub=is_hub,
-            )
     except (
         HTTPException,
         OSError,
@@ -1127,6 +1124,14 @@ async def get_active_models(
             f"Failed to get agent-specific model: %s",
             exc,
             exc_info=True,
+        )
+
+    if agent_model and target_agent_id is not None:
+        return await _effective_agent_models_info(
+            manager,
+            target_agent_id,
+            agent_model,
+            is_hub=is_hub,
         )
 
     global_model = await _resolve_global_model_slot(manager, is_hub=is_hub)

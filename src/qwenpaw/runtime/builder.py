@@ -23,6 +23,7 @@ from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
 from ..providers.model_selection import (
     request_model_override,
     resolve_model_slot_override,
+    select_primary_model,
 )
 from ..services.session_thinking import apply_session_thinking
 from ..utils.io_utils import run_sync_io
@@ -383,13 +384,14 @@ class AgentBuilder:
         model_slot_override = request_model_override(
             getattr(ctx, "request", None),
         )
-        active = (
-            resolve_model_slot_override(model_slot_override)
-            or agent_config.active_model
+        request_override = resolve_model_slot_override(model_slot_override)
+        active = select_primary_model(
+            agent_config.active_model,
+            request_model=request_override,
         )
         if not (active and active.provider_id and active.model):
             active = await run_sync_io(
-                ProviderManager.get_instance().get_active_model,
+                lambda: ProviderManager.get_instance().get_active_model(),
             )
         if active is None or not active.provider_id or not active.model:
             from ..exceptions import ConfigurationException

@@ -24,7 +24,7 @@ except ImportError:
 
 from qwenpaw.agents import model_factory
 from qwenpaw.config import config as config_module
-from qwenpaw.config.config import ModelSlotConfig
+from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 from qwenpaw.providers import fallback_chat_model
 from qwenpaw.providers import hub_managed
 from qwenpaw.providers import provider as provider_module
@@ -32,6 +32,7 @@ from qwenpaw.providers.capping_formatter import _CappingOpenAIFormatter
 from qwenpaw.providers.dashscope_provider import DashScopeProvider
 from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.providers.retry_chat_model import RetryChatModel
+from qwenpaw.services.session_thinking import apply_chat_model_settings
 from qwenpaw.token_usage import TokenRecordingModelWrapper
 
 
@@ -514,6 +515,53 @@ def test_explicit_override_of_disabled_provider_keeps_raising(
         model_factory.create_model_and_formatter(
             agent_id=f"agent-1",
             model_slot_override=override,
+        )
+
+
+@pytest.mark.asyncio
+async def test_saved_session_model_on_disabled_provider_keeps_raising(
+    monkeypatch,
+):
+    """A disabled saved session model must not silently switch providers."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    global_slot = ModelSlotConfig(
+        provider_id=f"global-provider",
+        model=f"global-model",
+    )
+    _patch_fallback_manager(monkeypatch, global_slot)
+    config = AgentProfileConfig(
+        id=f"agent-1",
+        name=f"Agent 1",
+        active_model=global_slot,
+    )
+    meta = {
+        f"runtime_context": {
+            f"model": {
+                f"provider_id": f"default-provider",
+                f"model": f"session-model",
+            },
+            f"thinking": {
+                f"default-provider:session-model": {
+                    f"level": f"high",
+                    f"budget_tokens": None,
+                },
+            },
+        },
+    }
+    resolved_config = await apply_chat_model_settings(config, meta)
+    assert resolved_config.active_model_source() == f"session"
+    assert resolved_config.thinking_level == f"high"
+
+    with pytest.raises(
+        model_factory.ProviderError,
+        match=(
+            f"Provider 'default-provider' is disabled; "
+            f"choose another model for agent 'agent-1'"
+        ),
+    ):
+        model_factory.create_model_and_formatter(
+            agent_id=f"agent-1",
+            agent_config=resolved_config,
         )
 
 

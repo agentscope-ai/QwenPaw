@@ -18,6 +18,7 @@ from fastapi import HTTPException
 
 from qwenpaw.app.routers import providers as providers_mod
 from qwenpaw.config.config import ModelSlotConfig
+from qwenpaw.exceptions import ProviderError
 from qwenpaw.providers.openrouter_provider import OpenRouterProvider
 from qwenpaw.providers.provider import (
     ExtendedModelInfo,
@@ -757,6 +758,102 @@ class TestGetActiveModels:
         assert result.active_llm == hub_slot
         assert result.effective_max_input_length == 32000
         directory_mock.assert_called_once()
+
+    async def test_effective_scope_propagates_hub_directory_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-m",
+        )
+        personal_global = ModelSlotConfig(
+            provider_id=f"personal-p",
+            model=f"personal-m",
+        )
+        manager = _make_manager()
+        manager.active_model = personal_global
+        manager.get_active_model.return_value = personal_global
+        manager.default_models[f"chat"] = personal_global
+        manager.get_provider.return_value = MagicMock(enabled=True)
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        monkeypatch.setattr(
+            providers_mod,
+            f"directory",
+            MagicMock(
+                side_effect=ProviderError(
+                    message=f"Organization model directory unavailable",
+                ),
+            ),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        with pytest.raises(
+            ProviderError,
+            match=f"Organization model directory unavailable",
+        ):
+            await providers_mod.get_active_models(
+                request=MagicMock(),
+                manager=manager,
+                scope=f"effective",
+                agent_id=None,
+            )
+
+    async def test_hub_active_models_info_uses_single_worker_hop(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        hub_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-m",
+        )
+        manager = _make_manager()
+        manager.default_models[f"chat"] = hub_slot
+        catalog = {
+            f"models": [
+                {
+                    f"id": f"org-m",
+                    f"name": f"Org Model",
+                    f"supports_image": False,
+                    f"input_token_limit": 32000,
+                    f"output_token_limit": 4096,
+                    f"supports_agent_thinking": False,
+                },
+            ],
+        }
+        hops = []
+        real_run_sync_io = providers_mod.run_sync_io
+
+        async def counting_run_sync_io(func, *args, **kwargs):
+            hops.append(func)
+            return await real_run_sync_io(func, *args, **kwargs)
+
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        monkeypatch.setattr(
+            providers_mod,
+            f"directory",
+            MagicMock(return_value=catalog),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"run_sync_io",
+            counting_run_sync_io,
+        )
+        result = await providers_mod._hub_active_models_info(manager, hub_slot)
+        assert result.active_llm == hub_slot
+        assert result.effective_max_input_length == 32000
+        assert len(hops) == 1
 
     async def test_agent_scope_keeps_persisted_disabled_agent_model(
         self,

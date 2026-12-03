@@ -2,6 +2,7 @@
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
 """Conversation commands must share normal turns' model-selection scope."""
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -14,6 +15,7 @@ from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.runtime import builtin_commands
 from qwenpaw.runtime.builder import AgentBuilder
 
@@ -223,3 +225,116 @@ async def test_standalone_system_prompt_reports_session_model(
     assert "powered by M2" in text
     assert "powered by M1" not in text
     assert config.active_model.model == "M1"
+
+
+class _StopAfterPrecheck(RuntimeError):
+    """Sentinel raised once AgentBuilder passes model pre-validation."""
+
+
+async def test_builder_incomplete_override_keeps_valid_agent_model(
+    tmp_path,
+    monkeypatch,
+):
+    """Incomplete request overrides must not mask a valid agent model."""
+    agent_slot = ModelSlotConfig(provider_id=f"agent-p", model=f"agent-m")
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=agent_slot,
+    )
+    ctx = SimpleNamespace(
+        workspace=SimpleNamespace(
+            chat_manager=None,
+            memory_manager=None,
+            workspace_dir=str(tmp_path),
+            plugins=None,
+        ),
+        workspace_dir=tmp_path,
+        agent_id=f"agent",
+        session_id=f"s",
+        request=SimpleNamespace(
+            channel=f"console",
+            user_id=f"u",
+            model_slot_override={f"model": f"s"},
+            request_context={},
+        ),
+        extras={},
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.config.config.load_agent_config",
+        lambda _: config,
+    )
+    monkeypatch.setattr(
+        ProviderManager,
+        f"get_instance",
+        lambda: SimpleNamespace(get_active_model=lambda: None),
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda _ws: (_ for _ in ()).throw(_StopAfterPrecheck()),
+    )
+
+    with pytest.raises(_StopAfterPrecheck):
+        await AgentBuilder().build(ctx)
+
+    assert ctx.agent_config.active_model == agent_slot
+
+
+async def test_builder_global_model_fallback_offloads_manager_init(
+    tmp_path,
+    monkeypatch,
+):
+    """Cold-start ProviderManager.get_instance() runs on a worker thread."""
+    caller_thread = threading.get_ident()
+    init_threads: list[int] = []
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=None,
+    )
+    ctx = SimpleNamespace(
+        workspace=SimpleNamespace(
+            chat_manager=None,
+            memory_manager=None,
+            workspace_dir=str(tmp_path),
+            plugins=None,
+        ),
+        workspace_dir=tmp_path,
+        agent_id=f"agent",
+        session_id=f"s",
+        request=SimpleNamespace(
+            channel=f"console",
+            user_id=f"u",
+            request_context={},
+        ),
+        extras={},
+    )
+
+    def record_get_instance():
+        init_threads.append(threading.get_ident())
+        return SimpleNamespace(
+            get_active_model=lambda: ModelSlotConfig(
+                provider_id=f"global-p",
+                model=f"global-m",
+            ),
+        )
+
+    monkeypatch.setattr(
+        f"qwenpaw.config.config.load_agent_config",
+        lambda _: config,
+    )
+    monkeypatch.setattr(
+        ProviderManager,
+        f"get_instance",
+        record_get_instance,
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda _ws: (_ for _ in ()).throw(_StopAfterPrecheck()),
+    )
+
+    with pytest.raises(_StopAfterPrecheck):
+        await AgentBuilder().build(ctx)
+
+    assert init_threads
+    assert all(tid != caller_thread for tid in init_threads)
