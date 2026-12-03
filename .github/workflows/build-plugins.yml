@@ -6,6 +6,12 @@ on:
       ref:
         type: string
         default: ""
+      repository:
+        type: string
+        default: ""
+      artifact-name:
+        type: string
+        default: qwenpaw-plugins-dist
 
 permissions:
   contents: read
@@ -16,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref || github.sha }}
 
       - name: Set up Python
@@ -73,6 +80,6 @@ jobs:
       - name: Upload plugins dist
         uses: actions/upload-artifact@v4
         with:
-          name: qwenpaw-plugins-dist
+          name: ${{ inputs.artifact-name }}
           path: dist/plugins
           retention-days: 7

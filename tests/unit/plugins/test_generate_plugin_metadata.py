@@ -449,43 +449,43 @@ def test_release_content_digest_uses_delivered_paths_and_bytes(tmp_path):
     assert plugin_content_digest(source, manifest) != original
 
 
-@pytest.mark.parametrize(
-    ("changed_file", "version", "conflict"),
-    [
-        ("backend/main.py", "1.0.0", True),
-        ("frontend/src/App.tsx", "1.0.0", True),
-        ("frontend/src/App.tsx", "1.0.1", False),
-    ],
-)
-def test_release_content_digest_github_baseline(
-    tmp_path,
-    changed_file,
-    version,
-    conflict,
-):
-    from check_plugin_versions import compare_release_sources
+def test_nightly_archive_check_detects_bundled_shared_harness_css(tmp_path):
+    from check_plugin_versions import compare_release_archives
 
+    plugin_id = "qwenpaw-harness-codex"
+    harness = tmp_path / "plugins/harness"
+    plugin = harness / "codex"
+    bundle = plugin / "frontend/dist/index.js"
+    bundle.parent.mkdir(parents=True)
+    shared_css = harness / "_shared/ui/Settings.css"
+    shared_css.parent.mkdir(parents=True)
+    manifest = {
+        "id": plugin_id,
+        "entry": {"frontend": "frontend/dist/index.js"},
+    }
     baseline = tmp_path / "baseline"
     candidate = tmp_path / "candidate"
-    relative = Path("plugins/bundle/demo-plugin")
-    old_plugin = _make_plugin_tree((baseline / relative).parent)
-    (old_plugin / "ui").rename(old_plugin / "frontend")
-    manifest = _demo_manifest()
-    manifest["entry"]["frontend"] = "frontend/dist/index.js"
-    manifest["pack_exclude"] = ["backend/tests", "frontend/src"]
-    (old_plugin / "plugin.json").write_text(json.dumps(manifest))
-    new_plugin = candidate / relative
-    shutil.copytree(old_plugin, new_plugin)
-    (new_plugin / changed_file).write_text("changed")
-    (new_plugin / "plugin.json").write_text(
-        json.dumps({**manifest, "version": version}),
-    )
 
-    if conflict:
-        with pytest.raises(ValueError, match="demo-plugin.*without a bump"):
-            compare_release_sources(baseline, candidate)
-    else:
-        compare_release_sources(baseline, candidate)
+    def pack(root, version):
+        manifest["version"] = version
+        (plugin / "plugin.json").write_text(json.dumps(manifest))
+        bundle.write_text(
+            f"export default {json.dumps(shared_css.read_text())}",
+        )
+        archive = root / "harness" / plugin_id / f"{plugin_id}-{version}.zip"
+        _zip_plugin(plugin, archive, manifest)
+        return archive
+
+    shared_css.write_text(".settings { color: red; }")
+    pack(baseline, "1.0.1")
+    shared_css.write_text(".settings { color: blue; }")
+    unchanged_version = pack(candidate, "1.0.1")
+    with pytest.raises(ValueError, match=f"{plugin_id}.*without a bump"):
+        compare_release_archives(baseline, candidate)
+
+    unchanged_version.unlink()
+    pack(candidate, "1.0.2")
+    compare_release_archives(baseline, candidate)
 
 
 @pytest.mark.parametrize("failure", [None, "content", "read", "race"])

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify plugin source versions and immutable release artifacts."""
+"""Verify plugin versions against built and published artifacts."""
 
 from __future__ import annotations
 
@@ -19,103 +19,10 @@ import zipfile
 from packaging.version import Version
 
 from generate_plugin_metadata import (
-    ARCHIVE_KINDS,
     KIND_DIRS,
     _format_size,
-    _normalize_pack_exclude,
-    _selected,
     content_digest,
-    plugin_content_digest,
 )
-
-
-def _source_plugins(root):
-    plugins_root = root / "plugins"
-    if not plugins_root.is_dir():
-        raise ValueError(f"Plugin source directory not found: {plugins_root}")
-    plugins = {}
-    for kind in KIND_DIRS:
-        for path in sorted((plugins_root / kind).glob("*/plugin.json")):
-            try:
-                manifest = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(manifest, dict):
-                    raise ValueError("expected a JSON object")
-                if manifest.get("publish") is False:
-                    continue
-                plugin_id = manifest.get("id")
-                if not isinstance(plugin_id, str) or not plugin_id.strip():
-                    raise ValueError("missing plugin ID")
-                if not _selected(
-                    None,
-                    ("qwenpaw-creator", "qwenpaw-data"),
-                    plugin_id,
-                    path.parent.name,
-                ):
-                    continue
-                raw_version = manifest.get("version")
-                if not isinstance(raw_version, str):
-                    raise ValueError("missing plugin version")
-                version = Version(raw_version)
-            except (OSError, ValueError) as exc:
-                raise ValueError(
-                    f"Invalid plugin manifest {path}: {exc}"
-                ) from exc
-            key = (ARCHIVE_KINDS.get(kind, kind), plugin_id)
-            if key in plugins:
-                raise ValueError(f"Duplicate plugin ID {plugin_id} in {path}")
-            plugins[key] = (path.parent, manifest, version)
-    return plugins
-
-
-def _source_digest(path, manifest):
-    entry = manifest.get("entry")
-    if (
-        isinstance(entry, dict)
-        and entry.get("frontend")
-        and (path / "frontend/package.json").is_file()
-    ):
-        manifest = {
-            **manifest,
-            "pack_exclude": [
-                relative
-                for relative in _normalize_pack_exclude(manifest)
-                if relative.split("/", 1)[0] != "frontend"
-            ] + [
-                "frontend/test",
-                "frontend/tests",
-                "frontend/__tests__",
-                "frontend/vitest.config.ts",
-            ],
-        }
-    return plugin_content_digest(path, manifest)
-
-
-def compare_release_sources(base_root: Path, candidate_root: Path) -> None:
-    """Check source version bumps without building plugins or contacting OSS."""
-    baseline = _source_plugins(base_root)
-    if not baseline:
-        raise ValueError(
-            f"No published plugin sources in baseline: {base_root}"
-        )
-    candidate = _source_plugins(candidate_root)
-    conflicts = []
-    for key in sorted(baseline.keys() & candidate.keys()):
-        old_path, old_manifest, old_version = baseline[key]
-        new_path, new_manifest, new_version = candidate[key]
-        if new_version < old_version:
-            reason = "version decreased"
-        elif new_version == old_version and _source_digest(
-            old_path, old_manifest
-        ) != _source_digest(new_path, new_manifest):
-            reason = "content changed without a bump"
-        else:
-            continue
-        kind, plugin_id = key
-        conflicts.append(
-            f"{kind}/{plugin_id} ({old_version} -> {new_version}): {reason}"
-        )
-    if conflicts:
-        raise ValueError("\n".join(conflicts))
 
 
 def _packing(root):
@@ -164,6 +71,58 @@ def _archive_identity(payload, kind):
         return record
 
 
+def _plugin_archives(root):
+    for path in sorted(root.rglob("*.zip")):
+        kind = path.parent.parent.name
+        if kind in KIND_DIRS:
+            yield path, kind
+
+
+def _archive_versions(root):
+    plugins = {}
+    for path, kind in _plugin_archives(root):
+        try:
+            record = _archive_identity(path.read_bytes(), kind)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            zipfile.BadZipFile,
+        ) as exc:
+            raise ValueError(f"Invalid plugin archive {path}: {exc}") from exc
+        key = (kind, record["plugin_id"])
+        if key in plugins:
+            raise ValueError(
+                f"Duplicate plugin archive for {'/'.join(key)} in {root}"
+            )
+        plugins[key] = (Version(record["version"]), record["content_sha256"])
+    if not plugins:
+        raise ValueError(f"No plugin ZIPs found in {root}")
+    return plugins
+
+
+def compare_release_archives(base_root: Path, candidate_root: Path) -> None:
+    """Check built plugin ZIPs without contacting OSS."""
+    baseline = _archive_versions(base_root)
+    candidate = _archive_versions(candidate_root)
+    conflicts = []
+    for kind, plugin_id in sorted(baseline.keys() & candidate.keys()):
+        old_version, old_digest = baseline[kind, plugin_id]
+        new_version, new_digest = candidate[kind, plugin_id]
+        if new_version < old_version:
+            reason = "version decreased"
+        elif new_version == old_version and new_digest != old_digest:
+            reason = "content changed without a bump"
+        else:
+            continue
+        conflicts.append(
+            f"{kind}/{plugin_id} ({old_version} -> {new_version}): {reason}"
+        )
+    if conflicts:
+        raise ValueError("\n".join(conflicts))
+
+
 def _mcp_wheel_payload(wheel):
     """Use the same identity for the market ZIP and the inert wheel resource."""
     prefix = "qwenpaw/plugins/bundled/optional/mcp/"
@@ -194,10 +153,8 @@ def _release_candidates(root, project_root):
         candidates.append((_archive_identity(payload, kind), payload, path))
 
     if root.is_dir():
-        for path in sorted(root.rglob("*.zip")):
-            kind = path.parent.parent.name
-            if kind in KIND_DIRS:
-                add(path.read_bytes(), kind, path)
+        for path, kind in _plugin_archives(root):
+            add(path.read_bytes(), kind, path)
         for path in sorted(root.rglob("*.whl")):
             with zipfile.ZipFile(path) as wheel:
                 mcp = _mcp_wheel_payload(wheel)
@@ -431,7 +388,7 @@ class OSSStore:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    compare = commands.add_parser("compare-release")
+    compare = commands.add_parser("compare-release-archives")
     compare.add_argument("--base-root", type=Path, required=True)
     compare.add_argument("--candidate-root", type=Path, required=True)
     release = commands.add_parser("release")
@@ -446,9 +403,9 @@ def main():
     mode.add_argument("--check-only", action="store_true")
     release.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    if args.command == "compare-release":
+    if args.command == "compare-release-archives":
         try:
-            compare_release_sources(args.base_root, args.candidate_root)
+            compare_release_archives(args.base_root, args.candidate_root)
         except (OSError, ValueError) as exc:
             print(f"::error::{exc}", file=sys.stderr)
             return 1
