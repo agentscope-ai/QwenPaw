@@ -1049,6 +1049,21 @@ async def _effective_agent_models_info(
     )
 
 
+async def _resolve_global_model_slot(
+    manager: ProviderManager,
+    *,
+    is_hub: bool,
+) -> ModelSlotConfig | None:
+    """Resolve the global default chat slot without extra Hub catalog calls."""
+    if (
+        is_hub
+        and manager.active_model is not None
+        and manager.active_model.provider_id == PROVIDER_ID
+    ):
+        return manager.active_model
+    return await run_sync_io(manager.get_active_model)
+
+
 @router.get(
     f"/active",
     response_model=ActiveModelsInfo,
@@ -1068,13 +1083,7 @@ async def get_active_models(
     """
     is_hub = hub_mode()
     if scope == f"global":
-        global_slot = (
-            manager.active_model
-            if is_hub
-            and manager.active_model is not None
-            and manager.active_model.provider_id == PROVIDER_ID
-            else await run_sync_io(manager.get_active_model)
-        )
+        global_slot = await _resolve_global_model_slot(manager, is_hub=is_hub)
         return await _slot_active_models_info(
             manager,
             global_slot,
@@ -1120,13 +1129,7 @@ async def get_active_models(
             exc_info=True,
         )
 
-    global_model = (
-        manager.active_model
-        if is_hub
-        and manager.active_model is not None
-        and manager.active_model.provider_id == PROVIDER_ID
-        else await run_sync_io(manager.get_active_model)
-    )
+    global_model = await _resolve_global_model_slot(manager, is_hub=is_hub)
     logger.info(f"Returning global model: %s", global_model)
     return await _slot_active_models_info(
         manager,
