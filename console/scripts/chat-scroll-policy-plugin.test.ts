@@ -40,7 +40,7 @@ function loadOptimizedSdkModule(path: string): string {
 }
 
 describe("chat scroll SDK patch", () => {
-  it("keeps a return-to-latest button for an older pagination window", async () => {
+  it("adds a list tab stop and keeps the return-to-latest button", async () => {
     const messageListPath = resolve(
       process.cwd(),
       "node_modules/@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/MessageList/index.js",
@@ -57,6 +57,12 @@ describe("chat scroll SDK patch", () => {
     expect(messageList).toContain(
       "showScrollToLatest: _useSimulatedMessageP.hasMoreRecent",
     );
+    expect(messageList).toContain(
+      "items: visibleMessages,\n      tabIndex: 0,",
+    );
+    expect(bubbleList).toContain(
+      "ref: scrollRef,\n        tabIndex: props.tabIndex,",
+    );
     expect(bubbleList).toContain("if (props.showScrollToLatest) return true;");
     expect(bubbleList).toContain("[isDesc, props.showScrollToLatest]");
     expect(bubbleList).toContain("props.onScrollToLatest();");
@@ -69,6 +75,9 @@ describe("chat scroll SDK patch", () => {
     );
     const bubbleList = loadOptimizedSdkModule(bubbleListPath);
 
+    expect(bubbleList).toContain(
+      "ref: scrollRef,\n        tabIndex: props.tabIndex,",
+    );
     expect(bubbleList).toContain("if (props.showScrollToLatest) return true;");
     expect(bubbleList).toContain("props.onScrollToLatest();");
   });
