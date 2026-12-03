@@ -269,6 +269,15 @@
     white-space: nowrap;
   }
 
+  &[data-composer-responsive-item="model"]
+    button
+    > span[data-composer-collapse-content]:first-of-type {
+    max-width: 160px !important;
+    flex-shrink: 1 !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   @container composer-control (max-width: 32px) {
     :global([data-composer-collapse-content]) {
       opacity: 0;
