@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
+"""Effects of project edits on generated media."""
+
 from __future__ import annotations
 
 import re
 
+import pytest
 
 from services.project_files.edit_impact import (
     apply_frontend_edit_impacts,
@@ -81,6 +84,7 @@ def _project() -> dict:
                 },
                 "timeline:timeline:main:render": {
                     "slot_id": "timeline:timeline:main:render",
+                    "kind": "final_video",
                     "owner_ref": "timeline:timeline:main",
                     "selected_version_id": "final-v1",
                 },
@@ -166,12 +170,19 @@ def test_overlay_copy_edit_invalidates_only_timeline_render() -> None:
     ]
 
 
-def test_r2v_video_prompt_invalidates_video_and_final_but_not_storyboard() -> (
-    None
-):
+@pytest.mark.parametrize("mode", ["r2v", "t2v", "i2v"])
+@pytest.mark.parametrize("field", ["video_prompt", "generate_audio"])
+def test_video_input_invalidates_video_and_final_but_not_storyboard(
+    mode,
+    field,
+) -> None:
+    document = _project()
+    document["timelines"]["items"]["timeline:main"]["elements_by_id"]["r2v-1"][
+        "creation"
+    ]["type"] = mode
     project, impact = apply_frontend_edit_impacts(
-        _project(),
-        [_element_pointer("r2v-1", "creation", "video_prompt")],
+        document,
+        [_element_pointer("r2v-1", "creation", field)],
     )
 
     versions = project["assets"]["artifact_versions_by_id"]
