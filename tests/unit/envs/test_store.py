@@ -168,3 +168,88 @@ async def test_shell_limit_catalog_hot_update_and_reset(
         assert client.post(f"/envs/{key}/reset").status_code == 200
         assert key not in store.load_envs()
         assert await ShellGuard.from_environment(10485760) is None
+
+
+async def test_persisted_cors_origins_applies_to_constant_and_terminal_origin(
+    isolated_store,
+    monkeypatch,
+) -> None:
+    """Persisted QWENPAW_CORS_ORIGINS honours reverse-proxy terminal origins."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from uuid import uuid4
+
+    import httpx
+
+    from qwenpaw import constant as constant_module
+    from qwenpaw.app.routers import terminal
+
+    monkeypatch.delenv("QWENPAW_CORS_ORIGINS", raising=False)
+    monkeypatch.delenv("QWENPAW_RUNTIME_INTERNAL_TOKEN", raising=False)
+    monkeypatch.setattr(constant_module, "CORS_ORIGINS", "")
+    monkeypatch.setattr(terminal, "CORS_ORIGINS", None)
+    monkeypatch.setattr(terminal, "is_auth_enabled", lambda: True)
+    monkeypatch.setattr(terminal, "has_registered_users", lambda: True)
+    monkeypatch.setattr(
+        terminal,
+        "verify_token",
+        lambda token: "alice" if token == "valid" else None,
+    )
+    monkeypatch.setattr(terminal, "terminal_unavailable_reason", lambda: None)
+    monkeypatch.setattr(
+        terminal,
+        "get_agent_for_request",
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent-a")),
+    )
+
+    app = FastAPI()
+    app.include_router(terminal.router, prefix="/api")
+    manager = MagicMock()
+    manager.list.return_value = []
+    app.state.terminal_manager = manager
+    group_id = uuid4()
+    proxy_origin = "https://console.example.com:16487"
+
+    isolated_store.write_text(
+        json.dumps({"QWENPAW_CORS_ORIGINS": f"enc:{proxy_origin}"}),
+        encoding="utf-8",
+    )
+    store.load_envs_into_environ()
+    assert constant_module.CORS_ORIGINS == proxy_origin
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://192.168.1.10:8088",
+    ) as client:
+        allowed = await client.get(
+            f"/api/terminals/{group_id}",
+            headers={
+                "Authorization": "Bearer valid",
+                "Origin": proxy_origin,
+            },
+        )
+        assert allowed.status_code == 200
+
+        blocked = await client.get(
+            f"/api/terminals/{group_id}",
+            headers={
+                "Authorization": "Bearer valid",
+                "Origin": "https://evil.example.com",
+            },
+        )
+        assert blocked.status_code == 403
+        assert blocked.json()["detail"] == (
+            "Cross-site terminal request rejected"
+        )
+
+        store.delete_env_var("QWENPAW_CORS_ORIGINS")
+        assert constant_module.CORS_ORIGINS == ""
+
+        revoked = await client.get(
+            f"/api/terminals/{group_id}",
+            headers={
+                "Authorization": "Bearer valid",
+                "Origin": proxy_origin,
+            },
+        )
+        assert revoked.status_code == 403
