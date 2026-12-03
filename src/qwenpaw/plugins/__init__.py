@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     # Describe lazy exports for static analyzers without loading host modules.
+    from ..governance.policy import ToolCallSpec as ToolCallSpec
+    from ..governance.tool_policy import PolicyHint as PolicyHint
     from .activity import PluginBusyError as PluginBusyError
     from .api import get_tool_config as get_tool_config
     from .sdk import Plugin as Plugin, PluginContext as PluginContext
@@ -51,6 +53,8 @@ _EXPORTS = {
     "ConfigUpdateReport": "lifecycle",
     "ReloadReport": "lifecycle",
     "UnloadMode": "lifecycle",
+    "PolicyHint": "..governance.tool_policy",
+    "ToolCallSpec": "..governance.policy",
 }
 __all__ = list(_EXPORTS)
 
@@ -59,7 +63,9 @@ def __getattr__(name):
     module = _EXPORTS.get(name)
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(import_module(f"{__name__}.{module}"), name)
+    if not module.startswith("."):
+        module = f".{module}"
+    value = getattr(import_module(module, __name__), name)
     globals()[name] = value
     return value
 
