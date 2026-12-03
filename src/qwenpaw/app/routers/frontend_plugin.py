@@ -58,6 +58,7 @@ def _disk_frontends():
 
 def _has_installed_pawapp(pawapp_id: str) -> bool:
     from ...config.utils import get_plugins_dir
+    from ...plugins.architecture import PluginManifest
     from ...plugins.discovery import (
         discover_plugins,
         is_disabled_plugin_dir,
@@ -75,7 +76,7 @@ def _has_installed_pawapp(pawapp_id: str) -> bool:
         if manifest_path.is_file():
             if is_disabled_plugin_dir(source):
                 return False
-            manifest = read_manifest(manifest_path)
+            manifest: PluginManifest | None = read_manifest(manifest_path)
         else:
             manifest = next(
                 (
