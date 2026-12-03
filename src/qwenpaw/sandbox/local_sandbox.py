@@ -220,23 +220,26 @@ class NoneSandbox(LocalSandbox):
                 # Windows exec serializes argv with list2cmdline, escaping
                 # embedded quotes with backslashes. cmd.exe needs raw shell
                 # text; subprocess_shell supplies its /c wrapper directly.
-                spawn = asyncio.create_subprocess_shell
-                args = (cmd,)
-                options = {"executable": shell}
+                self._process = await asyncio.create_subprocess_shell(
+                    cmd,
+                    executable=shell,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=cwd,
+                    env=env,
+                    start_new_session=True,
+                )
             else:
-                spawn = asyncio.create_subprocess_exec
-                args = tuple(_shell_argv(shell, cmd))
-                options = {}
-            self._process = await spawn(
-                *args,
-                **options,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=cwd,
-                env=env,
-                start_new_session=True,
-            )
+                self._process = await asyncio.create_subprocess_exec(
+                    *_shell_argv(shell, cmd),
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=cwd,
+                    env=env,
+                    start_new_session=True,
+                )
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 communicate_shell_process(self._process),
                 timeout=self._config.timeout_seconds,
