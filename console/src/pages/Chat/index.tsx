@@ -849,6 +849,25 @@ const DEFAULT_USER_ID = "default";
 const DEFAULT_CHANNEL = "console";
 const ACTIVE_RUN_POLL_INTERVAL_MS = 5000;
 const ACTIVE_RUN_SETTLE_MS = 1000;
+// Carried by the SDK's in-memory submission snapshot, never sent on the wire.
+const DIRECT_SUBMISSION = Symbol("directSubmission");
+type DirectSubmission = {
+  switchVersion: number;
+  onAccepted?: (sessionId?: string) => void;
+};
+type DirectSubmissionContext = Record<string, unknown> & {
+  [DIRECT_SUBMISSION]?: () => DirectSubmission | undefined;
+};
+
+function takeDirectSubmissionOnce(submission: DirectSubmission) {
+  // The SDK clones context and reuses it for regenerate (a new submission).
+  let pending: DirectSubmission | undefined = submission;
+  return () => {
+    const current = pending;
+    pending = undefined;
+    return current;
+  };
+}
 
 // Stable fallback so an absent queue entry doesn't produce a fresh array
 // reference on every render (which would invalidate the options memo).
@@ -2772,7 +2791,12 @@ export default function ChatPage() {
             channel: identity.channel,
             agent_id: selectedAgent,
             context: buildChatSubmissionContext(
-              captureRequestContext(),
+              {
+                ...captureRequestContext(),
+                [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+                  switchVersion,
+                }),
+              },
               identity,
               selectedAgent,
             ),
@@ -3752,6 +3776,18 @@ export default function ChatPage() {
           "Chat submission has no input; wait for session history to load",
         );
       }
+      const { [DIRECT_SUBMISSION]: takeSubmission, ...context } =
+        (data.context ?? {}) as DirectSubmissionContext;
+      const submission = takeSubmission?.();
+      const switchVersion =
+        submission?.switchVersion ?? useSessionSwitchStore.getState().version;
+      const assertCurrentSubmission = () => {
+        if (data.signal?.aborted || !sessionSwitch.canSubmit(switchVersion)) {
+          throw new DOMException("Chat submission superseded", "AbortError");
+        }
+      };
+      assertCurrentSubmission();
+      const transportData = { ...data, context };
       pendingFallbackEventsRef.current = [];
       pendingFallbackEventKeysRef.current.clear();
       pendingMediaOmittedRef.current = null;
@@ -3766,7 +3802,7 @@ export default function ChatPage() {
         fallbackLocalChatId || undefined,
       );
       const entrySnapshot = resolveChatRequestSnapshot(
-        data,
+        transportData,
         fallbackIdentity,
         {},
         selectedAgent,
@@ -3790,19 +3826,15 @@ export default function ChatPage() {
       }
 
       if (usesQwenPawBackend) {
-        try {
-          const activeModels = await loadSessionModel(entrySnapshot.agentId, {
-            sessionId: fallbackLocalChatId || "new",
-            chatId: resolveBackendChatId(fallbackLocalChatId || undefined),
-          });
-          if (
-            !activeModels?.active_llm?.provider_id ||
-            !activeModels?.active_llm?.model
-          ) {
-            setShowModelPrompt(true);
-            return buildModelError();
-          }
-        } catch {
+        const activeModels = await loadSessionModel(entrySnapshot.agentId, {
+          sessionId: fallbackLocalChatId || "new",
+          chatId: resolveBackendChatId(fallbackLocalChatId || undefined),
+        }).catch(() => null);
+        assertCurrentSubmission();
+        if (
+          !activeModels?.active_llm?.provider_id ||
+          !activeModels?.active_llm?.model
+        ) {
           setShowModelPrompt(true);
           return buildModelError();
         }
@@ -3868,7 +3900,7 @@ export default function ChatPage() {
       }
 
       const requestSnapshot = resolveChatRequestSnapshot(
-        data,
+        transportData,
         fallbackIdentity,
         session,
         selectedAgent,
@@ -3914,6 +3946,7 @@ export default function ChatPage() {
 
       headlineStreamFilterRef.current = createHeadlineFilterState();
 
+      assertCurrentSubmission();
       const response = await fetch(getApiUrl("/console/chat"), {
         method: "POST",
         headers,
@@ -3922,6 +3955,7 @@ export default function ChatPage() {
       });
 
       const localIdToResolve = fallbackLocalChatId;
+      if (response.ok) submission?.onAccepted?.(data.chatSessionId);
       if (response.ok && projectSessionId) {
         setPendingThinking(requestSnapshot.agentId, projectSessionId, null);
       }
@@ -4913,14 +4947,6 @@ export default function ChatPage() {
       const prepared = usesQwenPawBackend
         ? beginLoopModeSubmission(data.query)
         : data.query;
-      // Consume this submission before model lookup, session allocation or
-      // transport. Preserve any draft and files added during the status check.
-      if (localStorage.getItem(draftStorageKey) === submittedDraft) {
-        localStorage.removeItem(draftStorageKey);
-      }
-      pendingFileListRef.current = pendingFileListRef.current.filter(
-        (file) => !submittedFiles.has(file),
-      );
       // beforeSubmit runs before the SDK allocates a new session. An empty
       // route therefore has no runtime identity yet; let the SDK supply the
       // new local ID instead of freezing a stale history/global identity.
@@ -4930,11 +4956,29 @@ export default function ChatPage() {
 
       return {
         proceed: true,
-        clear: true,
         query: prepared,
         session_id: identity.sessionId || undefined,
         context: buildChatSubmissionContext(
-          captureRequestContext(data.context),
+          {
+            ...captureRequestContext(data.context),
+            [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+              switchVersion,
+              // Match the SDK's acceptance-based cleanup and leave an
+              // interrupted draft (or newer edits) intact.
+              onAccepted: (sessionId?: string) => {
+                const key =
+                  !chatId && sessionId
+                    ? getDraftStorageKey(selectedAgent, sessionId)
+                    : draftStorageKey;
+                if (localStorage.getItem(key) === submittedDraft) {
+                  localStorage.removeItem(key);
+                }
+                pendingFileListRef.current = pendingFileListRef.current.filter(
+                  (file) => !submittedFiles.has(file),
+                );
+              },
+            }),
+          },
           identity,
           selectedAgent,
         ),

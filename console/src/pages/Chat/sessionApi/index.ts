@@ -38,7 +38,10 @@ import {
   syncSessionsGlobal,
   useSessionListStore,
 } from "../../../stores/sessionListStore";
-import { sessionSwitch } from "../../../stores/sessionSwitchStore";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../../../stores/sessionSwitchStore";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1703,6 +1706,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   /** Share only pending creation within an owner epoch, never a completed Chat. */
   private sessionCreationRequest: {
     owner: SessionOwnerToken;
+    switchVersion: number;
     promise: Promise<IAgentScopeRuntimeWebUICreateSessionResult>;
   } | null = null;
 
@@ -2635,8 +2639,13 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   ): Promise<IAgentScopeRuntimeWebUICreateSessionResult> {
     const owner = this.getActiveOwner();
     const visit = this.creationVisit;
+    const switchVersion = useSessionSwitchStore.getState().version;
+    if (!sessionSwitch.canSubmit(switchVersion)) {
+      throw new DOMException("Session creation superseded", "AbortError");
+    }
     if (
       this.sessionCreationRequest &&
+      this.sessionCreationRequest.switchVersion === switchVersion &&
       this.isActiveOwner(this.sessionCreationRequest.owner)
     ) {
       return this.sessionCreationRequest.promise;
@@ -2654,6 +2663,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
 
     const entry = {
       owner,
+      switchVersion,
       promise:
         (async (): Promise<IAgentScopeRuntimeWebUICreateSessionResult> => {
           const runtimeSessionId = `${Date.now()}-${randomBase36(7)}`;
@@ -2679,6 +2689,13 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
             sessionId: chat.session_id || runtimeSessionId,
           };
           this.sessionList.unshift(extended);
+          if (!sessionSwitch.canSubmit(switchVersion)) {
+            // The Chat exists on the server, but the SDK must not select it.
+            this.sessionListRequest = null;
+            this._prevReturnedList = [...this.sessionList];
+            syncSessionsGlobal(this._prevReturnedList);
+            throw new DOMException("Session creation superseded", "AbortError");
+          }
           this.pendingCreatedSessions.add(chat.id);
           return { sessions: [...this.sessionList], session: extended };
         })(),

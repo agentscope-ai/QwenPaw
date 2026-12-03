@@ -268,6 +268,46 @@ describe("createSession owner-epoch singleflight", () => {
     ]);
   });
 
+  it.each([false, true])(
+    "keeps the created Chat without activating it after a sidebar switch (canceled=%s)",
+    async (cancel) => {
+      const pending = deferred<ChatSpec>();
+      const create = vi
+        .spyOn(api, "createChat")
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(createdChat("retry-chat"));
+      const selected = vi.fn();
+      sessionApi.onSessionCreated = selected;
+      const result = sessionApi.createSession({ name: "first message" });
+      const rejected = expect(result).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      const intent = sessionSwitch.begin({
+        owner: sessionApi.getActiveOwner(),
+        sourcePath: "/chat",
+        targetId: "existing-chat",
+        targetName: "Existing chat",
+        controller: sessionApi.startNewSwitch(),
+      });
+      if (cancel) {
+        sessionSwitch.cancel(intent.requestId);
+        const retry = await sessionApi.createSession({ name: "retry" });
+        expect(retry.session.id).toBe("retry-chat");
+        expect(create).toHaveBeenCalledTimes(2);
+      }
+
+      pending.resolve(createdChat("saved-chat"));
+      await rejected;
+      sessionApi.activateCreatedSession("saved-chat");
+
+      expect(selected).not.toHaveBeenCalled();
+      expect(sessionSwitch.isCurrent(intent.requestId)).toBe(!cancel);
+      expect(useSessionListStore.getState().sessions).toContainEqual(
+        expect.objectContaining({ id: "saved-chat" }),
+      );
+    },
+  );
+
   it("publishes a newly created Chat in Today before any list refresh", async () => {
     const now = new Date().toISOString();
     const chat = {

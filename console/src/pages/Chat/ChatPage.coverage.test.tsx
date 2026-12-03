@@ -1743,6 +1743,132 @@ describe("ChatPage coverage", () => {
     expect(result).toBe(false);
   });
 
+  it.each(["pending", "canceled"])(
+    "rejects an admitted submission when a sidebar switch is %s at dispatch",
+    async (switchState) => {
+      queueFeature.MESSAGE_QUEUE_ENABLED = false;
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      await act(async () => {});
+
+      const draftKey = getDraftStorageKey("default", "test-session");
+      localStorage.setItem(draftKey, "Still unsent");
+      const admission = await capturedOptions.sender.beforeSubmit({
+        query: "Still unsent",
+        session_id: "test-session",
+      });
+      expect(admission.proceed).toBe(true);
+
+      let resolveModel!: (model: unknown) => void;
+      if (switchState === "pending") {
+        mockGetActiveModels.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveModel = resolve;
+            }),
+        );
+      }
+      const dispatch = () =>
+        capturedOptions.api.fetch({
+          context: admission.context,
+          input: [{ role: "user", content: "Still unsent" }],
+          chatSessionId: "test-session",
+        });
+      // A canceled switch must still invalidate an admission even if the
+      // transport hasn't started yet and sees no current switch intent.
+      const request = switchState === "pending" ? dispatch() : undefined;
+      if (request) expect(resolveModel).toBeTypeOf("function");
+      act(() => {
+        const intent = sessionSwitch.begin({
+          owner: { agentId: "default", generation: 1 },
+          sourcePath: "/chat/test-session",
+          targetId: "b",
+          targetName: "B",
+          controller: new AbortController(),
+        });
+        if (switchState === "canceled") {
+          sessionSwitch.cancel(intent.requestId);
+        }
+      });
+
+      const result = expect(request ?? dispatch()).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      resolveModel?.({ active_llm: { provider_id: "openai", model: "gpt-4" } });
+      try {
+        await result;
+        expect(fetch).not.toHaveBeenCalledWith(
+          expect.stringMatching(/\/console\/chat$/),
+          expect.objectContaining({ method: "POST" }),
+        );
+        expect(localStorage.getItem(draftKey)).toBe("Still unsent");
+      } finally {
+        act(() => sessionSwitch.cancel());
+      }
+    },
+  );
+
+  it("clears an admitted draft only after the transport accepts it", async () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+
+    const draftKey = getDraftStorageKey("default", "test-session");
+    localStorage.setItem(draftKey, "my draft");
+    const admission = await capturedOptions.sender.beforeSubmit({
+      query: "my draft",
+      session_id: "test-session",
+      context: { captured: "keep on wire" },
+    });
+    expect(admission.clear).not.toBe(true);
+    expect(localStorage.getItem(draftKey)).toBe("my draft");
+
+    const transportData = {
+      context: admission.context,
+      input: [{ role: "user", content: "my draft" }],
+      chatSessionId: "test-session",
+    };
+    await capturedOptions.api.fetch(transportData);
+    const post = vi
+      .mocked(fetch)
+      .mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith("/console/chat") && init?.method === "POST",
+      );
+    expect(JSON.parse(String(post?.[1]?.body)).request_context).toEqual({
+      captured: "keep on wire",
+      approval_level: expect.any(String),
+      session_id: "test-session",
+      user_id: "test-user",
+      channel: "console",
+      agent_id: "default",
+    });
+    expect(localStorage.getItem(draftKey)).toBeNull();
+
+    act(() => {
+      sessionSwitch.begin({
+        owner: { agentId: "default", generation: 1 },
+        sourcePath: "/chat/test-session",
+        targetId: "b",
+        targetName: "B",
+        controller: new AbortController(),
+      });
+      sessionSwitch.cancel();
+    });
+    // The SDK can regenerate using the original context. It is a new send,
+    // not a continuation of the earlier admission or draft cleanup.
+    localStorage.setItem(draftKey, "a different draft");
+    await expect(
+      capturedOptions.api.fetch(transportData),
+    ).resolves.toMatchObject({ ok: true });
+    expect(localStorage.getItem(draftKey)).toBe("a different draft");
+  });
+
   it("freezes stored queues while idle submissions and attachments still work", async () => {
     queueFeature.MESSAGE_QUEUE_ENABLED = false;
     useMessageQueueStore

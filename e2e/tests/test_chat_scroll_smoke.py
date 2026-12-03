@@ -339,6 +339,12 @@ def _switch_fixture(page: Page, running=False, failures=0):
 
     page.route("**/api/chats**", handle)
     page.route("**/api/console/chat**", handle)
+    page.route(
+        "**/api/workspace/project-directory/dirs",
+        lambda route: route.fulfill(
+            json={"project_dirs": [], "workspace_dir": "/workspace/default"},
+        ),
+    )
     return held, submissions, history
 
 
@@ -458,6 +464,13 @@ def test_session_switch_success_fallback_and_retry(page, failures, running):
 def test_session_switch_abandoned_target_cannot_navigate(page, destination):
     page.set_viewport_size({"width": 1280, "height": 844})
     held, _, history = _switch_fixture(page)
+    if destination == "settings":
+        page.route(
+            "**/api/profile/avatars",
+            lambda route: route.fulfill(
+                json={"selected": None, "history": []},
+            ),
+        )
     page.add_init_script(
         "localStorage.setItem('qwenpaw_auth_token', 'switch-smoke-token');"
         "localStorage.setItem('qwenpaw_sidebar_collapsed', 'false');"
@@ -473,12 +486,106 @@ def test_session_switch_abandoned_target_cannot_navigate(page, destination):
         page.get_by_role("button", name="New task", exact=True).first.click()
         expected = "/chat"
     else:
-        page.evaluate(
-            "history.pushState({}, '', '/settings/general'); "
-            "window.dispatchEvent(new PopStateEvent('popstate'))"
-        )
+        page.get_by_role("button", name="Settings", exact=True).click()
+        menu = page.get_by_role("dialog", name="Settings")
+        menu.get_by_role("button", name="Settings", exact=True).click()
+        expect(page.get_by_role("navigation", name="Settings")).to_be_visible()
         expected = "/settings/general"
     expect(page).to_have_url(re.compile(f"{expected}$"))
     for route in held:
         route.fulfill(json=history(SWITCH_B))
     expect(page).to_have_url(re.compile(f"{expected}$"))
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+def test_switch_cancels_send_waiting_for_model_lookup(page: Page):
+    page.set_viewport_size({"width": 1280, "height": 844})
+    held, submissions, history = _switch_fixture(page)
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'switch-smoke-token');"
+        "localStorage.setItem('qwenpaw_sidebar_collapsed', 'false');"
+    )
+    page.goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    composer = page.locator(ChatPage.CHAT_INPUT).first
+    target = page.get_by_role("button", name="Switch target B", exact=True)
+    expect(composer).to_be_editable()
+    expect(target).to_be_visible()
+
+    model_routes = []
+
+    def hold_model(route):
+        model_routes.append(route)
+        page.evaluate("window.__switchModelHeld = true")
+
+    page.route(
+        re.compile(rf"/api/chats/{CHAT_ID}/thinking(?:\?|$)"), hold_model,
+    )
+    composer.fill("Not yet sent")
+    composer.press("Enter")
+    page.wait_for_function("window.__switchModelHeld")
+    stop = page.get_by_role("button", name="Stop generating", exact=True)
+    expect(stop).to_be_visible()
+    target.click()
+    page.wait_for_function("window.__heldSwitchCount >= 1")
+    source = page.locator('[role="button"][aria-label="Switch source A"]')
+    source.click()
+    for route in model_routes:
+        route.fulfill(json={"provider_id": "openai", "model": "gpt-4"})
+    expect(stop).to_have_count(0)
+    expect(composer).to_have_text("Not yet sent")
+    for route in held:
+        route.fulfill(json=history(SWITCH_B))
+    assert submissions == []
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+def test_late_first_send_allocation_does_not_cancel_sidebar_switch(page: Page):
+    page.set_viewport_size({"width": 1280, "height": 844})
+    held, submissions, history = _switch_fixture(page)
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'switch-smoke-token');"
+        "localStorage.setItem('qwenpaw_sidebar_collapsed', 'false');"
+    )
+    allocations = []
+
+    def hold_allocation(route):
+        if route.request.method == "POST":
+            allocations.append(route)
+            page.evaluate("window.__switchAllocationHeld = true")
+        else:
+            route.fallback()
+
+    page.route(re.compile(r"/api/chats(?:\?|$)"), hold_allocation)
+    page.goto(f"{config.server.base_url}/chat")
+    composer = page.locator(ChatPage.CHAT_INPUT).first
+    expect(composer).to_be_editable()
+    composer.fill("First message")
+    composer.press("Enter")
+    page.wait_for_function("window.__switchAllocationHeld")
+    page.get_by_role("button", name="Switch target B", exact=True).click()
+    page.wait_for_function("window.__heldSwitchCount >= 1")
+    allocation = allocations[0]
+    allocation.fulfill(
+        json={
+            **allocation.request.post_data_json,
+            "id": "88888888-8888-4888-8888-888888888891",
+            "name": "Allocated draft",
+            "status": "idle",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        },
+    )
+    expect(
+        page.get_by_role("button", name="Allocated draft", exact=True),
+    ).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/chat$"))
+    expect(
+        page.get_by_role("status").filter(has_text="Switch target B"),
+    ).to_be_visible()
+    for route in held:
+        route.fulfill(json=history(SWITCH_B))
+    expect(page).to_have_url(re.compile(rf"/chat/{SWITCH_B}$"))
+    expect(composer).to_be_editable()
+    assert submissions == []
