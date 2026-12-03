@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from qwenpaw.app.chats.api import (
     get_chat_thinking,
+    get_default_thinking,
     set_chat_model,
     set_chat_thinking,
 )
@@ -23,6 +24,8 @@ from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.providers.model_info import ModelInfo
+from qwenpaw.providers.services.aliyun import AliyunTokenPlanProvider
 from qwenpaw.providers.thinking import ThinkingControl, ThinkingPreference
 from qwenpaw.schemas import AgentRequest
 from qwenpaw.services.session_thinking import (
@@ -348,32 +351,36 @@ async def test_first_message_persists_thinking_without_project_dirs(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("scope", [None, "agent", "global"])
 async def test_console_decision_approval_requires_configured_model(
-    configured,
+    scope,
 ):
     chat = SimpleNamespace(meta={})
     workspace = SimpleNamespace(agent_id="agent")
     body = {"meta": {"request_context": {"approval_level": "JEV"}}}
-    config = AgentProfileConfig(id="agent", name="Agent")
+    slot = ModelSlotConfig(
+        provider_id="aliyun-tokenplan",
+        model="decision-model-preview",
+    )
+    config = AgentProfileConfig(
+        id="agent",
+        name="Agent",
+        decision_model=slot if scope == "agent" else None,
+    )
+    provider = AliyunTokenPlanProvider(
+        id=slot.provider_id,
+        name="Aliyun Token Plan",
+        api_key="test-key",
+        models=[
+            ModelInfo(id=slot.model, name="Preview", model_type="decision"),
+        ],
+    )
     provider_manager = SimpleNamespace(
         get_active_model=lambda: None,
-        get_provider=lambda _provider_id: SimpleNamespace(
-            decision_model_protocol="systemone",
-            enabled=True,
-            require_api_key=True,
-            api_key="test-key",
-            evaluate=lambda **_kwargs: None,
-            validate_model_selection=lambda _model, _model_type: None,
-        ),
-        default_models={
-            "decision": (
-                ModelSlotConfig(provider_id="typesafe", model="jev-latest")
-                if configured
-                else None
-            ),
-        },
+        get_provider=lambda _provider_id: provider,
+        default_models={"decision": slot if scope == "global" else None},
     )
+    configured = scope is not None
     with (
         patch(
             "qwenpaw.app.routers.console.load_agent_config",
@@ -388,7 +395,7 @@ async def test_console_decision_approval_requires_configured_model(
             return_value=provider_manager,
         ),
     ):
-        view = await thinking_view(workspace)
+        view = await get_default_thinking(workspace=workspace)
         assert view["decision_model_configured"] is configured
         await _persist_pending_project_dirs(workspace, chat, body)
     assert body["meta"]["request_context"]["approval_level"] == (
