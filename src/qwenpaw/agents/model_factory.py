@@ -55,6 +55,9 @@ from ..providers.hub_managed import (
     managed_slot,
 )
 from ..providers.model_selection import (
+    global_default_model_slot,
+    is_complete_model_slot,
+    resolve_disabled_provider_fallback,
     resolve_model_slot_override,
     select_primary_model,
 )
@@ -2714,18 +2717,6 @@ def _create_hub_model_and_formatter(settings, model_slot, *, explicit):
     return wrapped, formatter
 
 
-def _is_complete_model_slot(slot: Any) -> bool:
-    """Return whether a model slot specifies both provider and model IDs."""
-    return bool(slot and slot.provider_id and slot.model)
-
-
-def _global_default_model_slot(manager: Any, *, is_hub: bool) -> Any:
-    """Read the global default slot without double-fetching the Hub catalog."""
-    if is_hub and hasattr(manager, f"active_model"):
-        return manager.active_model
-    return manager.get_active_model()
-
-
 def _log_disabled_provider_fallback(
     agent_label: str,
     disabled_slot: Any,
@@ -2767,12 +2758,12 @@ def _resolve_effective_model_slot(
 
     manager = ProviderManager.get_instance()
     if model_slot is None:
-        model_slot = _global_default_model_slot(manager, is_hub=is_hub)
+        model_slot = global_default_model_slot(manager, is_hub=is_hub)
         from_global = True
         if is_hub and model_slot and model_slot.provider_id == PROVIDER_ID:
             return model_slot, None
 
-    if not _is_complete_model_slot(model_slot):
+    if not is_complete_model_slot(model_slot):
         raise ProviderError(message=f"No active model configured")
 
     provider = manager.get_provider(model_slot.provider_id)
@@ -2795,25 +2786,16 @@ def _resolve_effective_model_slot(
             ),
         )
 
-    fallback_slot = (
-        None
+    fallback_slot, fallback_provider = (
+        (None, None)
         if from_global
-        else _global_default_model_slot(manager, is_hub=is_hub)
+        else resolve_disabled_provider_fallback(
+            manager,
+            is_hub=is_hub,
+            hub_provider_id=PROVIDER_ID,
+        )
     )
-    if (
-        is_hub
-        and _is_complete_model_slot(fallback_slot)
-        and fallback_slot.provider_id == PROVIDER_ID
-    ):
-        _log_disabled_provider_fallback(agent_label, model_slot, fallback_slot)
-        return fallback_slot, None
-
-    fallback_provider = (
-        manager.get_provider(fallback_slot.provider_id)
-        if _is_complete_model_slot(fallback_slot)
-        else None
-    )
-    if fallback_provider is None or not fallback_provider.enabled:
+    if fallback_slot is None:
         raise ProviderError(
             message=(
                 f"Provider '{model_slot.provider_id}' is disabled and no "

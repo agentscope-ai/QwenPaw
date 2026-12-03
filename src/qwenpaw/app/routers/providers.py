@@ -56,8 +56,10 @@ from ...providers.hub_managed import (
     PROVIDER_ID,
     directory,
     hub_mode,
+    managed_provider,
     managed_slot,
 )
+from ...providers.model_selection import resolve_disabled_provider_fallback
 from ...utils.io_utils import run_sync_io
 from ...utils.logging import sanitize_log_value
 from ...providers.openrouter_provider import OpenRouterProvider
@@ -117,19 +119,47 @@ async def get_provider_manager(request: Request) -> ProviderManager:
 def _active_models_info(
     manager: ProviderManager,
     active_llm: ModelSlotConfig | None,
+    *,
+    provider: object | None = None,
 ) -> ActiveModelsInfo:
     """Build active-model metadata using the runtime context resolver."""
     effective_max_input_length = None
     if active_llm and active_llm.provider_id and active_llm.model:
-        provider = manager.get_provider(active_llm.provider_id)
-        if provider is not None:
-            effective_max_input_length = provider.get_context_size(
+        resolved_provider = (
+            provider
+            if provider is not None
+            else manager.get_provider(active_llm.provider_id)
+        )
+        if resolved_provider is not None:
+            effective_max_input_length = resolved_provider.get_context_size(
                 active_llm.model,
             )
     return ActiveModelsInfo(
         active_llm=active_llm,
         default_models=manager.default_models,
         effective_max_input_length=effective_max_input_length,
+    )
+
+
+async def _hub_active_models_info(
+    manager: ProviderManager,
+    selected: ModelSlotConfig,
+) -> ActiveModelsInfo:
+    """Validate a Hub-managed slot against the catalog in a single fetch."""
+    catalog = await run_sync_io(directory)
+    if selected.model not in {model[f"id"] for model in catalog[f"models"]}:
+        return _active_models_info(manager, None)
+    slot, _ = await run_sync_io(
+        managed_slot,
+        selected,
+        catalog=catalog,
+    )
+    provider = await run_sync_io(managed_provider, catalog)
+    return await run_sync_io(
+        _active_models_info,
+        manager,
+        slot,
+        provider=provider,
     )
 
 
@@ -971,10 +1001,58 @@ async def configure_model(
     return provider_info
 
 
+async def _slot_active_models_info(
+    manager: ProviderManager,
+    slot: ModelSlotConfig | None,
+    *,
+    is_hub: bool,
+) -> ActiveModelsInfo:
+    """Resolve active-model info for either a Hub-managed or personal slot."""
+    if is_hub and slot is not None and slot.provider_id == PROVIDER_ID:
+        return await _hub_active_models_info(manager, slot)
+    return await run_sync_io(_active_models_info, manager, slot)
+
+
+async def _effective_agent_models_info(
+    manager: ProviderManager,
+    agent_id: str,
+    agent_model: ModelSlotConfig,
+    *,
+    is_hub: bool,
+) -> ActiveModelsInfo:
+    """Resolve an agent's effective model, falling back when disabled."""
+    if is_hub and agent_model.provider_id == PROVIDER_ID:
+        return await _hub_active_models_info(manager, agent_model)
+
+    def _resolve_slot():
+        provider = manager.get_provider(agent_model.provider_id)
+        if provider is not None and not provider.enabled:
+            fallback_slot, _ = resolve_disabled_provider_fallback(
+                manager,
+                is_hub=is_hub,
+                hub_provider_id=PROVIDER_ID,
+            )
+            return fallback_slot, True
+        return agent_model, False
+
+    effective_slot, fell_back = await run_sync_io(_resolve_slot)
+    if not fell_back:
+        logger.info(
+            f"Returning agent-specific model for %s: %s",
+            sanitize_log_value(agent_id),
+            agent_model,
+        )
+    return await _slot_active_models_info(
+        manager,
+        effective_slot,
+        is_hub=is_hub,
+    )
+
+
 @router.get(
-    "/active",
+    f"/active",
     response_model=ActiveModelsInfo,
-    summary="Get effective active LLM",
+    summary=f"Get effective active LLM",
 )
 async def get_active_models(
     request: Request,
@@ -988,37 +1066,26 @@ async def get_active_models(
     - global: ProviderManager global model only
     - agent: a specific agent's configured model only
     """
-    if hub_mode() and scope != "agent":
-        selected = manager.active_model
-        if scope == "effective":
-            if agent_id is None:
-                workspace = await get_agent_for_request(request)
-                agent_id = workspace.agent_id
-            selected = await _load_agent_model(request, agent_id) or selected
-        if selected is not None and selected.provider_id == PROVIDER_ID:
-            catalog = await run_sync_io(directory)
-            if selected and selected.model not in {
-                model["id"] for model in catalog["models"]
-            }:
-                return _active_models_info(manager, None)
-            slot, _ = await run_sync_io(
-                managed_slot,
-                selected,
-                catalog=catalog,
-            )
-            return await run_sync_io(_active_models_info, manager, slot)
-    if scope == "global":
-        return await run_sync_io(
-            _active_models_info,
+    is_hub = hub_mode()
+    if scope == f"global":
+        global_slot = (
+            manager.active_model
+            if is_hub
+            and manager.active_model is not None
+            and manager.active_model.provider_id == PROVIDER_ID
+            else await run_sync_io(manager.get_active_model)
+        )
+        return await _slot_active_models_info(
             manager,
-            await run_sync_io(manager.get_active_model),
+            global_slot,
+            is_hub=is_hub,
         )
 
-    if scope == "agent":
+    if scope == f"agent":
         if not agent_id:
             raise HTTPException(
                 status_code=400,
-                detail="agent_id is required when scope is 'agent'",
+                detail=f"agent_id is required when scope is 'agent'",
             )
         return await run_sync_io(
             _active_models_info,
@@ -1034,12 +1101,12 @@ async def get_active_models(
 
         agent_model = await _load_agent_model(request, target_agent_id)
         if agent_model:
-            logger.info(
-                "Returning agent-specific model for %s: %s",
-                sanitize_log_value(target_agent_id),
+            return await _effective_agent_models_info(
+                manager,
+                target_agent_id,
                 agent_model,
+                is_hub=is_hub,
             )
-            return await run_sync_io(_active_models_info, manager, agent_model)
     except (
         HTTPException,
         OSError,
@@ -1048,14 +1115,24 @@ async def get_active_models(
         AppBaseException,
     ) as exc:
         logger.warning(
-            "Failed to get agent-specific model: %s",
+            f"Failed to get agent-specific model: %s",
             exc,
             exc_info=True,
         )
 
-    global_model = await run_sync_io(manager.get_active_model)
-    logger.info("Returning global model: %s", global_model)
-    return await run_sync_io(_active_models_info, manager, global_model)
+    global_model = (
+        manager.active_model
+        if is_hub
+        and manager.active_model is not None
+        and manager.active_model.provider_id == PROVIDER_ID
+        else await run_sync_io(manager.get_active_model)
+    )
+    logger.info(f"Returning global model: %s", global_model)
+    return await _slot_active_models_info(
+        manager,
+        global_model,
+        is_hub=is_hub,
+    )
 
 
 @router.put(

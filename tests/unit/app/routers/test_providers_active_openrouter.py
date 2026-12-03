@@ -629,6 +629,168 @@ class TestGetActiveModels:
         )
         assert result.active_llm == global_slot
 
+    async def test_effective_scope_falls_back_when_agent_provider_disabled(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"agent-m",
+        )
+        global_slot = ModelSlotConfig(
+            provider_id=f"enabled-p",
+            model=f"global-m",
+        )
+        disabled_provider = MagicMock(enabled=False)
+        enabled_provider = MagicMock(enabled=True)
+        enabled_provider.get_context_size.return_value = 65536
+        providers = {
+            f"disabled-p": disabled_provider,
+            f"enabled-p": enabled_provider,
+        }
+        manager = _make_manager()
+        manager.get_active_model.return_value = global_slot
+        manager.default_models[f"chat"] = global_slot
+        manager.get_provider.side_effect = providers.get
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        result = await providers_mod.get_active_models(
+            request=MagicMock(),
+            manager=manager,
+            scope=f"effective",
+            agent_id=None,
+        )
+        assert result.active_llm == global_slot
+        assert result.effective_max_input_length == 65536
+
+    async def test_effective_scope_returns_none_when_no_enabled_fallback(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"agent-m",
+        )
+        manager = _make_manager()
+        manager.get_active_model.return_value = None
+        manager.default_models[f"chat"] = None
+        manager.get_provider.return_value = MagicMock(enabled=False)
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        result = await providers_mod.get_active_models(
+            request=MagicMock(),
+            manager=manager,
+            scope=f"effective",
+            agent_id=None,
+        )
+        assert result.active_llm is None
+
+    async def test_effective_scope_falls_back_to_hub_managed_single_fetch(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"agent-m",
+        )
+        hub_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-m",
+        )
+        manager = _make_manager()
+        manager.active_model = hub_slot
+        manager.default_models[f"chat"] = hub_slot
+        manager.get_provider.return_value = MagicMock(enabled=False)
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        catalog = {
+            f"models": [
+                {
+                    f"id": f"org-m",
+                    f"name": f"Org Model",
+                    f"supports_image": False,
+                    f"input_token_limit": 32000,
+                    f"output_token_limit": 4096,
+                    f"supports_agent_thinking": False,
+                },
+            ],
+        }
+        directory_mock = MagicMock(return_value=catalog)
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        monkeypatch.setattr(providers_mod, f"directory", directory_mock)
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        result = await providers_mod.get_active_models(
+            request=MagicMock(),
+            manager=manager,
+            scope=f"effective",
+            agent_id=None,
+        )
+        assert result.active_llm == hub_slot
+        assert result.effective_max_input_length == 32000
+        directory_mock.assert_called_once()
+
+    async def test_agent_scope_keeps_persisted_disabled_agent_model(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"agent-m",
+        )
+        manager = _make_manager()
+        manager.get_provider.return_value = MagicMock(
+            enabled=False,
+            get_context_size=MagicMock(return_value=8192),
+        )
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        result = await providers_mod.get_active_models(
+            request=MagicMock(),
+            manager=manager,
+            scope=f"agent",
+            agent_id=f"agent-1",
+        )
+        assert result.active_llm == agent_slot
+
 
 # ---------------------------------------------------------------------------
 # PUT /active
