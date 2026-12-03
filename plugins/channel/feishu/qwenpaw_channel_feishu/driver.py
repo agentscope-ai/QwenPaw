@@ -98,15 +98,12 @@ class FeishuDriver(SharedResponseDriver):
     async def _connect(self):
         self._connection_generation += 1
         generation = self._connection_generation
-        ready = asyncio.Event()
 
         async def message(value):
-            await ready.wait()
             self._check_connection(generation)
             await self._message(value)
 
         async def card(value):
-            await ready.wait()
             self._check_connection(generation)
             await self._card(value)
 
@@ -114,28 +111,29 @@ class FeishuDriver(SharedResponseDriver):
             await self._context.set_platform_state(f"connecting")
             logger.info(f"Feishu WebSocket connecting")
             await self._platform.connect(message, card)
-            await self._context.set_platform_state(f"connected")
-        except BaseException:
-            self._connection_generation += 1
-            raise
-        else:
             self._connected = True
-            logger.info(f"Feishu WebSocket connected")
-        finally:
-            ready.set()
+            await self._context.set_platform_state(f"connected")
+            self._platform.start_receiving()
+        except BaseException:
+            self._connected = False
+            self._connection_generation += 1
+            self._platform.request_disconnect()
+            raise
+        logger.info(f"Feishu WebSocket connected")
 
-    async def _connect_with_retry(self, delay=0.0):
+    async def _connect_with_retry(self, delay=0.0, *, disconnect_first=False):
         """Retry connection attempts until one succeeds or is cancelled."""
         while True:
             if delay:
                 logger.info(f"Feishu WebSocket reconnecting in {delay:g}s")
                 await asyncio.sleep(delay)
             try:
-                if delay:
+                if disconnect_first:
                     # Keep the previous socket and thread owned until joined.
                     await self._platform.disconnect()
                 await self._connect()
             except Exception:
+                disconnect_first = True
                 logger.warning(
                     f"Feishu reconnect cleanup or connection failed; "
                     f"retrying",
@@ -153,7 +151,7 @@ class FeishuDriver(SharedResponseDriver):
 
     async def _supervise(self):
         """Keep the transport connected for the lifetime of the worker."""
-        while True:
+        while not self._stopping:
             try:
                 await self._platform.wait_disconnected()
             except Exception:
@@ -167,7 +165,10 @@ class FeishuDriver(SharedResponseDriver):
                     f"Feishu disconnection notification failed",
                     exc_info=True,
                 )
-            await self._connect_with_retry(FEISHU_WS_INITIAL_RETRY_DELAY)
+            await self._connect_with_retry(
+                FEISHU_WS_INITIAL_RETRY_DELAY,
+                disconnect_first=True,
+            )
 
     async def stop(self):
         self._stopping = True
