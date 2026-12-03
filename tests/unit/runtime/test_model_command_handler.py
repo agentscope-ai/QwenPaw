@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from qwenpaw.exceptions import ProviderError
 from qwenpaw.runtime.commands.control.base import ControlContext
 from qwenpaw.runtime.commands.control.model_handler import ModelCommandHandler
 
@@ -280,6 +281,129 @@ class TestShowCurrentModel:
         assert f"request override" in result
         assert f"`disabled`" in result
         assert f"`explicit` ✓" in result
+
+    @pytest.mark.parametrize(
+        f"agent_model",
+        [
+            None,
+            SimpleNamespace(provider_id=f"disabled", model=f"old"),
+        ],
+    )
+    async def test_removed_hub_global_default_shows_no_active_model(
+        self,
+        handler,
+        monkeypatch,
+        agent_model,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"removed",
+        )
+        manager = SimpleNamespace(
+            active_model=hub_slot,
+            get_provider=lambda _pid: SimpleNamespace(enabled=False),
+            get_active_model=lambda: pytest.fail(f"should read active_model"),
+        )
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                return_value={f"models": []},
+            ) as directory_mock,
+        ):
+            result = await handler._show_current_model(
+                _context(active_model=agent_model),
+            )
+        assert f"No Active Model" in result
+        assert f"removed" not in result
+        directory_mock.assert_called_once()
+
+    async def test_hub_directory_failure_propagates_in_show_current_model(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"org-model",
+        )
+        manager = SimpleNamespace(
+            active_model=hub_slot,
+            get_provider=lambda _pid: SimpleNamespace(enabled=False),
+        )
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                side_effect=ProviderError(
+                    message=(
+                        f"Organization model directory unavailable; "
+                        f"contact admin"
+                    ),
+                ),
+            ) as directory_mock,
+        ):
+            with pytest.raises(
+                ProviderError,
+                match=f"Organization model directory unavailable",
+            ):
+                await handler._show_current_model(
+                    _context(
+                        active_model=SimpleNamespace(
+                            provider_id=f"disabled",
+                            model=f"old",
+                        ),
+                    ),
+                )
+        directory_mock.assert_called_once()
+
+    async def test_available_hub_global_default_shows_current_model_once(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"org-model",
+        )
+        manager = SimpleNamespace(
+            active_model=hub_slot,
+            get_provider=lambda _pid: SimpleNamespace(enabled=False),
+        )
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                return_value={f"models": [{f"id": f"org-model"}]},
+            ) as directory_mock,
+        ):
+            result = await handler._show_current_model(
+                _context(
+                    active_model=SimpleNamespace(
+                        provider_id=f"disabled",
+                        model=f"old",
+                    ),
+                ),
+            )
+        assert f"global default" in result
+        assert f"`hub-managed`" in result
+        assert f"`org-model` ✓" in result
+        directory_mock.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

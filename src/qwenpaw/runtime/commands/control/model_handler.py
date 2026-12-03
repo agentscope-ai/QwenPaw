@@ -11,7 +11,12 @@ import logging
 from typing import Any
 
 from ....exceptions import ProviderError
-from ....providers.hub_managed import PROVIDER_ID, hub_mode
+from ....providers.hub_managed import (
+    PROVIDER_ID,
+    HubModelUnavailableError,
+    hub_mode,
+    managed_slot,
+)
 from ....providers.model_selection import (
     global_default_model_slot,
     request_model_override,
@@ -136,25 +141,35 @@ class ModelCommandHandler(BaseControlCommandHandler):
             is_hub = hub_mode()
             if active and active.provider_id:
                 if is_hub and active.provider_id == PROVIDER_ID:
-                    return active, f"agent-specific"
-                get_provider = getattr(manager, f"get_provider", None)
-                provider = (
-                    get_provider(active.provider_id)
-                    if callable(get_provider)
-                    else None
-                )
-                if provider is not None and not provider.enabled:
-                    fallback_slot, _ = resolve_disabled_provider_fallback(
-                        manager,
-                        is_hub=is_hub,
-                        hub_provider_id=PROVIDER_ID,
+                    slot, resolved_source = active, f"agent-specific"
+                else:
+                    get_provider = getattr(manager, f"get_provider", None)
+                    provider = (
+                        get_provider(active.provider_id)
+                        if callable(get_provider)
+                        else None
                     )
-                    return fallback_slot, f"global default"
-                return active, f"agent-specific"
-            return (
-                global_default_model_slot(manager, is_hub=is_hub),
-                f"global default",
-            )
+                    if provider is not None and not provider.enabled:
+                        fallback_slot, _ = resolve_disabled_provider_fallback(
+                            manager,
+                            is_hub=is_hub,
+                            hub_provider_id=PROVIDER_ID,
+                        )
+                        slot, resolved_source = (
+                            fallback_slot,
+                            f"global default",
+                        )
+                    else:
+                        slot, resolved_source = active, f"agent-specific"
+            else:
+                slot = global_default_model_slot(manager, is_hub=is_hub)
+                resolved_source = f"global default"
+            if is_hub and slot is not None and slot.provider_id == PROVIDER_ID:
+                try:
+                    slot, _ = managed_slot(slot, explicit=False)
+                except HubModelUnavailableError:
+                    return None, resolved_source
+            return slot, resolved_source
 
         return await run_sync_io(_resolve_agent_or_global)
 
