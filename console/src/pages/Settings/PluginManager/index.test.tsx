@@ -41,6 +41,7 @@ import React from "react";
 import { useLocation } from "react-router-dom";
 import { renderWithProviders } from "@/test/common_setup";
 import type { InstallPluginResult, PluginInfo } from "@/api/modules/plugin";
+import { invoke, isTauri } from "@/test/tauri-mock";
 
 const env = vi.hoisted(() => ({
   plugins: null as PluginInfo[] | null,
@@ -407,7 +408,11 @@ describe("PluginManagerPage", () => {
     );
   });
 
-  it("opens the publish page in a new tab from the header button", () => {
+  it("opens the publish page via openExternalLink in a browser", () => {
+    isTauri.mockReturnValue(false);
+    delete (window as unknown as { pywebview?: unknown }).pywebview;
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown })
+      .__TAURI_INTERNALS__;
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
 
     renderPage();
@@ -415,12 +420,37 @@ describe("PluginManagerPage", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "pluginManager.publishBtn" }),
     );
+    // openExternalLink resolves the URL and applies the standard security
+    // features on the browser fallback; a bare window.open(url, "_blank")
+    // (the desktop bug from #8978) would not add them.
     expect(openSpy).toHaveBeenCalledWith(
       "https://platform.agentscope.io/plugins",
       "_blank",
+      "noopener,noreferrer",
     );
 
     openSpy.mockRestore();
+  });
+
+  it("opens the publish page with the native opener on Tauri desktop", () => {
+    // A Tauri webview silently swallows window.open new-window requests, so
+    // the publish button must delegate to openExternalLink, which invokes the
+    // native `open_external_link` command instead. See #8978, #4239, #4270.
+    isTauri.mockReturnValue(true);
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    renderPage();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "pluginManager.publishBtn" }),
+    );
+    expect(invoke).toHaveBeenCalledWith("open_external_link", {
+      url: "https://platform.agentscope.io/plugins",
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    openSpy.mockRestore();
+    isTauri.mockReturnValue(false);
   });
 
   it("opens the install modal from the header button", () => {

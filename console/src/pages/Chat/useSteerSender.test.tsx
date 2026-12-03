@@ -326,3 +326,74 @@ it("does not clear a newer local submission when an older poll returns", async (
   ).toBe("new");
   hook.unmount();
 });
+
+const originalRandomUUID = crypto.randomUUID;
+
+function overrideRandomUUID(value: (() => string) | undefined) {
+  Object.defineProperty(crypto, "randomUUID", {
+    value,
+    configurable: true,
+    writable: true,
+  });
+}
+
+// Regression: a console served over plain HTTP is a non-secure context, where
+// crypto.randomUUID is undefined and a bare call throws before the steer
+// request is ever built.
+it("submits steer input when crypto.randomUUID is unavailable", async () => {
+  const posts: Array<{ client_message_id: string }> = [];
+  vi.mocked(request).mockImplementation(async (_url, options) => {
+    if (options?.method !== "POST") return status as never;
+    const payload = JSON.parse(String(options.body));
+    posts.push(payload);
+    return {
+      ...payload,
+      status: "accepted",
+      user_message_id: "s1",
+      append_seq: 1,
+      revision: 1,
+    } as never;
+  });
+  overrideRandomUUID(undefined);
+  try {
+    const hook = renderHook(() => useSteerSender("chat", "agent", true));
+    await act(async () => {
+      expect(
+        await hook.result.current.submit([{ type: "text", text: "fix" }]),
+      ).toBe(true);
+    });
+  } finally {
+    overrideRandomUUID(originalRandomUUID);
+  }
+  expect(posts).toHaveLength(1);
+  expect(posts[0].client_message_id).toMatch(/^\d+-[0-9a-z]{16}$/);
+});
+
+it("keeps using crypto.randomUUID in a secure context", async () => {
+  const posts: Array<{ client_message_id: string }> = [];
+  vi.mocked(request).mockImplementation(async (_url, options) => {
+    if (options?.method !== "POST") return status as never;
+    const payload = JSON.parse(String(options.body));
+    posts.push(payload);
+    return {
+      ...payload,
+      status: "accepted",
+      user_message_id: "s1",
+      append_seq: 1,
+      revision: 1,
+    } as never;
+  });
+  overrideRandomUUID(() => "uuid-fixed");
+  try {
+    const hook = renderHook(() => useSteerSender("chat", "agent", true));
+    await act(async () => {
+      expect(
+        await hook.result.current.submit([{ type: "text", text: "fix" }]),
+      ).toBe(true);
+    });
+  } finally {
+    overrideRandomUUID(originalRandomUUID);
+  }
+  expect(posts).toHaveLength(1);
+  expect(posts[0].client_message_id).toBe("uuid-fixed");
+});
