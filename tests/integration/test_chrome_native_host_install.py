@@ -260,7 +260,7 @@ def test_windows_chrome_locator_uses_local_appdata_install(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     chrome = tmp_path / "Google" / "Chrome" / "Application" / "chrome.exe"
-    chrome.parent.mkdir(parents=True, exist_ok=True)
+    chrome.parent.mkdir(parents=True)
     chrome.touch()
 
     class MissingRegistry:
