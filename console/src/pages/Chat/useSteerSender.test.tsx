@@ -120,13 +120,28 @@ it("keeps attachment drafts and cannot clear a new chat after a late acknowledgm
   expect(
     vi.mocked(request).mock.calls.filter(([, o]) => o?.method === "POST"),
   ).toHaveLength(0);
+  const content: SteerContent = [
+    { type: "image", image_url: "/media/image.png" },
+    { type: "file", file_url: "/media/only.txt", file_name: "only.txt" },
+    { type: "audio", data: "/media/audio.mp3" },
+    { type: "video", video_url: "/media/video.mp4" },
+  ];
   let pending!: Promise<boolean>;
   await act(async () => {
-    pending = hook.result.current.submit([
-      { type: "file", file_url: "/media/only.txt", file_name: "only.txt" },
-    ]);
+    pending = hook.result.current.submit(content);
     await Promise.resolve();
   });
+  expect(useSteerStore.getState().receipts[status.scope][0]).toMatchObject({
+    status: "submitting",
+    content,
+  });
+  expect(useSteerStore.getState().receipts[status.scope][0].content).not.toBe(
+    content,
+  );
+  expect(
+    JSON.parse(sessionStorage.getItem("qwenpaw-steer:agent:A")!).receipt
+      .content,
+  ).toEqual(content);
   hook.rerender({ chat: "B" });
   await act(async () => {
     acknowledge({
@@ -310,4 +325,75 @@ it("does not clear a newer local submission when an older poll returns", async (
     JSON.parse(sessionStorage.getItem(key)!).receipt.client_message_id,
   ).toBe("new");
   hook.unmount();
+});
+
+const originalRandomUUID = crypto.randomUUID;
+
+function overrideRandomUUID(value: (() => string) | undefined) {
+  Object.defineProperty(crypto, "randomUUID", {
+    value,
+    configurable: true,
+    writable: true,
+  });
+}
+
+// Regression: a console served over plain HTTP is a non-secure context, where
+// crypto.randomUUID is undefined and a bare call throws before the steer
+// request is ever built.
+it("submits steer input when crypto.randomUUID is unavailable", async () => {
+  const posts: Array<{ client_message_id: string }> = [];
+  vi.mocked(request).mockImplementation(async (_url, options) => {
+    if (options?.method !== "POST") return status as never;
+    const payload = JSON.parse(String(options.body));
+    posts.push(payload);
+    return {
+      ...payload,
+      status: "accepted",
+      user_message_id: "s1",
+      append_seq: 1,
+      revision: 1,
+    } as never;
+  });
+  overrideRandomUUID(undefined);
+  try {
+    const hook = renderHook(() => useSteerSender("chat", "agent", true));
+    await act(async () => {
+      expect(
+        await hook.result.current.submit([{ type: "text", text: "fix" }]),
+      ).toBe(true);
+    });
+  } finally {
+    overrideRandomUUID(originalRandomUUID);
+  }
+  expect(posts).toHaveLength(1);
+  expect(posts[0].client_message_id).toMatch(/^\d+-[0-9a-z]{16}$/);
+});
+
+it("keeps using crypto.randomUUID in a secure context", async () => {
+  const posts: Array<{ client_message_id: string }> = [];
+  vi.mocked(request).mockImplementation(async (_url, options) => {
+    if (options?.method !== "POST") return status as never;
+    const payload = JSON.parse(String(options.body));
+    posts.push(payload);
+    return {
+      ...payload,
+      status: "accepted",
+      user_message_id: "s1",
+      append_seq: 1,
+      revision: 1,
+    } as never;
+  });
+  overrideRandomUUID(() => "uuid-fixed");
+  try {
+    const hook = renderHook(() => useSteerSender("chat", "agent", true));
+    await act(async () => {
+      expect(
+        await hook.result.current.submit([{ type: "text", text: "fix" }]),
+      ).toBe(true);
+    });
+  } finally {
+    overrideRandomUUID(originalRandomUUID);
+  }
+  expect(posts).toHaveLength(1);
+  expect(posts[0].client_message_id).toBe("uuid-fixed");
 });

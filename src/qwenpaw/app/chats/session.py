@@ -31,6 +31,7 @@ from ...utils.io_utils import (
     write_json_atomic_async,
 )
 from ...utils.json_utils import safe_json_loads as _safe_json_loads
+from ...utils.sqlite_uri import sqlite_uri
 from .models import session_storage_identity
 from .legacy_reconstruction import read_legacy_timeline
 from .provider_migration import (
@@ -705,14 +706,14 @@ class DatabaseSession:
                 state := await run_sync_io(lambda: next(states, None))
             ) is not None:
                 turn_seq += 1
-                existing = await run_sync_io(
-                    self._catalog.read_turn_context,
+                migrated = await run_sync_io(
+                    self._catalog.turn_context_exists,
                     session_id=session_id,
                     user_id=user_id,
                     channel=channel,
                     turn_id=f"legacy:{turn_seq}",
                 )
-                if existing is not None:
+                if migrated:
                     continue
                 await run_sync_io(
                     self._catalog.write_runtime_state,
@@ -1047,7 +1048,7 @@ class DatabaseSession:
         )
         if target is None:
             return False
-        uri = f"{target.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(target.resolve(), "ro")
         with closing(sqlite3.connect(uri, uri=True)) as connection:
             row = connection.execute(
                 "SELECT 1 FROM event_log WHERE idempotency_key = ?",
@@ -1099,12 +1100,12 @@ class DatabaseSession:
             ] + [len(context)]
             for turn_seq, end in enumerate(boundaries, start=1):
                 turn_id = f"legacy:{turn_seq}"
-                existing = await run_sync_io(
-                    self._catalog.read_turn_context,
+                migrated = await run_sync_io(
+                    self._catalog.turn_context_exists,
                     **identity,
                     turn_id=turn_id,
                 )
-                if existing is not None:
+                if migrated:
                     continue
                 snapshot = deepcopy(state)
                 snapshot["agent"]["state"]["context"] = context[:end]

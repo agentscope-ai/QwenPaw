@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Download desktop artifacts from the current workflow run. Each failed or
+# Download desktop artifacts from the selected workflow run. Each failed or
 # corrupt attempt is removed before retrying so a partial file cannot leak into
 # a later publish step.
 #
@@ -49,7 +49,11 @@ if ! [[ "$attempts" =~ ^[12]$ ]]; then
   exit 2
 fi
 
-: "${GITHUB_RUN_ID:?GITHUB_RUN_ID is required}"
+source_run_id=${DESKTOP_SOURCE_RUN_ID:-${GITHUB_RUN_ID:?GITHUB_RUN_ID is required}}
+if ! [[ "$source_run_id" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Invalid desktop artifact run ID: $source_run_id" >&2
+  exit 2
+fi
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 : "${GH_TOKEN:?GH_TOKEN is required}"
 
@@ -169,7 +173,7 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
 
   artifact_table=""
   if artifact_table=$(gh api --paginate --method GET \
-    "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+    "repos/${GITHUB_REPOSITORY}/actions/runs/${source_run_id}/artifacts" \
     -f per_page=100 \
     --jq '.artifacts[] | select(.expired == false) | [.id, .created_at, .name] | @tsv'); then
     while IFS=$'\t' read -r name id; do

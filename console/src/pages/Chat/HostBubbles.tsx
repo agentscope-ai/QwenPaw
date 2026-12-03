@@ -1,4 +1,4 @@
-import type { CopyableResponse } from "./utils";
+import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
 import {
   projectTurnTimeline,
@@ -707,10 +707,12 @@ function SteerResponseCard(
                       {
                         role: "user",
                         type: AgentScopeRuntimeMessageType.MESSAGE,
-                        content: row.content || [],
+                        content: contentToRequestParts(row.content || []),
                       },
                     ],
-                  } as React.ComponentProps<typeof VendorRequestCard>["data"]
+                  } as unknown as React.ComponentProps<
+                    typeof VendorRequestCard
+                  >["data"]
                 }
                 contentAppend={
                   row.status !== "applied" ? (
