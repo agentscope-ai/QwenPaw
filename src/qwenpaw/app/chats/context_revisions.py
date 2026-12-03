@@ -11,6 +11,8 @@ from typing import Any, Literal
 from uuid import uuid4
 
 _CONTEXT_KEY = "agent.state.context"
+# Keep bulk object fetches below SQLite's host-parameter limit.
+_OBJECT_FETCH_CHUNK = 400
 RevisionKind = Literal[
     "turn_commit",
     "snapshot",
@@ -255,24 +257,77 @@ def _read_object(
     return str(row[0]), json.loads(bytes(row[1]).decode("utf-8"))
 
 
+def _read_chain(
+    connection: sqlite3.Connection,
+    head: str,
+    expected: int,
+) -> list[str]:
+    """Resolve a context chain into item hashes, head first.
+
+    One recursive query replaces one round trip per node: on high-latency
+    storage (network mounts) the sequential walk dominated session loading,
+    because every migrated legacy turn rebuilds its whole chain.
+    """
+    rows = connection.execute(
+        "WITH RECURSIVE chain(step, parent_node_hash, item_hash) AS ("
+        "  SELECT 0, parent_node_hash, item_hash FROM context_nodes"
+        "  WHERE node_hash = ?"
+        "  UNION ALL"
+        "  SELECT chain.step + 1, node.parent_node_hash, node.item_hash"
+        "  FROM context_nodes AS node"
+        "  JOIN chain ON node.node_hash = chain.parent_node_hash"
+        "  WHERE chain.parent_node_hash IS NOT NULL AND chain.step < ?"
+        ") SELECT parent_node_hash, item_hash FROM chain ORDER BY step",
+        (head, expected + 1),
+    ).fetchall()
+    if not rows:
+        raise ValueError("context node is missing")
+    if len(rows) > expected:
+        raise ValueError("context chain length mismatch")
+    if rows[-1][0] is not None:
+        raise ValueError(
+            "context node is missing"
+            if len(rows) < expected
+            else "context chain length mismatch",
+        )
+    return [str(row[1]) for row in rows]
+
+
+def _read_objects(
+    connection: sqlite3.Connection,
+    content_hashes: list[str],
+) -> dict[str, Any]:
+    """Fetch many objects in as few statements as SQLite allows."""
+    found: dict[str, Any] = {}
+    for start in range(0, len(content_hashes), _OBJECT_FETCH_CHUNK):
+        chunk = content_hashes[start : start + _OBJECT_FETCH_CHUNK]
+        placeholders = ", ".join("?" for _ in chunk)
+        for row in connection.execute(
+            "SELECT content_hash, codec, payload FROM content_objects "
+            f"WHERE content_hash IN ({placeholders})",
+            chunk,
+        ):
+            found[str(row[0])] = json.loads(bytes(row[2]).decode("utf-8"))
+    return found
+
+
 def _read_context(
     connection: sqlite3.Connection,
     descriptor: dict[str, Any],
 ) -> list[Any]:
     expected = int(descriptor.get("length", 0))
     node_hash = descriptor.get("head")
+    item_hashes = (
+        _read_chain(connection, str(node_hash), expected)
+        if node_hash is not None
+        else []
+    )
+    payloads = _read_objects(connection, item_hashes)
     items: list[Any] = []
-    while node_hash is not None:
-        row = connection.execute(
-            "SELECT parent_node_hash, item_hash FROM context_nodes "
-            "WHERE node_hash = ?",
-            (node_hash,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("context node is missing")
-        _codec, item = _read_object(connection, str(row[1]))
-        items.append(item)
-        node_hash = row[0]
+    for content_hash in item_hashes:
+        if content_hash not in payloads:
+            raise ValueError("revision object is missing")
+        items.append(payloads[content_hash])
     items.reverse()
     if len(items) != expected:
         raise ValueError("context chain length mismatch")
@@ -317,3 +372,25 @@ def read_revision_state(
             raise ValueError("agent state component is invalid")
         agent_state["context"] = context
     return state
+
+
+def has_turn_revision(
+    connection: sqlite3.Connection,
+    *,
+    session_id: str,
+    turn_id: str,
+) -> bool:
+    """Report whether one turn already owns a revision.
+
+    Legacy migration loops only need existence. Calling ``read_revision_state``
+    instead rebuilds the whole context chain once per turn, which turns loading
+    one session into quadratic work.
+    """
+    row = connection.execute(
+        "SELECT 1 FROM turn_context_revision AS t "
+        "JOIN context_revisions AS r ON r.session_id = t.session_id "
+        "AND r.revision_id = t.revision_id "
+        "WHERE t.session_id = ? AND t.turn_id = ? LIMIT 1",
+        (session_id, turn_id),
+    ).fetchone()
+    return row is not None

@@ -855,6 +855,18 @@ class TranscriptCatalog:
                 return None
             return handle.store.read_turn_context(**kwargs)
 
+    def turn_context_exists(self, **kwargs: Any) -> bool:
+        """Report turn-context presence without rebuilding the revision."""
+        with self._lease(
+            session_id=kwargs["session_id"],
+            user_id=kwargs["user_id"],
+            channel=kwargs["channel"],
+            create=False,
+        ) as handle:
+            if handle is None:
+                return False
+            return handle.store.turn_context_exists(**kwargs)
+
     def update_runtime_state(
         self,
         *,
