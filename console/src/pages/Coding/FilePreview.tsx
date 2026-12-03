@@ -287,6 +287,14 @@ function PreviewStatus({
 
 const markdownComponents = {
   a: ExternalMarkdownLink,
+  table({ node, ...props }) {
+    void node;
+    return (
+      <div className={styles.markdownTableScroll} tabIndex={0}>
+        <table {...props} />
+      </div>
+    );
+  },
   pre({ children }: { children?: React.ReactNode }) {
     return <>{children}</>;
   },
@@ -314,7 +322,7 @@ const markdownComponents = {
       </RenderableCodeBlock>
     );
   },
-};
+} satisfies Components;
 
 function MarkdownImage({
   filePath,
