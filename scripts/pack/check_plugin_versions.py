@@ -80,6 +80,11 @@ def _source_digest(path, manifest):
                 relative
                 for relative in _normalize_pack_exclude(manifest)
                 if relative.split("/", 1)[0] != "frontend"
+            ] + [
+                "frontend/test",
+                "frontend/tests",
+                "frontend/__tests__",
+                "frontend/vitest.config.ts",
             ],
         }
     return plugin_content_digest(path, manifest)
