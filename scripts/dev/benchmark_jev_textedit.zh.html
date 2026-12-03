@@ -37,7 +37,7 @@
 
 <h2>从 QwenPaw 聊天运行</h2>
 <ol>
-  <li>使用包含 macOS 原生 Computer Use helper 的 QwenPaw 桌面构建。原实验使用 <code>feat/computer-use-linux</code> 分支及本地 macOS 改动、DashScope <code>qwen3.7-plus</code> 和 TypeSafe <code>jev-latest</code>。开启 Computer Use，并在 macOS 的“屏幕与系统音频录制”和“辅助功能”中授权 QwenPaw Computer Use。两边使用同一构建、主模型、采样设置和预加载的 <code>computer_use</code> 技能。</li>
+  <li>使用本分支包含 macOS 原生 Computer Use helper 的 QwenPaw 桌面构建。原实验使用 DashScope <code>qwen3.7-plus</code> 和 TypeSafe <code>jev-latest</code>。开启 Computer Use，并在 macOS 的“屏幕与系统音频录制”和“辅助功能”中授权 QwenPaw Computer Use。两边使用同一构建、主模型、采样设置和预加载的 <code>computer_use</code> 技能。</li>
   <li>在模型设置中配置 TypeSafe 决策模型。关组停用 TypeSafe，开组启用同一提供商；每次在发送第一条消息前设好，三条消息期间保持该状态。原实验把原生窗口清单限制在测试文件。手工复现宜用独立测试桌面，只保留本轮测试文档；若有额外候选窗口，记下实际数量。</li>
   <li>新建 QwenPaw 聊天。执行脚本打印的<strong>第一批</strong>开窗命令，按顺序等各窗口出现，再发送第一条消息。等答复完成后才打开第二批并发送第二问，第三批同理。前面打开的文件继续保留，候选窗口依次有 <strong>3、6、9</strong> 个。QwenPaw 弹出应用授权时，允许本次会话访问 TextEdit。</li>
   <li>三问完成后保存会话 ID、三次答复和工具记录，校验文件。关闭本组打开的九个测试窗口。在另一开关状态下新建聊天，使用同一组文件、顺序和题目重跑。两次都只发送生成器打印的中文题目，窗口 ID、英文标题、答案清单和操作路线均留给实验者。</li>
@@ -62,14 +62,9 @@
 </ol>
 <p>历史结果中，A、B、C 都是 10 → 7 次，逐轮能确认的分别为 <strong>3、3、2</strong>。C 组第二问少了一个推理回合，但该问的主模型用量差为零；第三问账面少两次，只能定位到一次选窗。因此合计确认 8 次。记录新结果时保留主模型自行列窗、本地规则命中、Jev 拒选和出错的轮次。</p>
 
-<h2>哪些场景值得用 Jev</h2>
-<div class="table"><table>
-<thead><tr><th scope="col">场景</th><th scope="col">实测依据</th></tr></thead>
-<tbody>
-<tr><td><strong>按业务含义选窗口。</strong>用户明确指向某份文档，窗口标题能区分候选，但中英文或业务叫法不同。主模型把完整描述交给观察工具。</td><td>TextEdit 每批新窗口都带来一次选窗机会。Excel 双工作簿在固定首次观察的两组对照里也各省一个主模型回合；自由选工具的四组对照里可归因次数为零。<a href="benchmark_jev_qwenpaw_excel_print_macos.results.json">Excel 对照</a></td></tr>
-<tr><td><strong>选新打开的菜单项。</strong>主模型已经确定要执行“排序”，可以把选择新菜单项的判断交给工具。</td><td>Chrome 固定菜单操作的对照里，Jev 选中并执行了排序项，书签顺序经重新打开验证。自然提问的三组对照里 Jev 调用均为零。<a href="benchmark_jev_qwenpaw_sort_macos.results.json">Chrome 排序对照</a></td></tr>
-<tr><td><strong>已知窗口 ID、精确标题或需要核实保存结果。</strong>前两种可以直接本地定位，最后一种需要独立验收。</td><td>TextEdit 直接给英文标题的一组是 7 → 7，Jev 调用为零。Excel 完整打印任务两组共发出 11 次 Jev 请求，主模型从 79 到 78，四次都未通过全部六项文件验收，可确认的整单节省为零。</td></tr>
-</tbody></table></div>
+<h2>什么时候能省下选窗回合</h2>
+<p>用户明确说要看哪份文档，窗口标题也含有可区分的部门和文档类型。即使中文提问与英文标题措辞不同，Jev 也有机会在一次观察里选窗并返回正文。对照记录中的 <code>titled</code> 三组展示了这种情况。</p>
+<p>在另一组 <code>literal</code> 对照中，用户直接给出英文窗口标题，开关两边都有优先按明确目标读取的指引。两边各用了 7 次主模型调用，Jev 调用为零。</p>
 <p>本实验衡量的是在交付相同正确结果时，能否少一次主模型决策。总费用和端到端耗时需要另计 Jev 自身的请求成本与延迟。</p>
 </main>
 </body>
