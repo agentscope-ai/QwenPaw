@@ -3528,7 +3528,7 @@ describe("ChatPage coverage", () => {
         <div className="sender">
           <textarea aria-label="composer" />
         </div>
-        <ChatPage />
+        <RouteHarness />
       </>
     );
   }
@@ -3540,6 +3540,43 @@ describe("ChatPage coverage", () => {
     }
     return textarea;
   }
+
+  it("imports a prompt link into a new draft and removes only q", async () => {
+    localStorage.clear();
+    const { getDraftStorageKey } = await import("./chatInputDraft");
+    const previousKey = getDraftStorageKey("default");
+    const previousDraft = JSON.stringify({
+      value: "my previous draft",
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+    localStorage.setItem(previousKey, previousDraft);
+
+    const prompt = "请接手 A+B & C\nhttps://example.test/?p=1#task";
+    const utils = await import("./utils");
+    const actual = await vi.importActual<typeof utils>("./utils");
+    await vi
+      .mocked(utils.setTextareaValue)
+      .withImplementation(actual.setTextareaValue, async () => {
+        renderWithProviders(<ComposerHarness />, {
+          initialEntries: [`/chat?q=${encodeURIComponent(prompt)}&source=demo`],
+        });
+
+        await waitFor(() => expect(composerTextarea()).toHaveValue(prompt));
+        expect(screen.getByTestId("chat-path")).toHaveTextContent(
+          "/chat?source=demo",
+        );
+        expect(localStorage.getItem(previousKey)).toBe(previousDraft);
+        const importedKey = getDraftStorageKey("default");
+        expect(importedKey).not.toBe(previousKey);
+
+        const textarea = composerTextarea();
+        textarea.value = "edited draft";
+        fireEvent.input(textarea);
+        expect(localStorage.getItem(importedKey)).toContain("edited draft");
+      });
+    localStorage.clear();
+  });
 
   it("binds the visible draft to SDK snapshots and rejects a result after more typing", async () => {
     localStorage.clear();
