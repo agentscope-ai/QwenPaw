@@ -288,7 +288,9 @@ async def test_location_message_is_parsed(native):
             },
         ),
     )
-    texts = [p["text"] for p in event["content_parts"] if p.get("type") == "text"]
+    texts = [
+        p["text"] for p in event["content_parts"] if p.get("type") == "text"
+    ]
     assert any(
         "\u793a\u4f8b\u516c\u56ed" in t and "31.2304" in t for t in texts
     )
