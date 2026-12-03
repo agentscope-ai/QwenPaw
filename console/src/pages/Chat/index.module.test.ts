@@ -61,6 +61,12 @@ describe("Chat message markdown layout styles", () => {
     expect(rule).toMatch(/white-space:\s*normal/);
     expect(rule).not.toMatch(/white-space:\s*pre-wrap/);
   });
+
+  it("keeps inline commands from inflating rows in scrollable tables", () => {
+    expect(stylesSource).toMatch(
+      /\.x-markdown \[data-chat-scroll-table\] :is\(th, td\) code:not\(pre code\) \{\s*white-space: pre;\s*\}/,
+    );
+  });
 });
 
 describe("Chat attachment preview styles", () => {
