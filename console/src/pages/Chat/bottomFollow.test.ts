@@ -95,6 +95,181 @@ describe("Chat bottom following", () => {
     expect(distanceFromBottom(s.scroll)).toBe(0);
     s.control.dispose();
   });
+  it("lets keyboard scrolling leave the bottom while content grows", () => {
+    const s = setup(true);
+    s.scroll.tabIndex = 0;
+    s.scroll.focus();
+    s.flush();
+
+    const up = new KeyboardEvent("keydown", {
+      key: "ArrowUp",
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(up);
+    expect(up.defaultPrevented).toBe(true);
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(-40);
+
+    const nextUp = new KeyboardEvent("keydown", {
+      key: "ArrowUp",
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(nextUp);
+    expect(nextUp.defaultPrevented).toBe(false);
+    s.tick();
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(-40);
+
+    const end = new KeyboardEvent("keydown", { key: "End", cancelable: true });
+    s.scroll.dispatchEvent(end);
+    expect(end.defaultPrevented).toBe(true);
+    expect(s.scroll.scrollTop).toBe(0);
+    expect(s.report).toHaveBeenLastCalledWith(false);
+    s.tick();
+    s.scroll.scrollTop = -4;
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(0);
+    s.control.dispose();
+  });
+  it("keeps following if an upward key does not move the viewport", () => {
+    const s = setup();
+    s.flush();
+    const button = s.scroll.appendChild(document.createElement("button"));
+    button.focus();
+    const home = new KeyboardEvent("keydown", {
+      key: "Home",
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(home);
+    expect(home.defaultPrevented).toBe(false);
+    s.flush();
+    s.tick();
+    s.grow();
+    s.flush();
+    expect(distanceFromBottom(s.scroll)).toBe(0);
+    s.control.dispose();
+  });
+  it("jumps to the latest and follows growth on End from a message button", () => {
+    const s = setup();
+    s.flush();
+    s.manual(100);
+    s.tick();
+
+    const copy = s.scroll.appendChild(document.createElement("button"));
+    copy.focus();
+    const end = new KeyboardEvent("keydown", {
+      key: "End",
+      bubbles: true,
+      cancelable: true,
+    });
+    copy.dispatchEvent(end);
+    expect(end.defaultPrevented).toBe(true);
+    expect(s.scroll.scrollTop).toBe(600);
+    expect(s.report).toHaveBeenLastCalledWith(false);
+
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(900);
+    s.control.dispose();
+  });
+  it("keeps End in a nested vertical scroller native", () => {
+    const s = setup();
+    s.flush();
+    s.manual(100);
+
+    const output = document.createElement("pre");
+    output.tabIndex = 0;
+    output.style.overflowY = "auto";
+    Object.defineProperties(output, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 2400 },
+    });
+    s.scroll.append(output);
+    output.focus();
+
+    const end = new KeyboardEvent("keydown", {
+      key: "End",
+      bubbles: true,
+      cancelable: true,
+    });
+    output.dispatchEvent(end);
+
+    expect(end.defaultPrevented).toBe(false);
+    expect(s.scroll.scrollTop).toBe(100);
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(100);
+    expect(s.report).toHaveBeenLastCalledWith(true);
+    s.control.dispose();
+  });
+  it("leaves modified End and End in an editor to the browser", () => {
+    const s = setup();
+    s.flush();
+    s.manual(100);
+
+    const shiftEnd = new KeyboardEvent("keydown", {
+      key: "End",
+      shiftKey: true,
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(shiftEnd);
+    expect(shiftEnd.defaultPrevented).toBe(false);
+
+    const editor = s.scroll.appendChild(document.createElement("textarea"));
+    editor.focus();
+    const end = new KeyboardEvent("keydown", {
+      key: "End",
+      bubbles: true,
+      cancelable: true,
+    });
+    editor.dispatchEvent(end);
+    expect(end.defaultPrevented).toBe(false);
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(100);
+    s.control.dispose();
+  });
+  it("leaves modified navigation keys to the browser", () => {
+    const s = setup(true);
+    s.flush();
+    s.scroll.focus();
+
+    const commandUp = new KeyboardEvent("keydown", {
+      key: "ArrowUp",
+      metaKey: true,
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(commandUp);
+    expect(commandUp.defaultPrevented).toBe(false);
+    expect(s.scroll.scrollTop).toBe(0);
+
+    s.scroll.scrollTop = -400;
+    s.scroll.dispatchEvent(new Event("scroll"));
+    s.tick();
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(-400);
+    s.control.dispose();
+  });
+  it("keeps Shift+Space as a manual page-up gesture", () => {
+    const s = setup(true);
+    s.flush();
+    s.scroll.focus();
+
+    const pageUp = new KeyboardEvent("keydown", {
+      key: " ",
+      shiftKey: true,
+      cancelable: true,
+    });
+    s.scroll.dispatchEvent(pageUp);
+    expect(pageUp.defaultPrevented).toBe(true);
+    expect(s.scroll.scrollTop).toBe(-350);
+    s.control.dispose();
+  });
   it("rejects SDK insertion scroll while detached, including after completion", () => {
     const s = setup(true);
     s.flush();
