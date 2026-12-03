@@ -1087,7 +1087,7 @@ class HistoryStore:
                 return 0
         rows: list[sqlite3.Row] = []
         if source.is_file():
-            uri = f"{source.resolve().as_uri()}?mode=ro"
+            uri = sqlite_uri(source.resolve(), "ro")
             connection = sqlite3.connect(uri, uri=True)
             connection.row_factory = sqlite3.Row
             try:

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Iterator
 from typing import Optional, TYPE_CHECKING
 from fastapi import Request
-from .multi_agent_manager import MultiAgentManager
+from .multi_agent_manager import AgentRestoringError, MultiAgentManager
 from ..config.utils import load_config
 from ..utils.io_utils import run_sync_io
 
@@ -128,6 +128,11 @@ async def get_agent_for_request(
         raise HTTPException(
             status_code=404,
             detail=str(e),
+        ) from e
+    except AgentRestoringError as e:
+        raise HTTPException(
+            status_code=503,
+            detail=f"{e}",
         ) from e
     except Exception as e:
         raise HTTPException(

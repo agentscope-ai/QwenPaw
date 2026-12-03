@@ -68,6 +68,7 @@ import { preserveLiveBubbleIds } from "./chatHistoryRefresh";
 import {
   getDraftStorageKey,
   handoverDraftToSession,
+  rotatePendingComposer,
   useChatInputDraft,
 } from "./chatInputDraft";
 import {
@@ -230,6 +231,7 @@ import { LongTextPasteInput, LongTextPasteProvider } from "./LongTextPaste";
 import type { ParsedFileReference } from "./fileReferenceFormatting";
 import {
   captureMessageScrollAnchor,
+  focusMessageScrollerOnClick,
   getMessageScroller,
   getUnscrollableHistoryTarget,
   isOldestLoadedMessageVisible,
@@ -2592,7 +2594,38 @@ export default function ChatPage() {
   }, []);
 
   useMessageHistoryNavigation(chatRef, isChatActive, isComposingRef, chatId);
-  useChatInputDraft(isChatActiveRef.current, selectedAgent, routeChatId);
+  const linkedDraft =
+    location.pathname === CHAT_BASE_PATH
+      ? new URLSearchParams(location.search).get("q")
+      : null;
+  useChatInputDraft(
+    isChatActivePage && linkedDraft === null,
+    selectedAgent,
+    routeChatId,
+  );
+  const importedDraftLocation = useRef<string>();
+  useEffect(() => {
+    if (
+      !isChatActivePage ||
+      linkedDraft === null ||
+      importedDraftLocation.current === location.key
+    ) {
+      return;
+    }
+    importedDraftLocation.current = location.key;
+    if (linkedDraft.trim()) rotatePendingComposer(selectedAgent, linkedDraft);
+
+    const params = new URLSearchParams(location.search);
+    params.delete("q");
+    navigate(
+      {
+        pathname: location.pathname,
+        search: params.toString(),
+        hash: location.hash,
+      },
+      { replace: true, state: location.state },
+    );
+  }, [isChatActivePage, linkedDraft, location, navigate, selectedAgent]);
   useEffect(() => {
     if (!isChatActivePage) return;
     const binding = bindChatComposer({
@@ -4276,6 +4309,7 @@ export default function ChatPage() {
             historyMessageWindow.begin({
               sessionId,
               turnRows,
+              focusOnMount: target.contains(document.activeElement),
               initialScrollAnchor:
                 distanceFromBottom(target) > BOTTOM_THRESHOLD_PX
                   ? captureMessageScrollAnchor(target) ?? undefined
@@ -5926,6 +5960,7 @@ export default function ChatPage() {
         <div className={styles.chatMainArea}>
           <div
             ref={chatMessagesAreaRef}
+            onClick={focusMessageScrollerOnClick}
             onScrollCapture={handleHistoryScroll}
             className={[
               styles.chatMessagesArea,

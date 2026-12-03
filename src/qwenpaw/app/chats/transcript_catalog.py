@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Iterator
 from uuid import uuid4
 
+from ...utils.sqlite_uri import sqlite_uri
 from .repo.json_repo import JsonChatRepository
 from .models import ChatSpec, session_storage_identity
 from .transcript import (
@@ -64,7 +65,7 @@ def resolve_session_database_path(
     catalog_path = workspace / "transcript_catalog.db"
     if not catalog_path.is_file():
         return None
-    uri = f"{catalog_path.resolve().as_uri()}?mode=ro"
+    uri = sqlite_uri(catalog_path.resolve(), "ro")
     connection = sqlite3.connect(uri, uri=True)
     connection.row_factory = sqlite3.Row
     try:
@@ -853,6 +854,18 @@ class TranscriptCatalog:
             if handle is None:
                 return None
             return handle.store.read_turn_context(**kwargs)
+
+    def turn_context_exists(self, **kwargs: Any) -> bool:
+        """Report turn-context presence without rebuilding the revision."""
+        with self._lease(
+            session_id=kwargs["session_id"],
+            user_id=kwargs["user_id"],
+            channel=kwargs["channel"],
+            create=False,
+        ) as handle:
+            if handle is None:
+                return False
+            return handle.store.turn_context_exists(**kwargs)
 
     def update_runtime_state(
         self,
