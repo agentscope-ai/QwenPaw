@@ -128,7 +128,12 @@ class ModelCommandHandler(BaseControlCommandHandler):
         )
         return selected, f"{source} override" if source else None
 
-    async def _current_model(self, context: ControlContext):
+    async def _current_model(
+        self,
+        context: ControlContext,
+        *,
+        validate_hub: bool = True,
+    ):
         """Report the same effective selection as normal conversation turns."""
         selected, source = await self._conversation_model(context)
         if selected:
@@ -164,7 +169,12 @@ class ModelCommandHandler(BaseControlCommandHandler):
             else:
                 slot = global_default_model_slot(manager, is_hub=is_hub)
                 resolved_source = f"global default"
-            if is_hub and slot is not None and slot.provider_id == PROVIDER_ID:
+            if (
+                validate_hub
+                and is_hub
+                and slot is not None
+                and slot.provider_id == PROVIDER_ID
+            ):
                 try:
                     slot, _ = managed_slot(slot, explicit=False)
                 except HubModelUnavailableError:
@@ -219,8 +229,11 @@ class ModelCommandHandler(BaseControlCommandHandler):
         """
         from ....providers.provider_manager import ProviderManager
 
-        manager = ProviderManager.get_instance()
-        active_model, _source = await self._current_model(context)
+        manager = await run_sync_io(ProviderManager.get_instance)
+        active_model, _source = await self._current_model(
+            context,
+            validate_hub=False,
+        )
 
         # Get all provider infos
         all_provider_infos = await manager.list_provider_info()
