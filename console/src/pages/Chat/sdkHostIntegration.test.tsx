@@ -3436,7 +3436,7 @@ describe("ChatPage coverage", () => {
     { route: "/chat/test-session", ok: true },
     { route: "/chat", ok: true },
   ])(
-    "clears the submitted draft before transport and keeps later edits ($route, ok=$ok)",
+    "keeps later edits while direct submission is in flight ($route, ok=$ok)",
     async ({ route, ok }) => {
       renderWithProviders(<ChatPage />, {
         initialEntries: [route],
@@ -3457,13 +3457,13 @@ describe("ChatPage coverage", () => {
         ),
       );
       localStorage.setItem(key, "submitted-draft");
-      expect(
-        await capturedOptions.sender.beforeSubmit({
-          query: "hello",
-          fileList: [],
-        }),
-      ).toMatchObject({ proceed: true, clear: true });
-      expect(localStorage.getItem(key)).toBeNull();
+      const admission = await capturedOptions.sender.beforeSubmit({
+        query: "hello",
+        fileList: [],
+      });
+      expect(admission).toMatchObject({ proceed: true });
+      expect(admission).not.toHaveProperty("clear", true);
+      expect(localStorage.getItem(key)).toBe("submitted-draft");
       let finish!: (response: any) => void;
       global.fetch = vi.fn(
         () =>
@@ -3475,7 +3475,7 @@ describe("ChatPage coverage", () => {
         input: [{ role: "user", content: "hello" }],
       });
       await waitFor(() => expect(finish).toBeDefined());
-      expect(localStorage.getItem(key)).toBeNull();
+      expect(localStorage.getItem(key)).toBe("submitted-draft");
       localStorage.setItem(key, "newer-draft");
       await act(async () => {
         finish({ ok, status: ok ? 200 : 503, body: null });
@@ -3517,7 +3517,9 @@ describe("ChatPage coverage", () => {
     expect(finish).toBeDefined();
     localStorage.setItem(key, "newer-draft");
     finish({ status: "idle" });
-    expect(await submission).toMatchObject({ proceed: true, clear: true });
+    const admission = await submission;
+    expect(admission).toMatchObject({ proceed: true });
+    expect(admission).not.toHaveProperty("clear", true);
     expect(localStorage.getItem(key)).toBe("newer-draft");
     localStorage.removeItem(key);
   });
@@ -3528,7 +3530,7 @@ describe("ChatPage coverage", () => {
         <div className="sender">
           <textarea aria-label="composer" />
         </div>
-        <ChatPage />
+        <RouteHarness />
       </>
     );
   }
@@ -3540,6 +3542,43 @@ describe("ChatPage coverage", () => {
     }
     return textarea;
   }
+
+  it("imports a prompt link into a new draft and removes only q", async () => {
+    localStorage.clear();
+    const { getDraftStorageKey } = await import("./chatInputDraft");
+    const previousKey = getDraftStorageKey("default");
+    const previousDraft = JSON.stringify({
+      value: "my previous draft",
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+    localStorage.setItem(previousKey, previousDraft);
+
+    const prompt = "请接手 A+B & C\nhttps://example.test/?p=1#task";
+    const utils = await import("./utils");
+    const actual = await vi.importActual<typeof utils>("./utils");
+    await vi
+      .mocked(utils.setTextareaValue)
+      .withImplementation(actual.setTextareaValue, async () => {
+        renderWithProviders(<ComposerHarness />, {
+          initialEntries: [`/chat?q=${encodeURIComponent(prompt)}&source=demo`],
+        });
+
+        await waitFor(() => expect(composerTextarea()).toHaveValue(prompt));
+        expect(screen.getByTestId("chat-path")).toHaveTextContent(
+          "/chat?source=demo",
+        );
+        expect(localStorage.getItem(previousKey)).toBe(previousDraft);
+        const importedKey = getDraftStorageKey("default");
+        expect(importedKey).not.toBe(previousKey);
+
+        const textarea = composerTextarea();
+        textarea.value = "edited draft";
+        fireEvent.input(textarea);
+        expect(localStorage.getItem(importedKey)).toContain("edited draft");
+      });
+    localStorage.clear();
+  });
 
   it("binds the visible draft to SDK snapshots and rejects a result after more typing", async () => {
     localStorage.clear();

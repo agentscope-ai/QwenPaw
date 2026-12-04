@@ -26,6 +26,7 @@ from qwenpaw.providers.provider import (
     Provider,
     ProviderInfo,
 )
+from qwenpaw.providers.services.aliyun import AliyunTokenPlanProvider
 
 
 def _make_manager() -> MagicMock:
@@ -136,6 +137,64 @@ class TestValidateModelSlot:
         manager.get_provider.return_value = provider
         providers_mod._validate_model_slot(manager, "p", "m")
         provider.validate_model_selection.assert_called_once_with("m", "chat")
+
+    def test_decision_slot_rejects_provider_without_systemone(self) -> None:
+        manager = _make_manager()
+        provider = OpenRouterProvider(id="openrouter", name="OpenRouter")
+        provider.models = [
+            ModelInfo(id="m", name="M", model_type="decision"),
+        ]
+        manager.get_provider.return_value = provider
+
+        with pytest.raises(HTTPException) as exc_info:
+            providers_mod._validate_model_slot(
+                manager,
+                "openrouter",
+                "m",
+                "decision",
+            )
+        assert exc_info.value.status_code == 400
+        assert "unsupported" in exc_info.value.detail
+
+    def test_aliyun_systemone_decision_slot_is_accepted(self) -> None:
+        manager = _make_manager()
+        provider = AliyunTokenPlanProvider(
+            id="aliyun-tokenplan",
+            name="Aliyun",
+            api_key="sk-test",
+        )
+        provider.models = [
+            ModelInfo(id="m", name="M", model_type="decision"),
+        ]
+        manager.get_provider.return_value = provider
+
+        providers_mod._validate_model_slot(
+            manager,
+            "aliyun-tokenplan",
+            "m",
+            "decision",
+        )
+
+    def test_decision_slot_rejects_missing_required_api_key(self) -> None:
+        manager = _make_manager()
+        provider = AliyunTokenPlanProvider(
+            id="aliyun-tokenplan",
+            name="Aliyun",
+        )
+        provider.models = [
+            ModelInfo(id="m", name="M", model_type="decision"),
+        ]
+        manager.get_provider.return_value = provider
+
+        with pytest.raises(HTTPException) as exc_info:
+            providers_mod._validate_model_slot(
+                manager,
+                "aliyun-tokenplan",
+                "m",
+                "decision",
+            )
+        assert exc_info.value.status_code == 400
+        assert "API key" in exc_info.value.detail
 
 
 # ---------------------------------------------------------------------------

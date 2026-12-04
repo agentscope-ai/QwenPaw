@@ -2,8 +2,13 @@
 """Resolve conversation model and thinking without mutating agent defaults."""
 
 from ..config.config import ModelSlotConfig, load_agent_config
+from ..exceptions import AppBaseException
 from ..providers.provider_manager import ProviderManager
 from ..providers.provider import Provider
+from ..providers.typesafe_provider import (
+    TypeSafeEvaluationError,
+    resolve_decision_model,
+)
 from ..providers.model_selection import (
     global_default_model_slot,
     request_model_override,
@@ -172,10 +177,14 @@ def _with_session_model(config, selected, *, source: str | None = None):
 
 def decision_model_configured(config) -> bool:
     """Whether the agent has an explicit or inherited decision model."""
-    return config.backend == "qwenpaw" and bool(
-        config.decision_model
-        or ProviderManager.get_instance().default_models["decision"],
-    )
+    if config.backend != "qwenpaw":
+        return False
+    try:
+        provider, model = resolve_decision_model(config.decision_model)
+        provider.validate_model_selection(model, "decision")
+    except (AppBaseException, TypeSafeEvaluationError):
+        return False
+    return True
 
 
 def _resolve_hub_slot_and_provider(slot, *, explicit: bool):
