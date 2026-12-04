@@ -108,7 +108,7 @@ Then open the Console in your browser at **http://127.0.0.1:8088/** to configure
 
 Codex and Qoder backends are optional plugins installed separately in **Settings → Plugins**. The `full` extra excludes their SDKs; transitional `codex`/`qoder` extras only prepare dependencies. Existing users should follow the [prepared migration instructions](https://qwenpaw.agentscope.io/docs/plugins#optional-codex-and-qoder-backends) before restarting an upgraded host.
 
-![QwenPaw Console chat home](.github/assets/console-chat.png)
+![QwenPaw Console chat home](https://img.alicdn.com/imgextra/i3/O1CN01RkVYIjIiWRJ5qXns_!!6000000000875-2-tps-2880-1800.png)
 
 ---
 

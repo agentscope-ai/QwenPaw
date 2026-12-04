@@ -106,7 +106,7 @@ qwenpaw app
 
 ブラウザで **http://127.0.0.1:8088/** を開いてコンソールでモデルを設定します。DingTalk、Lark、WeChat などでチャットするには、[チャネル設定](https://qwenpaw.agentscope.io/docs/channels) ドキュメントを参照してください。
 
-![QwenPaw コンソールのチャット画面](.github/assets/console-chat.png)
+![QwenPaw コンソールのチャット画面](https://img.alicdn.com/imgextra/i3/O1CN01RkVYIjIiWRJ5qXns_!!6000000000875-2-tps-2880-1800.png)
 
 ---
 

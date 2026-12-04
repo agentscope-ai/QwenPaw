@@ -106,7 +106,7 @@ qwenpaw app
 
 Затем откройте консоль в браузере: **http://127.0.0.1:8088/** и настройте модель. Для чата в DingTalk, Lark, WeChat и других приложениях см. документацию [Настройка каналов](https://qwenpaw.agentscope.io/docs/channels).
 
-![Главный экран чата в консоли QwenPaw](.github/assets/console-chat.png)
+![Главный экран чата в консоли QwenPaw](https://img.alicdn.com/imgextra/i3/O1CN01RkVYIjIiWRJ5qXns_!!6000000000875-2-tps-2880-1800.png)
 
 ---
 

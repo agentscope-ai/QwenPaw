@@ -108,7 +108,7 @@ qwenpaw app
 
 Codex 和 Qoder 后端需在 **设置 → 插件** 中单独安装。`full` 不包含两家 SDK；过渡期 `codex`/`qoder` extra 只准备依赖。已有用户应在升级后重启宿主前，按[离线准备与迁移说明](https://qwenpaw.agentscope.io/docs/plugins#可选-codex-与-qoder-后端)完成迁移。
 
-![QwenPaw 控制台聊天首页](.github/assets/console-chat.png)
+![QwenPaw 控制台聊天首页](https://img.alicdn.com/imgextra/i3/O1CN01RkVYIjIiWRJ5qXns_!!6000000000875-2-tps-2880-1800.png)
 
 ---
 

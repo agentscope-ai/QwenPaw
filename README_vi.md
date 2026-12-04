@@ -106,7 +106,7 @@ qwenpaw app
 
 Sau đó mở Console trong trình duyệt tại **http://127.0.0.1:8088/** để cấu hình mô hình. Để chat trong DingTalk, Lark, WeChat, v.v., xem tài liệu [Thiết lập kênh](https://qwenpaw.agentscope.io/docs/channels).
 
-![Trang trò chuyện trong bảng điều khiển QwenPaw](.github/assets/console-chat.png)
+![Trang trò chuyện trong bảng điều khiển QwenPaw](https://img.alicdn.com/imgextra/i3/O1CN01RkVYIjIiWRJ5qXns_!!6000000000875-2-tps-2880-1800.png)
 
 ---
 
