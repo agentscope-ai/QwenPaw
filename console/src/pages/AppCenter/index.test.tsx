@@ -80,6 +80,7 @@ vi.mock("@/plugins/registry/hooks", () => ({
 }));
 
 vi.mock("@/plugins/usePluginLoader", () => ({
+  checkPawAppFrontend: vi.fn().mockResolvedValue(undefined),
   loadPawApp: hoisted.loadPawApp,
   reloadPawApp: hoisted.reloadPawApp,
 }));
