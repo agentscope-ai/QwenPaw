@@ -28,10 +28,6 @@ on:
         type: boolean
         required: false
         default: false
-      source_run_id:
-        description: "Workflow run containing the verified desktop artifacts (defaults to this run)"
-        type: string
-        default: ""
 
 permissions:
   actions: read
@@ -45,7 +41,6 @@ jobs:
       OSS_BUCKET: ${{ vars.OSS_BUCKET || 'qwenpaw-download' }}
       OSS_PUBLIC_BASE_URL: ${{ vars.OSS_PUBLIC_BASE_URL || 'https://download.qwenpaw.agentscope.io/files/apps/desktop' }}
       RELEASE_INFRA: ${{ github.workspace }}/.release-infra
-      DESKTOP_SOURCE_RUN_ID: ${{ inputs.source_run_id }}
     steps:
       - name: Checkout release target
         uses: actions/checkout@v4
@@ -207,9 +202,8 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
 
           # Download existing desktop/index.json if exists
-          if ! ossutil cp "oss://${OSS_BUCKET}/metadata/apps/desktop/index.json" desktop-index.json; then
-            if [[ -n "$DESKTOP_SOURCE_RUN_ID" ]]; then exit 1; fi
-            cat > desktop-index.json << 'EOF'
+          ossutil cp "oss://${OSS_BUCKET}/metadata/apps/desktop/index.json" \
+            desktop-index.json 2>/dev/null || cat > desktop-index.json << 'EOF'
           {
             "product": "desktop",
             "updated_at": "",
@@ -217,7 +211,6 @@ jobs:
             "files": {}
           }
           EOF
-          fi
 
           merge_tauri_metadata() {
             local metadata="$1"
@@ -265,16 +258,14 @@ jobs:
       - name: Update main index
         run: |
           # Download main index if exists
-          if ! ossutil cp "oss://${OSS_BUCKET}/metadata/index.json" main-index.json; then
-            if [[ -n "$DESKTOP_SOURCE_RUN_ID" ]]; then exit 1; fi
-            cat > main-index.json << 'EOF'
+          ossutil cp "oss://${OSS_BUCKET}/metadata/index.json" \
+            main-index.json 2>/dev/null || cat > main-index.json << 'EOF'
           {
             "version": "1.0",
             "updated_at": "",
             "products": {}
           }
           EOF
-          fi
 
           # Ensure desktop product is in main index
           python3 << 'PYTHON'
