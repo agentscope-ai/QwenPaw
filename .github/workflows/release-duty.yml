@@ -212,17 +212,6 @@ jobs:
               stable: 'Stable',
             }[releaseType] || releaseType;
 
-            const title = `[Release Duty] QwenPaw ${tag} (${typeBadge}) — Installation Verification`;
-            for await (const page of github.paginate.iterator(github.rest.issues.listForRepo, {
-              ...context.repo, labels: 'release-duty', state: 'all', per_page: 100,
-            })) {
-              const existing = page.data.find(issue => !issue.pull_request && issue.title === title);
-              if (existing) {
-                core.info(`Release duty issue already exists: ${existing.html_url}`);
-                return;
-              }
-            }
-
             const mention = (platform) => {
               const gh = assignees[platform]?.github;
               return gh ? `@${gh}` : '_TBD_';
@@ -332,7 +321,7 @@ jobs:
             const { data: issue } = await github.rest.issues.create({
               owner: context.repo.owner,
               repo:  context.repo.repo,
-              title,
+              title: `[Release Duty] QwenPaw ${tag} (${typeBadge}) — Installation Verification`,
               body:  body,
               labels: ['release-duty', releaseType === 'stable' || releaseType === 'post'
                 ? 'stable'
