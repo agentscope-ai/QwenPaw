@@ -822,6 +822,20 @@ class LarkOapiPlatform:
                     hints.append("[media: download failed]")
         elif message_type == "interactive":
             text = extract_interactive_text(content)
+        elif message_type == "location":
+            loc_name = extract_json_key(
+                content,
+                "locationName",
+                "name",
+                "address",
+                "fullAddress",
+            )
+            lat = extract_json_key(content, "latitude")
+            lng = extract_json_key(content, "longitude")
+            bits = [str(loc_name)] if loc_name else []
+            if lat is not None and lng is not None:
+                bits.append(f"({lat},{lng})")
+            text = ("[location] " + " ".join(bits)) if bits else None
         elif message_type in {"image", "file", "media", "audio"}:
             key = extract_json_key(
                 content,
