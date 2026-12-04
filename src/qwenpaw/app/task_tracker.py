@@ -664,6 +664,9 @@ class TaskTracker:
         ``on_finished`` runs only after a successful response terminal and
         normal producer exhaustion; cleanup runs for every outcome.
         """
+        from ..modes.coding.code_mode import reset_code_execution_context
+
+        reset_code_execution_context()
         async with self._lock:
             if run_key in self._blocked_runs or (
                 can_start is not None and not await can_start()

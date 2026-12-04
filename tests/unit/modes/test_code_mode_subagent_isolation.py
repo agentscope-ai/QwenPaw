@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextvars import ContextVar
 import json
+import logging
 
 import pytest
 from agentscope.message import TextBlock, ToolCallBlock, ToolResultState
@@ -15,7 +17,9 @@ from agentscope.tool import FunctionTool, Toolkit, ToolChunk, ToolResponse
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.config.context import current_script_tool_call
 from qwenpaw.modes.coding.code_mode import (
+    CodeModeTool,
     CodeModeToolkit,
+    _execution_owner,
     _execution_toolkit,
     build_code_mode_toolkit,
 )
@@ -298,6 +302,7 @@ async def test_task_tracker_clears_script_context_preserving_caller_vars():
     exec_token = _execution_toolkit.set(
         Toolkit(tools=[FunctionTool(dummy_tool)]),
     )
+    owner_token = _execution_owner.set(CodeModeTool(Toolkit(tools=[])))
     script_token = current_script_tool_call.set(True)
     try:
         tracker = TaskTracker(reconnect_grace_seconds=0)
@@ -305,21 +310,192 @@ async def test_task_tracker_clears_script_context_preserving_caller_vars():
         async def stream(_payload):
             seen["caller_var"] = caller_var.get()
             seen["exec_toolkit"] = _execution_toolkit.get()
+            seen["exec_owner"] = _execution_owner.get()
             seen["script_call"] = current_script_tool_call.get()
             yield "data: done\n\n"
 
-        queue, _ = await tracker.attach_or_start("run-ctx", None, stream)
+        queue, is_new = await tracker.attach_or_start("run-ctx", None, stream)
+        assert is_new is True
+        assert caller_var.get() == "cron-or-plugin-scope"
+        assert _execution_toolkit.get() is None
+        assert _execution_owner.get() is None
+        assert current_script_tool_call.get() is False
+
         async for _ in tracker.stream_from_queue(queue, "run-ctx"):
             pass
-
-        # Parent coroutine context must remain untouched.
-        assert _execution_toolkit.get() is not None
-        assert current_script_tool_call.get() is True
     finally:
         current_script_tool_call.reset(script_token)
+        _execution_owner.reset(owner_token)
         _execution_toolkit.reset(exec_token)
         caller_var.reset(caller_token)
 
     assert seen["caller_var"] == "cron-or-plugin-scope"
     assert seen["exec_toolkit"] is None
+    assert seen["exec_owner"] is None
     assert seen["script_call"] is False
+
+
+@pytest.mark.asyncio
+async def test_attach_or_start_resets_script_context_on_attach_branch():
+    """Attaching to an existing live run also clears transient script state."""
+    caller_var: ContextVar[str] = ContextVar("caller_var", default="unset")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    def dummy_tool() -> ToolResponse:
+        """Dummy tool for temporary toolkit."""
+        return ToolResponse(content=[TextBlock(text="ok")])
+
+    tracker = TaskTracker(reconnect_grace_seconds=0)
+
+    async def live_stream(_payload):
+        started.set()
+        yield "data: live\n\n"
+        await release.wait()
+
+    first_queue, is_new_first = await tracker.attach_or_start(
+        "run-attach",
+        None,
+        live_stream,
+    )
+    assert is_new_first is True
+    await started.wait()
+
+    caller_token = caller_var.set("keep-caller-scope")
+    exec_token = _execution_toolkit.set(
+        Toolkit(tools=[FunctionTool(dummy_tool)]),
+    )
+    owner_token = _execution_owner.set(CodeModeTool(Toolkit(tools=[])))
+    script_token = current_script_tool_call.set(True)
+    attached_queue = None
+    try:
+        attached_queue, is_new_attach = await tracker.attach_or_start(
+            "run-attach",
+            None,
+            live_stream,
+        )
+        assert is_new_attach is False
+        assert _execution_toolkit.get() is None
+        assert _execution_owner.get() is None
+        assert current_script_tool_call.get() is False
+        assert caller_var.get() == "keep-caller-scope"
+    finally:
+        release.set()
+        async for _ in tracker.stream_from_queue(first_queue, "run-attach"):
+            pass
+        if attached_queue is not None:
+            async for _ in tracker.stream_from_queue(
+                attached_queue,
+                "run-attach",
+            ):
+                pass
+        current_script_tool_call.reset(script_token)
+        _execution_owner.reset(owner_token)
+        _execution_toolkit.reset(exec_token)
+        caller_var.reset(caller_token)
+
+
+@pytest.mark.asyncio
+async def test_stale_invocation_fallback_emits_warning(caplog):
+    """Bypassing a stale _execution_toolkit logs a warning for diagnostics."""
+
+    def other_tool() -> ToolResponse:
+        """Tool present in the stale invocation toolkit."""
+        return ToolResponse(content=[TextBlock(text="other-ok")])
+
+    def catalog_probe() -> ToolResponse:
+        """Catalog tool absent from the stale invocation toolkit."""
+        return ToolResponse(content=[TextBlock(text="catalog-ok")])
+
+    def parent_tool() -> ToolResponse:
+        """Tool owned by a different CodeModeToolkit."""
+        return ToolResponse(content=[TextBlock(text="parent-ok")])
+
+    state = _bypass_state()
+    toolkit = build_code_mode_toolkit(
+        tools=[FunctionTool(other_tool), FunctionTool(catalog_probe)],
+        skills_or_loaders=[],
+    )
+    assert isinstance(toolkit, CodeModeToolkit)
+    _bind_local_acting(toolkit, state)
+
+    parent_toolkit = build_code_mode_toolkit(
+        tools=[FunctionTool(parent_tool)],
+        skills_or_loaders=[],
+    )
+    assert isinstance(parent_toolkit, CodeModeToolkit)
+
+    stale_other = await toolkit.catalog.get_tool("other_tool")
+    stale_parent = await parent_toolkit.catalog.get_tool("parent_tool")
+
+    with caplog.at_level(
+        logging.WARNING,
+        logger="qwenpaw.modes.coding.code_mode",
+    ):
+        exec_token = _execution_toolkit.set(Toolkit(tools=[stale_other]))
+        owner_token = _execution_owner.set(toolkit.code)
+        try:
+            happy_resp = await _call_final(
+                toolkit,
+                "other_tool",
+                state=state,
+            )
+            assert happy_resp.state != ToolResultState.ERROR
+            assert "other-ok" in str(happy_resp.content)
+            assert caplog.records == []
+
+            code_resp = await _call_final(
+                toolkit,
+                "run_code",
+                {"code": "text('WARN-OK')"},
+                state=state,
+            )
+            assert code_resp.state != ToolResultState.ERROR, code_resp.content
+            assert "WARN-OK" in str(code_resp.content)
+            assert len(caplog.records) == 1
+            msg = caplog.records[0].getMessage()
+            assert "run_code" in msg
+            assert "tool_not_in_invocation" in msg
+            assert "fallback=self" in msg
+
+            caplog.clear()
+            catalog_resp = await _call_final(
+                toolkit,
+                "catalog_probe",
+                state=state,
+            )
+            assert (
+                catalog_resp.state != ToolResultState.ERROR
+            ), catalog_resp.content
+            assert "catalog-ok" in str(catalog_resp.content)
+            assert len(caplog.records) == 1
+            msg = caplog.records[0].getMessage()
+            assert "catalog_probe" in msg
+            assert "tool_not_in_invocation" in msg
+            assert "fallback=catalog" in msg
+        finally:
+            _execution_owner.reset(owner_token)
+            _execution_toolkit.reset(exec_token)
+
+        caplog.clear()
+        exec_token = _execution_toolkit.set(Toolkit(tools=[stale_parent]))
+        owner_token = _execution_owner.set(parent_toolkit.code)
+        try:
+            mismatch_resp = await _call_final(
+                toolkit,
+                "run_code",
+                {"code": "text('OWNER-WARN-OK')"},
+                state=state,
+            )
+            assert (
+                mismatch_resp.state != ToolResultState.ERROR
+            ), mismatch_resp.content
+            assert "OWNER-WARN-OK" in str(mismatch_resp.content)
+            assert len(caplog.records) == 1
+            msg = caplog.records[0].getMessage()
+            assert "run_code" in msg
+            assert "owner_mismatch" in msg
+            assert "fallback=self" in msg
+        finally:
+            _execution_owner.reset(owner_token)
+            _execution_toolkit.reset(exec_token)

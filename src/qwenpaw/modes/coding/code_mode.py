@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import keyword
+import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -31,6 +32,8 @@ from ...config.context import get_current_recent_max_bytes
 from ...config.context import current_script_tool_call
 from ._process import WorkerProcess
 from .prompt import CODE_DESCRIPTION
+
+logger = logging.getLogger(__name__)
 
 _execution_toolkit: ContextVar[Toolkit | None] = ContextVar(
     "code_execution_toolkit",
@@ -160,21 +163,36 @@ class CodeModeToolkit(Toolkit):
         await self.catalog.add_tool(tool, group_name)
 
     async def call_tool(self, tool_call, state):
+        raw_invocation = _execution_toolkit.get()
         owner = _execution_owner.get()
-        invocation = (
-            _execution_toolkit.get()
-            if owner is None or owner is self.code
-            else None
-        )
+        owner_matches = owner is None or owner is self.code
+        invocation = raw_invocation if owner_matches else None
         if (
             invocation is not None
             and await invocation.get_tool(tool_call.name) is not None
         ):
             target = invocation
-        elif tool_call.name == self.code.name:
-            target = self
         else:
-            target = self.catalog
+            if tool_call.name == self.code.name:
+                target = self
+                fallback_name = "self"
+            else:
+                target = self.catalog
+                fallback_name = "catalog"
+            if raw_invocation is not None:
+                reason = (
+                    "owner_mismatch"
+                    if not owner_matches
+                    else "tool_not_in_invocation"
+                )
+                logger.warning(
+                    "CodeModeToolkit.call_tool bypassing stale "
+                    "_execution_toolkit for tool=%s (reason=%s, "
+                    "fallback=%s)",
+                    tool_call.name,
+                    reason,
+                    fallback_name,
+                )
         if target is self:
             async for chunk in super().call_tool(tool_call, state):
                 yield chunk
