@@ -125,9 +125,12 @@ class RelayNodeSupervisor:
             except RelayPlatformError as exc:
                 self._last_error = exc.code
                 if exc.status_code in {401, 403, 404}:
+                    # 凭证失效时不永久停止：用户重新绑定后应能自动恢复，
+                    # 以约 30 秒的低频继续重试，避免必须重启进程才能连回。
                     self._status = "authorization_required"
-                    return
-                self._status = "reconnecting"
+                    delay = max(delay, 30.0)
+                else:
+                    self._status = "reconnecting"
             except Exception as exc:  # noqa: BLE001 - background boundary
                 if self._connection.connected_at >= attempt_started:
                     delay = 1.0
@@ -138,9 +141,11 @@ class RelayNodeSupervisor:
                     if isinstance(exc, ConnectionClosed) and exc.rcvd
                     else None
                 )
+                status_code = _http_status(exc)
                 logger.warning(
-                    "Relay connection failed: %s, close_code=%s",
+                    "Relay connection failed: %s, status=%s, close_code=%s",
                     self._last_error,
+                    status_code,
                     close_code,
                 )
             await self._sleep(self._jitter(delay))
@@ -149,3 +154,17 @@ class RelayNodeSupervisor:
 
 def _reconnect_jitter(delay: float) -> float:
     return random.uniform(delay * 0.8, delay * 1.2)
+
+
+def _http_status(exc: BaseException) -> int | None:
+    """Extract handshake HTTP status without logging bodies or credentials."""
+    response = getattr(exc, "response", None)
+    if response is not None:
+        status = getattr(response, "status_code", None)
+        if isinstance(status, int):
+            return status
+        status = getattr(response, "status", None)
+        if isinstance(status, int):
+            return status
+    status = getattr(exc, "status_code", None)
+    return status if isinstance(status, int) else None
