@@ -1,12 +1,9 @@
 /**
  * paw-bridge.js — injected ahead of the embedded engine console bundle.
  *
- * The console build is served same-origin from the QwenPaw host
- * (/api/frontend_plugin/qwenpaw-data/files/...), so it can read the host
- * auth token from localStorage. QwenPaw authenticates /api/* requests with
- * a Bearer header, while the console issues plain fetch calls, so this
- * shim attaches the host token to every same-origin request that targets
- * the qwenpaw-data PawApp backend (/api/qwenpaw-data/...).
+ * The parent supplies a short-lived host context handoff. This also works
+ * when a desktop WebView serves the host API and plugin document from
+ * different origins, where parent localStorage is intentionally unavailable.
  *
  * This file is copied verbatim by scripts/update-data-console.sh; it must stay
  * dependency-free, classic-script (non-module) JavaScript.
@@ -16,8 +13,34 @@
 
   var API_PREFIX = "/api/qwenpaw-data/";
   var TOKEN_KEY = "qwenpaw_auth_token";
+  var CONTEXT_CONSOLE_URL =
+    "/api/frontend_plugin/qwenpaw-data/files/ui/dist/context-console/index.html#";
+  var handoffNonce = new URLSearchParams(window.location.search).get(
+    "paw_handoff",
+  );
+  var delegatedToken = "";
+  var delegatedWorkspace = "";
+
+  // The embed bundle reads its API base and DataBridge entry from this global,
+  // so publish it before the module bundle executes.
+  var consoleConfig = window.QWENPAW_DATA_CONSOLE || {};
+  window.QWENPAW_DATA_CONSOLE = Object.assign({}, consoleConfig, {
+    api_base_url: API_PREFIX + "engine",
+    auth: { mode: "host", api_base_url: API_PREFIX + "identity", login_url: "/" },
+    capabilities: Object.assign({}, consoleConfig.capabilities, {
+      contextConsole: true,
+      channels: false,
+      mcpHub: false,
+    }),
+    databridge: Object.assign({}, consoleConfig.databridge, {
+      base_path: CONTEXT_CONSOLE_URL,
+      api_base_url: API_PREFIX + "context",
+      open_in_console: true,
+    }),
+  });
 
   function workspaceId() {
+    if (delegatedWorkspace) return delegatedWorkspace;
     try {
       return window.parent.QwenPaw.host.getSelectedAgentId() || "default";
     } catch (error) {
@@ -26,12 +49,31 @@
   }
 
   function hostToken() {
+    if (delegatedToken) return delegatedToken;
     try {
       return window.localStorage.getItem(TOKEN_KEY) || "";
     } catch (error) {
       return "";
     }
   }
+
+  window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (
+      event.source !== window.parent ||
+      !handoffNonce ||
+      !data ||
+      data.type !== "qwenpaw-data-host-context" ||
+      data.nonce !== handoffNonce
+    ) {
+      return;
+    }
+    delegatedWorkspace =
+      typeof data.workspace_id === "string" && data.workspace_id
+        ? data.workspace_id
+        : "default";
+    delegatedToken = typeof data.token === "string" ? data.token : "";
+  });
 
   function needsHostAuth(url) {
     try {

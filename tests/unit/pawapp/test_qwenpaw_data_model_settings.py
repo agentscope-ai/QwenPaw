@@ -96,7 +96,8 @@ async def test_references_and_metadata_never_copy_keys(configured, tmp_path):
     runtime = await service.runtime(scope())
     assert runtime["analysis"]["model_id"] == "model-a"
     assert runtime["lightweight"]["model_id"] == "model-b"
-    assert runtime["databridge"]["model_id"] == "model-a"
+    assert runtime["databridge"] is None
+    assert "databridge" not in runtime["inherit_analysis"]
     provider.api_key = "rotated-key"
     assert (await service.runtime(scope()))["analysis"][
         "api_key"
@@ -153,6 +154,9 @@ async def test_model_configuration_errors_are_actionable_http_conflicts(
         provider.api_key = ""
         expected = "Configure this provider in main chat settings."
     gateway = SimpleNamespace(
+        user_headers=AsyncMock(
+            return_value={"Authorization": "Bearer scoped"},
+        ),
         json=AsyncMock(
             return_value={
                 "console_protocol": 1,

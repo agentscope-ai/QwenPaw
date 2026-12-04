@@ -42,6 +42,11 @@ declare global {
   interface Window {
     QwenPaw?: {
       paw?: QwenPawDataSdkFactory;
+      host?: {
+        apiBaseUrl?: string;
+        getApiToken?: () => string | null;
+        getSelectedAgentId?: () => string;
+      };
     };
   }
 }
