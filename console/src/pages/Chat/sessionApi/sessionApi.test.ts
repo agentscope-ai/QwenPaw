@@ -17,6 +17,7 @@ import { prefetchChatHistory } from "../chatRoutePrefetch";
 import { groupChatsByDate } from "../../../utils/chatGroups";
 import type { ExtendedSession } from "../../../stores/sessionListStore";
 import { useSessionListStore } from "../../../stores/sessionListStore";
+import { sessionSwitch } from "../../../stores/sessionSwitchStore";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -50,6 +51,36 @@ describe("running session discovery", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     sessionApi.resetForTests();
+  });
+
+  it("旧预加载的非取消错误不能释放新切换的轮询锁", async () => {
+    const first = sessionApi.startNewSwitch();
+    const pending = deferred<never>();
+    vi.spyOn(sessionApi, "getSession").mockReturnValueOnce(pending.promise);
+    const preload = sessionApi.preloadSession("old", first.signal);
+    const second = sessionApi.startNewSwitch();
+    pending.reject(new Error("late network failure"));
+    await expect(preload).rejects.toMatchObject({ name: "AbortError" });
+    sessionApi.finishSessionSwitch(first);
+    expect(sessionApi.isSessionSwitching).toBe(true);
+    expect(second.signal.aborted).toBe(false);
+    sessionApi.finishSessionSwitch(second);
+    expect(sessionApi.isSessionSwitching).toBe(false);
+  });
+
+  it("换 Agent 同步清理切换意图并作废旧提交版本", () => {
+    const version = sessionSwitch.begin({
+      owner: sessionApi.getActiveOwner(),
+      sourcePath: "/chat/a",
+      targetId: "b",
+      targetName: "B",
+      controller: sessionApi.startNewSwitch(),
+    });
+    sessionApi.setActiveAgent("B");
+    expect(version.controller.signal.aborted).toBe(true);
+    expect(sessionSwitch.canSubmit()).toBe(true);
+    expect(sessionSwitch.canSubmit(version.requestId)).toBe(false);
+    expect(sessionApi.isSessionSwitching).toBe(false);
   });
 
   it("preserves running discovery and confirmed forks across stale lists and owners", async () => {
@@ -236,6 +267,46 @@ describe("createSession owner-epoch singleflight", () => {
       "chat-one",
     ]);
   });
+
+  it.each([false, true])(
+    "keeps the created Chat without activating it after a sidebar switch (canceled=%s)",
+    async (cancel) => {
+      const pending = deferred<ChatSpec>();
+      const create = vi
+        .spyOn(api, "createChat")
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(createdChat("retry-chat"));
+      const selected = vi.fn();
+      sessionApi.onSessionCreated = selected;
+      const result = sessionApi.createSession({ name: "first message" });
+      const rejected = expect(result).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      const intent = sessionSwitch.begin({
+        owner: sessionApi.getActiveOwner(),
+        sourcePath: "/chat",
+        targetId: "existing-chat",
+        targetName: "Existing chat",
+        controller: sessionApi.startNewSwitch(),
+      });
+      if (cancel) {
+        sessionSwitch.cancel(intent.requestId);
+        const retry = await sessionApi.createSession({ name: "retry" });
+        expect(retry.session.id).toBe("retry-chat");
+        expect(create).toHaveBeenCalledTimes(2);
+      }
+
+      pending.resolve(createdChat("saved-chat"));
+      await rejected;
+      sessionApi.activateCreatedSession("saved-chat");
+
+      expect(selected).not.toHaveBeenCalled();
+      expect(sessionSwitch.isCurrent(intent.requestId)).toBe(!cancel);
+      expect(useSessionListStore.getState().sessions).toContainEqual(
+        expect.objectContaining({ id: "saved-chat" }),
+      );
+    },
+  );
 
   it("publishes a newly created Chat in Today before any list refresh", async () => {
     const now = new Date().toISOString();
