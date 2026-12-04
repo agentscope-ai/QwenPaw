@@ -22,6 +22,7 @@ from .steer_store import SteerStoreMixin, steer_fork_boundary
 from .models import session_storage_identity
 from .context_revisions import (
     commit_turn_revision,
+    has_turn_revision,
     read_revision_state,
     record_revision,
 )
@@ -598,6 +599,35 @@ class TranscriptStore(SteerStoreMixin):
                     if row["current_usage_json"]
                     else None
                 ),
+            )
+
+    def turn_context_exists(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+    ) -> bool:
+        """Report whether one turn already owns a readable revision.
+
+        Same identity checks as ``read_turn_context``, but no chain rebuild:
+        callers that only need existence must not pay for the whole context.
+        """
+        with self._read_connection() as connection:
+            session = self._session_row(session_id, connection)
+            if session is None:
+                return False
+            self._assert_identity(
+                session,
+                user_id=user_id,
+                channel=channel,
+                storage_id=self._storage_id,
+            )
+            return has_turn_revision(
+                connection,
+                session_id=session_id,
+                turn_id=turn_id,
             )
 
     def _ensure_migration_anchor(
