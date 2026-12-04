@@ -107,7 +107,7 @@ export const agentsApi = {
 
   rebuildMemoryIndex: (
     agentId: string,
-    scope: "all" | "bm25" | "embedding" = "all",
+    scope: "all" | "bm25" | "embedding" | "tag" = "all",
   ) =>
     request<{ status: "completed"; scope: string }>(
       `/agents/${agentId}/memory/reindex?scope=${scope}`,

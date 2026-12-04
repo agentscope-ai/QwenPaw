@@ -14,6 +14,7 @@ from qwenpaw.agents.memory.reme_light_memory_manager import (
     ReMeLightMemoryManager,
     _validate_reme_action_kwargs,
 )
+from qwenpaw.agents.memory.reme_tags import TagIndexUnavailableError
 
 
 def _job(*, parameters=None, enable_serve=True):
@@ -52,6 +53,68 @@ async def test_list_actions_only_exposes_servable_jobs() -> None:
 
     assert set(actions) == {"status", "undo_reindex", "list_tag_files"}
     assert actions["status"]["description"] == "test action"
+
+
+@pytest.mark.asyncio
+async def test_list_tags_raises_the_tag_index_error_before_the_job():
+    """The list entry point must fail like the file entry point.
+
+    ReMe 0.4.2.0 raises a plain RuntimeError from its tag index, so mocking
+    TagIndexUnavailableError at the route hid the fact that /memory/tags never
+    produced it.  Check the real manager path.
+    """
+    manager = _manager_with_jobs(
+        {
+            "list_tags": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "page": {"type": "integer"},
+                        "page_size": {"type": "integer"},
+                    },
+                },
+            ),
+        },
+    )
+    index = SimpleNamespace(is_healthy=False)
+    manager._reme.context.components = {
+        "file_store": {
+            "default": SimpleNamespace(require_tag_index=lambda: index),
+        },
+    }
+
+    with pytest.raises(TagIndexUnavailableError):
+        await manager.run_action("list_tags", page=1, page_size=50)
+    manager._run_reme_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_list_tags_maps_a_late_unhealthy_index_to_the_tag_error():
+    manager = _manager_with_jobs(
+        {
+            "list_tags": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "page": {"type": "integer"},
+                        "page_size": {"type": "integer"},
+                    },
+                },
+            ),
+        },
+    )
+    index = SimpleNamespace(is_healthy=True)
+    manager._reme.context.components = {
+        "file_store": {
+            "default": SimpleNamespace(require_tag_index=lambda: index),
+        },
+    }
+    manager._run_reme_job = AsyncMock(
+        side_effect=RuntimeError("tag index is unavailable"),
+    )
+
+    with pytest.raises(TagIndexUnavailableError):
+        await manager.run_action("list_tags", page=1, page_size=50)
 
 
 @pytest.mark.asyncio

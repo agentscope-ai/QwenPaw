@@ -24,7 +24,10 @@ from ...agents.memory.reme_embedding import (
     EmbeddingReindexUnavailableError,
 )
 from ...agents.memory.action_provider import MemoryActionProvider
-from ...agents.memory.reme_tags import MAX_MEMORY_TAG_QUERY_LENGTH
+from ...agents.memory.reme_tags import (
+    MAX_MEMORY_TAG_QUERY_LENGTH,
+    TagIndexUnavailableError,
+)
 from ...agents.utils.file_handling import read_text_file_with_encoding_fallback
 from ..mail.driver_config import (
     ENTERPRISE_MAIL_PROVIDERS as _ENTERPRISE_MAIL_PROVIDERS,
@@ -1493,7 +1496,7 @@ async def update_agent_model_settings(
 )
 async def rebuild_agent_memory_index(
     agentId: str = PathParam(...),
-    scope: Literal["all", "bm25", "embedding"] = "all",
+    scope: Literal["all", "bm25", "embedding", "tag"] = "all",
     request: Request = None,
 ) -> dict[str, str]:
     """Run the expensive ReMe reindex job as an explicit maintenance task."""
@@ -1532,6 +1535,13 @@ async def rebuild_agent_memory_index(
     except RuntimeError as exc:
         if str(exc) == "Memory index rebuild is already running":
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if scope == "tag":
+            # ReMe 0.4.2.0 raises when the optional tag index cannot be
+            # rebuilt.  A bare 500 would reach the Console without a reason.
+            raise HTTPException(
+                status_code=500,
+                detail="Memory tag index rebuild failed",
+            ) from exc
         raise
 
     if response is None:
@@ -1541,6 +1551,16 @@ async def rebuild_agent_memory_index(
         )
     if not response.success:
         raise HTTPException(status_code=500, detail=str(response.answer))
+    if scope == "tag":
+        # Newer ReMe versions keep a failed optional tag rebuild as a
+        # success (ReMe#780) so it cannot take the whole reindex down.
+        # Do not tell the Console it completed when the index is unusable.
+        metadata = getattr(response, "metadata", None)
+        if isinstance(metadata, dict) and metadata.get("failed"):
+            raise HTTPException(
+                status_code=500,
+                detail="Memory tag index rebuild failed",
+            )
 
     return {"status": "completed", "scope": scope}
 
@@ -1778,6 +1798,21 @@ async def _run_memory_tag_action(
         response = await memory_manager.run_action(action, **kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TagIndexUnavailableError as exc:
+        # The tag index is a derived, optional index.  Report it as a structured
+        # failure so the Console can explain why the pane is empty and offer the
+        # rebuild path, instead of collapsing into a generic error.
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "tag_index_unavailable",
+                "message": "Memory tag index is unavailable",
+                "rebuild": {
+                    "endpoint": f"/agents/{agent_id}/memory/reindex",
+                    "scopes": ["tag"],
+                },
+            },
+        ) from exc
     except RuntimeError as exc:
         raise HTTPException(
             status_code=503,
