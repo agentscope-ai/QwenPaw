@@ -2049,3 +2049,91 @@ async def test_openai_formatter_promotes_prepared_tool_video(
     assert video_items[0]["video_url"]["url"].startswith(
         "data:video/mp4;base64,",
     )
+
+
+async def test_a_zero_total_budget_disables_the_budget_instead_of_tiling_nothing():
+    """max_total_bytes=0 is "no cumulative budget", not "zero bytes".
+
+    The formatter disables the budget with 0. Passing that 0 down made the
+    tiling pass compare the first tile against a zero-byte budget, refuse the
+    cut and fall back to one scaled copy, which is exactly the unreadable
+    page the tiling exists to avoid.
+    """
+    formatter = _CappingOpenAIFormatter(
+        max_image_side=1568,
+        max_total_bytes=0,
+    )
+    raw = _png_bytes((600, 4000))
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[_base64_data_block("image/png", raw)],
+    )
+
+    (
+        normalized,
+        _is_anthropic,
+        _is_gemini,
+        _is_response,
+    ) = await model_factory._normalize_messages_for_formatter(
+        [msg],
+        _CappingOpenAIFormatter,
+        formatter,
+        supports_multimodal=True,
+    )
+
+    assert len(normalized[0].content) > 1
+    assert formatter._qwenpaw_last_wire_resizable_images == len(
+        normalized[0].content,
+    )
+    assert formatter._qwenpaw_last_wire_max_image_side <= 1568
+
+
+async def test_a_tiled_request_stays_retryable_with_tighter_sides():
+    """A refused tiled request must still be shrunk on the retry.
+
+    The end-to-end behaviour behind #8629: when the provider refuses the
+    image sizes, the recovery path tightens ``max_image_side`` and formats
+    again. That only happens when the formatter recorded a resizable image;
+    the tiling branch used to record none, so the retry never ran. This
+    drives the same two formatting passes.
+    """
+    formatter = _CappingOpenAIFormatter(
+        max_image_side=1568,
+        max_total_bytes=0,
+    )
+    raw = _png_bytes((600, 4000))
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[_base64_data_block("image/png", raw)],
+    )
+
+    (first, *_rest) = await model_factory._normalize_messages_for_formatter(
+        [msg],
+        _CappingOpenAIFormatter,
+        formatter,
+        supports_multimodal=True,
+    )
+    assert len(first[0].content) > 1
+    assert formatter._qwenpaw_last_wire_resizable_images == len(
+        first[0].content,
+    )
+
+    # What the recovery path does after a size refusal.
+    formatter.max_image_side = 900
+    (second, *_rest) = await model_factory._normalize_messages_for_formatter(
+        [msg],
+        _CappingOpenAIFormatter,
+        formatter,
+        supports_multimodal=True,
+    )
+
+    sides = []
+    for block in second[0].content:
+        data = base64.b64decode(block.source.data)
+        with Image.open(BytesIO(data)) as image:
+            sides.append(max(image.size))
+
+    assert sides
+    assert max(sides) <= 900

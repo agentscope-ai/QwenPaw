@@ -47,6 +47,7 @@ from .utils.message_request_normalizer import (
 from .utils.image_freezing import MAX_SNAPSHOT_IMAGE_BYTES
 from ..exceptions import ProviderError, ModelFormatterError
 from ..providers import ProviderManager
+from ..providers.capability_baseline import get_provider_max_image_side
 from ..providers.provider import ModelInfo, agent_thinking_level
 from ..providers.hub_managed import (
     PROVIDER_ID,
@@ -62,6 +63,7 @@ from ..providers.capping_formatter import (
     CappingFormatterMixin,
     MAX_IMAGE_SIDE,
     MAX_INLINE_MEDIA_BYTES,
+    MAX_TOTAL_INLINE_MEDIA_BYTES,
     SEEN_MEDIA_KEYS as _FORMATTER_SEEN_MEDIA_KEYS,
     inline_media_size as _inline_media_size,
     media_dedup_key as _anthropic_media_dedup_key,
@@ -720,6 +722,22 @@ async def _normalize_messages_for_formatter(
     max_image_side = int(
         getattr(formatter_instance, "max_image_side", MAX_IMAGE_SIDE),
     )
+    # A tall screenshot is only cut into tiles when the whole group fits the
+    # per-request media budget. Without passing it here the tiling pass would
+    # produce tiles the formatter then drops from the front, sending the
+    # second half of the page and losing the first.
+    configured_total = int(
+        getattr(
+            formatter_instance,
+            "max_total_bytes",
+            MAX_TOTAL_INLINE_MEDIA_BYTES,
+        ),
+    )
+    # The formatter disables the budget with 0 and checks ``<= 0`` itself.
+    # Passing that 0 down made the tiling pass read it as a literal zero-byte
+    # budget — the first tile never fit, tiling was refused, and the image
+    # fell back to one scaled copy, losing the readability it was cut for.
+    max_total_bytes = configured_total if configured_total > 0 else None
     observed_sides: list[int] = []
     normalized_msgs = await normalize_messages_for_model_request_async(
         msgs,
@@ -729,6 +747,7 @@ async def _normalize_messages_for_formatter(
         strip_video=strip_video,
         max_bytes=max_bytes,
         max_side=max_image_side,
+        max_total_bytes=max_total_bytes,
         observed_sides=observed_sides,
     )
     # Remember the largest image this request actually carried. A rejection
@@ -2947,6 +2966,23 @@ def _create_formatter_instance(
     # relay_reasoning_content, etc.) from the provider-constructed
     # formatter so they are not silently reset to defaults.
     kwargs: dict[str, Any] = base_formatter.model_dump()
+    # The capability catalog knows what each provider accepts for one image.
+    # Apply it only when the provider did not set the field itself: an
+    # explicit configuration always outranks the catalog, and field identity
+    # (not the value) is what distinguishes the two — a provider that chose
+    # 8192 on purpose must not be overridden just because 8192 is also the
+    # default.
+    catalog_side = get_provider_max_image_side(
+        provider_id,
+        str(getattr(model, "model", "") or ""),
+    )
+    if (
+        catalog_side
+        and hasattr(base_formatter, "max_image_side")
+        and "max_image_side"
+        not in getattr(base_formatter, "model_fields_set", set())
+    ):
+        kwargs["max_image_side"] = catalog_side
     # OpenAI / Gemini wire formats can't carry image bytes inside tool
     # results — promote them into a follow-up user message instead.
     # Anthropic format keeps images in tool_result natively, so no
