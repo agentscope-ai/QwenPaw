@@ -84,6 +84,7 @@ async def test_stop_uuid_cancels_tools_before_chat_run(
         "runtime-session",
         agent_id="agent-a",
         reason=CancelReason.USER,
+        run_id="original",
     )
     stop_workspace.sessions.request_stop.assert_awaited_once_with(
         "chat-uuid",
@@ -119,6 +120,7 @@ async def test_internal_timeout_stop_preserves_reason(
         "runtime-session",
         agent_id="agent-a",
         reason=CancelReason.TIMEOUT,
+        run_id="original",
     )
     stop_workspace.sessions.request_stop.assert_awaited_once_with(
         "chat-uuid",
@@ -162,6 +164,7 @@ async def test_stop_runtime_session_resolves_uuid_and_reports_tool_stop(
         "runtime-session",
         agent_id="agent-a",
         reason=CancelReason.USER,
+        run_id="original",
     )
     stop_workspace.sessions.request_stop.assert_awaited_once_with(
         "chat-uuid",

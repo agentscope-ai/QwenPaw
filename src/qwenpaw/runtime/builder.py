@@ -816,6 +816,7 @@ class AgentBuilder:
                 for key, value in _payload_ctx.items()
                 if key not in {"agent_id", "session_id", "user_id", "channel"}
             )
+        rc["run_id"] = getattr(request, "_run_id", None)
         mode_state = getattr(ctx, "mode_state", {}) or {}
         mission_state = mode_state.get("mission", {})
         if isinstance(mission_state, dict) and mission_state.get("active"):
