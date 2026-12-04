@@ -26,6 +26,7 @@ from .protocol import (
     NativeRequest,
     parse_response,
 )
+from .then import match_window
 from .transport import (
     ComputerUseTransport,
     UnixSocketTransport,
@@ -56,11 +57,26 @@ _OBSERVED_METHODS = frozenset(
         "drag",
         "invoke_element",
         "press_key",
+        "run_steps",
         "scroll",
         "sequence",
         "set_value",
         "type_text",
     },
+)
+# These input errors leave the connection usable. Re-observing the same
+# window can resolve both a missing target and an uncertain action outcome.
+_REFRESHABLE_ACTION_ERRORS = frozenset(
+    {
+        "action_failed",
+        "focus_failed",
+        "input_failed",
+        "unsupported_operation",
+        "target_not_at_point",
+        "unknown_screenshot",
+        "element_not_found",
+        "element_unavailable",
+    }
 )
 _REQUEST_ATTEMPTS = 2
 _BROKEN_TRANSPORT_ERRORS = frozenset(
@@ -111,6 +127,8 @@ class ComputerUseClient:
         # copying, guessing, or crossing it with another action while native
         # still rejects stale state at the trust boundary.
         self._observation_id: str | None = None
+        self._observation_window_id: str | None = None
+        self._observation_app_id: str | None = None
         # The turn a stop applied to. Kept client-side so requests already
         # queued on this lock cannot cross the turn boundary after Native has
         # released its per-connection state.
@@ -128,6 +146,7 @@ class ComputerUseClient:
         params: Mapping[str, Any],
         *,
         deadline_ms: int = _DEFAULT_DEADLINE_MS,
+        expect_window: str = "",
     ) -> dict[str, Any]:
         """Execute one native operation through the authenticated transport."""
         turn_id = get_current_computer_use_turn_id()
@@ -148,55 +167,319 @@ class ComputerUseClient:
                 self._observation_id = None
             self._turn_id = turn_id
             native_params = self._native_params(method, params)
-            request_attempts = (
-                _REQUEST_ATTEMPTS if method in _READ_ONLY_METHODS else 1
+            source_id = self._observation_window_id
+            source_app = self._observation_app_id
+            navigation = method in {
+                "click",
+                "invoke_element",
+                "press_key",
+            } or (
+                method == "run_steps"
+                and params.get("steps")
+                and params["steps"][-1]["do"] in {"click", "press_key"}
             )
-            for request_attempt in range(request_attempts):
+            before = {}
+            if expect_window:
+                if not (navigation and source_id and source_app):
+                    raise ValueError(
+                        "A window handoff needs an observed application and "
+                        "a final click, invoke or key press."
+                    )
+                # An already-open sibling with the expected title does not
+                # establish that this input opened it.
+                before = await self._named_windows(
+                    transport, turn_id, source_app, source_id, deadline_ms
+                )
+            try:
+                result = await self._execute_request(
+                    transport, method, native_params, turn_id, deadline_ms
+                )
+            except ComputerUseProtocolError as error:
+                if (
+                    error.code not in _REFRESHABLE_ACTION_ERRORS
+                    or method not in _OBSERVED_METHODS
+                    or not self._observation_window_id
+                ):
+                    raise
+                # The lock still binds this error to the window of the failed
+                # input. Only observe it; never resend the input or its plan.
+                self._check_turn_active(turn_id)
+                window_id = self._observation_window_id
                 try:
-                    result = await self._request_with_contention(
+                    fresh = await self._execute_request(
                         transport,
-                        method,
-                        native_params,
+                        "observe_window",
+                        {"window_id": window_id},
                         turn_id,
+                        min(deadline_ms, _DEFAULT_DEADLINE_MS),
+                    )
+                except ComputerUseProtocolError as refresh_error:
+                    if refresh_error.code == "turn_stopped":
+                        raise
+                    error.refresh_error = refresh_error.code
+                else:
+                    if (
+                        self._observation_id
+                        and self._observation_window_id == window_id
+                    ):
+                        error.observation = {
+                            **fresh,
+                            "observation_refreshed": True,
+                        }
+                    else:
+                        self._observation_id = None
+                # A command can close its source before its dialog appears.
+                # Only discovery is safe after an uncertain dispatch.
+                if (
+                    navigation
+                    and source_app
+                    and source_id
+                    and (
+                        error.observation is not None
+                        or (
+                            expect_window
+                            and error.refresh_error
+                            in {
+                                "stale_window",
+                                "window_not_found",
+                            }
+                        )
+                    )
+                ):
+                    error.observation = await self._window_followup(
+                        transport,
+                        turn_id,
+                        source_app,
+                        source_id,
+                        error.observation
+                        or {
+                            "requires_observe": True,
+                            "next_action": "list_windows",
+                        },
+                        expect_window,
+                        before,
                         deadline_ms,
                     )
-                    self._check_turn_active(turn_id)
-                    return self._accept_result(method, result)
-                except asyncio.CancelledError:
-                    # The native operation may already have changed the
-                    # desktop. Stop this turn and abandon only its connection;
-                    # the shared helper lets the bounded operation finish and
-                    # remains available to other sessions.
-                    self._stopped_turn = turn_id
-                    await self._discard_transport()
+                raise
+            if (
+                navigation
+                and source_app
+                and source_id
+                and not result.get("stopped")
+                and not result.get("pending_action")
+                and (
+                    expect_window
+                    or result.get("requires_observe")
+                    or result.get("accessibility_changed") is False
+                )
+            ):
+                result = await self._window_followup(
+                    transport,
+                    turn_id,
+                    source_app,
+                    source_id,
+                    result,
+                    expect_window,
+                    before,
+                    deadline_ms,
+                )
+            return result
+
+    async def _named_windows(
+        self,
+        transport: ComputerUseTransport,
+        turn_id: str,
+        app_id: str,
+        source_id: str,
+        deadline_ms: int,
+    ) -> dict[str, str]:
+        listing = await self._execute_request(
+            transport,
+            "list_windows",
+            {"app": app_id},
+            turn_id,
+            deadline_ms,
+        )
+        return {
+            str(w["id"]): w["title"].strip()
+            for w in listing.get("windows", [])
+            if w.get("app_id") == app_id
+            and w.get("id")
+            and str(w["id"]) != source_id
+            and isinstance(w.get("title"), str)
+            and w["title"].strip()
+        }
+
+    async def _window_followup(
+        self,
+        transport: ComputerUseTransport,
+        turn_id: str,
+        app_id: str,
+        source_id: str,
+        result: dict[str, Any],
+        expected: str,
+        before: dict[str, str],
+        deadline_ms: int,
+    ) -> dict[str, Any]:
+        """Discover the destination without dispatching the input again."""
+        if not expected and result.get("window_changed"):
+            return result
+        current_id = (
+            self._observation_window_id if self._observation_id else None
+        )
+        receipt = {"target": expected, "matched": False}
+        if expected:
+            result["expected_window"] = receipt
+        deadline_ms = min(deadline_ms, _DEFAULT_DEADLINE_MS)
+        # Only an explicit postcondition warrants waiting for a late dialog.
+        for delay in (0, 0.2, 0.4, 0.6) if expected else (0,):
+            if delay:
+                await asyncio.sleep(delay)
+            self._check_turn_active(turn_id)
+            try:
+                titles = await self._named_windows(
+                    transport, turn_id, app_id, source_id, deadline_ms
+                )
+            except ComputerUseProtocolError as exc:
+                if exc.code == "turn_stopped":
                     raise
-                except ComputerUseProtocolError as error:
-                    # A failed observation never replaces the old snapshot, and
-                    # a failed action may have changed the desktop before it
-                    # reported the error. Require fresh state in both cases.
-                    if (
-                        method == "observe_window"
-                        or method in _OBSERVED_METHODS
-                    ):
-                        self._observation_id = None
-                    if error.code == "request_timeout":
-                        if method not in _READ_ONLY_METHODS:
-                            self._stopped_turn = turn_id
-                        await self._discard_transport()
-                    elif error.code in _BROKEN_TRANSPORT_ERRORS:
-                        await self._discard_transport()
-                    if error.code in _DEAD_ENDPOINT_ERRORS:
-                        # The endpoint is unusable, so the next acquire must
-                        # ask the host to verify or restart the helper.
-                        self._forget_capability()
-                    if (
-                        error.code not in _RETRYABLE_READ_ONLY_ERRORS
-                        or request_attempt + 1 >= request_attempts
-                        or turn_id == self._stopped_turn
-                    ):
-                        raise
-                    transport = await self._ensure_transport()
-                    self._turn_id = turn_id
+                receipt["discovery_error"] = exc.code
+                return result
+            candidates = [
+                {"id": wid, "title": title, "app_id": app_id}
+                for wid, title in titles.items()
+                if wid == current_id or before.get(wid) != title
+            ]
+            exact = [
+                w
+                for w in candidates
+                if w["title"].casefold() == expected.casefold()
+            ]
+            if not expected or exact:
+                break
+        if candidates:
+            result["other_windows"] = candidates
+        if not expected:
+            return result
+        if len(exact) == 1:
+            picked_id = exact[0]["id"]
+        elif exact or not candidates:
+            return result
+        else:
+            picked, _ = await match_window(
+                expected, {"apps": [{"id": app_id, "windows": candidates}]}
+            )
+            if not picked:
+                return result
+            picked_id = picked["window_id"]
+        current = result.get("window") or {}
+        if (
+            picked_id != current_id
+            or self._observation_app_id != app_id
+            or str(current.get("title") or "").strip() != titles[picked_id]
+        ):
+            self._check_turn_active(turn_id)
+            try:
+                observed = await self._execute_request(
+                    transport,
+                    "observe_window",
+                    {"window_id": picked_id},
+                    turn_id,
+                    deadline_ms,
+                )
+            except ComputerUseProtocolError as exc:
+                if exc.code == "turn_stopped":
+                    raise
+                receipt["observation_error"] = exc.code
+                observed = {}
+            # Only carry action receipts across windows. Handles, focus,
+            # geometry and images all belong to their own observation.
+            result = {
+                k: result[k]
+                for k in (
+                    "dispatched",
+                    "steps",
+                    "done",
+                    "not_done",
+                    "stopped",
+                    "expected_window",
+                    "other_windows",
+                )
+                if k in result
+            }
+            if (
+                not self._observation_id
+                or self._observation_app_id != app_id
+                or self._observation_window_id != picked_id
+                or observed.get("window", {}).get("title", "").strip()
+                != titles[picked_id]
+            ):
+                self._observation_id = None
+                result.update(
+                    requires_observe=True, next_action="observe_window"
+                )
+                return result
+            result.update(
+                observed, window_changed=True, observation_refreshed=True
+            )
+        receipt.update(matched=True, window_id=picked_id)
+        return result
+
+    async def _execute_request(
+        self,
+        transport: ComputerUseTransport,
+        method: str,
+        native_params: Mapping[str, Any],
+        turn_id: str,
+        deadline_ms: int,
+    ) -> dict[str, Any]:
+        """Perform a request under the session lock, with its normal retry policy."""
+        request_attempts = (
+            _REQUEST_ATTEMPTS if method in _READ_ONLY_METHODS else 1
+        )
+        for request_attempt in range(request_attempts):
+            try:
+                result = await self._request_with_contention(
+                    transport,
+                    method,
+                    native_params,
+                    turn_id,
+                    deadline_ms,
+                )
+                self._check_turn_active(turn_id)
+                return self._accept_result(method, result)
+            except asyncio.CancelledError:
+                # The native operation may already have changed the
+                # desktop. Stop this turn and abandon only its connection;
+                # the shared helper lets the bounded operation finish and
+                # remains available to other sessions.
+                self._stopped_turn = turn_id
+                await self._discard_transport()
+                raise
+            except ComputerUseProtocolError as error:
+                # A failed observation never replaces the old snapshot, and
+                # a failed action may have changed the desktop before it
+                # reported the error. Require fresh state in both cases.
+                if method == "observe_window" or method in _OBSERVED_METHODS:
+                    self._observation_id = None
+                if error.code == "request_timeout":
+                    if method not in _READ_ONLY_METHODS:
+                        self._stopped_turn = turn_id
+                    await self._discard_transport()
+                elif error.code in _BROKEN_TRANSPORT_ERRORS:
+                    await self._discard_transport()
+                if error.code in _DEAD_ENDPOINT_ERRORS:
+                    # The endpoint is unusable, so the next acquire must
+                    # ask the host to verify or restart the helper.
+                    self._forget_capability()
+                if (
+                    error.code not in _RETRYABLE_READ_ONLY_ERRORS
+                    or request_attempt + 1 >= request_attempts
+                    or turn_id == self._stopped_turn
+                ):
+                    raise
+                transport = await self._ensure_transport()
+                self._turn_id = turn_id
         raise ComputerUseProtocolError(
             "runtime_unavailable",
             "Computer Use native runtime is unavailable.",
@@ -247,6 +530,21 @@ class ComputerUseClient:
             self._observation_id = (
                 observation_id
                 if isinstance(observation_id, str) and observation_id
+                else None
+            )
+            window = public_result.get("window")
+            self._observation_app_id = (
+                str(window["app_id"])
+                if self._observation_id
+                and isinstance(window, Mapping)
+                and window.get("app_id")
+                else None
+            )
+            self._observation_window_id = (
+                str(window["id"])
+                if self._observation_id
+                and isinstance(window, Mapping)
+                and window.get("id")
                 else None
             )
         elif method == "launch_app":
