@@ -201,6 +201,60 @@ async def test_list_model_normalizes_and_deduplicates(monkeypatch) -> None:
     close.assert_awaited_once()
 
 
+async def test_openai_provider_fetch_models_honors_max_input_tokens(
+    monkeypatch,
+) -> None:
+    provider = OpenAIProvider(
+        id="custom-litellm",
+        name="Custom LiteLLM",
+        base_url="https://litellm.example.com/v1",
+        api_key="test-key",
+    )
+    rows = [
+        SimpleNamespace(
+            id="qwen3.8-flash-next-iq3_s",
+            max_input_tokens=262_144,
+        ),
+        SimpleNamespace(
+            id="glm-codingplan-glm-5.4",
+            max_input_tokens=1_000_000,
+            max_output_tokens=131_072,
+        ),
+        SimpleNamespace(
+            id="explicit-context-precedence",
+            context_length=65_536,
+            max_input_tokens=262_144,
+        ),
+    ]
+
+    class FakeModels:
+        async def list(self, timeout=None):
+            _ = timeout
+            return SimpleNamespace(data=rows)
+
+    close = AsyncMock()
+    fake_client = SimpleNamespace(models=FakeModels(), close=close)
+    monkeypatch.setattr(provider, "_client", lambda timeout=5: fake_client)
+
+    models = await provider.fetch_models(timeout=3)
+    by_id = {m.id: m for m in models}
+
+    assert (
+        by_id["qwen3.8-flash-next-iq3_s"].max_input_length_auto_detected
+        == 262_144
+    )
+    assert (
+        by_id["glm-codingplan-glm-5.4"].max_input_length_auto_detected
+        == 1_000_000
+    )
+    assert by_id["glm-codingplan-glm-5.4"].max_output_length == 131_072
+    assert (
+        by_id["explicit-context-precedence"].max_input_length_auto_detected
+        == 65_536
+    )
+    close.assert_awaited_once()
+
+
 async def test_kilo_uses_gateway_free_flag_for_non_suffix_routes(
     monkeypatch,
 ) -> None:
