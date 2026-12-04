@@ -4,6 +4,7 @@ import type { SteerContent } from "./steerTimeline";
 import { useSteerSender } from "./useSteerSender";
 import { useSteerStore } from "../../stores/steerStore";
 import { request } from "../../api/request";
+import { sessionSwitch } from "../../stores/sessionSwitchStore";
 
 vi.mock("../../api/request", async (original) => ({
   ...(await original<typeof import("../../api/request")>()),
@@ -20,7 +21,47 @@ beforeEach(() => {
   useSteerStore.setState({ receipts: {}, retry: {}, historySync: {} });
   vi.mocked(request).mockReset();
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  sessionSwitch.cancel();
+});
+
+it.each([false, true])(
+  "追加状态检查期间切换后不发送，取消回原会话=%s",
+  async (cancel) => {
+    vi.mocked(request).mockResolvedValue(status);
+    const hook = renderHook(() => useSteerSender("A", "agent", true));
+    await act(async () => {});
+    let resolve!: (value: unknown) => void;
+    vi.mocked(request).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const pending = hook.result.current.submit([
+      { type: "text", text: "keep" },
+    ]);
+    const intent = sessionSwitch.begin({
+      owner: { agentId: "agent", generation: 1 },
+      sourcePath: "/chat/A",
+      targetId: "B",
+      targetName: "B",
+      controller: new AbortController(),
+    });
+    if (cancel) sessionSwitch.cancel(intent.requestId);
+    await act(async () => {
+      resolve(status);
+      expect(await pending).toBe(false);
+    });
+    expect(
+      vi
+        .mocked(request)
+        .mock.calls.filter(([, options]) => options?.method === "POST"),
+    ).toHaveLength(0);
+    expect(sessionStorage.getItem("qwenpaw-steer:agent:A")).toBeNull();
+  },
+);
 
 it("keeps the local submission time when the acknowledgment omits it", async () => {
   const now = 1_700_000_000_000;
