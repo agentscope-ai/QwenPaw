@@ -760,21 +760,29 @@ class Services:  # pylint: disable=protected-access
         async def stop():
             from ..tool_calls import CancelReason
 
+            target = workspace.sessions.begin_stop(run_id)
+            if target is None:
+                return False
             coordinator = getattr(
                 self.legacy._app_services,
                 "tool_coordinator",
                 None,
             )
-            if coordinator is not None:
-                await coordinator.cancel_running_for_session(
-                    chat.session_id,
-                    agent_id=self.legacy.agent_id,
-                    reason=CancelReason.USER,
+            try:
+                if coordinator is not None:
+                    await coordinator.cancel_running_for_session(
+                        chat.session_id,
+                        agent_id=self.legacy.agent_id,
+                        reason=CancelReason.USER,
+                        run_id=target.run_id,
+                    )
+            finally:
+                await workspace.sessions.request_stop(
+                    run_id,
+                    reason=CancelReason.USER.value,
+                    expected_run_id=target.run_id,
                 )
-            return await workspace.sessions.request_stop(
-                run_id,
-                reason="user",
-            )
+            return True
 
         task = self.plugin.resources.task(stop(), f"cancel app task:{run_id}")
         done, _ = await asyncio.wait({task}, timeout=timeout)

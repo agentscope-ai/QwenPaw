@@ -65,6 +65,12 @@ class ToolSpec:
 
 @dataclass(frozen=True)
 class ToolContext:
+    """Host context for one invocation.
+
+    The run and call IDs correlate agent-dispatched work. They are optional for
+    direct SDK calls and carry no permission to act on the conversation.
+    """
+
     plugin_id: str
     generation: int
     workspace_id: str
@@ -78,6 +84,8 @@ class ToolContext:
         default_factory=RequestContext,
         kw_only=True,
     )
+    run_id: str | None = field(default=None, kw_only=True)
+    tool_call_id: str | None = field(default=None, kw_only=True)
     _is_cancelled: Callable[[], bool] = field(
         default=lambda: False,
         repr=False,

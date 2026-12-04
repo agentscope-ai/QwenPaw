@@ -5,6 +5,7 @@ import asyncio
 import base64
 from dataclasses import replace
 
+import httpx
 from fastapi import BackgroundTasks
 from PIL import Image
 
@@ -12,6 +13,7 @@ from qwenpaw.app.chats.api import get_chat
 from qwenpaw.plugins.messages import Attachment, ContentBlock
 from qwenpaw.plugins.testing import PluginTestHost
 from qwenpaw.plugins.tools import ToolResult
+from qwenpaw.tool_calls import ToolCallStatus
 
 from .sdk_author_fixture import make_plugin
 from .test_sdk_channel_routing_contract import incoming
@@ -42,7 +44,7 @@ class Plugin:
                 plugin.storage.write_json("sent.json", [*sent, reply])
 
         async def read_sales(call, args):
-            return await plugin.read_sales()
+            return await plugin.read_sales(call)
 
         async def generate(ctx, request):
             blocks = [
@@ -50,15 +52,19 @@ class Plugin:
             ]
             call = {
                 "texts": [block.text for block in blocks if block.type == "text"],
+                "results": [(b.id, str(b.output)) for b in blocks if b.type == "tool_result"],
+                "hints": [str(b.output) for b in blocks if b.type == "hint"],
                 "images": [
                     block.attachment.url for block in blocks if block.type == "image"
                 ],
             }
             requests = plugin.storage.read_json("requests.json", [])
             plugin.storage.write_json("requests.json", [*requests, call])
-            if not requests:
+            if hasattr(plugin, "choose_output"):
+                block = await plugin.choose_output(call, len(requests))
+            elif len(requests) in (0, 1):
                 block = ContentBlock(
-                    "tool_call", id="sales-1", name="read_sales", arguments="{}"
+                    "tool_call", id=f"sales-{len(requests) + 1}", name="read_sales", arguments="{}"
                 )
             else:
                 block = ContentBlock(text="sorted")
@@ -131,8 +137,8 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
 
         tool_calls = []
 
-        async def read_sales():
-            tool_calls.append(1)
+        async def read_sales(call):
+            tool_calls.append(call)
             tool_entered.set()
             await release.wait()
             return ToolResult.text("sales table")
@@ -211,7 +217,13 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
             assert followup.status == "completed"
             assert followup.run_id is None
             assert last_receipt.status == "completed"
-            before, after, successor, last_call = ctx.storage.read_json(
+            (
+                before,
+                after,
+                paired,
+                successor,
+                last_call,
+            ) = ctx.storage.read_json(
                 "requests.json",
                 [],
             )
@@ -231,7 +243,19 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 for reply in ctx.storage.read_json("sent.json", [])
                 if reply["text"] == "sorted"
             ] == ["sales:message:a", "other:message:d", "last:message:e"]
-            assert tool_calls == [1]
+            assert [call.tool_call_id for call in tool_calls] == [
+                "sales-1",
+                "sales-2",
+            ]
+            assert [call.run_id for call in tool_calls] == [first.run_id] * 2
+            assert tool_calls[0].identity == tool_calls[1].identity
+            assert [call_id for call_id, _ in paired["results"]] == [
+                "sales-1",
+                "sales-2",
+            ]
+            assert all(
+                "sales table" in result for _, result in paired["results"]
+            )
             image_path.unlink()
             history = await get_chat(
                 first.session_id,
@@ -266,3 +290,170 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
             assert all(
                 m.metadata["run_id"] == first.run_id for m in authored[1:3]
             )
+
+
+async def test_late_tool_result_keeps_original_run_ownership(
+    tmp_path,
+    monkeypatch,
+):
+    old_call, new_call = asyncio.Event(), asyncio.Event()
+    old_reasoning, release_old, release_new = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+    observed = []
+    delivered = {}
+    callbacks = {}
+    model_inputs = []
+    finished = asyncio.Event()
+
+    async def business_service(request):
+        call_id = request.headers["X-Tool-Call-ID"]
+        delivered[call_id] = request.headers["X-Run-ID"]
+        is_old_call = call_id == "sales-0"
+        entered, release, result = (
+            (old_call, release_old, "LATE_RESULT_FROM_A")
+            if is_old_call
+            else (new_call, release_new, "RESULT_FROM_B")
+        )
+        entered.set()
+        await release.wait()
+        return httpx.Response(200, text=result)
+
+    async def read_sales(call):
+        observed.append(call)
+        callback = asyncio.create_task(
+            client.post(
+                "/sales",
+                headers={
+                    "X-Run-ID": call.run_id,
+                    "X-Tool-Call-ID": call.tool_call_id,
+                },
+            ),
+        )
+        callbacks[call.tool_call_id] = callback
+        # The business operation can finish after the SDK invocation is cancelled.
+        response = await asyncio.shield(callback)
+        return ToolResult.text(response.raise_for_status().text)
+
+    async def choose_output(call, index):
+        model_inputs.append(call)
+        if index in (0, 2):
+            return ContentBlock(
+                "tool_call",
+                id=f"sales-{index}",
+                name="read_sales",
+                arguments="{}",
+            )
+        if index == 1:
+            old_reasoning.set()
+            await asyncio.Event().wait()
+        return ContentBlock(text="B finished")
+
+    async with (
+        PluginTestHost(tmp_path / "host") as host,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(business_service),
+            base_url="http://business.test",
+        ) as client,
+    ):
+        plugin = await host.load(
+            make_plugin(
+                tmp_path,
+                SOURCE,
+                ["channels", "providers", "tools", "storage"],
+            ),
+        )
+        monkeypatch.setattr(plugin, "read_sales", read_sales, raising=False)
+        monkeypatch.setattr(
+            plugin,
+            "choose_output",
+            choose_output,
+            raising=False,
+        )
+        await host.configure_chat_model("steering-provider", "steering-model")
+        await host.start_channel(CHANNEL, {})
+        workspace = await host._workspace("test")
+        coordinator = host._app_services.tool_coordinator
+        coordinator.set_agent_tool_timeout(
+            workspace.agent_id,
+            "read_sales",
+            60,
+        )
+
+        async def completion(entry):
+            if entry.ctx.run_id == first.run_id:
+                finished.set()
+
+        coordinator.on_completion(completion)
+        async with asyncio.timeout(15):
+            try:
+                await host.receive_channel(CHANNEL, incoming("Run A", "a"))
+                await old_call.wait()
+                keys = await workspace.sessions.list_active_tasks()
+                assert len(keys) == 1
+                chat_id = keys[0]
+                first = workspace.sessions.active_run(chat_id)
+                old_identity = observed[0].identity
+                assert observed[0].run_id == first.run_id
+                assert observed[0].tool_call_id == "sales-0"
+                assert await coordinator.extend_kill_deadline(
+                    "sales-0",
+                    seconds=60,
+                )
+                assert await coordinator.request_offload("sales-0")
+                await old_reasoning.wait()
+                assert await workspace.sessions.request_stop(chat_id)
+                assert first.outcome == "cancelled"
+
+                await host.receive_channel(CHANNEL, incoming("Run B", "b"))
+                await new_call.wait()
+                second = workspace.sessions.active_run(chat_id)
+                new_identity = observed[1].identity
+                assert old_identity.session_id == new_identity.session_id
+                assert observed[1].run_id == second.run_id != first.run_id
+                assert observed[1].tool_call_id == "sales-2"
+                release_old.set()
+                await finished.wait()
+                assert (
+                    await callbacks["sales-0"]
+                ).text == "LATE_RESULT_FROM_A"
+                assert (
+                    coordinator.get("sales-0", first.run_id).status
+                    == ToolCallStatus.COMPLETED
+                )
+                assert (
+                    coordinator.get("sales-2", second.run_id).status
+                    == ToolCallStatus.RUNNING
+                )
+                assert observed[0].run_id == first.run_id
+                release_new.set()
+                assert await workspace.sessions.wait_all_done(5)
+            finally:
+                release_old.set()
+                release_new.set()
+                await asyncio.gather(
+                    *callbacks.values(),
+                    return_exceptions=True,
+                )
+
+        assert delivered == {"sales-0": first.run_id, "sales-2": second.run_id}
+        assert any(
+            "RESULT_FROM_B" in result
+            for _, result in model_inputs[-1]["results"]
+        ), [call["results"] for call in model_inputs]
+        assert all(
+            "LATE_RESULT_FROM_A" not in str(call) for call in model_inputs
+        )
+        chat = await workspace.chat_manager.get_chat(chat_id)
+        identity = dict(
+            session_id=chat.session_id,
+            user_id=chat.user_id,
+            channel=CHANNEL,
+        )
+        history = workspace.transcript_store.get_page(**identity)
+        snapshot = workspace.transcript_store.read_runtime_state(**identity)
+        assert "LATE_RESULT_FROM_A" not in str(history.messages)
+        assert "LATE_RESULT_FROM_A" not in str(snapshot.state)
+        assert second.outcome == "completed"

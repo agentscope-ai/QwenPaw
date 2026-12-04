@@ -328,3 +328,17 @@ class TestBoundSkillLoaderDirs:
         )
 
         assert builder_mod._bound_skill_loader_dirs([tool]) == [str(skill)]
+
+
+def test_run_identity_comes_from_the_host_request():
+    from qwenpaw.schemas import AgentRequest
+
+    request = AgentRequest(
+        _run_id="client-run",
+        request_context={"run_id": "client-run"},
+    )
+    builder_context = types.SimpleNamespace(request=request)
+    build = builder_mod.AgentBuilder._build_request_context
+    assert build(builder_context)["run_id"] is None
+    request._run_id = "server-run"
+    assert build(builder_context)["run_id"] == "server-run"

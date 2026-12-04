@@ -951,6 +951,7 @@ async def _stop_console_run(
                 session_id,
                 agent_id=workspace.agent_id,
                 reason=reason,
+                run_id=target.run_id if target else None,
             )
     finally:
         if target:

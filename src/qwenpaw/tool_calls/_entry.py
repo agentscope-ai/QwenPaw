@@ -29,3 +29,8 @@ class ToolCallEntry:
     background_task: asyncio.Task[None] | None = None
     end_state: str | None = None
     force_cancelled: bool = False
+    pending_hint: Any = None
+
+    @property
+    def key(self) -> tuple[str | None, str]:
+        return self.ctx.run_id, self.ctx.tool_call_id

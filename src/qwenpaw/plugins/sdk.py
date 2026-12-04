@@ -33,6 +33,7 @@ from .shell import ShellBackendSpec
 from .workflows import WorkflowSpec
 
 if TYPE_CHECKING:
+    from ..tool_calls import ToolCallContext
     from .harnesses import HarnessSpec
     from .cli import CliSpec
     from .extensions import ExtensionPoint
@@ -278,6 +279,7 @@ class PluginContext:  # pylint: disable=protected-access
         cleanup=False,
         identity=None,
         owner=None,
+        call_context: ToolCallContext | None = None,
     ):
         self._guard()
         from ._models import model_deadline
@@ -341,7 +343,14 @@ class PluginContext:  # pylint: disable=protected-access
                 scope,
                 deadline=deadline,
                 identity=identity,
-                _is_cancelled=lambda: bool(task and task.cancelling()),
+                run_id=call_context.run_id if call_context else None,
+                tool_call_id=(
+                    call_context.tool_call_id if call_context else None
+                ),
+                _is_cancelled=lambda: bool(
+                    (call_context and call_context.is_cancelled)
+                    or (task and task.cancelling()),
+                ),
                 _plugin=self,
             )
 
@@ -456,6 +465,7 @@ class PluginContext:  # pylint: disable=protected-access
         *,
         workspace_id="",
         session_id="",
+        call_context: ToolCallContext | None = None,
     ):
         timeout = self._tools[name][0].timeout
         deadline = (
@@ -470,6 +480,7 @@ class PluginContext:  # pylint: disable=protected-access
                 workspace_id=workspace_id,
                 session_id=session_id,
                 deadline=deadline,
+                call_context=call_context,
             ),
             f"tool:{name}",
             deadline=deadline,
@@ -490,6 +501,7 @@ class PluginContext:  # pylint: disable=protected-access
         workspace_id="",
         session_id="",
         deadline=None,
+        call_context: ToolCallContext | None = None,
     ):
         import jsonschema
         from ..utils.json_schema import schema_validator
@@ -506,6 +518,7 @@ class PluginContext:  # pylint: disable=protected-access
             workspace_id=workspace_id,
             session_id=session_id,
             deadline=deadline,
+            call_context=call_context,
         ) as context:
             if spec.config_fields:
                 values = dict(self._api.config)
@@ -624,10 +637,18 @@ class PluginContext:  # pylint: disable=protected-access
             from agentscope.tool import ToolChunk, ToolResponse
             from agentscope.message import ToolResultState
             from ..config.context import get_current_session_id
+            from ..tool_calls import get_call_context
             from ._identity import request_identity
             from ._workspace import current_workspace_id
 
             identity = request_identity.get()
+            call = get_call_context()
+            if call and (
+                not identity
+                or (call.agent_id, call.session_id)
+                != (identity.workspace_id, identity.session_id)
+            ):
+                call = None
             stream = self._stream_tool(
                 spec.name,
                 arguments,
@@ -641,6 +662,7 @@ class PluginContext:  # pylint: disable=protected-access
                     if identity
                     else get_current_session_id() or ""
                 ),
+                call_context=call,
             )
             failed = False
             accumulated = ToolResponse()
