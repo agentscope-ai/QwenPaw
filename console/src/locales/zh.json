@@ -1729,6 +1729,13 @@
       "update": "更新插件",
       "versionCheckUnavailable": "暂时无法检查插件版本，MCP 可继续使用。",
       "frontendRefreshFailed": "插件已更新，但界面刷新失败，请刷新页面。"
+    },
+    "qichacha": {
+      "name": "企查查 · 企业数据",
+      "description": "通过 OAuth 连接一个远程 MCP 入口。可用工具和数据以企查查账号权限为准。",
+      "add": "添加并配置 OAuth",
+      "manage": "管理已有连接",
+      "authorizationHint": "点击下方授权按钮，在系统浏览器完成登录，无需填写 API Key。授权后请在连接卡片中查看可用工具和访问权限。"
     }
   },
   "heartbeat": {
@@ -4506,7 +4513,9 @@
       "emptyInput": "请输入文字或添加附件。",
       "unavailable": "暂时无法修正当前任务：{{reason}}",
       "failed": "修正未能应用",
-      "reason": { "cancelled": "任务已停止" },
+      "reason": {
+        "cancelled": "任务已停止"
+      },
       "user": "用户修正",
       "submitting": "正在提交",
       "accepted": "已接收，等待下一步",
