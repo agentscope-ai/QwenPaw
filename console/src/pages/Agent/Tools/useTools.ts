@@ -13,7 +13,7 @@ function currentAgentId() {
 }
 
 export function useTools() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { selectedAgent } = useAgentStore();
   const [tools, setTools] = useState<ToolInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -24,6 +24,7 @@ export function useTools() {
   const [loadedAgent, setLoadedAgent] = useState<string | null>(null);
   const [batchLoading, setBatchLoading] = useState(false);
   const { message } = useAppMessage();
+  const lang = i18n.resolvedLanguage || i18n.language || "en";
   const requestGeneration = useRef(0);
   const loadedAgentRef = useRef<string | null>(null);
   const pendingSwitchEdits = useRef(new Set<SwitchEdit>());
@@ -72,7 +73,7 @@ export function useTools() {
         setRefreshState("idle");
       }
       try {
-        const data = await api.listTools(requestedAgent);
+        const data = await api.listTools(requestedAgent, lang);
         if (!isCurrentRequest()) return;
         if (overlappingEdits?.size) {
           const protectedFields = {
@@ -130,7 +131,7 @@ export function useTools() {
         if (!background && isCurrentRequest()) setLoading(false);
       }
     },
-    [message, ownsCurrentAgent, t],
+    [lang, message, ownsCurrentAgent, t],
   );
 
   const loadTools = useCallback(
@@ -163,7 +164,7 @@ export function useTools() {
       );
 
       try {
-        const result = await api.toggleTool(tool.name);
+        const result = await api.toggleTool(tool.name, lang);
         if (!ownsCurrentAgent(owner)) return;
         message.success(
           tool.enabled ? t("tools.disableSuccess") : t("tools.enableSuccess"),
@@ -186,7 +187,7 @@ export function useTools() {
         finish();
       }
     },
-    [message, ownsCurrentAgent, t, trackSwitchEdit],
+    [lang, message, ownsCurrentAgent, t, trackSwitchEdit],
   );
 
   const toggleAsyncExecution = useCallback(
@@ -207,6 +208,7 @@ export function useTools() {
         const result = await api.updateAsyncExecution(
           tool.name,
           !tool.async_execution,
+          lang,
         );
         if (!ownsCurrentAgent(owner)) return;
         message.success(
@@ -236,7 +238,7 @@ export function useTools() {
         finish();
       }
     },
-    [message, ownsCurrentAgent, t, trackSwitchEdit],
+    [lang, message, ownsCurrentAgent, t, trackSwitchEdit],
   );
 
   const setAllEnabled = useCallback(
@@ -265,7 +267,7 @@ export function useTools() {
           Array.from(targets, async (name) => {
             const finish = trackSwitchEdit(name, "enabled");
             try {
-              const result = await api.toggleTool(name);
+              const result = await api.toggleTool(name, lang);
               if (!ownsCurrentAgent(owner)) return;
               setTools((prev) =>
                 prev.map((tool) =>
@@ -292,7 +294,7 @@ export function useTools() {
         if (ownsCurrentAgent(owner)) setBatchLoading(false);
       }
     },
-    [loadTools, message, ownsCurrentAgent, t, tools, trackSwitchEdit],
+    [lang, loadTools, message, ownsCurrentAgent, t, tools, trackSwitchEdit],
   );
 
   const enableAll = useCallback(() => setAllEnabled(true), [setAllEnabled]);
