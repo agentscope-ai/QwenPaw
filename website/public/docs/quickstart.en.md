@@ -200,6 +200,11 @@ memory, and skills are stored in the `qwenpaw-data` volume; model configurations
 and API keys are stored in the `qwenpaw-secrets` volume; backup archives are stored in the `qwenpaw-backups` volume. To pass API keys, add
 `-e DASHSCOPE_API_KEY=xxx` or `--env-file .env` to `docker run`.
 
+The Docker entrypoint defaults `MALLOC_ARENA_MAX` to `4` to reduce glibc memory
+retention in multithreaded workloads. To tune this, pass a nonempty value such as
+`-e MALLOC_ARENA_MAX=8` to `docker run`. This limits allocator arenas, not total
+memory, and may trade lower memory retention for more allocation contention.
+
 ---
 
 ## Option 4: AgentScope Platform (no installation)
