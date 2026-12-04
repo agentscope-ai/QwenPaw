@@ -1089,7 +1089,7 @@ async def test_interrupted_compressed_migration_resumes(
     original_binding = session._import_legacy_provider_binding
 
     def interrupted_write(**kwargs):
-        if failure == "runtime" and kwargs.get("turn_id") == "legacy:2":
+        if failure == "runtime" and kwargs.get("migration_anchor"):
             raise RuntimeError("interrupted runtime")
         return original_write(**kwargs)
 
@@ -1110,7 +1110,7 @@ async def test_interrupted_compressed_migration_resumes(
             await session.ensure_legacy_migrated(**identity)
         assert not session._migration_complete(**identity)
         first = catalog.read_turn_context(**identity, turn_id="legacy:1")
-        assert first is not None
+        assert first is None
         monkeypatch.setattr(catalog, "write_runtime_state", original_write)
         session = DatabaseSession(
             catalog=catalog,
@@ -1126,14 +1126,22 @@ async def test_interrupted_compressed_migration_resumes(
             )
             == first
         )
-        for index in range(1, 6):
+        for index in range(1, 5):
             assert (
                 catalog.read_turn_context(
                     **identity,
                     turn_id=f"legacy:{index}",
                 )
-                is not None
+                is None
             )
+            assert not catalog.can_fork_turn(
+                **identity,
+                turn_id=f"legacy:{index}",
+            )
+        final = catalog.read_turn_context(**identity, turn_id="legacy:5")
+        assert final is not None
+        assert final.state == state
+        assert catalog.can_fork_turn(**identity, turn_id="legacy:5")
         assert not await session.ensure_legacy_migrated(**identity)
         page = catalog.get_page(**identity)
         assert page is not None
