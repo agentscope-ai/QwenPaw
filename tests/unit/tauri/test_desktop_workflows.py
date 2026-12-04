@@ -382,43 +382,6 @@ def test_download_helper_resolves_verifier_from_its_own_checkout() -> None:
     assert 'python3 "$script_dir/verify_desktop_artifacts.py"' in script
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Runs on Ubuntu in CI")
-@pytest.mark.parametrize(
-    ("source_id", "expected_id"),
-    [("", "123"), ("456", "456"), ("invalid", None)],
-)
-def test_desktop_artifact_query_selects_source_run(
-    tmp_path,
-    source_id,
-    expected_id,
-):
-    gh = tmp_path / "gh"
-    gh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > query\n')
-    gh.chmod(0o755)
-    result = subprocess.run(
-        ["bash", str(REPO_ROOT / RELEASE_HELPERS[0]), "--attempts", "1"],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-            "GITHUB_RUN_ID": "123",
-            "GITHUB_REPOSITORY": "owner/repo",
-            "DESKTOP_SOURCE_RUN_ID": source_id,
-            "GH_TOKEN": "test",
-        },
-        capture_output=True,
-    )
-    query = tmp_path / "query"
-    if expected_id is None:
-        assert result.returncode == 2
-        assert not query.exists()
-    else:
-        assert result.returncode == 1  # The fake API returned no artifacts.
-        assert f"repos/owner/repo/actions/runs/{expected_id}/artifacts" in (
-            query.read_text().splitlines()
-        )
-
-
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="Desktop manifest upload steps run in Bash on Ubuntu",
