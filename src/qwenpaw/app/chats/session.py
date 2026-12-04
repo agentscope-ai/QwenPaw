@@ -671,7 +671,7 @@ class DatabaseSession:
             self._legacy_save_dir.parent,
             self._history_db_filename,
         )
-        messages, approximate = await run_sync_io(
+        messages = await run_sync_io(
             read_legacy_timeline,
             path=history_path,
             session_id=session_id,
@@ -699,33 +699,6 @@ class DatabaseSession:
             channel=channel,
             messages=messages,
         )
-        if restore_runtime:
-            states = iter(approximate)
-            turn_seq = 0
-            while (
-                state := await run_sync_io(lambda: next(states, None))
-            ) is not None:
-                turn_seq += 1
-                migrated = await run_sync_io(
-                    self._catalog.turn_context_exists,
-                    session_id=session_id,
-                    user_id=user_id,
-                    channel=channel,
-                    turn_id=f"legacy:{turn_seq}",
-                )
-                if migrated:
-                    continue
-                await run_sync_io(
-                    self._catalog.write_runtime_state,
-                    session_id=session_id,
-                    user_id=user_id,
-                    channel=channel,
-                    state=state,
-                    turn_id=f"legacy:{turn_seq}",
-                    migration_approximate=True,
-                    exact_current_usage=True,
-                    legacy_import=True,
-                )
         _, inserted = await run_sync_io(
             self._catalog.write_runtime_state,
             session_id=session_id,
