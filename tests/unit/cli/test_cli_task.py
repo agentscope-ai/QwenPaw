@@ -16,6 +16,7 @@ from qwenpaw.cli.main import cli
 from qwenpaw.cli.task_cmd import _read_instruction
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 from qwenpaw.exceptions import ProviderError
+from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.runtime.builder import AgentBuilder
 
@@ -496,18 +497,17 @@ async def test_run_task_sends_a_valid_user_message(
 
 
 @pytest.mark.parametrize(
-    (f"flag_value", f"expected_override"),
+    f"flag_value",
     [
-        (f"dashscope/qwen3.6-plus", f"dashscope:qwen3.6-plus"),
-        (f"ollama/qwen3:8b", f"ollama:qwen3:8b"),
+        f"dashscope/qwen3.6-plus",
+        f"ollama/qwen3:8b",
     ],
 )
-def test_model_flag_passes_model_slot_override_in_request_context(
+def test_model_flag_marks_request_source_without_model_slot_override(
     monkeypatch,
     flag_value: str,
-    expected_override: str,
 ) -> None:
-    """CLI --model forwards explicit selection via model_slot_override."""
+    """CLI --model records request source without forcing catalog override."""
     fake_config = AgentProfileConfig(id=f"default", name=f"Default")
     monkeypatch.setattr(
         f"qwenpaw.config.config.load_agent_config",
@@ -532,7 +532,7 @@ def test_model_flag_passes_model_slot_override_in_request_context(
     )
 
     assert result.exit_code == 0, result.output
-    assert captured_ctx[f"model_slot_override"] == expected_override
+    assert f"model_slot_override" not in captured_ctx
     assert fake_config.active_model_source() == f"request"
 
 
@@ -605,3 +605,105 @@ def test_task_cli_disabled_model_override_raises_without_fallback(
     assert isinstance(result.exception, ProviderError)
     assert f"Provider 'disabled-p' is disabled" in str(result.exception)
     assert not global_calls
+
+
+def test_task_cli_allows_unlisted_model_on_enabled_openai_provider(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """CLI --model keeps baseline support for unlisted OpenAI model IDs."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    provider = OpenAIProvider(
+        id=f"custom-openai",
+        name=f"Custom OpenAI",
+        base_url=f"https://api.example/v1",
+        api_key=f"sk-test",
+        models=[],
+        extra_models=[],
+        enabled=True,
+    )
+    manager = SimpleNamespace(
+        active_model=None,
+        get_active_model=lambda: None,
+        get_provider=lambda pid: provider if pid == f"custom-openai" else None,
+    )
+    fake_config = AgentProfileConfig(
+        id=f"default",
+        name=f"Default",
+        workspace_dir=str(tmp_path),
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.config.config.load_agent_config",
+        lambda _aid: fake_config,
+    )
+    monkeypatch.setattr(ProviderManager, f"get_instance", lambda: manager)
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(get_instance=lambda: manager),
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda _ws: None,
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.resolve_effective_skills",
+        lambda _ws, _ch: [],
+    )
+    monkeypatch.setattr(
+        AgentBuilder,
+        f"_init_governor",
+        staticmethod(lambda *_a, **_kw: None),
+    )
+    monkeypatch.setattr(
+        AgentBuilder,
+        f"_collect_driver_tools_and_prompts",
+        AsyncMock(return_value=([], [])),
+    )
+    fake_toolkit = SimpleNamespace(tool_groups=[SimpleNamespace(tools=[])])
+    monkeypatch.setattr(
+        AgentBuilder,
+        f"build_toolkit",
+        AsyncMock(return_value=fake_toolkit),
+    )
+    monkeypatch.setattr(
+        AgentBuilder,
+        f"_build_offloader",
+        lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr(
+        AgentBuilder,
+        f"_build_scroll_components",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        AgentBuilder,
+        f"_build_middlewares",
+        lambda *_a, **_kw: [],
+    )
+    built_models: list = []
+
+    class _FakeAgent:
+        def __init__(self, **kwargs):
+            self.toolkit = fake_toolkit
+            self.model = kwargs[f"model"]
+            built_models.append(self.model)
+
+        async def reply(self, _msgs):
+            reply = MagicMock()
+            reply.get_text_content.return_value = f"ok"
+            return reply
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(f"qwenpaw.agents.react_agent.QwenPawAgent", _FakeAgent)
+
+    result = CliRunner().invoke(
+        cli,
+        [f"task", f"-i", f"hello", f"-m", f"custom-openai/unlisted-model-v9"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(built_models) == 1
+    assert built_models[0].model_key == f"custom-openai:unlisted-model-v9"

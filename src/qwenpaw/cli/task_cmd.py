@@ -286,10 +286,6 @@ def task_cmd(
                 provider_id=parts[0],
                 model=parts[1],
             )
-            if parts[0] and parts[1]:
-                request_context[
-                    f"model_slot_override"
-                ] = f"{parts[0]}:{parts[1]}"
         else:
             agent_config.active_model = ModelSlotConfig(
                 provider_id="",
