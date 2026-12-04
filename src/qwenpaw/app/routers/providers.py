@@ -1067,6 +1067,50 @@ async def _resolve_global_model_slot(
     return await run_sync_io(manager.get_active_model)
 
 
+async def _resolve_effective_agent_model(
+    request: Request,
+    agent_id: Optional[str],
+    *,
+    is_hub: bool,
+) -> tuple[str | None, ModelSlotConfig | None]:
+    """Load the target agent ID and configured model for effective scope.
+
+    In Hub mode agent lookup errors (e.g. 404/403) propagate instead of
+    silently falling back to the global default model.
+    """
+    target_agent_id = agent_id
+    if is_hub:
+        if target_agent_id is None:
+            workspace = await get_agent_for_request(request)
+            target_agent_id = workspace.agent_id
+        return target_agent_id, await _load_agent_model(
+            request,
+            target_agent_id,
+        )
+
+    try:
+        if target_agent_id is None:
+            workspace = await get_agent_for_request(request)
+            target_agent_id = workspace.agent_id
+        return target_agent_id, await _load_agent_model(
+            request,
+            target_agent_id,
+        )
+    except (
+        HTTPException,
+        OSError,
+        ValueError,
+        TypeError,
+        AppBaseException,
+    ) as exc:
+        logger.warning(
+            f"Failed to get agent-specific model: %s",
+            exc,
+            exc_info=True,
+        )
+        return target_agent_id, None
+
+
 @router.get(
     f"/active",
     response_model=ActiveModelsInfo,
@@ -1105,27 +1149,11 @@ async def get_active_models(
             await _load_agent_model(request, agent_id),
         )
 
-    agent_model: ModelSlotConfig | None = None
-    target_agent_id = agent_id
-    try:
-        if target_agent_id is None:
-            workspace = await get_agent_for_request(request)
-            target_agent_id = workspace.agent_id
-
-        agent_model = await _load_agent_model(request, target_agent_id)
-    except (
-        HTTPException,
-        OSError,
-        ValueError,
-        TypeError,
-        AppBaseException,
-    ) as exc:
-        logger.warning(
-            f"Failed to get agent-specific model: %s",
-            exc,
-            exc_info=True,
-        )
-
+    target_agent_id, agent_model = await _resolve_effective_agent_model(
+        request,
+        agent_id,
+        is_hub=is_hub,
+    )
     if agent_model and target_agent_id is not None:
         return await _effective_agent_models_info(
             manager,

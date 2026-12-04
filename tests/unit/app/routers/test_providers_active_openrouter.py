@@ -888,6 +888,48 @@ class TestGetActiveModels:
         )
         assert result.active_llm == agent_slot
 
+    @pytest.mark.parametrize(
+        (f"status_code", f"detail"),
+        [
+            (404, f"Agent 'missing-agent' not found"),
+            (403, f"Agent 'disabled-agent' is disabled"),
+        ],
+    )
+    async def test_hub_effective_scope_propagates_agent_http_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        status_code: int,
+        detail: str,
+    ) -> None:
+        hub_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-m",
+        )
+        manager = _make_manager()
+        manager.active_model = hub_slot
+        manager.default_models[f"chat"] = hub_slot
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(
+                side_effect=HTTPException(
+                    status_code=status_code,
+                    detail=detail,
+                ),
+            ),
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            await providers_mod.get_active_models(
+                request=MagicMock(),
+                manager=manager,
+                scope=f"effective",
+                agent_id=f"target-agent",
+            )
+        assert exc_info.value.status_code == status_code
+        assert exc_info.value.detail == detail
+
 
 # ---------------------------------------------------------------------------
 # PUT /active

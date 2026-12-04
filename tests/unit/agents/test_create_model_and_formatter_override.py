@@ -784,6 +784,112 @@ def test_disabled_run_config_falls_back_to_hub_managed_via_hub_builder(
     assert f"hub-managed/org-model" in caplog.text
 
 
+def test_disabled_run_config_with_revoked_hub_default_raises_actionably(
+    monkeypatch,
+    caplog,
+):
+    """Revoked Hub global default raises an actionable error without logging."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+
+    config = _patched_load_agent_config(f"agent-1")
+    providers = _fallback_test_providers()
+    hub_slot = ModelSlotConfig(
+        provider_id=hub_managed.PROVIDER_ID,
+        model=f"revoked-model",
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(
+            get_instance=lambda: SimpleNamespace(
+                active_model=hub_slot,
+                get_provider=providers.get,
+                get_active_model=lambda: pytest.fail(
+                    f"should read active_model",
+                ),
+            ),
+        ),
+    )
+
+    directory_calls = []
+
+    def fake_directory():
+        directory_calls.append(True)
+        return {f"models": []}
+
+    monkeypatch.setattr(hub_managed, f"directory", fake_directory)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(
+            model_factory.ProviderError,
+            match=(
+                f"Provider 'default-provider' is disabled and no enabled "
+                f"global default model is available; reselect a model for "
+                f"agent 'agent-1'"
+            ),
+        ):
+            model_factory.create_model_and_formatter(
+                agent_id=f"agent-1",
+                agent_config=config,
+            )
+
+    assert len(directory_calls) == 1
+    assert f"falling back to the global default model" not in caplog.text
+
+
+def test_disabled_run_config_with_hub_directory_outage_propagates_without_log(
+    monkeypatch,
+    caplog,
+):
+    """Hub catalog outages propagate directly without a false fallback log."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+
+    config = _patched_load_agent_config(f"agent-1")
+    providers = _fallback_test_providers()
+    hub_slot = ModelSlotConfig(
+        provider_id=hub_managed.PROVIDER_ID,
+        model=f"org-model",
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(
+            get_instance=lambda: SimpleNamespace(
+                active_model=hub_slot,
+                get_provider=providers.get,
+                get_active_model=lambda: pytest.fail(
+                    f"should read active_model",
+                ),
+            ),
+        ),
+    )
+
+    directory_calls = []
+
+    def failing_directory():
+        directory_calls.append(True)
+        raise model_factory.ProviderError(
+            message=f"Organization model directory unavailable; contact admin",
+        )
+
+    monkeypatch.setattr(hub_managed, f"directory", failing_directory)
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(
+            model_factory.ProviderError,
+            match=f"Organization model directory unavailable",
+        ):
+            model_factory.create_model_and_formatter(
+                agent_id=f"agent-1",
+                agent_config=config,
+            )
+
+    assert len(directory_calls) == 1
+    assert f"falling back to the global default model" not in caplog.text
+
+
 @pytest.mark.parametrize("next_provider_id", ["dashscope", "other-dashscope"])
 def test_global_model_switch_during_construction_keeps_context(
     monkeypatch,
