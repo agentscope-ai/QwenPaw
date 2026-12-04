@@ -159,7 +159,10 @@ class SandboxProcess:
                     stdin_handle=reader,
                 )
             else:
-                handles = tuple(
+                # The elevated-spawn helpers declare a fixed three-handle
+                # stdio; annotate so the tuple is not widened to
+                # ``tuple[int, ...]``.
+                handles: tuple[int, int, int] = tuple(
                     msvcrt.get_osfhandle(stream.fileno())
                     for stream in (reader, writer, writer)
                 )
