@@ -21,9 +21,12 @@ import {
 } from "@/api/modules/pluginMarket";
 import { compareVersions } from "@/layouts/constants";
 import { marketPluginMatches } from "@/utils/marketPluginIdentity";
-import { reloadFrontendPlugin, reloadPawApp } from "@/plugins/usePluginLoader";
+import {
+  reloadFrontendPlugin,
+  reloadPawApp,
+  unloadPluginRuntime,
+} from "@/plugins/usePluginLoader";
 import { refreshHarnessCatalog } from "@/plugins/harnesses";
-import { removePluginRuntime } from "@/plugins/pluginRuntimeCleanup";
 import { removePluginAppState } from "@/os/osCleanup";
 import { runPluginInstall } from "../dependencyUpgrade";
 
@@ -307,7 +310,7 @@ export function usePluginManager() {
               throw new Error(result.errors?.join("\n") || t(failureKey));
           }
         }
-        if (action === "disable") removePluginRuntime(plugin.id);
+        if (action === "disable") unloadPluginRuntime(plugin.id);
         else await reloadInstalledPluginRuntime(plugin);
         message.success(
           t(
@@ -347,9 +350,11 @@ export function usePluginManager() {
           try {
             await uninstallPlugin(plugin.id);
             if (plugin.plugin_type === "app") {
+              // `removePluginAppState` runs the loader teardown itself, so a
+              // pending entry for this app is invalidated there too.
               removePluginAppState(plugin.id);
             } else {
-              removePluginRuntime(plugin.id);
+              unloadPluginRuntime(plugin.id);
             }
             message.success(t("pluginManager.uninstallSuccess"));
             await refresh();
