@@ -513,6 +513,11 @@ class AgentBuilder:
             f"display_name",
             None,
         )
+        ctx.extras[f"active_model_info"] = getattr(
+            model,
+            f"resolved_model_info",
+            None,
+        )
 
         # Built once and shared: the agent's native offloader, and (when
         # ``offload_dialog`` is on) scroll's optional dialog archive.
@@ -672,6 +677,7 @@ class AgentBuilder:
                 "heartbeat_enabled": heartbeat_enabled,
                 "env_context": self._build_env_context(ctx, agent_config),
                 "agent_config": agent_config,
+                "active_model_info": ctx_extras.get(f"active_model_info"),
                 "driver_prompt_hints": self._get_driver_prompt_hints(ctx),
                 "preloaded_skills": preloaded_skills,
             },

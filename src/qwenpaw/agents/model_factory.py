@@ -2720,10 +2720,11 @@ def _create_hub_model_and_formatter(
             explicit=explicit,
         )
     _ensure_model_context_size(model, provider, selected.model)
+    model_info = provider.resolve_model_info(selected.model)
     formatter = _install_model_formatter(
         model,
         provider_id=PROVIDER_ID,
-        model_info=provider.resolve_model_info(selected.model),
+        model_info=model_info,
     )
     wrapped = TokenRecordingModelWrapper(
         PROVIDER_ID,
@@ -2732,6 +2733,7 @@ def _create_hub_model_and_formatter(
     )
     info = provider.get_model_info(selected.model)
     wrapped.display_name = info.name if info else None
+    wrapped.resolved_model_info = info or model_info
     return wrapped, formatter
 
 
@@ -2996,6 +2998,7 @@ def create_model_and_formatter(
 
     info = provider.get_model_info(selected_model_id)
     wrapped_model.display_name = info.name if info else None
+    wrapped_model.resolved_model_info = info or model_info
     return wrapped_model, formatter
 
 
