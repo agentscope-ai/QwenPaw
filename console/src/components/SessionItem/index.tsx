@@ -50,6 +50,7 @@ export interface SessionItemProps {
 
   // -- State --
   active?: boolean;
+  opening?: boolean;
   disabled?: boolean;
   editing?: boolean;
   editValue?: string;
@@ -81,6 +82,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
   groupId,
   groups = [],
   active,
+  opening = false,
   disabled,
   editing,
   editValue,
@@ -332,6 +334,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
         role={editing ? undefined : "button"}
         aria-label={editing ? undefined : displayName}
         aria-current={!editing && active ? "page" : undefined}
+        aria-busy={opening || undefined}
         aria-disabled={!editing && disabled ? true : undefined}
         tabIndex={editing || disabled ? -1 : 0}
       >
@@ -387,6 +390,11 @@ const SessionItem: React.FC<SessionItemProps> = ({
           )}
         </div>
 
+        {!editing && opening && (
+          <span className={styles.opening}>
+            {t("chat.openingConversationShort")}
+          </span>
+        )}
         {!editing && pinned && (
           <span
             className={styles.pinMark}

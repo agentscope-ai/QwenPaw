@@ -115,6 +115,7 @@ interface VirtualRowData {
   flatRows: FlatRow[];
   unseenSessionIds: ReadonlySet<string>;
   currentSessionId: string | undefined;
+  switchingSessionId: string | null;
   editingSessionId: string | null;
   editValue: string;
   t: ReturnType<typeof useTranslation>["t"];
@@ -246,6 +247,10 @@ const VirtualRow = React.memo(function VirtualRow({
               session.realId === data.currentSessionId)
           }
           disabled={false}
+          opening={
+            session.id === data.switchingSessionId ||
+            session.realId === data.switchingSessionId
+          }
           editing={isEditing}
           editValue={isEditing ? data.editValue : undefined}
           onClick={data.handleSessionClick}
@@ -370,6 +375,7 @@ export default function SidebarSessionList({
   const {
     sortedSessions,
     loading,
+    switchingSessionId,
     editingSessionId,
     editValue,
     handleSessionClick,
@@ -813,6 +819,7 @@ export default function SidebarSessionList({
       flatRows,
       unseenSessionIds,
       currentSessionId,
+      switchingSessionId,
       editingSessionId,
       editValue,
       t,
@@ -837,6 +844,7 @@ export default function SidebarSessionList({
       flatRows,
       unseenSessionIds,
       currentSessionId,
+      switchingSessionId,
       editingSessionId,
       editValue,
       t,

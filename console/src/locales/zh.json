@@ -4263,6 +4263,8 @@
     "forkUnavailable": "此轮对话无法分叉",
     "forkUnsupported": "当前智能体后端不支持分叉",
     "forkBoundaryMissing": "此轮缺少已完成的原生分叉边界，暂时无法分叉",
+    "openingConversation": "正在打开 {{name}}…",
+    "openingConversationShort": "正在打开…",
     "sessionLoadFailed": "会话加载失败，请重新打开此会话。",
     "quoteFollowUp": "引用并追问",
     "longTextPaste": {

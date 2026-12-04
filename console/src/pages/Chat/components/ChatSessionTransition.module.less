@@ -23,9 +23,15 @@
   border-radius: 16px;
   background: var(--app-surface);
   color: var(--app-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-caption);
+  overflow-wrap: anywhere;
   text-align: center;
   pointer-events: none;
+}
+.outsideChat {
+  .status();
+  position: fixed;
+  z-index: 1000;
 }
 .error {
   display: flex;
