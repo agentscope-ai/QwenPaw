@@ -676,9 +676,37 @@ async def _policy_tool_call(
 # ---------------------------------------------------------------------------
 
 
+_DECISION_FAILURE_TITLES = {
+    "not_configured": "Decision model not configured; approve manually",
+    "unsupported_provider": "Unsupported decision provider; approve manually",
+    "provider_unavailable": "Decision provider unavailable; approve manually",
+    "configuration_unavailable": (
+        "Decision configuration unavailable; approve manually"
+    ),
+    "authentication_failed": (
+        "Decision model authentication failed; approve manually"
+    ),
+    "access_denied": "Decision model access denied; approve manually",
+    "upstream_not_found": (
+        "Decision endpoint/model not found; approve manually"
+    ),
+    "rate_limited": "Decision model rate limited; approve manually",
+    "upstream_unavailable": "Decision service unavailable; approve manually",
+    "invalid_response": "Invalid decision model response; approve manually",
+    "request_failed": "Decision model request failed; approve manually",
+}
+
+
 def _decision_approval_title(reason: str) -> str:
     if reason.startswith("Decision model preflight"):
         return "Local preflight requires approval — model not called"
+    category_prefix = "Decision model unavailable ("
+    if reason.startswith(category_prefix):
+        category = reason[len(category_prefix) :].split(")", maxsplit=1)[0]
+        return _DECISION_FAILURE_TITLES.get(
+            category,
+            "Decision model unavailable — manual approval required",
+        )
     if reason.startswith("Decision model service/response unavailable"):
         return "Decision model unavailable — manual approval required"
     return "Decision model risk assessment requires approval"
