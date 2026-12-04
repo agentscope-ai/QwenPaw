@@ -477,6 +477,77 @@ async def test_activate_provider_persists_active_model(
     assert reloaded.active_model.model == "gpt-5"
 
 
+async def test_activate_aliyun_token_plan_decision_model(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-tokenplan")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+    provider.api_key = "sk-test"
+
+    await manager.activate_model(
+        "aliyun-tokenplan",
+        "decision-model-preview",
+        model_type="decision",
+    )
+
+    assert manager.default_models["decision"] == ModelSlotConfig(
+        provider_id="aliyun-tokenplan",
+        model="decision-model-preview",
+    )
+
+
+async def test_aliyun_coding_plan_is_not_assumed_systemone_compatible(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-codingplan")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+
+    with pytest.raises(ProviderError, match="unsupported"):
+        await manager.activate_model(
+            "aliyun-codingplan",
+            "decision-model-preview",
+            model_type="decision",
+        )
+
+
+async def test_aliyun_token_plan_intl_is_not_assumed_systemone_compatible(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-tokenplan-intl")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+
+    with pytest.raises(ProviderError, match="unsupported"):
+        await manager.activate_model(
+            "aliyun-tokenplan-intl",
+            "decision-model-preview",
+            model_type="decision",
+        )
+
+
 async def test_async_provider_path_resolution_runs_off_event_loop(
     isolated_secret_dir,
     monkeypatch,
