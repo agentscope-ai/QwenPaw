@@ -82,7 +82,7 @@ def _get_entry(
     otherwise the call is treated as not found (404). This prevents
     cross-session cancel/offload/stream using only a leaked tool_call_id.
     """
-    entry = coordinator.get(tool_call_id)
+    entry = coordinator.get(tool_call_id, session_id=session_id or None)
     if entry is None:
         raise HTTPException(404, "Tool call not found")
     if session_id and entry.ctx.session_id != session_id:
@@ -192,7 +192,7 @@ async def offload_call(
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
     _get_entry(coordinator, tool_call_id, session_id)
-    ok = await coordinator.request_offload(tool_call_id)
+    ok = await coordinator.request_offload(tool_call_id, session_id=session_id)
     if not ok:
         raise HTTPException(
             409,
@@ -212,7 +212,11 @@ async def cancel_call(
     coordinator = _get_coordinator(request)
     _get_entry(coordinator, tool_call_id, session_id)
     force = body.force if body else False
-    ok = await coordinator.cancel(tool_call_id, force=force)
+    ok = await coordinator.cancel(
+        tool_call_id,
+        force=force,
+        session_id=session_id,
+    )
     if not ok:
         raise HTTPException(409, "Cannot cancel")
     return {"status": "accepted", "tool_call_id": tool_call_id}
@@ -236,12 +240,14 @@ async def extend_deadline(
             tool_call_id,
             seconds=body.seconds,
             no_deadline=body.no_deadline,
+            session_id=session_id,
         )
     else:
         ok = await coordinator.extend_offload_deadline(
             tool_call_id,
             seconds=body.seconds,
             no_deadline=body.no_deadline,
+            session_id=session_id,
         )
 
     if not ok:

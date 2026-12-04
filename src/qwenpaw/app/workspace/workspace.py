@@ -525,6 +525,20 @@ class Workspace:  # pylint: disable=too-many-public-methods
             can_start,
             owner=self,
         )
+        run = current_run.get()
+        if isinstance(request, AgentRequest):
+            # Session-owned adapters either pass the original request or
+            # build it in their stream (app tasks and cron).
+            request._run_id = (
+                run.run_id
+                if run is not None
+                and not request._channel_control
+                and (
+                    run.request.payload is request
+                    or run.request.payload is None
+                )
+                else None
+            )
         token = current_run.set(None)
         try:
             writer = (
@@ -539,6 +553,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 async for event in stream:
                     yield event
         finally:
+            if isinstance(request, AgentRequest):
+                request._run_id = None
             current_run.reset(token)
 
     @_sdk_observe_stream

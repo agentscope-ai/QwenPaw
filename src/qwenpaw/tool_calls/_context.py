@@ -91,6 +91,7 @@ class ToolCallContext:
     extra: dict[str, Any] = field(default_factory=dict)
     governance_metadata: dict[str, Any] = field(default_factory=dict)
     root_agent_id: str = ""
+    run_id: str | None = None
 
     @property
     def is_cancelled(self) -> bool:

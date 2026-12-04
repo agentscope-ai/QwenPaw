@@ -1374,6 +1374,7 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
         *,
         agent_id: str = "agent-1",
         root_agent_id: str = "",
+        run_id: str = "run-a",
     ) -> asyncio.Task[list[Any]]:
         task = asyncio.create_task(
             _collect(
@@ -1384,11 +1385,13 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
                     agent_id=agent_id,
                     root_session_id=root_session_id,
                     root_agent_id=root_agent_id,
+                    run_id=run_id,
                 ),
             ),
         )
-        while coordinator.get(call_id) is None:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(2):
+            while coordinator.get(call_id, run_id) is None:
+                await asyncio.sleep(0)
         return task
 
     direct = await start("call-direct", "session-a", "session-a")
@@ -1398,6 +1401,12 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
         "session-a",
         agent_id="child-agent",
         root_agent_id="agent-1",
+    )
+    successor = await start(
+        "call-direct",
+        "session-a",
+        "session-a",
+        run_id="run-b",
     )
     other = await start("call-other", "session-b", "session-b")
     same_session = await start(
@@ -1420,11 +1429,14 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
     count = await coordinator.cancel_running_for_session(
         "session-a",
         agent_id="agent-1",
+        run_id="run-a",
     )
     assert count == 2
     await asyncio.wait_for(asyncio.gather(direct, child), timeout=2)
 
-    direct_entry = coordinator.get("call-direct")
+    direct_entry = coordinator.get("call-direct", "run-a")
+    successor_entry = coordinator.get("call-direct", "run-b")
+    assert successor_entry is not None and not successor_entry.ctx.is_cancelled
     child_entry = coordinator.get("call-child")
     other_entry = coordinator.get("call-other")
     offloaded_entry = coordinator.get("call-offloaded")
@@ -1441,7 +1453,7 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
 
     release.set()
     await asyncio.wait_for(
-        asyncio.gather(other, same_session, other_child),
+        asyncio.gather(other, same_session, other_child, successor),
         timeout=2,
     )
     assert offloaded_entry.background_task is not None
@@ -1841,3 +1853,114 @@ async def test_drain_logs_handler_exception(_coordinator_caplog, caplog):
     ]
     assert len(error_records) == 1
     assert "RuntimeError: handler exploded" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_late_offloaded_result_is_delivered_only_to_its_run():
+    coordinator = ToolCoordinator(default_timeout_secs=30.0)
+    started, release, completed = (asyncio.Event() for _ in range(3))
+
+    async def tool(tool_call):
+        started.set()
+        await release.wait()
+        yield _text_response(tool_call.id, "result from first run")
+
+    async def on_completion(entry):
+        completed.set()
+
+    coordinator.on_completion(on_completion)
+    async with asyncio.timeout(3):
+        response = asyncio.create_task(
+            _collect(
+                coordinator.execute(
+                    _ToolCall(id="late"),
+                    tool,
+                    session_id="shared",
+                    agent_id="owner",
+                    root_session_id="shared",
+                    run_id="first",
+                ),
+            ),
+        )
+        try:
+            await started.wait()
+            assert await coordinator.request_offload("late")
+            await response
+            assert (
+                await coordinator.cancel_running_for_session(
+                    "shared",
+                    agent_id="owner",
+                    run_id="first",
+                )
+                == 0
+            )
+            release.set()
+            await completed.wait()
+            assert (
+                await coordinator.pop_pending_hints("shared", run_id="second")
+                == []
+            )
+            assert await coordinator.pop_pending_hints("shared") == []
+            [hint] = await coordinator.pop_pending_hints(
+                "shared",
+                run_id="first",
+            )
+            assert "result from first run" in str(hint.content)
+            assert (
+                await coordinator.pop_pending_hints("shared", run_id="first")
+                == []
+            )
+        finally:
+            release.set()
+            await asyncio.gather(response, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_call_id_reuse_requires_a_run_when_active_calls_overlap():
+    coordinator = ToolCoordinator(default_timeout_secs=30)
+    started = asyncio.Queue()
+    release = asyncio.Event()
+
+    async def settled(tool_call):
+        yield _text_response(tool_call.id, "previous result")
+
+    async def blocked(tool_call):
+        started.put_nowait(None)
+        await release.wait()
+        yield _text_response(tool_call.id, "current result")
+
+    async def execute(run_id, handler):
+        return await _collect(
+            coordinator.execute(
+                _ToolCall(id="reused"),
+                handler,
+                session_id="shared",
+                agent_id="owner",
+                root_session_id="shared",
+                run_id=run_id,
+            ),
+        )
+
+    await execute("settled", settled)
+    async with asyncio.timeout(3):
+        calls = [
+            asyncio.create_task(execute(run_id, blocked))
+            for run_id in ("first", "second")
+        ]
+        try:
+            await started.get()
+            await started.get()
+            assert coordinator.get("reused", session_id="shared") is None
+            assert not await coordinator.cancel("reused", session_id="shared")
+            assert coordinator.get("reused", "settled").status == (
+                ToolCallStatus.COMPLETED
+            )
+            assert coordinator.get("reused", "first").status == (
+                ToolCallStatus.RUNNING
+            )
+            assert coordinator.get("reused", "second").status == (
+                ToolCallStatus.RUNNING
+            )
+        finally:
+            release.set()
+            await asyncio.gather(*calls, return_exceptions=True)
