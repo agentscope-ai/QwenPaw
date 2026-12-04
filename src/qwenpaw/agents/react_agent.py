@@ -1170,23 +1170,16 @@ class QwenPawAgent(Agent):
         1. DashScope modality error — HTTP 400 with
            ``InternalError.Algo.InvalidParameter`` and the
            "incorrect modal ... audio ..." wording.
-        2. DashScope URL-shape error — HTTP 400 with
-           "The provided URL does not appear to be valid" when local
-           audio is serialized as raw base64 (issue #7015, first
-           failure mode).
-        3. llama.cpp ``llama-server`` (OpenAI-compatible) backed by a
+        2. llama.cpp ``llama-server`` (OpenAI-compatible) backed by a
            vision-only mmproj — HTTP 500 with
            "audio input is not supported".
-        4. Providers that reject the ``input_audio`` wire part as an
+        3. Providers that reject the ``input_audio`` wire part as an
            unknown / unexpected field or variant.
-        5. LM Studio (OpenAI-compatible) serving a model without audio
+        4. LM Studio (OpenAI-compatible) serving a model without audio
            support — HTTP 400 "At most 0 audio(s) may be provided in one
            prompt." (issue #8171).
 
-        Callers gate this classifier on ``_last_wire_request_had_audio()``,
-        so shape 2 cannot misclassify genuinely malformed image/video
-        URLs: those requests carry no audio blocks and never reach the
-        audio-strip retry.
+        URL-shape errors use the request-only media retry.
         """
         if QwenPawAgent._is_content_safety_error(exc):
             return False
@@ -1219,11 +1212,6 @@ class QwenPawAgent(Agent):
             has_bad_request_status
             and "internalerror.algo.invalidparameter" in error_str
             and invalid_modal
-        ):
-            return True
-        if (
-            has_bad_request_status
-            and "the provided url does not appear to be valid" in error_str
         ):
             return True
         if "audio input is not supported" in error_str:
@@ -1453,12 +1441,13 @@ class QwenPawAgent(Agent):
         # non-streaming call failed, so the streaming classifier has to be
         # consulted here too — otherwise the block stays in state.context
         # and every later turn replays the same rejection.
-        # Leave a generic 400 to the request-only retry in _reasoning().
+        # Leave request-only media failures to _reasoning().
         has_media = self._last_wire_request_had_media()
         media_rejection = (
             not body_overflow
             and has_media
             and not self._is_generic_media_bad_request_error(exc)
+            and not self._is_media_url_error(exc)
             and not QwenPawAgent._is_modality_specific_media_rejection(exc)
             and self._is_media_payload_rejection_error(exc)
         )
@@ -1834,23 +1823,28 @@ class QwenPawAgent(Agent):
                     self._attach_media_omission_notice(evt)
                     yield evt
         except Exception as e:
+            media_url_error = self._is_media_url_error(e)
             video_fallback_retry = (
-                self._last_wire_request_had_video()
+                not media_url_error
+                and self._last_wire_request_had_video()
                 and self._is_video_fallback_error(e)
             )
             audio_fallback_retry = (
-                self._last_wire_request_had_audio()
+                not media_url_error
+                and self._last_wire_request_had_audio()
                 and self._is_audio_fallback_error(e)
             )
             audio_count_retry = (
-                self._last_wire_request_had_audio()
+                not media_url_error
+                and self._last_wire_request_had_audio()
                 and QwenPawAgent._is_audio_count_limit_error(e)
             )
-            generic_bad_request_retry = (
-                QwenPawAgent._is_generic_media_bad_request_error(e)
+            request_only_retry = (
+                media_url_error or self._is_generic_media_bad_request_error(e)
             )
             media_capability_retry = (
-                self._last_wire_request_had_media()
+                not media_url_error
+                and self._last_wire_request_had_media()
                 and self._is_explicit_media_capability_error(e)
             )
             media_payload_retry = (
@@ -1912,12 +1906,12 @@ class QwenPawAgent(Agent):
                 # is the refusal about the active turn itself, in which case
                 # a smaller rendition is the only recovery left.
                 omitted = 0
-                if not generic_bad_request_retry:
+                if not request_only_retry:
                     omitted = mark_media_omitted_after_overflow(
                         self.state.context,
                     )
                 if (
-                    not generic_bad_request_retry
+                    not request_only_retry
                     and not omitted
                     and not (
                         QwenPawAgent._is_resize_ineffective_media_rejection(e)
@@ -1933,14 +1927,14 @@ class QwenPawAgent(Agent):
                 # claimed an omission that never happened.
                 removed = omitted
                 if (
-                    not generic_bad_request_retry
+                    not request_only_retry
                     and not omitted
                     and tightened_limits is None
                 ):
                     removed = len(self._last_wire_media_summary())
                 if removed:
                     self._note_media_omission(removed, "provider media limit")
-                if generic_bad_request_retry:
+                if request_only_retry:
                     self._note_media_omission(
                         len(self._last_wire_media_summary()),
                         "retry without media",
@@ -1965,7 +1959,7 @@ class QwenPawAgent(Agent):
                         omitted,
                         tightened_limits is not None,
                     )
-                if generic_bad_request_retry or (
+                if request_only_retry or (
                     not omitted and tightened_limits is None
                 ):
                     # Dropping every media block is the only recovery left
@@ -2259,6 +2253,15 @@ class QwenPawAgent(Agent):
         )
 
     @staticmethod
+    def _is_media_url_error(exc: Exception) -> bool:
+        """Identify a bad-request response rejecting the submitted URL."""
+        status = extract_status_code(exc)
+        text = " ".join(str(exc).lower().split())
+        return (
+            status == 400 or (status is None and "<400>" in text)
+        ) and "the provided url does not appear to be valid" in text
+
+    @staticmethod
     def _is_generic_media_bad_request_error(exc: Exception) -> bool:
         """Identify the unqualified 400 reported for media requests."""
         body = getattr(exc, "body", None)
@@ -2283,8 +2286,8 @@ class QwenPawAgent(Agent):
         anything about the model, so recovery is a media-free retry, never
         a cached model-wide ``rejects_media`` capability loss.
 
-        Also covers the generic 400 reported in #8887. The caller requires
-        evidence that media was actually sent before this can trigger.
+        Also covers rejected media URLs and the generic 400 reported in
+        #8887. The caller requires evidence that media was actually sent.
 
         This matters for session health: the offending block is replayed
         from history on every later turn, so an unrecovered payload
@@ -2299,7 +2302,7 @@ class QwenPawAgent(Agent):
         # field names contain media words: ``resize_image`` with a
         # ``dimensions`` field used to mark a valid historical image as
         # omitted. Check the error code and both forms of the parameter path
-        # before accepting a generic 400 as a media rejection.
+        # before accepting a request error as a media rejection.
         body = getattr(exc, "body", None)
         if (
             getattr(exc, "code", None) == "invalid_function_parameters"
@@ -2311,7 +2314,9 @@ class QwenPawAgent(Agent):
             or _TOOL_PARAMETERS_PATH_RE.search(_structured_error_text(exc))
         ):
             return False
-        if QwenPawAgent._is_generic_media_bad_request_error(exc):
+        if QwenPawAgent._is_media_url_error(
+            exc,
+        ) or QwenPawAgent._is_generic_media_bad_request_error(exc):
             return True
         if not any(noun in error_str for noun in _MEDIA_PAYLOAD_MEDIA_NOUNS):
             return False
