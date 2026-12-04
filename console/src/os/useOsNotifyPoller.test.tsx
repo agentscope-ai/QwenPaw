@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { InboxEvent } from "../api/modules/console";
-import { ApprovalProvider } from "../contexts/ApprovalContext";
+import type { InboxEvent, PendingApproval } from "../api/modules/console";
+import {
+  ApprovalProvider,
+  useApprovalContext,
+} from "../contexts/ApprovalContext";
 import { useOsNotify } from "./osNotifyStore";
 import { INBOX_CHANGED_EVENT } from "../utils/inboxEvents";
 
@@ -90,6 +93,57 @@ describe("useOsNotifyPoller", () => {
     expect(useOsNotify.getState().inboxCount).toBe(12);
     expect(mockGetPushMessages).not.toHaveBeenCalled();
 
+    unmount();
+  });
+
+  it("only offers quick approval for one-time requests", async () => {
+    const strictApproval: PendingApproval = {
+      request_id: "strict-request",
+      session_id: "session-1",
+      root_session_id: "session-1",
+      agent_id: "agent-1",
+      tool_name: "Read",
+      severity: "info",
+      findings_count: 0,
+      findings_summary: "Review file access",
+      tool_params: {},
+      created_at: 1,
+      timeout_seconds: 300,
+      approval_behavior: "strict",
+      source_type: "tool_guard",
+    };
+    const { result, unmount } = renderHook(
+      () => {
+        useOsNotifyPoller();
+        return useApprovalContext().setApprovals;
+      },
+      { wrapper },
+    );
+
+    await waitFor(() => expect(useOsNotify.getState().seeded).toBe(true));
+    act(() =>
+      result.current([
+        strictApproval,
+        {
+          ...strictApproval,
+          request_id: "once-request",
+          approval_behavior: "once",
+        },
+      ]),
+    );
+
+    expect(useOsNotify.getState().toasts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          requestId: "strict-request",
+          canApproveOnce: false,
+        }),
+        expect.objectContaining({
+          requestId: "once-request",
+          canApproveOnce: true,
+        }),
+      ]),
+    );
     unmount();
   });
 
