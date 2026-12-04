@@ -341,6 +341,8 @@ def read_revision_state(
     revision_id: str,
 ) -> dict[str, Any]:
     """Rebuild one state dictionary from content-addressed components."""
+    if revision_retired(connection, revision_id):
+        raise ValueError("legacy revision state was retired")
     rows = connection.execute(
         "SELECT component_key, content_hash FROM revision_components "
         "WHERE session_id = ? AND revision_id = ? ORDER BY component_key",
@@ -372,6 +374,21 @@ def read_revision_state(
             raise ValueError("agent state component is invalid")
         agent_state["context"] = context
     return state
+
+
+def revision_retired(
+    connection: sqlite3.Connection,
+    revision_id: str,
+) -> bool:
+    """Distinguish intentional retirement from missing or corrupt state."""
+    return (
+        connection.execute(
+            "SELECT 1 FROM event_log WHERE idempotency_key = ? "
+            "AND event_type = 'migration.state_retired'",
+            (f"migration:retired:{revision_id}",),
+        ).fetchone()
+        is not None
+    )
 
 
 def has_turn_revision(
