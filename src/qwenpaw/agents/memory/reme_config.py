@@ -115,14 +115,14 @@ def _base_config() -> dict[str, Any]:
             "reindex": {
                 "backend": "base",
                 "description": (
-                    "rebuild all, BM25, or embedding search indexes"
+                    "rebuild all, BM25, embedding, or tag search indexes"
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "scope": {
                             "type": "string",
-                            "enum": ["all", "bm25", "embedding"],
+                            "enum": ["all", "bm25", "embedding", "tag"],
                             "default": "all",
                         },
                     },
