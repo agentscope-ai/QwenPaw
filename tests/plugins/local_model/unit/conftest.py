@@ -23,13 +23,14 @@ sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 
 from llamacpp.llamacpp import LlamaCppBackend  # noqa: E402
+from llamacpp.mlx import MlxBackend  # noqa: E402
 from llamacpp.model_manager import ModelManager  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def local_data(monkeypatch, tmp_path):
     backends = []
-    for component in (LlamaCppBackend, ModelManager):
+    for component in (LlamaCppBackend, MlxBackend, ModelManager):
         original = component.__init__
 
         def initialize(self, _original=original, **kwargs):

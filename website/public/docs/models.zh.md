@@ -20,20 +20,31 @@ QwenPaw Local 由可选插件提供。Ollama 和 LM Studio 需要单独安装。
 
 QwenPaw 官方还提供了适合本地部署的 QwenPaw-Flash 系列模型，包含 2B、4B 和 9B 三个版本；除原始模型外，还提供 4 bit 和 8 bit 量化版本，适合不同的显存环境和性能需求。这些模型已经在 [ModelScope](https://www.modelscope.cn/organization/AgentScope?tab=model) 和 [Hugging Face](https://huggingface.co/agentscope-ai/models) 上开源，下面分别介绍如何在三种本地供应商中使用 QwenPaw-Flash。
 
-## QwenPaw Local (llama.cpp) 配置
+## QwenPaw Local 配置
 
-> QwenPaw Local 目前仍处于测试阶段，稳定性以及对 GPU 的兼容性存在问题，如果追求稳定或是需要使用 GPU 加速，短期内建议使用 Ollama 或 LM Studio 作为本地模型提供商。
+QwenPaw Local 内置两种推理引擎，可在 **模型** 页面的 **推理引擎** 选择器中切换：
 
-全新安装时，**设置 → 模型 → 本地 & 自定义** 中有 Ollama 和 LM Studio，它们连接的是你单独运行的服务。如果希望由 QwenPaw 管理 llama.cpp 和 GGUF 文件，请按以下步骤操作：
+- **llama.cpp**：支持 macOS、Windows 和 Linux。Apple Silicon 上使用 Metal；当所安装的运行库包含 CUDA 后端时使用 CUDA，否则回退到 CPU。
+- **MLX**：仅支持 Apple Silicon Mac（macOS 14 及以上），使用 Apple MLX 框架进行 GPU 推理。
 
-![安装 QwenPaw Local 之前的本地提供商列表](https://img.alicdn.com/imgextra/i4/O1CN01knTfR9R1sgL3FPfU_!!6000000004916-2-tps-1600-1000.png)
+同一时刻只能由一个本地引擎提供服务；在某个引擎上启动模型会自动停止另一个引擎的服务。
+
+运行库自动更新默认开启。可在 **本地模型进阶配置** 中关闭 **自动更新引擎运行库**。开启时，QwenPaw 会定期检查，并在没有本地服务运行时安装较新的 llama.cpp 运行库（来自 QwenPaw 运行库发布）或 PyPI 上较新的 `mlx-lm` 版本；正在运行的服务不会被中断，更新会延后。
 
 1. 打开 **设置 → 扩展 → 插件 → 官方插件**，安装 **QwenPaw Local**（`local-llamacpp`）。如果已经安装，在 **已安装插件** 中确认已启用。
 2. 回到 **模型 → 本地 & 自定义**，打开 **QwenPaw Local** 卡片的模型管理窗口。若缺少推理引擎，点击 **安装 llama.cpp**。安装插件本身不会下载引擎或模型。
 3. 下载推荐模型，或选择 ModelScope、Hugging Face 并填写 GGUF 仓库 ID。如果已有权重，可以[手动导入 GGUF](./models#本地模型)，不必重复下载。
 4. 点击已下载模型旁的 **启动**。Flash 会成为默认对话模型，Piccolo 会成为默认决策模型。两者共用一个服务，切换前请等待当前请求完成。**停止** 只关闭服务，不删除权重。
 
+初次配置 QwenPaw Local 时，请先安装所选引擎的运行库。点击 **安装 llama.cpp** 或 **安装 MLX**，QwenPaw 会自动下载并配置运行库。引擎面板会显示检测到的加速器（例如 `Metal · Apple M5 Max`）以及已安装版本。
+
+### GPU 加速
+
+llama.cpp 会自动将模型层卸载到 GPU（`--gpu-layers auto`）。如需强制使用 CPU 推理，请打开 **本地模型进阶配置**，关闭 **GPU 加速**；该设置会在下一次启动本地服务时生效。MLX 始终使用 Apple GPU。
+
 重启 QwenPaw 时，如果启用的智能体仍选用已启动过的本地模型，QwenPaw 会尝试恢复该模型。只使用云模型时，llama.cpp 不会随 App 启动。
+
+运行库自动更新默认开启。QwenPaw 会定期检查，并在没有本地服务运行时安装较新的 llama.cpp 运行库；正在运行的服务不会被中断，更新会延后到下一次空闲检查。可在 **本地模型进阶配置** 中关闭 **自动更新引擎运行库**。
 
 ### 使用本地 Piccolo 决策模型
 
@@ -43,6 +54,16 @@ QwenPaw 官方还提供了适合本地部署的 QwenPaw-Flash 系列模型，包
 
 - **工具审查**：在智能体的安全设置中选择 **决策模型模式**，并在对话中开启工具审查。
 - **上下文压缩**：在智能体的上下文设置中开启自动上下文压缩，再打开 **启用决策模型压缩**。
+
+在暂时不需要使用模型时，您可以选择 **停止** 模型来停止该模型的服务。
+
+![停止模型](https://img.alicdn.com/imgextra/i4/O1CN01u6zmTW1lCfW2lsXAh_!!6000000004783-2-tps-1354-1796.png)
+
+QwenPaw Local 会自动记录模型启动状态以及所使用的引擎。如果您在关闭 QwenPaw 进程时，QwenPaw Local 模型正在运行，下次打开时会自动尝试使用同一引擎重新启动上次使用的模型，从而无需每次启动 QwenPaw 后都手动启动模型。
+
+### MLX 模型
+
+MLX 使用目录形式的模型仓库（例如 `mlx-community/Qwen3-4B-Instruct-2507-4bit`），其中包含 `config.json` 与 safetensors 权重，而不是 GGUF 文件。QwenPaw 会根据统一内存容量推荐 4 bit MLX 模型。MLX 仅支持对话模型；Piccolo 等决策模型仍使用 llama.cpp。
 
 ## Ollama 配置
 
@@ -219,17 +240,11 @@ QwenPaw 中所有提供商的配置都会保存在 `$QWENPAW_SECRET_DIR/provider
 
 ### 本地模型
 
-手动导入 GGUF 时，先找到插件的数据目录。下表中的相对路径以 `$QWENPAW_WORKING_DIR`（默认 `~/.qwenpaw`）为起点。
+如果使用了 QwenPaw Local 提供商，QwenPaw 会在 `$QWENPAW_WORKING_DIR/local_models` 文件夹中（默认 `~/.qwenpaw/local_models`）保存引擎运行库、模型文件以及运行日志，其中
 
-| 使用情况                 | 数据目录                              |
-| ------------------------ | ------------------------------------- |
-| 首次使用本地插件         | `plugin-data/local-llamacpp/runtime/` |
-| 从旧版升级，已有本地模型 | 沿用原目录，默认为 `local_models/`    |
-| 已配置插件的 `data_dir`  | 使用该配置指定的目录                  |
-
-在数据目录中创建 `models/组织名/模型名/`，将 GGUF 放进去。例如 `models/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B.gguf`。刷新 QwenPaw Local 模型列表后，即可启动该模型。
-
-同一数据目录下，`bin/` 存放 llama.cpp 运行库，`logs/llama-server.log` 记录服务日志。
+- **llama.cpp 运行库**保存在 `$QWENPAW_WORKING_DIR/local_models/bin` 目录下，包含 llama.cpp 的可执行文件以及相关的动态链接库，这些文件由 QwenPaw 自动下载和配置。**MLX 运行环境**保存在 `$QWENPAW_WORKING_DIR/local_models/mlx/venv` 目录下，由 QwenPaw 自动创建。
+- **下载的模型**会保存在 `$QWENPAW_WORKING_DIR/local_models/models` 目录下，每个模型会对应一个文件夹，文件夹名称为该模型的 ID，例如模型 ID 为 `Qwen/Qwen3-0.6B-GGUF` 的模型文件夹为 `$QWENPAW_WORKING_DIR/local_models/models/Qwen/Qwen3-0.6B-GGUF`，模型文件夹内会保存该模型的 GGUF 文件（或 MLX 的 config.json 与 safetensors 权重）以及一些模型元信息文件，如果用户需要使用其他来源的 GGUF 模型文件，可以在 `models` 目录下创建 `组织名/模型名` 结构的子文件夹，然后将 GGUF 文件保存到该文件夹中，然后刷新 QwenPaw Local 的模型列表，就可以在 QwenPaw Local 的模型列表中看到该模型了（例如将 `Qwen3-0.6B.gguf` 模型文件保存到 `$QWENPAW_WORKING_DIR/local_models/models/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B.gguf`）。
+- **日志文件**保存在 `$QWENPAW_WORKING_DIR/local_models/logs` 目录下，启动 llama.cpp 后日志文件会自动保存在该目录下的 `llama-server.log` 文件中。
 
 ### 生成参数
 

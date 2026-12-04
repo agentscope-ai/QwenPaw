@@ -72,8 +72,17 @@ class ModelManager(ModelDownloads):
             progress=self._progress,
         )
 
-    def get_recommended_models(self) -> list[LocalModelInfo]:
+    def get_recommended_models(
+        self,
+        engine: str = "llamacpp",
+    ) -> list[LocalModelInfo]:
         """Recommend model names from the current machine capacity."""
+        if engine == "mlx":
+            return self._recommended_mlx_models()
+        return self._recommended_llamacpp_models()
+
+    def _recommended_llamacpp_models(self) -> list[LocalModelInfo]:
+        """Recommend GGUF models for the llama.cpp engine."""
         memory_gb = self._detect_available_memory_gb()
 
         if memory_gb < 4:
@@ -202,32 +211,151 @@ class ModelManager(ModelDownloads):
             )
             for model in list(models)
         )
-        return [
-            replace(model, downloaded=self.is_downloaded(model.id))
-            for model in models
-        ]
+        # Each mirror has its own stored ID and lifecycle controls.
+        return self._with_download_state(models, engine="llamacpp")
 
-    def _check_model_exists(self, model_id: str) -> bool:
-        """Check if a model directory contains .gguf files."""
-        local_path = self._model_dir.joinpath(*model_id.split("/"))
-        return local_path.exists() and any(local_path.glob("*.gguf"))
+    def _recommended_mlx_models(self) -> list[LocalModelInfo]:
+        """Recommend 4-bit MLX models that fit unified memory."""
+        memory_gb = self._detect_available_memory_gb()
+        if memory_gb < 4:
+            return []
+
+        models = [
+            LocalModelInfo(
+                id="mlx-community/Qwen3-0.6B-4bit",
+                name="Qwen3-0.6B-4bit",
+                size_bytes=351386061,
+                source=DownloadSource.HUGGINGFACE,
+                format="mlx",
+            ),
+        ]
+        if memory_gb > 8:
+            models.append(
+                LocalModelInfo(
+                    id="mlx-community/Qwen3-4B-Instruct-2507-4bit",
+                    name="Qwen3-4B-Instruct-2507-4bit",
+                    size_bytes=2278972236,
+                    source=DownloadSource.HUGGINGFACE,
+                    format="mlx",
+                ),
+            )
+        if memory_gb > 16:
+            models.append(
+                LocalModelInfo(
+                    id="mlx-community/Qwen3-8B-4bit",
+                    name="Qwen3-8B-4bit",
+                    size_bytes=4623784971,
+                    source=DownloadSource.HUGGINGFACE,
+                    format="mlx",
+                ),
+            )
+        if memory_gb > 32:
+            models.append(
+                LocalModelInfo(
+                    id="mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit",
+                    name="Qwen3-30B-A3B-Instruct-2507-4bit",
+                    size_bytes=17197087380,
+                    source=DownloadSource.HUGGINGFACE,
+                    format="mlx",
+                ),
+            )
+        return self._with_download_state(models, engine="mlx")
+
+    def _with_download_state(
+        self,
+        models: list[LocalModelInfo],
+        *,
+        engine: str,
+    ) -> list[LocalModelInfo]:
+        """Attach local download state and paths to a catalog."""
+        for model in models:
+            model.downloaded = (
+                self.is_downloaded(model.id, engine=engine)
+                if engine == "mlx"
+                else self.is_downloaded(model.id)
+            )
+            if model.downloaded:
+                model.local_path = str(
+                    self.get_model_dir(model.id).resolve(),
+                )
+        return models
+
+    def _check_model_exists(
+        self,
+        model_id: str,
+        engine: str = "llamacpp",
+    ) -> bool:
+        """Check whether a model directory matches the engine's format."""
+        local_path = self.get_model_dir(model_id)
+        if not local_path.exists():
+            return False
+        if engine == "mlx":
+            return (local_path / "config.json").is_file() and any(
+                local_path.glob("*.safetensors"),
+            )
+        return any(local_path.glob("*.gguf"))
 
     def get_model_dir(self, model_id: str) -> Path:
         """Get the expected local path for a given model id."""
+        path = Path(model_id).expanduser()
+        if path.is_absolute():
+            return path
         return self._model_dir.joinpath(*model_id.split("/"))
 
-    def is_downloaded(self, model_id: str) -> bool:
+    def is_downloaded(
+        self,
+        model_id: str,
+        engine: str = "llamacpp",
+    ) -> bool:
         """Check if a model id is already downloaded."""
-        return self._check_model_exists(model_id)
+        return self._check_model_exists(model_id, engine=engine)
 
-    def list_downloaded_models(self) -> list[LocalModelInfo]:
-        """Return all downloaded local model repositories."""
+    @staticmethod
+    def _detect_model_format(directory: Path) -> str | None:
+        """Return the local format stored in *directory*, when recognized."""
+        if any(directory.rglob("*.gguf")):
+            return "gguf"
+        if (directory / "config.json").is_file() and any(
+            directory.glob("*.safetensors"),
+        ):
+            return "mlx"
+        return None
+
+    def _iter_downloaded_model_dirs(self) -> list[Path]:
+        """Return the model directories owned by a downloaded repository."""
+        candidates: list[Path] = []
+        for entry in sorted(self._model_dir.rglob("*"), key=lambda i: i.parts):
+            if not entry.is_dir() or self._is_temporary_download_dir(entry):
+                continue
+            if self._detect_model_format(entry) is None:
+                continue
+            if not self._looks_like_model_root(entry):
+                continue
+            candidates.append(entry)
+
+        selected: list[Path] = []
+        for candidate in sorted(candidates, key=lambda item: len(item.parts)):
+            if any(candidate.is_relative_to(parent) for parent in selected):
+                continue
+            selected.append(candidate)
+        return selected
+
+    def list_downloaded_models(
+        self,
+        engine: str | None = None,
+    ) -> list[LocalModelInfo]:
+        """Return downloaded local model repositories for one engine."""
         model_root = self._model_dir
         if not model_root.exists():
             return []
 
         models: list[LocalModelInfo] = []
         for repo_id, entry in self._downloaded_repositories().items():
+            model_format = self._detect_model_format(entry) or "gguf"
+            if engine == "mlx" and model_format != "mlx":
+                continue
+            if engine in ("llamacpp", None) and model_format != "gguf":
+                continue
             size_bytes = self._calculate_downloaded_size(entry)
             is_piccolo = repo_id in PICCOLO_REPO_IDS
             models.append(
@@ -235,7 +363,7 @@ class ModelManager(ModelDownloads):
                     id=repo_id,
                     name=(
                         repo_id.rsplit("/", maxsplit=1)[-1]
-                        if is_piccolo
+                        if is_piccolo or model_format == "mlx"
                         else repo_id
                     ),
                     model_type="decision" if is_piccolo else "chat",
@@ -249,12 +377,16 @@ class ModelManager(ModelDownloads):
                         )
                         else (
                             DownloadSource.HUGGINGFACE
-                            if repo_id.startswith("agentscope-ai/")
+                            if repo_id.startswith(
+                                ("agentscope-ai/", "mlx-community/"),
+                            )
                             else DownloadSource.AUTO
                         )
                     ),
                     size_bytes=size_bytes,
                     downloaded=True,
+                    format=model_format,
+                    local_path=str(entry.resolve()),
                 ),
             )
 
@@ -264,8 +396,10 @@ class ModelManager(ModelDownloads):
         self,
         model_id: str,
         running_model_id: str | None = None,
+        engine: str | None = None,
     ) -> None:
         """Delete a downloaded local model by repo id or directory name."""
+        del engine
         repositories = self._downloaded_repositories()
         model_dirs = repositories.values()
         model_dir = repositories.get(model_id)
@@ -308,30 +442,42 @@ class ModelManager(ModelDownloads):
         self,
         model_id: str,
         source: DownloadSource | None = None,
+        engine: str = "llamacpp",
     ) -> None:
         """Start downloading the selected model into the target directory."""
-        logger.info("Starting download for [%s] %s", source, model_id)
+        logger.info(
+            "Starting %s download for [%s] %s",
+            engine,
+            source,
+            model_id,
+        )
         if self._is_download_active():
             raise RuntimeError("A model download is already in progress.")
 
-        resolved_source = (
-            self._resolve_download_source()
-            if source is None or source == DownloadSource.AUTO
-            else source
+        resolved_source = self._resolve_download_source_for_engine(
+            source,
+            engine,
         )
+        if engine == "mlx" and resolved_source != DownloadSource.HUGGINGFACE:
+            raise ValueError(
+                "MLX models can only be downloaded from Hugging Face.",
+            )
         repo_id = repository_for_source(model_id, resolved_source)
         final_dir = Path(self.get_model_dir(repo_id)).expanduser().resolve()
         final_dir.parent.mkdir(parents=True, exist_ok=True)
         self._download_tmp_dir.mkdir(parents=True, exist_ok=True)
+        model_format = "mlx" if engine == "mlx" else "gguf"
         total_bytes = self._estimate_download_size(
             repo_id=repo_id,
             source=resolved_source,
+            model_format=model_format,
         )
-        has_gguf, error_msg = self._check_gguf_exists(
+        has_files, error_msg = self._check_model_files_exist(
             repo_id=repo_id,
             source=resolved_source,
+            model_format="mlx" if engine == "mlx" else "gguf",
         )
-        if not has_gguf:
+        if not has_files:
             raise ValueError(error_msg)
 
         task_id = uuid.uuid4().hex
@@ -341,6 +487,8 @@ class ModelManager(ModelDownloads):
             "source": resolved_source.value,
             "staging_dir": str(staging_dir),
         }
+        if engine == "mlx":
+            payload["model_format"] = "mlx"
         spec = ProcessDownloadTaskSpec(
             process_name=f"qwenpaw-model-download-{task_id}",
             destination=final_dir,
@@ -372,8 +520,12 @@ class ModelManager(ModelDownloads):
         self,
         model_id: str,
         source: DownloadSource | None = None,
+        engine: str = "llamacpp",
     ) -> None:
-        self.start_download(model_id, source=source)
+        if engine == "llamacpp":
+            self.start_download(model_id, source=source)
+        else:
+            self.start_download(model_id, source=source, engine=engine)
 
     def get_download_progress(self) -> dict[str, Any]:
         """Return the current download progress."""
@@ -414,14 +566,40 @@ class ModelManager(ModelDownloads):
         self,
         repo_id: str,
         source: DownloadSource,
+        model_format: str = "gguf",
     ) -> Optional[int]:
         """Best-effort total byte estimation for progress."""
+        if model_format == "gguf":
+            if source == DownloadSource.HUGGINGFACE:
+                return self._estimate_huggingface_size(repo_id=repo_id)
+            return self._estimate_modelscope_size(repo_id=repo_id)
         if source == DownloadSource.HUGGINGFACE:
             return self._estimate_huggingface_size(
                 repo_id=repo_id,
+                model_format=model_format,
             )
         return self._estimate_modelscope_size(
             repo_id=repo_id,
+            model_format=model_format,
+        )
+
+    def _check_model_files_exist(
+        self,
+        repo_id: str,
+        source: DownloadSource,
+        model_format: str = "gguf",
+    ) -> tuple[bool, str]:
+        """Return whether the remote repository matches the engine format."""
+        if model_format == "gguf":
+            return self._check_gguf_exists(repo_id=repo_id, source=source)
+        if source == DownloadSource.HUGGINGFACE:
+            return self._check_huggingface_model_files(
+                repo_id=repo_id,
+                model_format=model_format,
+            )
+        return self._check_modelscope_model_files(
+            repo_id=repo_id,
+            model_format=model_format,
         )
 
     def _check_gguf_exists(
@@ -429,18 +607,29 @@ class ModelManager(ModelDownloads):
         repo_id: str,
         source: DownloadSource,
     ) -> tuple[bool, str]:
-        """Return whether the remote repository contains at least one GGUF."""
+        """Backwards-compatible GGUF-only repository check."""
         if source == DownloadSource.HUGGINGFACE:
-            return self._check_huggingface_gguf_exists(
-                repo_id=repo_id,
-            )
-        return self._check_modelscope_gguf_exists(
-            repo_id=repo_id,
-        )
+            return self._check_huggingface_gguf_exists(repo_id)
+        return self._check_modelscope_gguf_exists(repo_id)
+
+    def _check_huggingface_gguf_exists(
+        self,
+        repo_id: str,
+    ) -> tuple[bool, str]:
+        """Backwards-compatible GGUF check for Hugging Face."""
+        return self._check_huggingface_model_files(repo_id, "gguf")
+
+    def _check_modelscope_gguf_exists(
+        self,
+        repo_id: str,
+    ) -> tuple[bool, str]:
+        """Backwards-compatible GGUF check for ModelScope."""
+        return self._check_modelscope_model_files(repo_id, "gguf")
 
     def _estimate_huggingface_size(
         self,
         repo_id: str,
+        model_format: str = "gguf",
     ) -> Optional[int]:
         """Estimate total download bytes from Hugging Face metadata."""
         try:
@@ -467,7 +656,12 @@ class ModelManager(ModelDownloads):
                 continue
             if name.startswith("."):
                 continue
-            if repo_id in PICCOLO_REPO_IDS and not any(
+            if model_format == "mlx":
+                if name.endswith((".gguf", ".pth", ".bin", ".msgpack")):
+                    continue
+                if name.startswith("original/"):
+                    continue
+            elif repo_id in PICCOLO_REPO_IDS and not any(
                 fnmatch.fnmatch(name, pattern)
                 for pattern in PICCOLO_DOWNLOAD_PATTERNS
             ):
@@ -479,6 +673,7 @@ class ModelManager(ModelDownloads):
     def _estimate_modelscope_size(
         self,
         repo_id: str,
+        model_format: str = "gguf",
     ) -> Optional[int]:
         """Estimate total download bytes from ModelScope metadata."""
         try:
@@ -491,18 +686,54 @@ class ModelManager(ModelDownloads):
         except (HubError, OSError, RuntimeError, TypeError, ValueError):
             return None
 
-        if repo_id in PICCOLO_REPO_IDS:
-            files = [
-                file
-                for file in files
-                if any(
-                    fnmatch.fnmatch(file.path, pattern)
-                    for pattern in PICCOLO_DOWNLOAD_PATTERNS
-                )
-            ]
-        return sum(file.size for file in files) if files else None
+        total = 0
+        found = False
+        for item in files:
+            name = (
+                getattr(item, "path", None)
+                or getattr(item, "Path", None)
+                or getattr(item, "name", None)
+                or (item.get("Path", "") if isinstance(item, dict) else "")
+                or (item.get("Name", "") if isinstance(item, dict) else "")
+                or ""
+            )
+            if model_format == "mlx":
+                if name.endswith((".gguf", ".pth", ".bin", ".msgpack")):
+                    continue
+                if name.startswith("original/"):
+                    continue
+            elif repo_id in PICCOLO_REPO_IDS and not any(
+                fnmatch.fnmatch(name, pattern)
+                for pattern in PICCOLO_DOWNLOAD_PATTERNS
+            ):
+                continue
+            size = (
+                getattr(item, "size", None)
+                if not isinstance(item, dict)
+                else item.get("Size")
+            )
+            if isinstance(size, int):
+                total += size
+                found = True
+        return total if found else None
 
-    def _check_huggingface_gguf_exists(self, repo_id: str) -> tuple[bool, str]:
+    @staticmethod
+    def _missing_model_message(repo_id: str, model_format: str) -> str:
+        if model_format == "mlx":
+            return (
+                f"{repo_id} is not an MLX model repository: it must contain "
+                "config.json and safetensors weights."
+            )
+        return (
+            f"{repo_id} is not supported by Llama.cpp because it does "
+            "not contain any .gguf files."
+        )
+
+    def _check_huggingface_model_files(
+        self,
+        repo_id: str,
+        model_format: str = "gguf",
+    ) -> tuple[bool, str]:
         try:
             from huggingface_hub import HfApi
             from huggingface_hub.errors import RepositoryNotFoundError
@@ -510,21 +741,28 @@ class ModelManager(ModelDownloads):
             return False, "`huggingface_hub` is not installed"
         try:
             files = HfApi().list_repo_files(repo_id=repo_id)
-            if any(f.endswith(".gguf") for f in files):
+            if model_format == "mlx":
+                has_model = "config.json" in files and any(
+                    name.endswith(".safetensors") for name in files
+                )
+            else:
+                has_model = any(name.endswith(".gguf") for name in files)
+            if has_model:
                 return True, ""
             return (
                 False,
-                (
-                    f"{repo_id} is not supported by Llama.cpp because it does "
-                    "not contain any .gguf files."
-                ),
+                self._missing_model_message(repo_id, model_format),
             )
         except RepositoryNotFoundError:
             return False, f"Repository {repo_id} not found"
         except (OSError, RuntimeError, TypeError, ValueError) as e:
             return False, f"Error when checking repository: {e}"
 
-    def _check_modelscope_gguf_exists(self, repo_id: str) -> tuple[bool, str]:
+    def _check_modelscope_model_files(
+        self,
+        repo_id: str,
+        model_format: str = "gguf",
+    ) -> tuple[bool, str]:
         try:
             from modelscope_hub import HubApi, HubError
         except ImportError:
@@ -534,15 +772,45 @@ class ModelManager(ModelDownloads):
         except (HubError, OSError, RuntimeError, TypeError, ValueError):
             return False, f"Failed to fetch info from {repo_id}"
 
-        if any(file.path.endswith(".gguf") for file in files):
+        names = [
+            (
+                getattr(f, "path", None)
+                or getattr(f, "name", None)
+                or (
+                    f.get("Name", "") or f.get("Path", "")
+                    if isinstance(f, dict)
+                    else ""
+                )
+                or ""
+            )
+            for f in files
+        ]
+        if (
+            model_format == "mlx"
+        ):  # pylint: disable=too-many-boolean-expressions
+            has_model = "config.json" in names and any(
+                name.endswith(".safetensors") for name in names
+            )
+        else:
+            has_model = any(name.endswith(".gguf") for name in names)
+        if has_model:
             return True, ""
         return (
             False,
-            (
-                f"{repo_id} is not supported by Llama.cpp because it does "
-                "not contain any .gguf files."
-            ),
+            self._missing_model_message(repo_id, model_format),
         )
+
+    def _resolve_download_source_for_engine(
+        self,
+        source: DownloadSource | None,
+        engine: str,
+    ) -> DownloadSource:
+        """Resolve AUTO without ever selecting ModelScope for MLX."""
+        if source is None or source == DownloadSource.AUTO:
+            if engine == "mlx":
+                return DownloadSource.HUGGINGFACE
+            return self._resolve_download_source()
+        return source
 
     def _resolve_download_source(self) -> DownloadSource:
         """Choose Hugging Face when reachable, otherwise use ModelScope."""
@@ -617,6 +885,8 @@ class ModelManager(ModelDownloads):
             if not entry.is_dir() or self._is_temporary_download_dir(entry):
                 continue
             parts = entry.relative_to(self._model_dir).parts
+            if self._detect_model_format(entry) is None:
+                continue
             if len(parts) > 2 and any(root in entry.parents for root in roots):
                 continue
             if not self._looks_like_model_root(entry):
@@ -642,7 +912,7 @@ class ModelManager(ModelDownloads):
         repositories = {}
         for root in roots:
             parent = root.parent
-            if (
+            if (  # pylint: disable=too-many-boolean-expressions
                 root.name == "weights"
                 and parent.parent == self._model_dir
                 and counts[parent.name] == 1
