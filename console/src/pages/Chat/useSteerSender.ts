@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef } from "react";
 import { request, ApiError } from "../../api/request";
 import { useSteerStore } from "../../stores/steerStore";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../../stores/sessionSwitchStore";
 import i18n from "../../i18n";
 import { createClientMessageId } from "../../utils/clientMessageId";
 import type { SteerContent, SteerReceipt } from "./steerTimeline";
@@ -198,11 +202,18 @@ export function useSteerSender(
 
   const submitInput = useCallback(
     async (input: SteerContent) => {
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion)) return false;
       const content: SteerContent = structuredClone(input);
       if (!enabled) throw new Error(i18n.t("chat.steer.unsupportedBackend"));
       if (!content.length) throw new Error(i18n.t("chat.steer.emptyInput"));
       const status = await refresh();
-      if (currentVisit.current !== visit || !mounted.current || !status)
+      if (
+        currentVisit.current !== visit ||
+        !mounted.current ||
+        !status ||
+        !sessionSwitch.canSubmit(switchVersion)
+      )
         return false;
       let previous = pendingInput(visit);
       if (previous) {
@@ -210,7 +221,12 @@ export function useSteerSender(
           previous.receipt.turn_id === status.turn_id
             ? status
             : await refresh(previous.receipt.turn_id);
-        if (currentVisit.current !== visit || !mounted.current) return false;
+        if (
+          currentVisit.current !== visit ||
+          !mounted.current ||
+          !sessionSwitch.canSubmit(switchVersion)
+        )
+          return false;
         const known = prior?.receipts.find(
           (r) => r.client_message_id === previous?.receipt.client_message_id,
         );
