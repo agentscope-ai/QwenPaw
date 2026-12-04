@@ -3436,7 +3436,7 @@ describe("ChatPage coverage", () => {
     { route: "/chat/test-session", ok: true },
     { route: "/chat", ok: true },
   ])(
-    "clears the submitted draft before transport and keeps later edits ($route, ok=$ok)",
+    "keeps later edits while direct submission is in flight ($route, ok=$ok)",
     async ({ route, ok }) => {
       renderWithProviders(<ChatPage />, {
         initialEntries: [route],
@@ -3457,13 +3457,13 @@ describe("ChatPage coverage", () => {
         ),
       );
       localStorage.setItem(key, "submitted-draft");
-      expect(
-        await capturedOptions.sender.beforeSubmit({
-          query: "hello",
-          fileList: [],
-        }),
-      ).toMatchObject({ proceed: true, clear: true });
-      expect(localStorage.getItem(key)).toBeNull();
+      const admission = await capturedOptions.sender.beforeSubmit({
+        query: "hello",
+        fileList: [],
+      });
+      expect(admission).toMatchObject({ proceed: true });
+      expect(admission).not.toHaveProperty("clear", true);
+      expect(localStorage.getItem(key)).toBe("submitted-draft");
       let finish!: (response: any) => void;
       global.fetch = vi.fn(
         () =>
@@ -3475,7 +3475,7 @@ describe("ChatPage coverage", () => {
         input: [{ role: "user", content: "hello" }],
       });
       await waitFor(() => expect(finish).toBeDefined());
-      expect(localStorage.getItem(key)).toBeNull();
+      expect(localStorage.getItem(key)).toBe("submitted-draft");
       localStorage.setItem(key, "newer-draft");
       await act(async () => {
         finish({ ok, status: ok ? 200 : 503, body: null });
@@ -3517,7 +3517,9 @@ describe("ChatPage coverage", () => {
     expect(finish).toBeDefined();
     localStorage.setItem(key, "newer-draft");
     finish({ status: "idle" });
-    expect(await submission).toMatchObject({ proceed: true, clear: true });
+    const admission = await submission;
+    expect(admission).toMatchObject({ proceed: true });
+    expect(admission).not.toHaveProperty("clear", true);
     expect(localStorage.getItem(key)).toBe("newer-draft");
     localStorage.removeItem(key);
   });
