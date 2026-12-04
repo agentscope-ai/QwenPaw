@@ -65,6 +65,22 @@ def _resolve_react_iterations(
     return max(configured, min(requested, _PORTABILITY_MAX_ITERS))
 
 
+def _resolved_model_slot(model: Any) -> Any:
+    """Extract the effective model slot from a built model wrapper."""
+    model_key = getattr(model, f"model_key", None)
+    if not isinstance(model_key, str) or f":" not in model_key:
+        return None
+    return resolve_model_slot_override(model_key)
+
+
+def _with_effective_model(agent_config: Any, slot: Any) -> Any:
+    """Return a per-request config snapshot stamped with the built model."""
+    if hasattr(agent_config, f"model_copy"):
+        return agent_config.model_copy(update={f"active_model": slot})
+    agent_config.active_model = slot
+    return agent_config
+
+
 def _descriptor_for(tool: Any) -> Any | None:
     """Return the descriptor from a tool or its common wrapper attributes."""
     for candidate in (
@@ -486,6 +502,11 @@ class AgentBuilder:
             agent_config,
             model_slot_override=model_slot_override,
         )
+        resolved_slot = _resolved_model_slot(model)
+        if resolved_slot is not None:
+            active = resolved_slot
+            agent_config = _with_effective_model(agent_config, resolved_slot)
+            ctx.agent_config = agent_config
 
         ctx.extras[f"active_model_display_name"] = getattr(
             model,
