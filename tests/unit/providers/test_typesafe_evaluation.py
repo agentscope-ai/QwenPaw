@@ -18,7 +18,10 @@ from agentscope.classifier import (
 from qwenpaw.providers.typesafe_provider import (
     TypeSafeEvaluationError,
     TypeSafeProvider,
+    validate_decision_provider,
 )
+from qwenpaw.providers.services.aliyun import AliyunTokenPlanProvider
+from qwenpaw.providers.openai_provider import OpenAIProvider
 
 
 @pytest.fixture(name="provider")
@@ -77,6 +80,68 @@ async def test_evaluate_uses_provider_settings(provider, mock_typesafe):
 
 
 @pytest.mark.asyncio
+async def test_aliyun_plan_evaluates_systemone_with_compatible_mode(
+    mock_typesafe,
+):
+    provider = AliyunTokenPlanProvider(
+        id="aliyun-tokenplan",
+        name="Aliyun Token Plan",
+        api_key="provider-key",
+        base_url=(
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/"
+            "compatible-mode/v1"
+        ),
+        custom_headers={"X-Project": "demo"},
+    )
+
+    def handler(request):
+        assert request.url.path == "/compatible-mode/v1/systemone"
+        assert request.headers["Authorization"] == "Bearer provider-key"
+        assert request.headers["X-Project"] == "demo"
+        return httpx2.Response(
+            200,
+            json={
+                "model": "decision-model-preview",
+                "answers": {
+                    "keep_in_context": {"type": "noul", "noul": 0.8},
+                },
+                "usage": {"input_tokens": 20, "output_tokens": 4},
+            },
+        )
+
+    mock_typesafe(handler)
+    result = await provider.evaluate(
+        state={"summary": "conversation segment"},
+        model="decision-model-preview",
+        questions=_QUESTIONS,
+    )
+    assert result.content["keep_in_context"] == BinaryAnswer(probability=0.8)
+
+
+def test_decision_provider_validation_requires_declared_protocol():
+    provider = AliyunTokenPlanProvider(
+        id="aliyun-tokenplan",
+        name="Aliyun",
+        api_key="provider-key",
+    )
+    validate_decision_provider(provider.id, provider)
+
+    chat_provider = OpenAIProvider(id="openai", name="OpenAI")
+    with pytest.raises(TypeSafeEvaluationError, match="unsupported"):
+        validate_decision_provider(chat_provider.id, chat_provider)
+
+    provider.api_key = ""
+    with pytest.raises(TypeSafeEvaluationError, match="API key") as exc_info:
+        validate_decision_provider(provider.id, provider)
+    assert exc_info.value.category == "not_configured"
+
+    provider.api_key = "provider-key"
+    provider.enabled = False
+    with pytest.raises(TypeSafeEvaluationError, match="unavailable"):
+        validate_decision_provider(provider.id, provider)
+
+
+@pytest.mark.asyncio
 async def test_missing_key_is_explicit_error(provider):
     provider.api_key = ""
     with pytest.raises(TypeSafeEvaluationError, match="not configured"):
@@ -94,6 +159,7 @@ async def test_api_error_carries_http_status(provider, mock_typesafe):
     with pytest.raises(TypeSafeEvaluationError) as exc_info:
         await provider.evaluate(state="x", questions=_QUESTIONS)
     assert exc_info.value.status_code == 401
+    assert exc_info.value.category == "authentication_failed"
 
     result = await provider.check_model_connection("jev-2")
     assert not result.success
