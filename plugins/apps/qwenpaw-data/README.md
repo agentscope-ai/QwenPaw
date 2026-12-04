@@ -100,18 +100,19 @@ This branch uses QwenPaw-Data **2.0.0** for the managed services and the
 embedded Console. Install the app ZIP and the Python runtime separately.
 
 1. Install or update the QwenPaw-Data app in QwenPaw's app manager.
-2. Install the runtime into the Python environment used by QwenPaw. For the
-   validated runtime versions:
+2. Create the isolated Data runtime using the setup script from a QwenPaw
+   source checkout:
 
    ```bash
-   python -m pip install "qwenpaw-data-context==2.0.0" "qwenpaw-data-host-core[service]==2.0.0" "qwenpaw-data-cli==2.0.0" "qwenpaw-data-skills==2.0.0"
+   ./plugins/apps/qwenpaw-data/scripts/setup-pypi.sh
    ```
 
-   Alternatively, from a QwenPaw source checkout run
-   `./plugins/apps/qwenpaw-data/scripts/setup-pypi.sh` to install the same versions.
-   If using a separate runtime environment, set
+   The script installs the 2.0.0 packages into the app's
+   `apps/qwenpaw-data/.venv-qwenpaw-data` environment under QwenPaw's working
+   directory. To use another Data environment, set
    `QWENPAW_DATA_CONTEXT_PYTHON` to its Python executable before starting
-   QwenPaw. The interpreter must be available to the QwenPaw process.
+   QwenPaw and run the script with that variable set. The interpreter must be
+   available to the QwenPaw process.
 3. Start or restart QwenPaw and enable the app. For a Python installation:
 
    ```bash

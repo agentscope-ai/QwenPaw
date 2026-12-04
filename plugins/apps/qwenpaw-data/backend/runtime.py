@@ -7,6 +7,7 @@ from importlib.util import find_spec
 import json
 import os
 import stat
+import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
@@ -56,6 +57,13 @@ def context_python() -> Path:
         PLUGIN_DIR / ".venv-qwenpaw-data" / "bin" / "python",
         PLUGIN_DIR / ".venv-qwenpaw-data" / "Scripts" / "python.exe",
     )
+    from qwenpaw.constant import WORKING_DIR
+
+    runtime_dir = WORKING_DIR / "apps" / "qwenpaw-data" / ".venv-qwenpaw-data"
+    candidates += (
+        runtime_dir / "bin" / "python",
+        runtime_dir / "Scripts" / "python.exe",
+    )
     for candidate in candidates:
         if candidate.is_file():
             return candidate.absolute()
@@ -90,24 +98,49 @@ def _installed_skills_root() -> Path | None:
     return installed.resolve() if installed.is_dir() else None
 
 
+def _runtime_skills_root() -> Path | None:
+    """Find the skills package in the interpreter used by the services."""
+    python = context_python()
+    if python == Path(sys.executable).absolute():
+        return _installed_skills_root()
+    try:
+        result = subprocess.run(
+            [
+                str(python),
+                "-c",
+                (
+                    "from importlib.metadata import distribution; "
+                    "print(distribution('qwenpaw-data-skills').locate_file("
+                    "'qwenpaw_data_skills/skills'))"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = Path(result.stdout.strip())
+    return path.resolve() if result.stdout.strip() and path.is_dir() else None
+
+
 def skills_root() -> Path | None:
     """Return the root directory that contains skill layers.
 
     Resolution order:
     1. ``QWENPAW_DATA_SKILLS_DIR`` environment variable.
-    2. The skills directory shipped with the ``qwenpaw-data-skills`` PyPI
-       package.
-    3. The plugin-local ``.qwenpaw-data-dev/skills`` symlink (development).
+    2. The plugin-local ``.qwenpaw-data-dev/skills`` symlink (development).
+    3. The skills package in the selected Data runtime.
     """
     configured = os.getenv("QWENPAW_DATA_SKILLS_DIR", "").strip()
     if configured:
         path = Path(configured).expanduser().resolve()
         return path if path.is_dir() else None
-    installed = _installed_skills_root()
-    if installed is not None:
-        return installed
     development = DEV_DIR / "skills"
-    return development.resolve() if development.is_dir() else None
+    if development.is_dir():
+        return development.resolve()
+    return _runtime_skills_root()
 
 
 def skill_layers(root: Path) -> list[Path]:

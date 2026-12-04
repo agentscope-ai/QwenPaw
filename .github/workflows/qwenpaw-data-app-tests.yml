@@ -52,11 +52,25 @@ jobs:
           python-version: "3.11"
           cache: pip
       - name: Install runtime test dependencies
-        run: python -m pip install -e ".[test,qwenpaw-data]"
+        run: python -m pip install -e ".[test]"
+      - name: Install isolated Data runtime
+        run: |
+          PYTHON=python bash plugins/apps/qwenpaw-data/scripts/setup-pypi.sh
+          DATA_RUNTIME_DIR=$(python -c 'from qwenpaw.constant import WORKING_DIR; print(WORKING_DIR / "apps" / "qwenpaw-data" / ".venv-qwenpaw-data")')
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            DATA_PYTHON="$DATA_RUNTIME_DIR/Scripts/python.exe"
+          else
+            DATA_PYTHON="$DATA_RUNTIME_DIR/bin/python"
+          fi
+          "$DATA_PYTHON" -m pip install pytest pytest-asyncio
+          echo "DATA_PYTHON=$DATA_PYTHON" >> "$GITHUB_ENV"
       - name: Check Data gateways, identity, console snapshot and managed services
         run: >-
           python -m pytest -q
           tests/unit/pawapp/test_qwenpaw_data*.py
+          --ignore=tests/unit/pawapp/test_qwenpaw_data_delegated_identity.py
+      - name: Check Data identity and managed Context in the Data runtime
+        run: '"$DATA_PYTHON" -m pytest -q --confcutdir=tests/unit/pawapp tests/unit/pawapp/test_qwenpaw_data_delegated_identity.py'
 
   ui-tests:
     name: QwenPaw Data UI Build & Tests

@@ -74,16 +74,17 @@ PawApp 后端代理服务请求并注入服务 token。托管服务使用动态�
 应用 ZIP 和 Python 运行时需要分别安装。
 
 1. 在 QwenPaw 的应用管理中安装或更新 QwenPaw-Data。
-2. 在 QwenPaw 使用的 Python 环境中安装运行时。锁定已验证版本的命令为：
+2. 在 QwenPaw 源码仓库中运行脚本，创建独立的 Data 运行环境：
 
    ```bash
-   python -m pip install "qwenpaw-data-context==2.0.0" "qwenpaw-data-host-core[service]==2.0.0" "qwenpaw-data-cli==2.0.0" "qwenpaw-data-skills==2.0.0"
+   ./plugins/apps/qwenpaw-data/scripts/setup-pypi.sh
    ```
 
-   也可以在 QwenPaw 源码仓库运行 `./plugins/apps/qwenpaw-data/scripts/setup-pypi.sh`。
-   该脚本安装上面列出的 2.0.0 版本。
-   如果运行时使用独立环境，在启动 QwenPaw 前将 `QWENPAW_DATA_CONTEXT_PYTHON`
-   设置为该环境的 Python 可执行文件；QwenPaw 进程必须能够访问它。
+   脚本将 2.0.0 包安装到 QwenPaw 工作目录下的
+   `apps/qwenpaw-data/.venv-qwenpaw-data` 环境。
+   如需使用其他 Data 环境，请在运行脚本和启动 QwenPaw 前将
+   `QWENPAW_DATA_CONTEXT_PYTHON` 设置为该环境的 Python 可执行文件；
+   QwenPaw 进程必须能够访问它。
 3. 启动或重启 QwenPaw，并启用应用。Python 安装方式可以运行：
 
    ```bash

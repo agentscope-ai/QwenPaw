@@ -163,12 +163,6 @@ codex = [
 qoder = [
     "qoder-agent-sdk==1.0.9",
 ]
-qwenpaw-data = [
-    "qwenpaw-data-context==2.0.0",
-    "qwenpaw-data-host-core[service]==2.0.0",
-    "qwenpaw-data-cli==2.0.0",
-    "qwenpaw-data-skills==2.0.0",
-]
 channels = [
     "aiofiles>=24.1.0",
     "aiohttp>=3.8.0",
@@ -214,7 +208,7 @@ channels = [
 ]
 full = [
     "qwenpaw[channels]",
-    "qwenpaw[qwenpaw-data,hub]",
+    "qwenpaw[hub]",
 ]
 sip = [
     "pyVoIP>=1.6.0",

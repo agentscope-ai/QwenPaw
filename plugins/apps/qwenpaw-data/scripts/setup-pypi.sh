@@ -7,10 +7,25 @@
 
 set -euo pipefail
 
-PYTHON_BIN="${QWENPAW_DATA_CONTEXT_PYTHON:-${PYTHON:-$(command -v python3 || command -v python)}}"
-if [[ -z "$PYTHON_BIN" ]]; then
-  echo "ERROR: no Python interpreter found. Set PYTHON or QWENPAW_DATA_CONTEXT_PYTHON." >&2
-  exit 1
+BASE_PYTHON="${PYTHON:-python3}"
+
+if [[ -n "${QWENPAW_DATA_CONTEXT_PYTHON:-}" ]]; then
+  PYTHON_BIN="$QWENPAW_DATA_CONTEXT_PYTHON"
+else
+  RUNTIME_DIR="$("$BASE_PYTHON" -c 'from qwenpaw.constant import WORKING_DIR; print(WORKING_DIR / "apps" / "qwenpaw-data" / ".venv-qwenpaw-data")')"
+  if [[ -L "$RUNTIME_DIR" ]]; then
+    echo "ERROR: $RUNTIME_DIR is a development symlink. Use setup-dev.sh or set QWENPAW_DATA_CONTEXT_PYTHON explicitly." >&2
+    exit 1
+  fi
+  if [[ ! -d "$RUNTIME_DIR" ]]; then
+    "$BASE_PYTHON" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] < (3, 14) else "Data runtime requires Python 3.11 through 3.13. Set PYTHON to a supported interpreter.")'
+    "$BASE_PYTHON" -m venv "$RUNTIME_DIR"
+  fi
+  if [[ -f "$RUNTIME_DIR/Scripts/python.exe" ]]; then
+    PYTHON_BIN="$RUNTIME_DIR/Scripts/python.exe"
+  else
+    PYTHON_BIN="$RUNTIME_DIR/bin/python"
+  fi
 fi
 
 echo "==> Installing qwenpaw-data runtime packages with $PYTHON_BIN"
