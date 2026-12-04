@@ -61,8 +61,10 @@ def test_workspace_cancel_is_checked_between_files(tmp_path):
     written: list[str] = []
 
     class RecordingZip:
-        def write(self, _path, arcname):
-            written.append(arcname)
+        compression = zipfile.ZIP_DEFLATED
+
+        def writestr(self, info, _data):
+            written.append(info.filename)
             stop_event.set()
 
     completed = add_agent_workspaces(
