@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .approval import ApprovalGate
@@ -41,6 +45,34 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from ..security.tool_guard.execution_level import ToolExecutionLevel
+
+
+@dataclass(frozen=True)
+class DriverGovernanceCheckState:
+    """In-process handoff from DriverCapabilityTool.check_permissions."""
+
+    protocol: str
+    driver_name: str
+    capability_name: str
+    approved_by_user: bool = False
+    jev_assessed: bool = False
+
+
+_CURRENT_GOVERNANCE_CHECK: ContextVar[
+    DriverGovernanceCheckState | None
+] = ContextVar("_CURRENT_GOVERNANCE_CHECK", default=None)
+
+
+@contextmanager
+def bind_driver_governance_check(
+    state: DriverGovernanceCheckState,
+) -> Iterator[None]:
+    """Bind governance verification metadata for the active invocation task."""
+    token = _CURRENT_GOVERNANCE_CHECK.set(state)
+    try:
+        yield
+    finally:
+        _CURRENT_GOVERNANCE_CHECK.reset(token)
 
 
 def _resolve_driver_agent_id(request_context: dict[str, Any]) -> str:
@@ -197,6 +229,17 @@ class DriverHandler(ABC):
                 operation,
             )
 
+        gov_check = _CURRENT_GOVERNANCE_CHECK.get()
+        gov_matches = (
+            gov_check is not None
+            and context.target.kind == "tool"
+            and gov_check.protocol == context.protocol
+            and gov_check.driver_name == context.driver_name
+            and gov_check.capability_name == context.target.name
+        )
+        if gov_matches and gov_check.approved_by_user:
+            return context
+
         execution_level = _resolve_driver_execution_level(
             context.request_context,
         )
@@ -206,7 +249,11 @@ class DriverHandler(ABC):
             effect == POLICY_EFFECT_ALLOW
             and execution_level.requires_approval_for_all_tools()
         )
-        if effect == POLICY_EFFECT_ALLOW and execution_level.value == "jev":
+        if (
+            effect == POLICY_EFFECT_ALLOW
+            and execution_level.value == "jev"
+            and not (gov_matches and gov_check.jev_assessed)
+        ):
             from ..security.decision_model import assess_tool_call
 
             assessment = await assess_tool_call(
