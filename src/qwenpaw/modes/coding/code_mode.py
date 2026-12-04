@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import keyword
+import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -32,10 +33,23 @@ from ...config.context import current_script_tool_call
 from ._process import WorkerProcess
 from .prompt import CODE_DESCRIPTION
 
+logger = logging.getLogger(__name__)
+
 _execution_toolkit: ContextVar[Toolkit | None] = ContextVar(
     "code_execution_toolkit",
     default=None,
 )
+_execution_owner: ContextVar[CodeModeTool | None] = ContextVar(
+    "code_execution_owner",
+    default=None,
+)
+
+
+def reset_code_execution_context() -> None:
+    """Clear transient script tool state inherited by spawned tasks."""
+    _execution_toolkit.set(None)
+    _execution_owner.set(None)
+    current_script_tool_call.set(False)
 
 
 def _media_source_key(source) -> str:
@@ -149,8 +163,36 @@ class CodeModeToolkit(Toolkit):
         await self.catalog.add_tool(tool, group_name)
 
     async def call_tool(self, tool_call, state):
-        invocation = _execution_toolkit.get()
-        target = invocation if invocation is not None else self
+        raw_invocation = _execution_toolkit.get()
+        owner = _execution_owner.get()
+        owner_matches = owner is None or owner is self.code
+        invocation = raw_invocation if owner_matches else None
+        if (
+            invocation is not None
+            and await invocation.get_tool(tool_call.name) is not None
+        ):
+            target = invocation
+        else:
+            if tool_call.name == self.code.name:
+                target = self
+                fallback_name = "self"
+            else:
+                target = self.catalog
+                fallback_name = "catalog"
+            if raw_invocation is not None:
+                reason = (
+                    "owner_mismatch"
+                    if not owner_matches
+                    else "tool_not_in_invocation"
+                )
+                logger.warning(
+                    "CodeModeToolkit.call_tool bypassing stale "
+                    "_execution_toolkit for tool=%s (reason=%s, "
+                    "fallback=%s)",
+                    tool_call.name,
+                    reason,
+                    fallback_name,
+                )
         if target is self:
             async for chunk in super().call_tool(tool_call, state):
                 yield chunk
@@ -249,6 +291,7 @@ class CodeModeTool(ToolBase):
         """Enter native acting middleware without publishing raw context."""
         invocation = Toolkit(tools=[tool])
         token = _execution_toolkit.set(invocation)
+        owner_token = _execution_owner.set(self)
         raw_token = current_script_tool_call.set(True)
         try:
             async with self.execution_slot(tool):
@@ -269,6 +312,7 @@ class CodeModeTool(ToolBase):
                 return response
         finally:
             current_script_tool_call.reset(raw_token)
+            _execution_owner.reset(owner_token)
             _execution_toolkit.reset(token)
 
     async def check_permissions(self, input_data=None, context=None):
