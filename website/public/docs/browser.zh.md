@@ -115,6 +115,7 @@ Agent 使用的是 QwenPaw 自带的 Browser SDK（不是 Playwright），API �
 | `headless`                 | string             | `"auto"` | `auto` 表示容器内或无图形界面时无头运行，否则显示窗口；也可写 `"true"` / `"false"` 强制 |
 | `user_data_dir`            | string \| null     | `null`   | 自定义独立浏览器的数据目录；不填则按工作区自动分配                                      |
 | `args`                     | string[]           | `[]`     | 追加的浏览器启动参数                                                                    |
+| `screenshot_dir` | string \| null | `null` | 统一浏览器截图目录。相对路径（如 `.cache/browser-screenshots`）以智能体工作区为基准，不随当前项目改变。绝对路径由各智能体共用；未配置时仍使用原来的工具目录。 |
 | `viewport`                 | [int, int] \| null | `null`   | 视口尺寸，两个值都必须为正整数                                                          |
 | `proxy`                    | string \| null     | `null`   | 代理地址                                                                                |
 | `use_system_default`       | bool               | `true`   | 优先使用系统默认浏览器的 Chromium 可执行文件                                            |
