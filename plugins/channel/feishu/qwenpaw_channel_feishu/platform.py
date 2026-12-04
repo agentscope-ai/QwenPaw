@@ -50,6 +50,7 @@ from .utils import (
     extract_post_image_keys,
     extract_post_media_file_keys,
     extract_post_text,
+    has_broadcast_mention,
     normalize_feishu_md,
     prepare_feishu_text,
 )
@@ -729,6 +730,8 @@ class LarkOapiPlatform:
 
     async def _dispatch_native_message_serial(self, value, callback) -> None:
         native = self._native_message(value)
+        if native["mentions_all"]:
+            return
         message_id = str(native.get("message_id") or "")
         if not message_id:
             return
@@ -1814,15 +1817,21 @@ class LarkOapiPlatform:
         mentions = getattr(message, "mentions", None) or []
         mention_keys: list[str] = []
         content = str(getattr(message, "content", "") or "")
-        mentioned = "@_all" in content
+        chat_type = str(getattr(message, "chat_type", "p2p") or "p2p")
+        message_type = str(getattr(message, "message_type", "text") or "text")
+        filter_broadcasts = chat_type == "group" and self._config.get(
+            "ignore_mention_all",
+            True,
+        )
+        mentioned = not filter_broadcasts and "@_all" in content
+        mentions_all = False
         for mention in mentions:
-            mention_id = getattr(mention, "id", None)
-            if (
-                self._bot_open_id
-                and getattr(mention_id, "open_id", "") == self._bot_open_id
-            ):
+            key = str(getattr(mention, "key", "") or "")
+            open_id = getattr(getattr(mention, "id", None), "open_id", "")
+            if key == "@_all" or open_id == "all":
+                mentions_all = True
+            if self._bot_open_id and open_id == self._bot_open_id:
                 mentioned = True
-                key = str(getattr(mention, "key", "") or "")
                 if key:
                     mention_keys.append(key)
         header = getattr(value, "header", None)
@@ -1833,10 +1842,8 @@ class LarkOapiPlatform:
             ),
             "message_id": str(getattr(message, "message_id", "") or ""),
             "chat_id": str(getattr(message, "chat_id", "") or ""),
-            "chat_type": str(getattr(message, "chat_type", "p2p") or "p2p"),
-            "message_type": str(
-                getattr(message, "message_type", "text") or "text",
-            ),
+            "chat_type": chat_type,
+            "message_type": message_type,
             "content": content,
             "sender_open_id": str(
                 getattr(sender_id, "open_id", "") or "",
@@ -1849,6 +1856,8 @@ class LarkOapiPlatform:
             "thread_id": str(getattr(message, "thread_id", "") or ""),
             "parent_id": str(getattr(message, "parent_id", "") or ""),
             "bot_mentioned": mentioned,
+            "mentions_all": filter_broadcasts
+            and (mentions_all or has_broadcast_mention(message_type, content)),
             "bot_mention_keys": mention_keys,
         }
 

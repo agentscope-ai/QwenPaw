@@ -1450,6 +1450,8 @@
     "groupPolicyTooltip": "Кто может взаимодействовать с ботом в групповых чатах. Open: все; Allowlist: только авторизованные пользователи",
     "requireMention": "Требовать @упоминание",
     "requireMentionTooltip": "Бот отвечает в групповых чатах только при явном @упоминании",
+    "ignoreMentionAll": "Игнорировать @все",
+    "ignoreMentionAllTooltip": "Если включено, сообщения с упоминанием всех участников группы игнорируются.",
     "policyOpen": "Open",
     "policyAllowlist": "Allowlist",
     "allowFrom": "Пользователи allowlist",

@@ -646,6 +646,41 @@ describe("ChannelDrawer builtin channel rendering", () => {
     },
   );
 
+  it.each([undefined, false])(
+    "renders and auto-saves the Feishu broadcast filter (saved: %s)",
+    async (saved) => {
+      const onSubmitSnapshot = vi.fn().mockResolvedValue(true);
+      renderDrawer({
+        activeKey: "feishu",
+        initialValues: {
+          app_id: "test-app",
+          app_secret: "test-secret",
+          ...(saved === undefined ? {} : { ignore_mention_all: saved }),
+        },
+        onSubmitSnapshot,
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "collapsed Advanced settings" }),
+      );
+      const ignoreMentionAll = screen.getByRole("switch", {
+        name: /^channels\.ignoreMentionAll\b/,
+      });
+      const checked = saved ?? true;
+      expect(ignoreMentionAll).toHaveAttribute("aria-checked", String(checked));
+      fireEvent.click(ignoreMentionAll);
+      await waitFor(
+        () =>
+          expect(onSubmitSnapshot).toHaveBeenCalledWith(
+            expect.objectContaining({
+              channel: "feishu",
+              body: expect.objectContaining({ ignore_mention_all: !checked }),
+            }),
+          ),
+        { timeout: 2000 },
+      );
+    },
+  );
+
   it("shows auto-collapse thinking only for Feishu with streaming on", () => {
     const { unmount } = renderDrawer({
       activeKey: "feishu",

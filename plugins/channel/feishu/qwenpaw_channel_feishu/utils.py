@@ -281,6 +281,23 @@ def _extract_post_keys(
     return keys
 
 
+def has_broadcast_mention(message_type: str, content: str) -> bool:
+    if message_type == "text":
+        text = extract_json_key(content, "text") or ""
+        return bool(
+            re.search(
+                r'(?<![A-Za-z0-9_])@_all(?![A-Za-z0-9_])|<at user_id="all">',
+                text,
+            ),
+        )
+    if message_type == "post":
+        return any(
+            key in {"all", "@_all"}
+            for key in _extract_post_keys(content, "at", "user_id")
+        )
+    return False
+
+
 def extract_post_image_keys(content: Optional[str]) -> list[str]:
     """Extract image_key list from Feishu post message content."""
     return _extract_post_keys(content, "img", "image_key")

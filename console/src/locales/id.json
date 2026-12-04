@@ -1986,6 +1986,8 @@
     "qqSetupGuide": "Pindai dengan QQ untuk mengotorisasi bot dan mengisi APP ID serta Client Secret otomatis.",
     "requireMention": "Wajib menyebut @bot",
     "requireMentionTooltip": "Hanya balas pesan grup yang secara eksplisit menyebut bot",
+    "ignoreMentionAll": "Abaikan sebutan @semua",
+    "ignoreMentionAllTooltip": "Jika diaktifkan, pesan grup yang menyebut semua anggota akan diabaikan.",
     "sipDashscopeApiKey": "Kunci API DashScope",
     "sipDashscopeApiKeyTooltip": "Kunci STT/TTS Aliyun DashScope. Jika kosong, gunakan variabel lingkungan DASHSCOPE_API_KEY.",
     "sipMode": "Mode SIP",
