@@ -366,6 +366,7 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     connection_check_requires_activation: ClassVar[bool] = False
     capture_cache_headers: ClassVar[bool] = False
     cache_modes: ClassVar[frozenset[str]] = frozenset()
+    decision_model_protocol: ClassVar[str | None] = None
     wire_protocol: ClassVar[str] = f"chat"
     thinking_wire_protocol: ClassVar[str | None] = None
     cache_documentation: ClassVar[str | None] = None

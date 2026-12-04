@@ -593,10 +593,14 @@ class Workspace:  # pylint: disable=too-many-public-methods
         failure = None
         lease = None
         lease_entered = False
+        # Channel-less entries (e.g. ACP) keep an empty identity so legacy
+        # session files stay at the sessions/ root; do not substitute a
+        # default like console/acp, which would rewrite past partitions.
+        request_channel = str(getattr(request, "channel", "") or "")
         identity_key = session_storage_identity(
             request.session_id,
             request.user_id,
-            request.channel,
+            request_channel,
         )
 
         cancelled_errors = (
@@ -680,7 +684,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             await recorder.start()
             if (
                 backend == "qwenpaw"
-                and request.channel == "console"
+                and request_channel == "console"
                 and recorder.ready
             ):
                 control = SteerControl(recorder)
