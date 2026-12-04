@@ -5,13 +5,19 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from click.testing import CliRunner
 
+from qwenpaw.agents import model_factory
 from qwenpaw.cli.main import cli
 from qwenpaw.cli.task_cmd import _read_instruction
+from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.exceptions import ProviderError
+from qwenpaw.providers.provider_manager import ProviderManager
+from qwenpaw.runtime.builder import AgentBuilder
 
 
 # ── _read_instruction ────────────────────────────────────────────────
@@ -487,3 +493,115 @@ async def test_run_task_sends_a_valid_user_message(
         "_headless_tool_guard": "false",
     }
     assert captured["closed"]
+
+
+@pytest.mark.parametrize(
+    (f"flag_value", f"expected_override"),
+    [
+        (f"dashscope/qwen3.6-plus", f"dashscope:qwen3.6-plus"),
+        (f"ollama/qwen3:8b", f"ollama:qwen3:8b"),
+    ],
+)
+def test_model_flag_passes_model_slot_override_in_request_context(
+    monkeypatch,
+    flag_value: str,
+    expected_override: str,
+) -> None:
+    """CLI --model forwards explicit selection via model_slot_override."""
+    fake_config = AgentProfileConfig(id=f"default", name=f"Default")
+    monkeypatch.setattr(
+        f"qwenpaw.config.config.load_agent_config",
+        lambda _aid: fake_config,
+    )
+    captured_ctx: dict = {}
+
+    async def _fake_run_task(**kwargs):
+        captured_ctx.update(kwargs[f"request_context"])
+        return {
+            f"status": f"success",
+            f"elapsed_seconds": 0.1,
+            f"response": f"ok",
+            f"usage": {},
+        }
+
+    monkeypatch.setattr(f"qwenpaw.cli.task_cmd._run_task", _fake_run_task)
+
+    result = CliRunner().invoke(
+        cli,
+        [f"task", f"-i", f"hello", f"-m", flag_value],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured_ctx[f"model_slot_override"] == expected_override
+    assert fake_config.active_model_source() == f"request"
+
+
+def test_task_cli_disabled_model_override_raises_without_fallback(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Explicit CLI --model on a disabled provider never falls back."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    global_slot = ModelSlotConfig(provider_id=f"global-p", model=f"g1")
+    global_calls: list[str] = []
+
+    def _forbid_global_model(model_id: str):
+        global_calls.append(model_id)
+        raise AssertionError(f"must not fall back to global provider")
+
+    providers = {
+        f"disabled-p": SimpleNamespace(id=f"disabled-p", enabled=False),
+        f"global-p": SimpleNamespace(
+            id=f"global-p",
+            enabled=True,
+            get_chat_model_instance=_forbid_global_model,
+        ),
+    }
+    manager = SimpleNamespace(
+        active_model=global_slot,
+        get_active_model=lambda: global_slot,
+        get_provider=providers.get,
+    )
+    fake_config = AgentProfileConfig(
+        id=f"default",
+        name=f"Default",
+        workspace_dir=str(tmp_path),
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.config.config.load_agent_config",
+        lambda _aid: fake_config,
+    )
+    monkeypatch.setattr(ProviderManager, f"get_instance", lambda: manager)
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(get_instance=lambda: manager),
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda _ws: None,
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.resolve_effective_skills",
+        lambda _ws, _ch: [],
+    )
+    monkeypatch.setattr(
+        AgentBuilder,
+        f"_init_governor",
+        staticmethod(lambda *_a, **_kw: None),
+    )
+    monkeypatch.setattr(
+        AgentBuilder,
+        f"_collect_driver_tools_and_prompts",
+        AsyncMock(return_value=([], [])),
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        [f"task", f"-i", f"secret task", f"-m", f"disabled-p/m1"],
+    )
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ProviderError)
+    assert f"Provider 'disabled-p' is disabled" in str(result.exception)
+    assert not global_calls
