@@ -176,9 +176,10 @@ class OpenAIProvider(Provider):
             "next to base_url, api_key and chat_model "
             "(QWENPAW_SECRET_DIR defaults to <working dir>.secret). "
             "Custom provider files are read at startup, so the change "
-            "takes effect on the next restart; changing base_url in the "
-            "UI drops the declaration again, because it describes the "
-            "endpoint behind that URL."
+            "takes effect on the next restart; changing base_url or "
+            "chat_model in the UI drops the declaration again, because "
+            "it describes the endpoint behind that URL and the request "
+            "protocol it was verified with."
         ),
     )
 

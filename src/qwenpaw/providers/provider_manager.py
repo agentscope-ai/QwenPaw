@@ -86,6 +86,11 @@ PROVIDER_VOLCENGINE_CN_CODINGPLAN = (
 VOLCENGINE_CODINGPLAN_MODELS = _provider_catalog.VOLCENGINE_CODINGPLAN_MODELS
 VOLCENGINE_MODELS = _provider_catalog.VOLCENGINE_MODELS
 
+# The fields that identify the endpoint a capability declaration was
+# verified against: the gateway behind the URL, and the request protocol
+# the chat model class selects.
+_ENDPOINT_CHANGE_FIELDS = frozenset({"base_url", "chat_model"})
+
 
 class ProviderManager(
     ProviderManagerDiscoveryMixin,
@@ -545,15 +550,19 @@ class ProviderManager(
     ) -> None:
         """Drop gateway capability declarations when the endpoint changes.
 
-        ``supports_openai_prompt_cache`` describes one specific endpoint:
-        it says the gateway behind ``base_url`` accepts the OpenAI prompt
-        cache parameters. Carrying the declaration over to a different
-        gateway would apply the old endpoint's capability to a new one
-        that may reject those parameters upstream, so the declaration is
-        dropped when ``base_url`` actually changes and kept for every
-        other update (a name, an API key or any unrelated field).
+        ``supports_openai_prompt_cache`` describes one specific endpoint
+        reached over one request protocol: it says the gateway behind
+        ``base_url`` accepts the OpenAI prompt cache parameters on the
+        API that ``chat_model`` selects. Carrying the declaration over to
+        a different gateway, or to the other protocol of the same one
+        (``OpenAIResponseModel`` posts to ``/responses``,
+        ``OpenAIChatModel`` to ``/chat/completions``), would apply the
+        verified capability where the parameters may be rejected
+        upstream, so the declaration is dropped when ``base_url`` or
+        ``chat_model`` actually changes and kept for every other update
+        (a name, an API key, or resubmitting the current values).
         """
-        if "base_url" not in changed_fields:
+        if not _ENDPOINT_CHANGE_FIELDS.intersection(changed_fields):
             return
         if getattr(provider, "supports_openai_prompt_cache", None):
             provider.supports_openai_prompt_cache = False

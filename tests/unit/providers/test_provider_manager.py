@@ -4444,17 +4444,52 @@ def _write_custom_gateway(secret_dir, **overrides) -> None:
     )
 
 
-def test_custom_provider_prompt_cache_declaration_dropped_on_url_change(
-    isolated_secret_dir,
-) -> None:
-    """A Base URL change drops the endpoint capability declaration.
+def _console_save_payload(**changed) -> dict:
+    """Build the payload the console submits on every provider save.
 
-    The declaration describes one gateway: the one behind ``base_url``.
-    Keeping it across a Base URL change would apply the old gateway's
-    capability to a new one that may reject the prompt cache parameters
-    upstream, so the update clears it and the persisted provider file
-    carries the cleared declaration.
+    Untouched fields are present as ``None``: the console always sends the
+    whole form, so an update must react only to values that changed.
     """
+    config = dict.fromkeys(
+        (
+            "enabled",
+            "api_key",
+            "base_url",
+            "chat_model",
+            "generate_kwargs",
+            "custom_headers",
+            "auth_mode",
+        ),
+    )
+    config.update(changed)
+    return config
+
+
+async def _save_provider(manager, update_path: str, config: dict) -> bool:
+    """Save a custom provider through the sync or the console path."""
+    if update_path == "async":
+        # The console persists provider settings through the async path.
+        return await manager.update_provider_async("my-gateway", config)
+    return manager.update_provider("my-gateway", config)
+
+
+def _assert_prompt_cache_rejected(provider, protocol: str) -> None:
+    """Both explicit prompt cache parameters must fail closed."""
+    for name in ("prompt_cache_key", "prompt_cache_retention"):
+        with pytest.raises(
+            ValueError,
+            match=f"Unsupported cache control: {name}",
+        ):
+            provider.prepare_request("gpt-x", protocol, {name: "value"})
+
+
+async def _assert_declaration_dropped_after(
+    isolated_secret_dir,
+    update_path: str,
+    change: dict,
+    protocol: str,
+) -> None:
+    """Update, save and reload, then expect the declaration to be gone."""
     _write_custom_gateway(isolated_secret_dir)
 
     manager = ProviderManager()
@@ -4462,41 +4497,106 @@ def test_custom_provider_prompt_cache_declaration_dropped_on_url_change(
     assert provider is not None
     assert provider.supports_openai_prompt_cache is True
 
-    assert manager.update_provider(
-        "my-gateway",
-        {"base_url": "https://other-gateway.example.com/v1"},
+    assert await _save_provider(
+        manager,
+        update_path,
+        _console_save_payload(**change),
     )
 
-    # The declaration is gone in memory and in the persisted file.
+    # The declaration is gone in memory ...
+    live = manager.get_provider("my-gateway")
+    assert live is not None
+    assert live.supports_openai_prompt_cache is False
+
+    # ... and in the saved file: the reloaded provider refuses the
+    # prompt cache parameters for the protocol it now speaks.
     reloaded = ProviderManager().get_provider("my-gateway")
     assert reloaded is not None
-    assert reloaded.base_url == "https://other-gateway.example.com/v1"
+    assert reloaded.model_protocol("gpt-x") == protocol
     assert reloaded.supports_openai_prompt_cache is False
-    with pytest.raises(ValueError, match="Unsupported cache control"):
-        reloaded.prepare_request(
-            "gpt-x",
-            "responses",
-            {"prompt_cache_key": "my-stable-key"},
-        )
+    _assert_prompt_cache_rejected(reloaded, protocol)
 
 
-def test_custom_provider_prompt_cache_declaration_kept_on_other_updates(
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+async def test_custom_provider_prompt_cache_declaration_dropped_on_url_change(
     isolated_secret_dir,
+    update_path,
+) -> None:
+    """A Base URL change drops the endpoint capability declaration.
+
+    The declaration describes one gateway: the one behind ``base_url``.
+    Keeping it across a Base URL change would apply the old gateway's
+    capability to a new one that may reject the prompt cache parameters
+    upstream, so the update clears it and the persisted provider file
+    carries the cleared declaration. The console saves through the async
+    path, so both update paths are covered.
+    """
+    await _assert_declaration_dropped_after(
+        isolated_secret_dir,
+        update_path,
+        change={"base_url": "https://other-gateway.example.com/v1"},
+        protocol="responses",
+    )
+
+
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+async def test_custom_provider_prompt_cache_declaration_dropped_on_protocol(
+    isolated_secret_dir,
+    update_path,
+) -> None:
+    """A protocol change drops the endpoint capability declaration.
+
+    The declaration also describes one request protocol. Switching
+    ``chat_model`` from ``OpenAIResponseModel`` to ``OpenAIChatModel``
+    keeps the gateway but moves its requests from ``/responses`` to
+    ``/chat/completions``, and a gateway that accepts the prompt cache
+    parameters on one of them may reject them on the other. The saved
+    provider must therefore carry the cleared declaration, so that the
+    Chat requests made after a reload are refused these parameters again.
+    """
+    await _assert_declaration_dropped_after(
+        isolated_secret_dir,
+        update_path,
+        change={"chat_model": "OpenAIChatModel"},
+        protocol="chat",
+    )
+
+
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "Renamed Gateway"},
+        {"chat_model": "OpenAIResponseModel"},
+    ],
+    ids=["rename", "unchanged-protocol"],
+)
+async def test_custom_provider_prompt_cache_declaration_kept_on_other_updates(
+    isolated_secret_dir,
+    update_path,
+    change,
 ) -> None:
     """An update that leaves the endpoint alone keeps the declaration.
 
-    The declaration belongs to the endpoint, so only a Base URL change
-    invalidates it; a rename or any other field must not silently close
-    the prompt cache gate of a gateway the user has verified.
+    The declaration belongs to the endpoint and its protocol, so only a
+    real change of ``base_url`` or ``chat_model`` invalidates it. A
+    rename, or a console save that submits the unchanged protocol along
+    with the rest of the form, must not silently close the prompt cache
+    gate of a gateway the user has verified.
     """
     _write_custom_gateway(isolated_secret_dir)
 
     manager = ProviderManager()
-    assert manager.update_provider("my-gateway", {"name": "Renamed Gateway"})
+    assert await _save_provider(
+        manager,
+        update_path,
+        _console_save_payload(**change),
+    )
 
     reloaded = ProviderManager().get_provider("my-gateway")
     assert reloaded is not None
-    assert reloaded.name == "Renamed Gateway"
+    for field, value in change.items():
+        assert getattr(reloaded, field) == value
     assert reloaded.supports_openai_prompt_cache is True
     prepared = reloaded.prepare_request(
         "gpt-x",
