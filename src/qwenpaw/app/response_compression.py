@@ -1,11 +1,31 @@
 # -*- coding: utf-8 -*-
-"""Compress complete JSON and text responses without delaying streams."""
+"""Compress complete text-like responses without delaying streams.
+
+Covers API JSON alongside the text-based assets the Console serves, so a
+deployment without a reverse proxy or CDN does not ship multi-megabyte
+JavaScript bundles uncompressed.
+"""
 
 import asyncio
 import gzip
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+# Media types that compress well and are delivered as a single body. Streaming
+# types (SSE, chunked text) and already-compressed binaries stay untouched.
+COMPRESSIBLE_MEDIA_TYPES = frozenset(
+    {
+        "application/json",
+        "application/javascript",
+        "application/manifest+json",
+        "application/x-javascript",
+        "image/svg+xml",
+        "text/css",
+        "text/javascript",
+        "text/plain",
+    },
+)
 
 
 class ResponseCompressionMiddleware:
@@ -62,7 +82,7 @@ class ResponseCompressionMiddleware:
                     and not message.get("more_body", False)
                     and start["status"] == 200
                     and len(body) >= self.minimum_size
-                    and media_type in {"application/json", "text/plain"}
+                    and media_type in COMPRESSIBLE_MEDIA_TYPES
                     and "content-encoding" not in headers
                     and "content-disposition" not in headers
                     and "content-range" not in headers
