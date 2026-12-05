@@ -10,6 +10,7 @@
 
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { pluginSystem } from "./hostExternals";
+import { ensureHostSdkInstalled } from "./hostSdk/install";
 import { loadAllPlugins } from "./usePluginLoader";
 import type { PluginRouteDeclaration } from "./hostExternals";
 import {
@@ -86,11 +87,10 @@ export function PluginProvider({ children }: { children: React.ReactNode }) {
     });
 
     const initialize = async () => {
-      const [{ installHostSdk }, { registerBuiltinCards }] = await Promise.all([
-        import("./hostSdk/install"),
+      const [{ registerBuiltinCards }] = await Promise.all([
         import("../components/Chat/ToolCards/registerBuiltinCards"),
+        ensureHostSdkInstalled(),
       ]);
-      installHostSdk();
       registerBuiltinCards();
       return loadAllPlugins();
     };

@@ -475,3 +475,27 @@ export function installHostSdk(): void {
   if (!host.fetch) host.fetch = hostFetch;
   if (!host.openExternalLink) host.openExternalLink = openExternalLink;
 }
+
+let installPending: Promise<void> | undefined;
+
+/**
+ * Shared install gate awaited before any plugin bundle is evaluated, so
+ * route-level loads cannot outrun the idle-scheduled startup install.
+ * A failed install clears the promise so later loads can retry.
+ */
+export function ensureHostSdkInstalled(): Promise<void> {
+  installPending ??= Promise.resolve()
+    .then(() => {
+      installHostSdk();
+    })
+    .catch((error: unknown) => {
+      installPending = undefined;
+      throw error;
+    });
+  return installPending;
+}
+
+/** Reset the shared install gate between unit tests. */
+export function resetHostSdkInstallForTests(): void {
+  installPending = undefined;
+}

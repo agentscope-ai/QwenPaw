@@ -6,6 +6,10 @@ import { routeRegistry } from "./registry/store";
 import { subscribeToPluginChanges } from "../utils/pluginChangeEvents";
 import { harnessRegistry, refreshHarnessCatalog } from "./harnesses";
 import { loadHostUiDependencies } from "./hostUiDependencies";
+import {
+  ensureHostSdkInstalled,
+  resetHostSdkInstallForTests,
+} from "./hostSdk/install";
 
 interface FrontendPluginInfo {
   id: string;
@@ -111,6 +115,7 @@ async function executePluginScript(plugin: FrontendPluginInfo): Promise<void> {
   // Every startup, PawApp install, and reload evaluates through here.
   // Keep availability checks after this await: preparation can be slow.
   await loadHostUiDependencies();
+  await ensureHostSdkInstalled();
   if (started !== revision) {
     if (!harness) {
       const current = (await fetchFrontendPlugins()).find(
@@ -278,6 +283,7 @@ export function reloadFrontendPlugin(pluginId: string): Promise<boolean> {
 /** Reset pending loads between unit tests. */
 export function resetPawAppLoaderForTests(): void {
   loadingPlugins.clear();
+  resetHostSdkInstallForTests();
   stopChanges?.();
   stopChanges = undefined;
   revision = 0;
