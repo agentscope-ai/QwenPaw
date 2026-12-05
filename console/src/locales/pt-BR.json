@@ -4729,6 +4729,7 @@
         "disabled": "Desativado",
         "noModels": "Nenhum modelo configurado",
         "account": "Conta",
+        "adminNote": "Nota do administrador",
         "accountSettings": "Configurações da conta",
         "enabled": "Conta ativada",
         "instances": "Instâncias",

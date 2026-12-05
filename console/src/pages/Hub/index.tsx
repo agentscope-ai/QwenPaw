@@ -509,9 +509,15 @@ export default function HubPage() {
     username: string;
     password: string;
     role: HubUser["role"];
+    admin_note?: string;
   }) => {
     try {
-      await hubApi.createUser(values.username, values.password, values.role);
+      await hubApi.createUser(
+        values.username,
+        values.password,
+        values.role,
+        values.admin_note?.trim(),
+      );
       setUserModalOpen(false);
       userForm.resetFields();
       await loadUsers(1);
@@ -525,7 +531,7 @@ export default function HubPage() {
 
   const updateUser = async (
     user: HubUser,
-    patch: Partial<Pick<HubUser, "role" | "disabled">>,
+    patch: Partial<Pick<HubUser, "role" | "disabled" | "admin_note">>,
   ) => {
     setBusyId(user.user_id);
     try {
@@ -977,6 +983,7 @@ export default function HubPage() {
                 onPage={loadUsers}
                 onCreate={() => setUserModalOpen(true)}
                 onUpdate={updateUser}
+                updatingId={busyId}
               />
             )}
             {section === "credentials" && (
@@ -1238,6 +1245,12 @@ export default function HubPage() {
             ]}
           >
             <Input.Password />
+          </Form.Item>
+          <Form.Item
+            label={t("hub.governance.users.adminNote")}
+            name="admin_note"
+          >
+            <Input.TextArea maxLength={512} rows={2} />
           </Form.Item>
           <Form.Item label={t("hub.userForm.role")} name="role">
             <Select
