@@ -2836,9 +2836,41 @@ export default function ChatPage() {
   //    enqueue, so we don't slip into a direct SDK send during the brief
   //    idle window between two queued items.
   useEffect(() => {
-    if (!MESSAGE_QUEUE_ENABLED) return;
     const handleEnterEnqueue = (e: KeyboardEvent) => {
       if (!isChatActive() || e.key !== "Enter" || e.shiftKey) return;
+      // Plain Enter in the Android composer belongs to the keyboard or its
+      // completion menu. Bypass both keyboard enqueue paths.
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.target instanceof HTMLTextAreaElement &&
+        e.target.matches(
+          'textarea[data-quote-composer][enterkeyhint="enter"]',
+        ) &&
+        chatMessagesAreaRef.current?.contains(e.target)
+      ) {
+        if (
+          !MESSAGE_QUEUE_ENABLED &&
+          usesQwenPawBackend &&
+          chatLoadingRef.current &&
+          !e.isComposing
+        ) {
+          // The SDK captures Enter for steering before the textarea receives it.
+          // Its mention popup handles Enter itself while its listbox is open.
+          const popup = e.target
+            .closest("[aria-describedby]")
+            ?.getAttribute("aria-describedby");
+          if (
+            !popup ||
+            !document.getElementById(popup)?.querySelector('[role="listbox"]')
+          ) {
+            e.stopPropagation();
+          }
+        }
+        return;
+      }
+      if (!MESSAGE_QUEUE_ENABLED) return;
       if (!sdkSessionAdapter.isReady(chatIdRef.current) || isSessionTransition)
         return;
       const hasCtrl = e.ctrlKey || e.metaKey;
@@ -2901,6 +2933,7 @@ export default function ChatPage() {
     queueKey,
     sdkSessionAdapter,
     isSessionTransition,
+    usesQwenPawBackend,
   ]);
 
   const handleQueueRemove = useCallback(
