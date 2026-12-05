@@ -1249,9 +1249,11 @@
     "scheduleTimezone": "Часовой пояс",
     "cronType": "Частота",
     "cronTypeHourly": "Каждый час",
+    "cronHourInterval": "Интервал в часах",
+    "cronMinuteOfHour": "Минута каждого часа",
     "cronTypeDaily": "Ежедневно",
     "cronTypeWeekly": "Еженедельно",
-    "cronTypeCustom": "Пользовательский",
+    "cronTypeCustom": "Своё выражение cron",
     "cronTime": "Время",
     "cronDaysOfWeek": "Дни недели",
     "cronDayMon": "Понедельник",
@@ -2540,6 +2542,8 @@
     "openDirectory": "Открыть {{name}}"
   },
   "agentConfig": {
+    "lastDreamSuccess": "Последний успешный запуск Dream",
+    "noDreamSuccess": "Записей нет",
     "title": "Конфигурация",
     "projectDirectoryTitle": "Рабочее пространство Agent по умолчанию",
     "projectDirectoryDescription": "Рабочее пространство Agent по умолчанию для файлов и команд.",

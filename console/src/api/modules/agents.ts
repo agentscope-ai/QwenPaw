@@ -50,6 +50,7 @@ export interface ReMeMemoryStatusResponse {
     reindexing: boolean;
     embedding_reindex_required: boolean;
     embedding_reindex_undo_available: boolean;
+    last_dream_success_at?: string | null;
   };
 }
 

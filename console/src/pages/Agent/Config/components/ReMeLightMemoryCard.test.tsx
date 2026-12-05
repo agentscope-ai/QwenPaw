@@ -1758,6 +1758,55 @@ describe("reranker validation", () => {
   });
 });
 
+describe("Auto-Dream scheduling", () => {
+  it("shows the last successful Dream from the agent runtime", async () => {
+    const timestamp = "2026-07-11T09:30:00Z";
+    vi.spyOn(agentsApi, "getMemoryRuntimeStatus").mockResolvedValue({
+      ...memoryStatus.runtime,
+      last_dream_success_at: timestamp,
+    });
+    vi.spyOn(agentsApi, "getMemoryStatus").mockResolvedValue(memoryStatus);
+    useAgentStore.setState({ selectedAgent: "bot" });
+    const { container } = renderWithProviders(<MemoryForm withRuntimeStatus />);
+    await waitFor(() =>
+      expect(container.querySelector("time[datetime]")).toHaveAttribute(
+        "datetime",
+        timestamp,
+      ),
+    );
+  });
+
+  it("writes the hourly preset and its minute to the Dream cron field", () => {
+    const onValuesChange = vi.fn();
+    renderWithProviders(<MemoryForm onValuesChange={onValuesChange} />);
+
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: "agentConfig.memoryScheduledOrganizeTitle",
+      }),
+    );
+    const panel = within(
+      screen
+        .getByRole("heading", {
+          name: "agentConfig.memoryOrganizeSectionTitle",
+        })
+        .closest("section")!,
+    );
+    fireEvent.click(
+      panel.getByRole("radio", { name: "cronJobs.cronTypeHourly" }),
+    );
+    fireEvent.change(
+      panel.getByRole("spinbutton", { name: "cronJobs.cronMinuteOfHour" }),
+      { target: { value: "1" } },
+    );
+
+    expect(onValuesChange).toHaveBeenLastCalledWith(
+      { reme_light_memory_config: { dream_cron: "1 * * * *" } },
+      expect.anything(),
+    );
+  });
+});
+
 describe("isValidDreamCronShape", () => {
   it("accepts a five-field cron expression", () => {
     expect(isValidDreamCronShape("0 23 * * *")).toBe(true);

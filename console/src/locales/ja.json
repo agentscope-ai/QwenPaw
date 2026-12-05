@@ -1247,9 +1247,11 @@
     "scheduleTimezone": "タイムゾーン",
     "cronType": "頻度",
     "cronTypeHourly": "毎時",
+    "cronHourInterval": "実行間隔（時間）",
+    "cronMinuteOfHour": "毎時の実行分",
     "cronTypeDaily": "毎日",
     "cronTypeWeekly": "毎週",
-    "cronTypeCustom": "カスタム",
+    "cronTypeCustom": "カスタム（cron 式）",
     "cronTime": "時刻",
     "cronDaysOfWeek": "曜日",
     "cronDayMon": "月曜日",
@@ -2523,6 +2525,8 @@
     "openDirectory": "{{name}} を開く"
   },
   "agentConfig": {
+    "lastDreamSuccess": "最後に成功した Dream",
+    "noDreamSuccess": "記録なし",
     "title": "設定",
     "projectDirectoryTitle": "既定の Agent ワークスペース",
     "projectDirectoryDescription": "ファイルとコマンドで使用する既定の Agent ワークスペースです。",

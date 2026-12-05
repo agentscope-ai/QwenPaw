@@ -2578,9 +2578,11 @@
     "scheduleTimezone": "Zona Waktu",
     "cronType": "Frekuensi",
     "cronTypeHourly": "Per jam",
+    "cronHourInterval": "Interval dalam jam",
+    "cronMinuteOfHour": "Menit pada setiap jam",
     "cronTypeDaily": "Harian",
     "cronTypeWeekly": "Mingguan",
-    "cronTypeCustom": "Kustom",
+    "cronTypeCustom": "Kustom (cron)",
     "cronTime": "Waktu",
     "cronDaysOfWeek": "Hari dalam Minggu",
     "cronDayMon": "Senin",
@@ -4492,6 +4494,8 @@
     "openDirectory": "Buka {{name}}"
   },
   "agentConfig": {
+    "lastDreamSuccess": "Dream terakhir yang berhasil",
+    "noDreamSuccess": "Belum ada catatan",
     "title": "Konfigurasi",
     "projectDirectoryTitle": "Workspace Agent bawaan",
     "projectDirectoryDescription": "Workspace Agent bawaan untuk file dan perintah.",
