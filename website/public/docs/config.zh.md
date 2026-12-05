@@ -580,6 +580,8 @@ ReMe wrapper 默认限制为**单次 Auto-Memory 最多 5 张图**，
 | `language`            | string        | `"zh"`                                   | 智能体语言（`zh` / `en` / `ru`） |
 | `system_prompt_files` | array[string] | `["AGENTS.md", "SOUL.md", "PROFILE.md"]` | 加载到系统提示词的人设文件列表   |
 
+`language` 为 `zh` 时，内置执行约定使用中文。选择其他智能体语言时，执行约定使用英文。
+
 **人设文件** 定义智能体的行为和个性，存放在工作区目录下。你可以：
 
 - 在控制台的 **智能体 → 工作区** 页面管理人设文件（编辑、启用/禁用、调整顺序）

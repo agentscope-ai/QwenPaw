@@ -660,6 +660,8 @@ request succeeded. Changes affect runtime state only after the configuration is 
 | `language`            | string        | `"zh"`                                   | Agent language (`zh` / `en` / `ru`)             |
 | `system_prompt_files` | array[string] | `["AGENTS.md", "SOUL.md", "PROFILE.md"]` | List of persona files loaded into system prompt |
 
+When `language` is `zh`, the built-in execution contract appears in Chinese. Other agent languages use the English contract.
+
 **Persona files** define agent behavior and personality, stored in the workspace directory. You can:
 
 - Manage persona files in the Console's **Agent → Workspace** page (edit, enable/disable, reorder)
