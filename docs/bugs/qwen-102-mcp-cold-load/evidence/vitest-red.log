@@ -1,0 +1,92 @@
+
+[1m[30m[46m RUN [49m[39m[22m [36mv4.1.10 [39m[90m/Users/mazhijian/multica_workspaces_local/qwenpaw-a1bdf88efefe/qwen-102-807979bf874e/worktree/console[39m
+
+[90mstdout[2m | src/plugins/usePluginLoader.mcpColdLoad.test.tsx
+[22m[39m🌐 i18next is made possible by our own product, Locize — consider powering your project with managed localization (AI, CDN, integrations): https://locize.com 💙
+
+[90mstdout[2m | src/plugins/usePluginLoader.mcpColdLoad.test.tsx[2m > [22m[2mQWEN-102 route-level plugin load vs host SDK install[2m > [22m[2mrenders the wrapped MCP route without a TypeError
+[22m[39m[QwenPaw audit] route.add core.mcp by core
+
+[90mstdout[2m | src/plugins/usePluginLoader.mcpColdLoad.test.tsx[2m > [22m[2mQWEN-102 route-level plugin load vs host SDK install[2m > [22m[2mrenders the wrapped MCP route without a TypeError
+[22m[39m[QwenPaw audit] route.wrap core.mcp by qwenpaw-mcp
+
+TypeError: sdk.host.useSelectedAgent is not a function
+    at MCPManagement (data:text/javascript,const%20sdk%20%3D%20window.QwenPaw%3B%0Asdk.route.wrap(%22qwenpaw-mcp%22%2C%20%22core.mcp%22%2C%20()%20%3D%3E%20%7B%0A%20%20function%20MCPManagement()%20%7B%0A%20%20%20%20const%20agent%20%3D%20sdk.host.useSelectedAgent()%3B%0A%20%20%20%20return%20sdk.host.React.createElement(%22div%22%2C%20null%2C%20agent.id)%3B%0A%20%20%7D%0A%20%20return%20MCPManagement%3B%0A%7D)%3B:4:28)
+    at renderWithHooks (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/react-dom/cjs/react-dom.development.js:15486:18)
+    at mountIndeterminateComponent (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/react-dom/cjs/react-dom.development.js:20103:13)
+    at beginWork (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/react-dom/cjs/react-dom.development.js:21626:16)
+    at HTMLUnknownElement.callCallback (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/react-dom/cjs/react-dom.development.js:4164:14)
+    at HTMLUnknownElement.callTheUserObjectsOperation (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/generated/idl/EventListener.js:26:30)
+    at innerInvokeEventListeners (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/jsdom/living/events/EventTarget-impl.js:360:16)
+    at invokeEventListeners (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/jsdom/living/events/EventTarget-impl.js:296:3)
+    at HTMLUnknownElementImpl._dispatch (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/jsdom/living/events/EventTarget-impl.js:243:9)
+    at HTMLUnknownElementImpl.dispatchEvent (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/jsdom/living/events/EventTarget-impl.js:114:17)
+TypeError: sdk.host.useSelectedAgent is not a function
+    at MCPManagement (data:text/javascript,const%20sdk%20%3D%20window.QwenPaw%3B%0Asdk.route.wrap(%22qwenpaw-mcp%22%2C%20%22core.mcp%22%2C%20()%20%3D%3E%20%7B%0A%20%20function%20MCPManagement()%20%7B%0A%20%20%20%20const%20agent%20%3D%20sdk.host.useSelectedAgent()%3B%0A%20%20%20%20return%20sdk.host.React.createElement(%22div%22%2C%20null%2C%20agent.id)%3B%0A%20%20%7D%0A%20%20return%20MCPManagement%3B%0A%7D)%3B:4:28)
+    at renderWithHooks (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/react-dom/cjs/react-dom.development.js:15486:18)
+    at mountIndeterminateComponent (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/react-dom/cjs/react-dom.development.js:20103:13)
+    at beginWork (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/react-dom/cjs/react-dom.development.js:21626:16)
+    at HTMLUnknownElement.callCallback (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/react-dom/cjs/react-dom.development.js:4164:14)
+    at HTMLUnknownElement.callTheUserObjectsOperation (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/generated/idl/EventListener.js:26:30)
+    at innerInvokeEventListeners (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/jsdom/living/events/EventTarget-impl.js:360:16)
+    at invokeEventListeners (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/jsdom/living/events/EventTarget-impl.js:296:3)
+    at HTMLUnknownElementImpl._dispatch (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/jsdom/living/events/EventTarget-impl.js:243:9)
+    at HTMLUnknownElementImpl.dispatchEvent (/Users/mazhijian/Documents/Project_2026/P01_LLM/C02_Solutions/QwenPawQoder/console/node_modules/jsdom/lib/jsdom/living/events/EventTarget-impl.js:114:17)
+[90mstderr[2m | src/plugins/usePluginLoader.mcpColdLoad.test.tsx[2m > [22m[2mQWEN-102 route-level plugin load vs host SDK install[2m > [22m[2mrenders the wrapped MCP route without a TypeError
+[22m[39mThe above error occurred in the <MCPManagement> component:
+
+    at MCPManagement (data:text/javascript,const%20sdk%20%3D%20window.QwenPaw%3B%0Asdk.route.wrap(%22qwenpaw-mcp%22%2C%20%22core.mcp%22%2C%20()%20%3D%3E%20%7B%0A%20%20function%20MCPManagement()%20%7B%0A%20%20%20%20const%20agent%20%3D%20sdk.host.useSelectedAgent()%3B%0A%20%20%20%20return%20sdk.host.React.createElement(%22div%22%2C%20null%2C%20agent.id)%3B%0A%20%20%7D%0A%20%20return%20MCPManagement%3B%0A%7D)%3B:4:28)
+
+Consider adding an error boundary to your tree to customize error handling behavior.
+Visit https://reactjs.org/link/error-boundaries to learn more about error boundaries.
+
+[90mstdout[2m | src/plugins/usePluginLoader.mcpColdLoad.test.tsx[2m > [22m[2mQWEN-102 route-level plugin load vs host SDK install[2m > [22m[2minstalls host hooks before the route-level load resolves
+[22m[39m[QwenPaw audit] route.add core.mcp by core
+
+ [31m❯[39m src/plugins/usePluginLoader.mcpColdLoad.test.tsx [2m([22m[2m2 tests[22m[2m | [22m[31m2 failed[39m[2m)[22m[32m 206[2mms[22m[39m
+[31m     [31m×[31m renders the wrapped MCP route without a TypeError[39m[32m 195[2mms[22m[39m
+[31m     [31m×[31m installs host hooks before the route-level load resolves[39m[32m 8[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 2 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/plugins/usePluginLoader.mcpColdLoad.test.tsx[2m > [22mQWEN-102 route-level plugin load vs host SDK install[2m > [22mrenders the wrapped MCP route without a TypeError
+[31m[1mAssertionError[22m: expected [Function] to not throw an error but 'TypeError: sdk.host.useSelectedAgent …' was thrown[39m
+
+[32m- Expected:[39m
+undefined
+
+[31m+ Received:[39m
+"TypeError: sdk.host.useSelectedAgent is not a function"
+
+[36m [2m❯[22m src/plugins/usePluginLoader.mcpColdLoad.test.tsx:[2m115:69[22m[39m
+    [90m113|[39m     [34mexpect[39m(route)[33m.[39m[34mtoBeDefined[39m()[33m;[39m
+    [90m114|[39m     [35mconst[39m { render } [33m=[39m [35mawait[39m [35mimport[39m([32m"@testing-library/react"[39m)[33m;[39m
+    [90m115|[39m     expect(() => render(React.createElement(route!.Component))).not.to…
+    [90m   |[39m                                                                     [31m^[39m
+    [90m116|[39m   })[33m;[39m
+    [90m117|[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m src/plugins/usePluginLoader.mcpColdLoad.test.tsx[2m > [22mQWEN-102 route-level plugin load vs host SDK install[2m > [22minstalls host hooks before the route-level load resolves
+[31m[1mAssertionError[22m: expected 'undefined' to be 'function' // Object.is equality[39m
+
+Expected: [32m"[7mf[27mun[7mction[27m"[39m
+Received: [31m"un[7mdefined[27m"[39m
+
+[36m [2m❯[22m src/plugins/usePluginLoader.mcpColdLoad.test.tsx:[2m120:57[22m[39m
+    [90m118|[39m   it("installs host hooks before the route-level load resolves", async…
+    [90m119|[39m     [35mawait[39m [34mensureFrontendPlugin[39m([32m"qwenpaw-mcp"[39m)[33m;[39m
+    [90m120|[39m     expect(typeof window.QwenPaw.host.useSelectedAgent).toBe("function…
+    [90m   |[39m                                                         [31m^[39m
+    [90m121|[39m     [34mexpect[39m([35mtypeof[39m window[33m.[39m[33mQwenPaw[39m[33m.[39mhost[33m.[39museLocale)[33m.[39m[34mtoBe[39m([32m"function"[39m)[33m;[39m
+    [90m122|[39m   })[33m;[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m2 failed[39m[22m[90m (2)[39m
+[2m   Start at [22m 10:23:08
+[2m   Duration [22m 10.55s[2m (transform 1.59s, setup 307ms, import 7.45s, tests 206ms, environment 2.24s)[22m
+

@@ -1,0 +1,600 @@
+{
+  "meta": {
+    "issue": "QWEN-102",
+    "chromium_executable": "/Users/mazhijian/Library/Caches/ms-playwright/chromium-1223/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "base_url": "http://127.0.0.1:7103",
+    "runs_per_group": 3,
+    "settle_ms": 20000,
+    "browser_version": "148.0.7778.96",
+    "playwright_core_resolved_from": "/Users/mazhijian/miniconda3/envs/qwenpaw-qoder/lib/python3.12/site-packages/playwright/driver/package",
+    "started_at": "2026-12-05T02:11:44.080Z",
+    "node_version": "v24.22.1",
+    "finished_at": "2026-12-05T02:13:19.924Z"
+  },
+  "summary": {
+    "cold_pageerror_counts": [
+      2,
+      2,
+      2
+    ],
+    "hot_pageerror_counts": [
+      0,
+      0,
+      0
+    ],
+    "cold_typeof_useSelectedAgent_early": [
+      "no-host",
+      "no-host",
+      "no-host"
+    ],
+    "cold_typeof_useSelectedAgent_late": [
+      "function",
+      "function",
+      "function"
+    ],
+    "cold_typeof_useSelectedAgent_at_first_error": [
+      "undefined",
+      "undefined",
+      "undefined"
+    ],
+    "hot_typeof_useSelectedAgent_before_nav": [
+      "no-host",
+      "no-host",
+      "no-host"
+    ],
+    "hot_typeof_useSelectedAgent_late": [
+      "function",
+      "function",
+      "function"
+    ],
+    "cold_root_children_late": [
+      1,
+      1,
+      1
+    ],
+    "hot_root_children_late": [
+      1,
+      1,
+      1
+    ],
+    "cold_first_errors": [
+      "s.host.useSelectedAgent is not a function",
+      "s.host.useSelectedAgent is not a function",
+      "s.host.useSelectedAgent is not a function"
+    ],
+    "reproduced": true
+  },
+  "runs": [
+    {
+      "group": "cold",
+      "run": 1,
+      "started_at": "2026-12-05T02:11:46.349Z",
+      "navigation": {
+        "method": "goto",
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "probe_early": {
+        "hasNamespace": false,
+        "typeofUseSelectedAgent": "no-host",
+        "typeofUseLocale": "no-host",
+        "typeofFetch": "no-host",
+        "typeofReact": "no-host",
+        "hostKeys": [],
+        "rootChildren": 1,
+        "bodyTextLength": 15,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "probe_late": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "function",
+        "typeofUseLocale": "function",
+        "typeofFetch": "function",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession",
+          "useTheme",
+          "useLocale",
+          "useSelectedAgent",
+          "useCurrentSession",
+          "getSelectedAgentId",
+          "selectAgent",
+          "getCurrentSessionId",
+          "fetch",
+          "openExternalLink"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 293,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "host_ready_wait": null,
+      "settle_wait": {
+        "ok": true,
+        "value": true
+      },
+      "screenshots": {
+        "cold_early": "cold-1-early.png",
+        "settled": "cold-1-settled.png"
+      },
+      "pageerror_count": 2,
+      "first_pageerror": {
+        "t_ms": 5348,
+        "name": "TypeError",
+        "message": "s.host.useSelectedAgent is not a function",
+        "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/87c1cd61-853d-4fee-ae9e-ca159c537fc2:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+      },
+      "pageerrors": [
+        {
+          "t_ms": 5348,
+          "name": "TypeError",
+          "message": "s.host.useSelectedAgent is not a function",
+          "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/87c1cd61-853d-4fee-ae9e-ca159c537fc2:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+        },
+        {
+          "t_ms": 5404,
+          "name": "TypeError",
+          "message": "s.host.useSelectedAgent is not a function",
+          "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/87c1cd61-853d-4fee-ae9e-ca159c537fc2:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+        }
+      ],
+      "console_errors": [],
+      "console_warnings": [],
+      "requestfailed": [],
+      "probe_at_first_error": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "undefined",
+        "typeofUseLocale": "undefined",
+        "typeofFetch": "undefined",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 293,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "finished_at": "2026-12-05T02:11:55.368Z"
+    },
+    {
+      "group": "cold",
+      "run": 2,
+      "started_at": "2026-12-05T02:11:57.312Z",
+      "navigation": {
+        "method": "goto",
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "probe_early": {
+        "hasNamespace": false,
+        "typeofUseSelectedAgent": "no-host",
+        "typeofUseLocale": "no-host",
+        "typeofFetch": "no-host",
+        "typeofReact": "no-host",
+        "hostKeys": [],
+        "rootChildren": 1,
+        "bodyTextLength": 15,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "probe_late": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "function",
+        "typeofUseLocale": "function",
+        "typeofFetch": "function",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession",
+          "useTheme",
+          "useLocale",
+          "useSelectedAgent",
+          "useCurrentSession",
+          "getSelectedAgentId",
+          "selectAgent",
+          "getCurrentSessionId",
+          "fetch",
+          "openExternalLink"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 293,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "host_ready_wait": null,
+      "settle_wait": {
+        "ok": true,
+        "value": true
+      },
+      "screenshots": {
+        "cold_early": "cold-2-early.png",
+        "settled": "cold-2-settled.png"
+      },
+      "pageerror_count": 2,
+      "first_pageerror": {
+        "t_ms": 5420,
+        "name": "TypeError",
+        "message": "s.host.useSelectedAgent is not a function",
+        "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/36be6085-7c85-4910-98a3-6af0f205cae7:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+      },
+      "pageerrors": [
+        {
+          "t_ms": 5420,
+          "name": "TypeError",
+          "message": "s.host.useSelectedAgent is not a function",
+          "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/36be6085-7c85-4910-98a3-6af0f205cae7:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+        },
+        {
+          "t_ms": 5503,
+          "name": "TypeError",
+          "message": "s.host.useSelectedAgent is not a function",
+          "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/36be6085-7c85-4910-98a3-6af0f205cae7:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+        }
+      ],
+      "console_errors": [],
+      "console_warnings": [],
+      "requestfailed": [],
+      "probe_at_first_error": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "undefined",
+        "typeofUseLocale": "undefined",
+        "typeofFetch": "undefined",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 293,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "finished_at": "2026-12-05T02:12:06.808Z"
+    },
+    {
+      "group": "cold",
+      "run": 3,
+      "started_at": "2026-12-05T02:12:08.585Z",
+      "navigation": {
+        "method": "goto",
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "probe_early": {
+        "hasNamespace": false,
+        "typeofUseSelectedAgent": "no-host",
+        "typeofUseLocale": "no-host",
+        "typeofFetch": "no-host",
+        "typeofReact": "no-host",
+        "hostKeys": [],
+        "rootChildren": 1,
+        "bodyTextLength": 15,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "probe_late": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "function",
+        "typeofUseLocale": "function",
+        "typeofFetch": "function",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession",
+          "useTheme",
+          "useLocale",
+          "useSelectedAgent",
+          "useCurrentSession",
+          "getSelectedAgentId",
+          "selectAgent",
+          "getCurrentSessionId",
+          "fetch",
+          "openExternalLink"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 293,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "host_ready_wait": null,
+      "settle_wait": {
+        "ok": true,
+        "value": true
+      },
+      "screenshots": {
+        "cold_early": "cold-3-early.png",
+        "settled": "cold-3-settled.png"
+      },
+      "pageerror_count": 2,
+      "first_pageerror": {
+        "t_ms": 10558,
+        "name": "TypeError",
+        "message": "s.host.useSelectedAgent is not a function",
+        "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/d28849d9-225f-481b-aef3-de226efbb741:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+      },
+      "pageerrors": [
+        {
+          "t_ms": 10558,
+          "name": "TypeError",
+          "message": "s.host.useSelectedAgent is not a function",
+          "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/d28849d9-225f-481b-aef3-de226efbb741:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+        },
+        {
+          "t_ms": 10607,
+          "name": "TypeError",
+          "message": "s.host.useSelectedAgent is not a function",
+          "stack": "TypeError: s.host.useSelectedAgent is not a function\n    at v (blob:http://127.0.0.1:7103/d28849d9-225f-481b-aef3-de226efbb741:1:397)\n    at renderWithHooks (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:11596:26)\n    at mountIndeterminateComponent (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:14974:21)\n    at beginWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:15962:22)\n    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3680:22)\n    at Object.invokeGuardedCallbackDev (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3705:24)\n    at invokeGuardedCallback (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:3739:39)\n    at beginWork$1 (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19818:15)\n    at performUnitOfWork (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19251:20)\n    at workLoopSync (http://127.0.0.1:7103/node_modules/.vite/deps/chunk-DC556ZHI.js?v=e0576f96:19190:13)"
+        }
+      ],
+      "console_errors": [],
+      "console_warnings": [],
+      "requestfailed": [],
+      "probe_at_first_error": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "undefined",
+        "typeofUseLocale": "undefined",
+        "typeofFetch": "undefined",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 293,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "finished_at": "2026-12-05T02:12:22.352Z"
+    },
+    {
+      "group": "hot",
+      "run": 1,
+      "started_at": "2026-12-05T02:12:24.476Z",
+      "navigation": {
+        "method": "goto+client-nav",
+        "url": "http://127.0.0.1:7103/chat",
+        "then": "http://127.0.0.1:7103/mcp",
+        "client_nav": "pushState+popstate"
+      },
+      "probe_early": {
+        "hasNamespace": false,
+        "typeofUseSelectedAgent": "no-host",
+        "typeofUseLocale": "no-host",
+        "typeofFetch": "no-host",
+        "typeofReact": "no-host",
+        "hostKeys": [],
+        "rootChildren": 1,
+        "bodyTextLength": 15,
+        "url": "http://127.0.0.1:7103/chat"
+      },
+      "probe_late": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "function",
+        "typeofUseLocale": "function",
+        "typeofFetch": "function",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession",
+          "useTheme",
+          "useLocale",
+          "useSelectedAgent",
+          "useCurrentSession",
+          "getSelectedAgentId",
+          "selectAgent",
+          "getCurrentSessionId",
+          "fetch",
+          "openExternalLink"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 476,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "host_ready_wait": {
+        "ok": true,
+        "value": true
+      },
+      "settle_wait": {
+        "ok": true,
+        "value": true
+      },
+      "screenshots": {
+        "hot_before_nav": "hot-1-before-nav.png",
+        "settled": "hot-1-settled.png"
+      },
+      "pageerror_count": 0,
+      "first_pageerror": null,
+      "pageerrors": [],
+      "console_errors": [],
+      "console_warnings": [],
+      "requestfailed": [],
+      "probe_at_first_error": null,
+      "finished_at": "2026-12-05T02:12:41.274Z"
+    },
+    {
+      "group": "hot",
+      "run": 2,
+      "started_at": "2026-12-05T02:12:43.879Z",
+      "navigation": {
+        "method": "goto+client-nav",
+        "url": "http://127.0.0.1:7103/chat",
+        "then": "http://127.0.0.1:7103/mcp",
+        "client_nav": "pushState+popstate"
+      },
+      "probe_early": {
+        "hasNamespace": false,
+        "typeofUseSelectedAgent": "no-host",
+        "typeofUseLocale": "no-host",
+        "typeofFetch": "no-host",
+        "typeofReact": "no-host",
+        "hostKeys": [],
+        "rootChildren": 1,
+        "bodyTextLength": 15,
+        "url": "http://127.0.0.1:7103/chat"
+      },
+      "probe_late": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "function",
+        "typeofUseLocale": "function",
+        "typeofFetch": "function",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession",
+          "useTheme",
+          "useLocale",
+          "useSelectedAgent",
+          "useCurrentSession",
+          "getSelectedAgentId",
+          "selectAgent",
+          "getCurrentSessionId",
+          "fetch",
+          "openExternalLink"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 476,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "host_ready_wait": {
+        "ok": true,
+        "value": true
+      },
+      "settle_wait": {
+        "ok": true,
+        "value": true
+      },
+      "screenshots": {
+        "hot_before_nav": "hot-2-before-nav.png",
+        "settled": "hot-2-settled.png"
+      },
+      "pageerror_count": 0,
+      "first_pageerror": null,
+      "pageerrors": [],
+      "console_errors": [],
+      "console_warnings": [],
+      "requestfailed": [],
+      "probe_at_first_error": null,
+      "finished_at": "2026-12-05T02:13:01.611Z"
+    },
+    {
+      "group": "hot",
+      "run": 3,
+      "started_at": "2026-12-05T02:13:03.418Z",
+      "navigation": {
+        "method": "goto+client-nav",
+        "url": "http://127.0.0.1:7103/chat",
+        "then": "http://127.0.0.1:7103/mcp",
+        "client_nav": "pushState+popstate"
+      },
+      "probe_early": {
+        "hasNamespace": false,
+        "typeofUseSelectedAgent": "no-host",
+        "typeofUseLocale": "no-host",
+        "typeofFetch": "no-host",
+        "typeofReact": "no-host",
+        "hostKeys": [],
+        "rootChildren": 1,
+        "bodyTextLength": 15,
+        "url": "http://127.0.0.1:7103/chat"
+      },
+      "probe_late": {
+        "hasNamespace": true,
+        "typeofUseSelectedAgent": "function",
+        "typeofUseLocale": "function",
+        "typeofFetch": "function",
+        "typeofReact": "object",
+        "hostKeys": [
+          "React",
+          "ReactDOM",
+          "antd",
+          "antdIcons",
+          "apiBaseUrl",
+          "getApiUrl",
+          "getApiToken",
+          "prepareBrowserSession",
+          "usesBrowserSession",
+          "useTheme",
+          "useLocale",
+          "useSelectedAgent",
+          "useCurrentSession",
+          "getSelectedAgentId",
+          "selectAgent",
+          "getCurrentSessionId",
+          "fetch",
+          "openExternalLink"
+        ],
+        "rootChildren": 1,
+        "bodyTextLength": 476,
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "host_ready_wait": {
+        "ok": true,
+        "value": true
+      },
+      "settle_wait": {
+        "ok": true,
+        "value": true
+      },
+      "screenshots": {
+        "hot_before_nav": "hot-3-before-nav.png",
+        "settled": "hot-3-settled.png"
+      },
+      "pageerror_count": 0,
+      "first_pageerror": null,
+      "pageerrors": [],
+      "console_errors": [],
+      "console_warnings": [],
+      "requestfailed": [],
+      "probe_at_first_error": null,
+      "finished_at": "2026-12-05T02:13:19.523Z"
+    }
+  ]
+}

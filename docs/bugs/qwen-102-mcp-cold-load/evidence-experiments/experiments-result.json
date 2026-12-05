@@ -1,0 +1,86 @@
+{
+  "meta": {
+    "base_url": "http://127.0.0.1:7103",
+    "browser_version": "148.0.7778.96",
+    "started_at": "2026-12-05T02:17:30.825Z",
+    "finished_at": "2026-12-05T02:18:38.441Z"
+  },
+  "early_install": [
+    {
+      "run": 1,
+      "settled": true,
+      "probe": {
+        "typeofUseSelectedAgent": "function",
+        "earlyInstall": "ok",
+        "rootChildren": 1,
+        "bodyTextLength": 209,
+        "bodyTextHead": "Skip to content\nv2.3.1b3\nDefault Agent\nNew task\nConversation History\nNo conversations yet\nUncategorized\n0\nScheduled task conversations\n0\nConversations with subagents\n0\nLast 7 days\n—\nLocal workspace\nTh",
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "pageerror_count": 0,
+      "pageerrors": []
+    },
+    {
+      "run": 2,
+      "settled": true,
+      "probe": {
+        "typeofUseSelectedAgent": "function",
+        "earlyInstall": "ok",
+        "rootChildren": 1,
+        "bodyTextLength": 209,
+        "bodyTextHead": "Skip to content\nv2.3.1b3\nDefault Agent\nNew task\nConversation History\nNo conversations yet\nUncategorized\n0\nScheduled task conversations\n0\nConversations with subagents\n0\nLast 7 days\n—\nLocal workspace\nTh",
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "pageerror_count": 0,
+      "pageerrors": []
+    },
+    {
+      "run": 3,
+      "settled": true,
+      "probe": {
+        "typeofUseSelectedAgent": "function",
+        "earlyInstall": "ok",
+        "rootChildren": 1,
+        "bodyTextLength": 209,
+        "bodyTextHead": "Skip to content\nv2.3.1b3\nDefault Agent\nNew task\nConversation History\nNo conversations yet\nUncategorized\n0\nScheduled task conversations\n0\nConversations with subagents\n0\nLast 7 days\n—\nLocal workspace\nTh",
+        "url": "http://127.0.0.1:7103/mcp"
+      },
+      "pageerror_count": 0,
+      "pageerrors": []
+    }
+  ],
+  "reload_recovery": [
+    {
+      "run": 1,
+      "crashed": true,
+      "errors_before_reload": 2,
+      "reload_clicked": true,
+      "recovered": false,
+      "errors_after_reload": 2,
+      "probe_after_reload": {
+        "typeofUseSelectedAgent": "function",
+        "earlyInstall": "not-run",
+        "rootChildren": 1,
+        "bodyTextLength": 293,
+        "bodyTextHead": "Skip to content\nv2.3.1b3\nDefault Agent\nNew task\nConversation History\nNo conversations yet\nUncategorized\n0\nScheduled task conversations\n0\nConversations with subagents\n0\nLast 7 days\n—\nLocal workspace\nTh",
+        "url": "http://127.0.0.1:7103/mcp"
+      }
+    },
+    {
+      "run": 2,
+      "crashed": true,
+      "errors_before_reload": 2,
+      "reload_clicked": true,
+      "recovered": false,
+      "errors_after_reload": 2,
+      "probe_after_reload": {
+        "typeofUseSelectedAgent": "function",
+        "earlyInstall": "not-run",
+        "rootChildren": 1,
+        "bodyTextLength": 293,
+        "bodyTextHead": "Skip to content\nv2.3.1b3\nDefault Agent\nNew task\nConversation History\nNo conversations yet\nUncategorized\n0\nScheduled task conversations\n0\nConversations with subagents\n0\nLast 7 days\n—\nLocal workspace\nTh",
+        "url": "http://127.0.0.1:7103/mcp"
+      }
+    }
+  ]
+}
