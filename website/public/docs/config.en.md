@@ -858,11 +858,41 @@ Common fields:
 | `backend`      | string | `"auto"` | How the standalone browser is obtained: `auto` / `launch` / `managed_cdp` / `connect_cdp` |
 | `identity`     | string | `"auto"` | Browser identity: `auto` / `user` / `avatar` / `guest`                                    |
 | `headless`     | string | `"auto"` | `auto` runs headless in containers or without a display; `"true"` / `"false"` force it    |
+| `cdp_url`      | string | _(none)_ | Required when `backend` is `connect_cdp`: the browser-level CDP/WebSocket endpoint of an already-running Chrome (e.g. `wss://host/devtools/browser/…`) |
 
 Browser data is isolated per agent workspace under
 `workspaces/{agent_id}/.browser-profile/` (`managed_cdp` uses `.browser-cdp/`,
 and the legacy implementation uses `browser/`). The `user` identity uses your
 own Chrome profile and writes to none of these.
+
+### Attaching to an existing Chrome (`connect_cdp`)
+
+When `backend` is `connect_cdp`, QwenPaw attaches to a Chrome instance that is
+already running. You must supply `cdp_url` — the browser-level DevTools endpoint
+of that Chrome process:
+
+```json
+{
+  "browser": {
+    "experimental": true,
+    "backend": "connect_cdp",
+    "cdp_url": "wss://browser.example.test/devtools/browser/REPLACE_ME",
+    "identity": "avatar"
+  }
+}
+```
+
+Use the browser-level endpoint (the one returned by `--remote-debugging-port`),
+not a per-tab target. Keep the real endpoint private if it embeds a credential.
+
+The `identity` field controls which browsing context QwenPaw uses within the
+attached browser:
+
+| Identity | Context in attached Chrome |
+| -------- | -------------------------- |
+| `avatar` | Opens tabs in the browser's default profile and sees the site's existing state (cookies, localStorage, etc.). |
+| `guest`  | Opens a fresh incognito context within the same browser process. Existing state is not shared, and writes do not affect the default profile. |
+| `user`   | Uses the QwenPaw Chrome extension; does not apply to `connect_cdp`. |
 
 > **Full reference:** for every field — launch arguments, viewport, proxy, idle
 > reclamation — and for choosing an identity and backend, see

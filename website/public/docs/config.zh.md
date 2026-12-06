@@ -740,8 +740,34 @@ QwenPaw 需要 LLM 提供商才能运行。配置存储在 `$QWENPAW_SECRET_DIR/
 | `backend`      | string | `"auto"` | 独立浏览器的获取方式：`auto` / `launch` / `managed_cdp` / `connect_cdp` |
 | `identity`     | string | `"auto"` | 浏览器身份：`auto` / `user` / `avatar` / `guest`                        |
 | `headless`     | string | `"auto"` | `auto` 表示容器内或无图形界面时无头运行；也可写 `"true"` / `"false"`    |
+| `cdp_url`      | string | _(无)_   | `backend` 为 `connect_cdp` 时必填：已运行的 Chrome 的浏览器级 CDP/WebSocket 端点（如 `wss://host/devtools/browser/…`） |
 
 浏览器数据按智能体工作区隔离，存放在 `workspaces/{agent_id}/.browser-profile/`（`managed_cdp` 用 `.browser-cdp/`，旧版兼容模式用 `browser/`）。`user` 身份使用你自己 Chrome 的 profile，不落这些目录。
+
+### 接入已运行的 Chrome（`connect_cdp`）
+
+当 `backend` 为 `connect_cdp` 时，QwenPaw 会接入一个已经运行的 Chrome 实例。此时必须提供 `cdp_url`——该 Chrome 进程的浏览器级 DevTools 端点：
+
+```json
+{
+  "browser": {
+    "experimental": true,
+    "backend": "connect_cdp",
+    "cdp_url": "wss://browser.example.test/devtools/browser/REPLACE_ME",
+    "identity": "avatar"
+  }
+}
+```
+
+请使用浏览器级端点（`--remote-debugging-port` 返回的那个），而不是单个标签页的目标。如果端点中嵌入了凭证，请妥善保密。
+
+`identity` 字段控制 QwenPaw 在接入的浏览器中使用哪种浏览上下文：
+
+| 身份 | 接入 Chrome 中的上下文 |
+| ---- | --------------------- |
+| `avatar` | 在浏览器默认 profile 中打开标签页，能看到站点已有的状态（Cookie、localStorage 等）。 |
+| `guest`  | 在同一浏览器进程中打开全新的隐身上下文。不共享已有状态，写入也不影响默认 profile。 |
+| `user`   | 使用 QwenPaw Chrome 扩展；不适用于 `connect_cdp`。 |
 
 > **完整配置说明：** 启动参数、视口、代理、空闲回收等全部字段，以及浏览器身份与接入方式的选择，请参见 [浏览器](./browser)。接入自己的 Chrome 需要安装 [Chrome 浏览器扩展](./chrome)。
 
