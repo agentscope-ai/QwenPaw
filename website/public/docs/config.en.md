@@ -857,12 +857,33 @@ Common fields:
 | `experimental` | bool   | `true`   | Use the new unified browser; `false` returns to the legacy one. **Requires a restart**    |
 | `backend`      | string | `"auto"` | How the standalone browser is obtained: `auto` / `launch` / `managed_cdp` / `connect_cdp` |
 | `identity`     | string | `"auto"` | Browser identity: `auto` / `user` / `avatar` / `guest`                                    |
+| `cdp_url`      | string \| null | `null` | Browser-level CDP endpoint; required when `backend` is `connect_cdp`                |
 | `headless`     | string | `"auto"` | `auto` runs headless in containers or without a display; `"true"` / `"false"` force it    |
 
 Browser data is isolated per agent workspace under
 `workspaces/{agent_id}/.browser-profile/` (`managed_cdp` uses `.browser-cdp/`,
 and the legacy implementation uses `browser/`). The `user` identity uses your
 own Chrome profile and writes to none of these.
+
+To attach to an already running Chrome instance, use `connect_cdp` and set
+`cdp_url` to its browser-level CDP endpoint:
+
+```json
+{
+  "browser": {
+    "experimental": true,
+    "backend": "connect_cdp",
+    "cdp_url": "wss://browser.example.test/devtools/browser/REPLACE_ME",
+    "identity": "avatar"
+  }
+}
+```
+
+With `connect_cdp`, `avatar` opens tabs in the attached browser's default
+context and can use the site sign-ins already present in that profile.
+`guest` creates a separate incognito browser context, so it does not share
+that default-profile state. Keep the endpoint private if its URL contains a
+credential or token.
 
 > **Full reference:** for every field — launch arguments, viewport, proxy, idle
 > reclamation — and for choosing an identity and backend, see
