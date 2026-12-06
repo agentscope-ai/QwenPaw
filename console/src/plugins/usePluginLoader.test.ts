@@ -3,12 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { routeRegistry } from "./registry/store";
 import { harnessRegistry } from "./harnesses";
+import { loadHostUiDependencies } from "./hostUiDependencies";
 import {
   loadAllPlugins,
   loadPawApp,
+  PawAppStartingError,
   reloadPawApp,
   resetPawAppLoaderForTests,
 } from "./usePluginLoader";
+
+vi.mock("./hostUiDependencies", () => ({
+  loadHostUiDependencies: vi.fn(async () => undefined),
+}));
 
 const originalCreateObjectUrl = URL.createObjectURL;
 const originalRevokeObjectUrl = URL.revokeObjectURL;
@@ -36,6 +42,7 @@ describe("frontend plugin loader", () => {
     harnessRegistry.syncCatalog([]);
     localStorage.removeItem("qwenpaw_auth_token");
     vi.restoreAllMocks();
+    vi.mocked(loadHostUiDependencies).mockReset().mockResolvedValue(undefined);
     URL.createObjectURL = vi.fn(
       () => `data:text/javascript,${encodeURIComponent("export default true")}`,
     );
@@ -67,6 +74,42 @@ describe("frontend plugin loader", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(fetchMock.mock.calls[1][0]).toContain("/agents/backends");
+    expect(loadHostUiDependencies).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for shared UI dependencies before evaluating a plugin", async () => {
+    let ready!: () => void;
+    vi.mocked(loadHostUiDependencies).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        ready = resolve;
+      }),
+    );
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse([plugin("tools", "frontend")]))
+      .mockResolvedValueOnce(jsonResponse({ backends: [] }))
+      .mockResolvedValueOnce(new Response("export default true"));
+
+    const loading = loadAllPlugins();
+    await vi.waitFor(() => expect(loadHostUiDependencies).toHaveBeenCalled());
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    ready();
+    await expect(loading).resolves.toEqual({ loaded: 1, failed: [] });
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports preparation failures without evaluating the plugin", async () => {
+    vi.mocked(loadHostUiDependencies).mockRejectedValueOnce(
+      new Error("UI chunk unavailable"),
+    );
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse([plugin("tools", "frontend")]))
+      .mockResolvedValueOnce(jsonResponse({ backends: [] }))
+      .mockResolvedValueOnce(new Response("export default true"));
+
+    const summary = await loadAllPlugins();
+    expect(summary.loaded).toBe(0);
+    expect(summary.failed).toEqual(["tools: Error: UI chunk unavailable"]);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
   it("loads an enabled Harness and skips a disabled Harness", async () => {
@@ -117,6 +160,42 @@ describe("frontend plugin loader", () => {
     expect(scripts[0]).toContain("active-harness/files/");
   });
 
+  it("waits for discovery only on the explicit backend signal", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json(
+          { detail: { code: "PAWAPP_DISCOVERING" } },
+          { status: 503 },
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse([]));
+
+    await expect(loadPawApp("creator")).rejects.toBeInstanceOf(
+      PawAppStartingError,
+    );
+    await expect(loadPawApp("creator")).rejects.toThrow("not found: creator");
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining("/frontend_plugin?pawapp_id=creator"),
+      expect.any(Object),
+    );
+    expect(loadHostUiDependencies).not.toHaveBeenCalled();
+  });
+
+  it("reports a registered PawApp as starting without fetching its entry", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        jsonResponse([{ ...plugin("notes", "app"), status: "registered" }]),
+      );
+
+    await expect(loadPawApp("notes")).rejects.toMatchObject({
+      name: "PawAppStartingError",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(loadHostUiDependencies).not.toHaveBeenCalled();
+  });
+
   it("loads a newly installed PawApp and exposes its route immediately", async () => {
     const runtimeGlobal = globalThis as typeof globalThis & {
       __registerNotes?: () => void;
@@ -141,6 +220,7 @@ describe("frontend plugin loader", () => {
       .mockResolvedValueOnce(new Response("globalThis.__registerNotes()"));
 
     await expect(loadPawApp("notes")).resolves.toBeUndefined();
+    expect(loadHostUiDependencies).toHaveBeenCalledTimes(1);
     expect(routeRegistry.snapshot()).toMatchObject([
       { id: "notes.page", path: "/apps/notes", source: "notes" },
     ]);
@@ -203,6 +283,7 @@ describe("frontend plugin loader", () => {
       .mockResolvedValueOnce(new Response("updated"));
 
     await expect(reloadPawApp("notes")).resolves.toBeUndefined();
+    expect(loadHostUiDependencies).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(routeRegistry.snapshot()[0].Component).toBe(newComponent);
     expect(routeRegistry.snapshot()[0].Component).not.toBe(oldComponent);

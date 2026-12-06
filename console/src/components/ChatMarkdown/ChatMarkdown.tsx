@@ -33,7 +33,14 @@ import {
   cursorExtension,
 } from "@agentscope-ai/chat/lib/Markdown/core/plugins/cursor";
 
+import type { TokenizerExtension, TokenizerStartFunction } from "marked";
 import { cjkStrongExtension } from "../../utils/markdownCjkStrong";
+
+// The pinned Marked ESM patch uses these hints to index extension starts.
+// Type assertions below are erased, preserving the measured v4 runtime.
+type IndexedTokenizerExtension = Omit<TokenizerExtension, "start"> & {
+  start?: TokenizerStartFunction & { markdownStartSentinels?: string[] };
+};
 
 function supportsLookbehindAssertions(): boolean {
   try {
@@ -70,6 +77,8 @@ export const ChatMarkdown = memo(function ChatMarkdown(props: MarkdownProps) {
     content: props.content,
     typing: props.animation ? false : props.typing,
   });
+  const resolvedContent = content || "";
+  const useFootnotes = !!props.animation || resolvedContent.includes("[^");
   const prefixCls = useProviderContext().getPrefixCls("markdown");
   const raw = props.raw ?? false;
   const allowHtml = props.allowHtml ?? false;
@@ -97,18 +106,30 @@ export const ChatMarkdown = memo(function ChatMarkdown(props: MarkdownProps) {
   );
   const { extensions, walkTokens } = useMemo(() => {
     const exts = Latex();
-    exts.push(cursorExtension());
+    const latexStart = (
+      exts.find((extension) => extension.name === "inlineKatex") as
+        | IndexedTokenizerExtension
+        | undefined
+    )?.start;
+    if (latexStart) latexStart.markdownStartSentinels = ["$", "\\(", "\\["];
+    const cursor = cursorExtension() as IndexedTokenizerExtension;
+    if (cursor.start)
+      cursor.start.markdownStartSentinels = [":dot:", ":underline:"];
+    exts.push(cursor);
     if (citationsDataCount > 0) exts.push(citationsExtension(citationsData));
-    const footnote = markedFootnote({
-      sectionClass: `${prefixCls}-footnotes`,
-    });
-    exts.push(...(footnote.extensions ?? []));
-    return { extensions: exts, walkTokens: footnote.walkTokens };
-  }, [citationsDataCount, citationsData, prefixCls]);
+    if (useFootnotes) {
+      const footnote = markedFootnote({
+        sectionClass: `${prefixCls}-footnotes`,
+      });
+      exts.push(...(footnote.extensions ?? []));
+      return { extensions: exts, walkTokens: footnote.walkTokens };
+    }
+    return { extensions: exts, walkTokens: undefined };
+  }, [citationsDataCount, citationsData, prefixCls, useFootnotes]);
   const config = useMemo(
     () => ({
       extensions,
-      walkTokens,
+      ...(walkTokens && { walkTokens }),
       ...cjkStrongExtension(),
       ...(!allowHtml && {
         renderer: {
@@ -122,7 +143,6 @@ export const ChatMarkdown = memo(function ChatMarkdown(props: MarkdownProps) {
     }),
     [extensions, walkTokens, allowHtml],
   );
-  const resolvedContent = content || "";
   const fallback = (
     <Raw
       content={resolvedContent}

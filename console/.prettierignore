@@ -16,3 +16,17 @@ node_modules/
 coverage/
 .vscode/
 .idea/
+
+# Immutable performance evidence; hashes refer to the original bytes
+benchmarks/cjk-v4/comparison.csv
+benchmarks/cjk-v4/raw-samples.jsonl
+benchmarks/cjk-v4/test-matrix.json
+benchmarks/cjk-v4/environment.json
+benchmarks/cjk-v4/source-verification.json
+benchmarks/cjk-v4/audit.json
+benchmarks/cjk-v4/build.json
+benchmarks/cjk-v4/evidence-manifest.json
+benchmarks/cjk-v4/*.gz
+benchmarks/cjk-v4/measurement-entry.tsx.txt
+patches/measured-source/
+patches/production-module-audit.json

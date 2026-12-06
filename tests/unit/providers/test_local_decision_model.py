@@ -14,17 +14,24 @@ from agentscope.classifier import BinaryQuestion
 
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 from qwenpaw.providers import ProviderManager
-from qwenpaw.providers.services.qwenpaw import QwenPawProvider
+from qwenpaw.providers.local_decision_model import LocalDecisionProviderMixin
+from qwenpaw.providers.openai_provider import OpenAIProvider
+from qwenpaw.providers.typesafe_provider import validate_decision_provider
 from qwenpaw.security import decision_model
+
+
+class LocalProvider(LocalDecisionProviderMixin, OpenAIProvider):
+    """Exercise the shared decision transport without plugin lifecycle."""
 
 
 @pytest.fixture(name="local")
 def local_fixture(monkeypatch):
     # pylint: disable=too-many-statements
-    provider = QwenPawProvider(
+    provider = LocalProvider(
         id="qwenpaw-local",
         name="Local fixture",
         base_url="http://127.0.0.1:9000/v1",
+        require_api_key=False,
         models=[
             {
                 "id": "piccolo-fixture",
@@ -116,6 +123,7 @@ def local_fixture(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_local_review_and_compaction_use_separate_timeout_budgets(local):
+    validate_decision_provider(local.provider.id, local.provider)
     await local.provider.evaluate(
         model="piccolo-fixture",
         state="A bounded local operation",

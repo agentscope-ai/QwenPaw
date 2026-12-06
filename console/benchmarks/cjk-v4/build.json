@@ -1,0 +1,154 @@
+{
+  "esbuildVersion": "0.25.12",
+  "mode": "production-esbuild-minified",
+  "profiled": false,
+  "variants": {
+    "6ff": {
+      "sha256": "d88df36fc7ff7d019e44d50e1d624411c2077111fe7e2c22dc8a04501e4b8d4b",
+      "bytes": 6501674,
+      "sourceLoads": [
+        {
+          "file": "chrome-three-source-20261206/6ff/ChatMarkdown.tsx",
+          "sha256": "46e80194d8693bc5bdc99fafd5c2e19a6905dd0849d7b0979a5da4cfd173daab",
+          "identity": "pipeline:chat"
+        }
+      ]
+    },
+    "latest": {
+      "sha256": "45869adb07259298361f153fc3145e1c32ed4b0dcc6ccf1767f79feb6614a662",
+      "bytes": 6502939,
+      "sourceLoads": [
+        {
+          "file": "chrome-three-source-20261206/latest/ChatMarkdown.tsx",
+          "sha256": "46e80194d8693bc5bdc99fafd5c2e19a6905dd0849d7b0979a5da4cfd173daab",
+          "identity": "pipeline:chat"
+        }
+      ]
+    },
+    "v4": {
+      "sha256": "0fde6c2f5f1978453aa5417f595c4d8705cc9d74193320dd64c2eb8e4b9dc4b5",
+      "bytes": 6550753,
+      "sourceLoads": [
+        {
+          "file": "safe-stream-delivery-v4/files/console/src/utils/markdownCjkStrong.ts",
+          "target": "console/src/utils/markdownCjkStrong.ts",
+          "sha256": "8acb410474e4cfb88bd35b634b625a8054474b31e61e650576d4b21b444c0817",
+          "identity": "markdownCjkStrong-recovery-linear-probe.ts"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/src/components/ChatMarkdown/ChatMarkdown.tsx",
+          "target": "console/src/components/ChatMarkdown/ChatMarkdown.tsx",
+          "sha256": "5340a5d748fc31531aa587ba432d233cd1da4a6d37d479f903b268426b5b45b3",
+          "identity": "pipeline:chat"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/antd-style/es/hooks/useAntdTheme.js",
+          "target": "console/node_modules/antd-style/es/hooks/useAntdTheme.js",
+          "sha256": "a6f604b2f7e8414051e875c7cf0577f53cb2162a5b194bc089cae1c6b2c6e970",
+          "identity": "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/antd-style/es/hooks/useAntdTheme.js"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/Renderer.js",
+          "target": "console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/Renderer.js",
+          "sha256": "33da585d521ac85904940ab7d389535ba76db9f010d8e375948e4b484c685e57",
+          "identity": "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/Renderer.js"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/marked/lib/marked.esm.js",
+          "target": "console/node_modules/marked/lib/marked.esm.js",
+          "sha256": "a7d22ca5ddcfb91353b51b2cc495229394a730ddd6e6bc66e834dbcf55417236",
+          "identity": "marked-index-demand-checkpoint-probe.mjs"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/@agentscope-ai/design/lib/libs/createStyle/index.js",
+          "target": "console/node_modules/@agentscope-ai/design/lib/libs/createStyle/index.js",
+          "sha256": "29cda2f64fa8b5448fa59c37364def3028115b532497f9d74dcb4be72f0076c3",
+          "identity": "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/@agentscope-ai/design/lib/libs/createStyle/index.js"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/balancedRenderCache.js",
+          "target": "console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/balancedRenderCache.js",
+          "sha256": "8a6ec97c744f472c0fd7cdb2fac983fda480aecbff5fbb33e1cd8903252c02a3",
+          "identity": "balanced-render-cache.mjs"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/detectUnclosedComponentTags.js",
+          "target": "console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/detectUnclosedComponentTags.js",
+          "sha256": "5d32d6d9eb8d6c0b9d8dd46b6ed30afbc6e8bedb50821c69e930636de1afacf2",
+          "identity": "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/detectUnclosedComponentTags.js"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/antd-style/es/factories/createGlobalStyle.js",
+          "target": "console/node_modules/antd-style/es/factories/createGlobalStyle.js",
+          "sha256": "5781ed36c7044b73d45f7490582340b72192c6d385999843c47716b4fe32e400",
+          "identity": "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/antd-style/es/factories/createGlobalStyle.js"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/antd-style/es/factories/createUseTheme.js",
+          "target": "console/node_modules/antd-style/es/factories/createUseTheme.js",
+          "sha256": "fd27a34e2a794b4649ed6a845438f3085e59095a3d2431846ad9f6de81d64e8f",
+          "identity": "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/antd-style/es/factories/createUseTheme.js"
+        },
+        {
+          "file": "safe-stream-delivery-v4/files/console/node_modules/@agentscope-ai/design/lib/antd/styles/index.style.js",
+          "target": "console/node_modules/@agentscope-ai/design/lib/antd/styles/index.style.js",
+          "sha256": "975dee43e53359e5345a135aaae7dce3e7ba0ad7b99d568f784362f0ebd560f2",
+          "identity": "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/@agentscope-ai/design/lib/antd/styles/index.style.js"
+        }
+      ]
+    }
+  },
+  "protectedBefore": {
+    "run-chrome-three-version-20261206.mjs": "6589362ef3c5f672fa47dc38e7c1015385b7d9e7ba8ab026c36b73d9536bef48",
+    "safe-stream-delivery-v4/patch-inputs.json": "6c309d47ffc3ad1d7ca79c37797b77e9a7bbfc47d95c9d9f2a232f9225092782",
+    "safe-stream-delivery-v4/patch-verification.json": "5ca12aff68c88b4dd8b68a820071686a9f67812f10fe3fe03a1cacc37b33db51",
+    "snapshots/final-before-stream-optimization-20261205/SNAPSHOT.md": "5cbe70bf90d0ce1ecd8399224ca5fa0de99d1fbc0daa39cf3687abda96c20321",
+    "snapshots/final-before-stream-optimization-20261205/run-final-vs-6ff-browser.mjs": "f3c43bc9c9db35edfb9a00cce7a6222338f2e51165198546b28948149d3532be",
+    "snapshots/final-before-stream-optimization-20261205/final-vs-6ff-browser.json": "6efde35185660c59d85c3878b834f1893b566d8b04cc2457ab901343e042a507",
+    "run-stable-index-style-order.generated.mjs": "6c0014bf9a9a670a89d49f4a532018c4fbcee92f1ffcfacf0a58f76e658fc9d9",
+    "pr8133-accepted-local-delivery-v4.zip": "5c8536c99a0c589fbebef577ebc32baf632226c699fc52df2c1991c039402d1f",
+    "commit-benchmarks/6ff68c081/ChatMarkdown.tsx": "46e80194d8693bc5bdc99fafd5c2e19a6905dd0849d7b0979a5da4cfd173daab",
+    "commit-benchmarks/6ff68c081/markdownCjkStrong.ts": "c47806c617744eb8b5afd38e2477d71e1468784030be15d4ae8847e9d25d61c9",
+    "commit-benchmarks/6ff68c081/package-lock.json": "68103c1a7869e1e52f0d03dabc18543693ab5366dcff9ab5685819e59b8c68df",
+    "commit-benchmarks/8a2c0d5fc/ChatMarkdown.tsx": "46e80194d8693bc5bdc99fafd5c2e19a6905dd0849d7b0979a5da4cfd173daab",
+    "commit-benchmarks/8a2c0d5fc/markdownCjkStrong.ts": "3c939573fc699a36d681ac358ef946102c53d43b268e6d7a6bada121e06c172b",
+    "commit-benchmarks/8a2c0d5fc/package-lock.json": "68103c1a7869e1e52f0d03dabc18543693ab5366dcff9ab5685819e59b8c68df",
+    "snapshots/final-before-stream-optimization-20261205/marked-patched.mjs": "03acf5adf40ed1c86f578feaec0d36d16566291f79c1cf70fccfaeea5a07aeac",
+    "snapshots/final-before-stream-optimization-20261205/markdownCjkStrong-marked-patch.ts": "79f5dece4b96cd735389ef0fee6b1b48bacc2f3ca37360c9ad5a3f54c0ef8339",
+    "safe-stream-delivery-v4/files/console/src/components/ChatMarkdown/ChatMarkdown.tsx": "5340a5d748fc31531aa587ba432d233cd1da4a6d37d479f903b268426b5b45b3",
+    "safe-stream-delivery-v4/files/console/src/utils/markdownCjkStrong.ts": "8acb410474e4cfb88bd35b634b625a8054474b31e61e650576d4b21b444c0817",
+    "safe-stream-delivery-v4/files/console/node_modules/marked/lib/marked.esm.js": "a7d22ca5ddcfb91353b51b2cc495229394a730ddd6e6bc66e834dbcf55417236",
+    "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/marked/lib/marked.esm.js": "29e25cdf1a06075c90e9885af06ddd23fb22a5424ed23a61dda986c73a8af641",
+    "safe-stream-delivery-v4/files/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/balancedRenderCache.js": "8a6ec97c744f472c0fd7cdb2fac983fda480aecbff5fbb33e1cd8903252c02a3",
+    "safe-stream-delivery-v4/files/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/Renderer.js": "33da585d521ac85904940ab7d389535ba76db9f010d8e375948e4b484c685e57",
+    "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/Renderer.js": "49fd5837e9089c606cbdcbf0d56a48a425ab4c1e98237cd0727006af0d811d4e",
+    "safe-stream-delivery-v4/files/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/detectUnclosedComponentTags.js": "5d32d6d9eb8d6c0b9d8dd46b6ed30afbc6e8bedb50821c69e930636de1afacf2",
+    "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/detectUnclosedComponentTags.js": "612d07f940804675b949d07cdf103e64a7ad6735c8ad4d4470d8d933f23c908e",
+    "safe-stream-delivery-v4/files/console/node_modules/antd-style/es/hooks/useAntdTheme.js": "a6f604b2f7e8414051e875c7cf0577f53cb2162a5b194bc089cae1c6b2c6e970",
+    "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/antd-style/es/hooks/useAntdTheme.js": "df3fe784ebfdfdc904ac3d84e432ffd84dc8964b4e7628c6cb9f00f162258d9c",
+    "safe-stream-delivery-v4/files/console/node_modules/antd-style/es/factories/createUseTheme.js": "fd27a34e2a794b4649ed6a845438f3085e59095a3d2431846ad9f6de81d64e8f",
+    "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/antd-style/es/factories/createUseTheme.js": "c91ffecfc03e44c764493198b108e0b3838769854f1187674d67d093194def6e",
+    "safe-stream-delivery-v4/files/console/node_modules/@agentscope-ai/design/lib/antd/styles/index.style.js": "975dee43e53359e5345a135aaae7dce3e7ba0ad7b99d568f784362f0ebd560f2",
+    "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/@agentscope-ai/design/lib/antd/styles/index.style.js": "f532695229966331e5a386359c14e7ac381d43195a6c1a4797b492fb8472f668",
+    "safe-stream-delivery-v4/files/console/node_modules/@agentscope-ai/design/lib/libs/createStyle/index.js": "29cda2f64fa8b5448fa59c37364def3028115b532497f9d74dcb4be72f0076c3",
+    "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/@agentscope-ai/design/lib/libs/createStyle/index.js": "ca9da4d068a029ab2fa60f5240bd1f5c3123a62b4d26c984968cee5e1d9221be",
+    "safe-stream-delivery-v4/files/console/node_modules/antd-style/es/factories/createGlobalStyle.js": "5781ed36c7044b73d45f7490582340b72192c6d385999843c47716b4fe32e400",
+    "source/QwenPaw-84915a2f2b3b7a5532876204fd315311e287ac3a/console/node_modules/antd-style/es/factories/createGlobalStyle.js": "913d8a8a3b7f9e59d365d02f0c6c6bb32abb2b9f211594125855c95e5e5bd2f1",
+    "chrome-three-source-20261206/latest/ChatMarkdown.tsx": "46e80194d8693bc5bdc99fafd5c2e19a6905dd0849d7b0979a5da4cfd173daab",
+    "chrome-three-source-20261206/latest/markdownCjkStrong.ts": "50a7f5ba1c3f12ad1f5f07d338173b88cf06d8ea4c9dff2f1351a7124d39897d",
+    "chrome-three-source-20261206/latest/package-lock.json": "68103c1a7869e1e52f0d03dabc18543693ab5366dcff9ab5685819e59b8c68df",
+    "chrome-three-source-20261206/latest/package.json": "c0b24f122a228a6843a7ad3e2b5a9ea1affc9980d458370f876b1c89139cea06",
+    "chrome-three-source-20261206/6ff/ChatMarkdown.tsx": "46e80194d8693bc5bdc99fafd5c2e19a6905dd0849d7b0979a5da4cfd173daab",
+    "chrome-three-source-20261206/6ff/markdownCjkStrong.ts": "c47806c617744eb8b5afd38e2477d71e1468784030be15d4ae8847e9d25d61c9",
+    "chrome-three-source-20261206/6ff/package-lock.json": "68103c1a7869e1e52f0d03dabc18543693ab5366dcff9ab5685819e59b8c68df",
+    "chrome-three-source-20261206/6ff/package.json": "c0b24f122a228a6843a7ad3e2b5a9ea1affc9980d458370f876b1c89139cea06",
+    "chrome-three-source-20261206/source-verification.json": "f84e5331236cf8f3c1fff158aa0eaaa89e67aac6fdc3accc85ce359771af103c",
+    "run-four-version-regression.mjs": "cb916bee71b87336bf64c49046e948c1d79ff560a71f289f7af9e99690ed6be7",
+    "four-version-regression-2026-12-06T08-09-52-734Z/report.json": "5d8bc3a81aab35aeaa23a8d05fa6a813a03e7f2b8bde9a26d1aaa36db512516c"
+  },
+  "acceptedV4BundleReproduced": {
+    "sha256": "e6f6eecddb70a2ac1e8a5560746455c1c4fd0f72b433080c01e30bd8c05df954",
+    "bytes": 6472050,
+    "exact": true
+  }
+}

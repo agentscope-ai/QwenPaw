@@ -16,7 +16,14 @@ import { ApiError } from "../api/request";
 import { useChatRouteResolution } from "../pages/Chat/hooks/useChatRouteResolution";
 import sessionApi from "../pages/Chat/sessionApi";
 import { useAgentStore } from "../stores/agentStore";
-import { useSessionListStore } from "../stores/sessionListStore";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../stores/sessionSwitchStore";
+import {
+  SESSION_LIST_REFRESH_EVENT,
+  useSessionListStore,
+} from "../stores/sessionListStore";
 import { useMessageQueueStore } from "../stores/messageQueueStore";
 import { SessionListPollingController } from "../components/SessionListPollingController";
 import {
@@ -150,6 +157,25 @@ describe("useSessionListData cross-agent ownership", () => {
     expect(setSessions).toHaveBeenCalled();
   });
 
+  it("keeps the conversation unchanged when backend deletion fails", async () => {
+    sessionApi.setActiveAgent("agent-a");
+    const onSessionRemoved = vi.fn();
+    sessionApi.onSessionRemoved = onSessionRemoved;
+    vi.spyOn(chatApi, "deleteChat").mockRejectedValue(
+      new Error("delete failed"),
+    );
+    const listSpy = vi.spyOn(api, "listChats");
+    const { hook, setSessions } = renderListData([makeSession(A_CHAT)]);
+
+    await act(async () => {
+      await hook.result.current.handleDelete(A_CHAT);
+    });
+
+    expect(onSessionRemoved).not.toHaveBeenCalled();
+    expect(setSessions).not.toHaveBeenCalled();
+    expect(listSpy).not.toHaveBeenCalled();
+  });
+
   it("updates the backend when a conversation is pinned within its group", async () => {
     sessionApi.setActiveAgent("agent-a");
     const updateSpy = vi
@@ -192,7 +218,19 @@ describe("useSessionListData switchingSessionId lifecycle (#5354)", () => {
   const OTHER_CHAT = "44444444-bbbb-4bbb-8bbb-444444444444";
 
   function renderWithCurrent(currentSessionId: string | undefined) {
-    const onSessionClick = vi.fn();
+    const onSessionClick = vi.fn((targetId: string) => {
+      if (targetId === currentSessionId) {
+        sessionSwitch.cancel();
+        return;
+      }
+      sessionSwitch.begin({
+        owner: sessionApi.getActiveOwner(),
+        sourcePath: `/chat/${currentSessionId}`,
+        targetId,
+        targetName: targetId,
+        controller: new AbortController(),
+      });
+    });
     const setSessions = vi.fn();
     const hook = renderHook(
       ({ current }: { current: string | undefined }) =>
@@ -233,7 +271,7 @@ describe("useSessionListData switchingSessionId lifecycle (#5354)", () => {
     expect(onSessionClick).not.toHaveBeenCalled();
   });
 
-  it("clears switchingSessionId once currentSessionId settles (normal switch)", async () => {
+  it("路由变化后继续保留提示，直到当前意图确认接管", async () => {
     sessionApi.setActiveAgent("agent-a");
     const { hook } = renderWithCurrent(A_CHAT);
 
@@ -242,31 +280,25 @@ describe("useSessionListData switchingSessionId lifecycle (#5354)", () => {
     });
     expect(hook.result.current.switchingSessionId).toBe(OTHER_CHAT);
 
-    // Navigation completed → URL/session id updated
     hook.rerender({ current: OTHER_CHAT });
-    await waitFor(() =>
-      expect(hook.result.current.switchingSessionId).toBeNull(),
+    expect(hook.result.current.switchingSessionId).toBe(OTHER_CHAT);
+    act(() =>
+      sessionSwitch.complete(
+        useSessionSwitchStore.getState().intent!.requestId,
+      ),
     );
+    expect(hook.result.current.switchingSessionId).toBeNull();
   });
 
-  it("clears switchingSessionId on the sidebar-switch-done event (failure path)", async () => {
+  it("无身份完成事件不能清理提示，点回当前项交由父级取消", async () => {
     sessionApi.setActiveAgent("agent-a");
-    const { hook } = renderWithCurrent(A_CHAT);
-
-    await act(async () => {
-      hook.result.current.handleSessionClick(OTHER_CHAT);
-    });
+    const { hook, onSessionClick } = renderWithCurrent(A_CHAT);
+    act(() => hook.result.current.handleSessionClick(OTHER_CHAT));
+    act(() => window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done")));
     expect(hook.result.current.switchingSessionId).toBe(OTHER_CHAT);
-
-    // Simple-mode sidebar signals completion via a DOM event even when the
-    // session id never changed (e.g. the switch failed).
-    await act(async () => {
-      window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done"));
-    });
-
-    await waitFor(() =>
-      expect(hook.result.current.switchingSessionId).toBeNull(),
-    );
+    act(() => hook.result.current.handleSessionClick(A_CHAT));
+    expect(onSessionClick).toHaveBeenLastCalledWith(A_CHAT);
+    expect(hook.result.current.switchingSessionId).toBeNull();
   });
 });
 
@@ -815,6 +847,141 @@ describe("SessionListPollingController", () => {
     });
     expect(listSpy.mock.calls.length).toBe(callsAfterInitial);
     sessionApi.isSessionSwitching = false;
+  });
+
+  it("coalesces completion events into one refresh after an in-flight request", async () => {
+    const pending = deferred<ExtendedChatSession[]>();
+    const completed = {
+      ...makeSession("s1"),
+      lastFinishedAt: "2026-11-09T10:00:00Z",
+    };
+    const listSpy = vi
+      .spyOn(sessionApi, "getSessionList")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue([completed]);
+    renderActive(vi.fn());
+
+    act(() => {
+      for (let i = 0; i < 3; i++) {
+        document.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT));
+      }
+    });
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => pending.resolve([makeSession("s1")]));
+
+    expect(listSpy).toHaveBeenCalledTimes(2);
+    expect(useSessionListStore.getState().sessions[0]?.lastFinishedAt).toBe(
+      completed.lastFinishedAt,
+    );
+  });
+
+  it.each([false, true])(
+    "refreshes queued completion metadata immediately after switching (hidden: %s)",
+    async (hidden) => {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+      const listSpy = vi.spyOn(api, "listChats").mockResolvedValue([]);
+      renderActive(vi.fn());
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      sessionApi.startNewSwitch();
+      listSpy.mockResolvedValue([
+        { ...makeChat("s1"), last_finished_at: "2026-11-09T10:00:00Z" },
+      ]);
+      act(() => {
+        document.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT));
+        document.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT));
+      });
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        sessionApi.finishSessionSwitch();
+        window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done"));
+      });
+
+      expect(listSpy).toHaveBeenCalledTimes(2);
+      expect(useSessionListStore.getState().sessions[0]?.lastFinishedAt).toBe(
+        "2026-11-09T10:00:00Z",
+      );
+      await act(async () => {
+        window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done"));
+      });
+      expect(listSpy).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["before", "after"])(
+    "preserves a queued refresh when switching finishes %s the in-flight request",
+    async (switchFinishes) => {
+      const pending = deferred<ExtendedChatSession[]>();
+      const completed = {
+        ...makeSession("s1"),
+        lastFinishedAt: "2026-11-09T10:00:00Z",
+      };
+      const listSpy = vi
+        .spyOn(sessionApi, "getSessionList")
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValue([completed]);
+      renderActive(vi.fn());
+
+      sessionApi.startNewSwitch();
+      act(() => {
+        document.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT));
+      });
+      if (switchFinishes === "before") {
+        act(() => {
+          sessionApi.finishSessionSwitch();
+          window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done"));
+        });
+        expect(listSpy).toHaveBeenCalledTimes(1);
+      }
+
+      await act(async () => pending.resolve([makeSession("s1")]));
+
+      if (switchFinishes === "after") {
+        expect(listSpy).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          sessionApi.finishSessionSwitch();
+          window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done"));
+        });
+      }
+      expect(listSpy).toHaveBeenCalledTimes(2);
+      expect(useSessionListStore.getState().sessions[0]?.lastFinishedAt).toBe(
+        completed.lastFinishedAt,
+      );
+    },
+  );
+
+  it("does not refresh after switching without a queued completion event", async () => {
+    const listSpy = vi.spyOn(api, "listChats").mockResolvedValue([]);
+    renderActive(vi.fn());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+
+    sessionApi.startNewSwitch();
+    await act(async () => {
+      sessionApi.finishSessionSwitch();
+      window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done"));
+    });
+
+    expect(listSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a queued refresh when the controller unmounts during switching", async () => {
+    const listSpy = vi.spyOn(api, "listChats").mockResolvedValue([]);
+    const controller = renderActive(vi.fn());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+
+    sessionApi.startNewSwitch();
+    act(() => {
+      document.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT));
+    });
+    controller.unmount();
+    await act(async () => {
+      sessionApi.finishSessionSwitch();
+      window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done"));
+    });
+
+    expect(listSpy).toHaveBeenCalledTimes(1);
   });
 
   it("waits ten seconds before refreshing an idle session list", async () => {

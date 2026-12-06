@@ -1,0 +1,47 @@
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { ConfigProvider } from "@agentscope-ai/design";
+import { ChatMarkdown } from "benchmark:chat-markdown";
+const host = document.querySelector("#root");
+const root = createRoot(host);
+Object.assign(window, {
+  measurePipelineMarkdown(input, updates) {
+    flushSync(() => root.render(null));
+    const htmlPerUpdate = [];
+    const prefixLengths = [];
+    const start = performance.now();
+    for (let update = 1; update <= updates; update++) {
+      const length = Math.floor(input.length * update / updates);
+      flushSync(() => root.render(
+        <ConfigProvider><ChatMarkdown content={input.slice(0, length)} /></ConfigProvider>
+      ));
+      htmlPerUpdate.push(host.innerHTML);
+      prefixLengths.push(length);
+    }
+    return { ms: performance.now() - start, htmlPerUpdate, prefixLengths,
+      synchronousCommits: updates, domSnapshotReads: htmlPerUpdate.length };
+  }
+});
+import { Marked as VariantMarked } from 'marked';
+import { Marked as StockMarked } from 'benchmark:stock-marked';
+import { cjkStrongExtension } from 'benchmark:recovery';
+window.inspectCorrectness = ({input, expectedHTML, nativeOracle, partialThenFull}) => {
+  const stockHTML = new StockMarked({gfm: true}).parse(input);
+  const parsedHTML = new VariantMarked({gfm: true}).use(cjkStrongExtension()).parse(input);
+  const expected = nativeOracle ? stockHTML : expectedHTML;
+  const canonical = document.createElement('div');
+  canonical.innerHTML = expected;
+  flushSync(() => root.render(null));
+  let partialHTML = null;
+  if (partialThenFull) {
+    const partial = input.slice(0, input.indexOf('**', 2));
+    flushSync(() => root.render(<ConfigProvider><ChatMarkdown content={partial} /></ConfigProvider>));
+    partialHTML = host.innerHTML;
+  }
+  flushSync(() => root.render(<ConfigProvider><ChatMarkdown content={input} /></ConfigProvider>));
+  const markdown = host.querySelector('.x-markdown');
+  return {stockHTML, parsedHTML, expectedHTML: expected, parserPass: parsedHTML === expected, partialHTML,
+    actualDOM: markdown?.innerHTML ?? null, expectedDOM: canonical.innerHTML,
+    browserPass: !!markdown && markdown.innerHTML === canonical.innerHTML, hostHTML: host.innerHTML};
+};

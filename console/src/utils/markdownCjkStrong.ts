@@ -35,7 +35,7 @@
  */
 
 /**
- * PROTOTYPE — post-parse recovery, for feasibility measurement only.
+ * Post-parse recovery across token boundaries.
  *
  * Hooks `processAllTokens` (runs after the lexer, before the parser) and
  * rewrites *inline token arrays*: whatever `**` survives inside a `text` token
@@ -70,73 +70,26 @@ const HAS_WORD = /[\p{L}\p{N}]/u;
  * structure (math, HTML, strikethrough) that stock deliberately left alone. */
 const SPANNABLE = new Set(["text", "codespan", "link", "image"]);
 
+/** HTML elements that never open an element for nesting purposes. */
+const VOID_HTML = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
 function textToken(raw: string): Tokens.Text {
   return { type: "text", raw, text: raw, escaped: false };
-}
-
-const WHITESPACE = /\s/u;
-const PUNCTUATION = /[\p{P}\p{S}]/u;
-
-/**
- * True when `src` still holds a delimiter run stock can consume as a closer.
- *
- * This is the only place that decides whether stock's `emStrong` tokenizer has
- * any work to do, and it is written from the CommonMark definition rather than
- * from marked's own `emStrongRDelimAst` / `emStrongRDelimUnd` regexes: reading
- * those would tie us to their capture-group numbering, which the reviewer
- * explicitly ruled out and which any marked upgrade is free to reshuffle.
- *
- * CommonMark: a run is right-flanking when it is not preceded by whitespace
- * and either not preceded by punctuation, or preceded by punctuation and
- * followed by whitespace/punctuation. Only a right-flanking run can close.
- *
- * `**甲。**乙` fails exactly there — the closer sits between `。` and `乙`, so
- * it is preceded by punctuation and followed by a letter — which is the whole
- * reason stock leaves the asterisks literal.
- *
- * Any doubt answers `true`: that keeps stock's behaviour and stock's cost for
- * that array, so a wrong guess can only make us slower, never change output.
- */
-/** The whole code point ending at `end`, or "\n" past the end. */
-function codePointBefore(src: string, end: number): string {
-  if (end <= 0) return "\n";
-  const low = src.charCodeAt(end - 1);
-  // A trailing low surrogate means `end - 1` is the second half of an astral
-  // character; step back one more so the caller sees the whole code point
-  // instead of a lone surrogate, which matches no Unicode class at all.
-  const start = low >= 0xdc00 && low <= 0xdfff && end > 1 ? end - 2 : end - 1;
-  return src.slice(start, end);
-}
-
-/** The whole code point starting at `start`, or "\n" past the end. */
-function codePointAt(src: string, start: number): string {
-  if (start >= src.length) return "\n";
-  const high = src.charCodeAt(start);
-  const width =
-    high >= 0xd800 && high <= 0xdbff && start + 1 < src.length ? 2 : 1;
-  return src.slice(start, start + width);
-}
-
-function hasNativeCloser(src: string): boolean {
-  for (let index = 0; index < src.length; index += 1) {
-    const char = src[index];
-    if (char !== "*" && char !== "_") continue;
-    let end = index + 1;
-    while (end < src.length && src[end] === char) end += 1;
-    // `_` inside a word is not emphasis in CommonMark; leave that family
-    // entirely to stock rather than reason about the intraword rules here.
-    if (char === "_") return true;
-    const before = codePointBefore(src, index);
-    if (WHITESPACE.test(before)) {
-      index = end - 1;
-      continue;
-    }
-    if (!PUNCTUATION.test(before)) return true;
-    const after = codePointAt(src, end);
-    if (WHITESPACE.test(after) || PUNCTUATION.test(after)) return true;
-    index = end - 1;
-  }
-  return false;
 }
 
 function markerPattern(marker: string): RegExp {
@@ -264,6 +217,22 @@ function tokenIndexAt(spans: Span[], offset: number): number {
 /** Rewrite one inline token array in place. Returns true when it changed. */
 function rewriteInline(tokens: Token[]): boolean {
   if (tokens.length === 0) return false;
+  // Native emphasis delimiters are stored on strong/em tokens, not plain-text
+  // tokens. If no text token contains even one marker character, no recovery
+  // candidate can exist; this avoids constructing the full raw concatenation
+  // for native-only paragraphs. Single markers intentionally remain possible:
+  // a `**` or `__` pair may straddle adjacent text-token boundaries.
+  let mayContainDelimiter = false;
+  for (const token of tokens) {
+    if (token.type !== "text") continue;
+    const raw = rawOf(token);
+    if (raw.includes("*") || raw.includes("_")) {
+      mayContainDelimiter = true;
+      break;
+    }
+  }
+  if (!mayContainDelimiter) return false;
+
   const concat = tokens.map(rawOf).join("");
   if (!concat.includes("**") && !concat.includes("__")) return false;
 
@@ -275,34 +244,50 @@ function rewriteInline(tokens: Token[]): boolean {
   // so an astral character (emoji, U+1D11E) would collapse from two UTF-16 code
   // units to one mask character and every later offset would shift. Without it
   // each code unit is replaced individually and the length is preserved exactly.
+  // Without LF, repeat produces exactly one mask per UTF-16 code unit,
+  // preserving astral offsets too. Otherwise keep every LF as before.
   const masked = tokens
-    .map((token) =>
-      token.type === "text"
-        ? rawOf(token)
-        : rawOf(token).replace(/[^\n]/g, "\u0001"),
-    )
+    .map((token) => {
+      const raw = rawOf(token);
+      if (token.type === "text") return raw;
+      return raw.includes("\n")
+        ? raw.replace(/[^\n]/g, "\u0001")
+        : "\u0001".repeat(raw.length);
+    })
     .join("");
 
   const hits = findHits(masked);
   if (!hits.length) return false;
 
   const spans = spansOf(tokens);
-  // Nearest raw-HTML token on either side of every index. The element guard
-  // needs to look past inline nodes (`<kbd>`x` **键。**值</kbd>`), and walking
-  // outwards per candidate made this quadratic on a paragraph with no HTML at
-  // all: every candidate scanned the whole array to the start and to the end.
-  const previousHtml = new Int32Array(tokens.length);
-  const nextHtml = new Int32Array(tokens.length);
+  // Depth of the raw-HTML element stack before every token. A candidate is
+  // element content whenever the stack is non-empty at its opening run:
+  // `<kbd><i></i>**键。**值</kbd>` must not recover even though `</i>` is the
+  // nearest preceding tag, and `<kbd>`x` **键。**值</kbd>` must not recover
+  // across the codespan either. Void tags (`<br>`, `<img>`, …) never open an
+  // element, so `**甲。**乙<br>**丙。**丁` still recovers on both sides.
+  const htmlDepthBefore = new Int32Array(tokens.length);
   {
-    let last = -1;
+    const stack: string[] = [];
     for (let index = 0; index < tokens.length; index += 1) {
-      previousHtml[index] = last;
-      if (tokens[index].type === "html") last = index;
-    }
-    let next = -1;
-    for (let index = tokens.length - 1; index >= 0; index -= 1) {
-      nextHtml[index] = next;
-      if (tokens[index].type === "html") next = index;
+      htmlDepthBefore[index] = stack.length;
+      const token = tokens[index];
+      if (token.type !== "html") continue;
+      const raw = rawOf(token).trim();
+      const closing = /^<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>$/.exec(raw);
+      if (closing) {
+        const name = closing[1].toLowerCase();
+        const at = stack.lastIndexOf(name);
+        if (at >= 0) stack.length = at;
+        continue;
+      }
+      // HTML is not XML: a slash before `>` does not close a non-void element.
+      // `<kbd />` is still an opening tag in the browser, so it must push;
+      // only genuine void elements (`<br>`, `<img>`, …) are skipped here.
+      const opening = /^<([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?\/?>$/.exec(raw);
+      if (!opening) continue;
+      const name = opening[1].toLowerCase();
+      if (!VOID_HTML.has(name)) stack.push(name);
     }
   }
   const usable = hits.filter((hit) => {
@@ -322,37 +307,27 @@ function rewriteInline(tokens: Token[]): boolean {
     for (let index = openIndex; index <= closeIndex; index += 1) {
       if (!SPANNABLE.has(tokens[index].type)) return false;
     }
-    // A candidate sitting inside a raw-HTML element (`<kbd>**甲。**乙</kbd>`)
-    // is literal content that stock leaves alone. The enclosing tags need not
-    // be adjacent: `<kbd>`x` **键。**值</kbd>` puts a codespan between the
-    // opening tag and the candidate. Refuse only when the nearest html tokens
-    // on either side form a matching open/close pair — `<br>` is a void
-    // element, so `**甲。**乙<br>**丙。**丁<br>` still recovers on both sides.
-    const beforeTag = previousHtml[openIndex];
-    const afterTag = nextHtml[closeIndex];
-    if (beforeTag >= 0 && afterTag >= 0) {
-      const opening = /^<([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?>$/.exec(
-        rawOf(tokens[beforeTag]),
-      );
-      const closing = /^<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>$/.exec(
-        rawOf(tokens[afterTag]),
-      );
-      if (
-        opening &&
-        closing &&
-        opening[1].toLowerCase() === closing[1].toLowerCase()
-      ) {
-        return false;
-      }
-    }
+    // A candidate opened inside a raw-HTML element is literal content stock
+    // left alone, regardless of how many nested/self-closing tags sit between
+    // the element's opener and the delimiter run.
+    if (htmlDepthBefore[openIndex] > 0) return false;
     // An unclosed backtick inside the body means stock never produced a
-    // codespan there; recovering across it would contradict stock.
-    const body = concat.slice(hit.start + 2, hit.end - 2);
-    const ticks = (body.match(/`/gu) ?? []).length;
-    if (ticks % 2 === 1) return false;
-    const opens = (body.match(/\[/gu) ?? []).length;
-    const closes = (body.match(/\]/gu) ?? []).length;
-    if (opens !== closes) return false;
+    // codespan there; recovering across it would contradict stock. Read the
+    // masked copy so a `[` or backtick inside a *complete* codespan/link is
+    // not counted as document syntax (the reviewer's `**甲 `[`。**乙` case).
+    const body = masked.slice(hit.start + 2, hit.end - 2);
+    let oddTicks = false;
+    let bracketBalance = 0;
+    // These are ASCII characters: scanning UTF-16 units gives the same counts
+    // as the Unicode regexes without allocating three arrays of matches.
+    // As before, only bracket totals matter; their order is not validated here.
+    for (let index = 0; index < body.length; index += 1) {
+      const code = body.charCodeAt(index);
+      if (code === 0x60) oddTicks = !oddTicks;
+      else if (code === 0x5b) bracketBalance += 1;
+      else if (code === 0x5d) bracketBalance -= 1;
+    }
+    if (oddTicks || bracketBalance !== 0) return false;
     return true;
   });
   if (!usable.length) return false;
@@ -422,24 +397,7 @@ function walkBlocks(tokens: Token[] | undefined): void {
 }
 
 export function cjkStrongExtension(): MarkedExtension {
-  // Per-inline-array verdict. `maskedSrc` is the same string for every
-  // `emStrong` call inside one array and a different one for a nested array,
-  // so identity is the cache key: one scan per array, none per delimiter run.
-  let currentMasked = "";
-  let skipStock = false;
   return {
-    tokenizer: {
-      emStrong(_src: string, maskedSrc: string) {
-        if (maskedSrc !== currentMasked) {
-          currentMasked = maskedSrc;
-          // Nothing stock can close here, so running its tokenizer would burn
-          // its quadratic scan and emit nothing. Skipping it is not a change
-          // to native pairings: by construction there are none to make.
-          skipStock = !hasNativeCloser(maskedSrc);
-        }
-        return skipStock ? undefined : false;
-      },
-    },
     hooks: {
       processAllTokens(tokens: Token[]) {
         walkBlocks(tokens);
@@ -450,8 +408,7 @@ export function cjkStrongExtension(): MarkedExtension {
 }
 
 /**
- * Recovery only, without the scanner skip. Exported for the equivalence check
- * that proves the skip cannot change output; not used by the app.
+ * Recovery only, without any parser changes; exported for equivalence checks.
  */
 export function cjkRecoveryOnlyExtension(): MarkedExtension {
   return {

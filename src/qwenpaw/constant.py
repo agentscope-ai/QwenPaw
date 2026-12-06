@@ -79,19 +79,42 @@ CUSTOM_AGENT_STARTUP_CONCURRENCY = EnvVarLoader.get_int(
 )
 
 
+def _normalize_resolved_path(path: Path) -> Path:
+    """Strip Windows verbatim prefixes so resolved paths stay standard."""
+    if os.name != "nt":
+        return path
+    raw = str(path)
+    if raw[:8].casefold() == "\\\\?\\unc\\":
+        return Path(f"\\\\{raw[8:]}")
+    if raw.startswith("\\\\?\\"):
+        rest = raw[4:]
+        if (
+            len(rest) >= 3
+            and rest[0].isalpha()
+            and rest[1] == ":"
+            and rest[2] in ("\\", "/")
+        ):
+            return Path(rest)
+    return path
+
+
 # WORKING_DIR priority:
 # 1. QWENPAW_WORKING_DIR env var is set → use it
 # 2. ~/.copaw exists (legacy installation) → use it as-is
 # 3. Default → ~/.qwenpaw
 _explicit_working_dir = EnvVarLoader.get_str("QWENPAW_WORKING_DIR")
 if _explicit_working_dir:
-    WORKING_DIR = Path(_explicit_working_dir).expanduser().resolve()
+    WORKING_DIR = _normalize_resolved_path(
+        Path(_explicit_working_dir).expanduser().resolve(),
+    )
 else:
     _legacy_copaw_dir = Path("~/.copaw").expanduser()
     if _legacy_copaw_dir.exists():
-        WORKING_DIR = _legacy_copaw_dir.resolve()
+        WORKING_DIR = _normalize_resolved_path(_legacy_copaw_dir.resolve())
     else:
-        WORKING_DIR = Path("~/.qwenpaw").expanduser().resolve()
+        WORKING_DIR = _normalize_resolved_path(
+            Path("~/.qwenpaw").expanduser().resolve(),
+        )
 # Load user-level .env (e.g. ~/.qwenpaw/.env) after WORKING_DIR is resolved.
 # Repo root .env was loaded at the top of this module; it takes precedence
 # over the user-level file because load_dotenv(..., override=False) keeps
@@ -419,6 +442,29 @@ try:
     )
 except (TypeError, ValueError):
     TOOL_GUARD_APPROVAL_HEARTBEAT_INTERVAL = 15.0
+
+# Tool result snapshot emission gate (geometric byte interval).
+# Each TOOL_RESULT_*_DELTA snapshot re-serializes everything the tool has
+# produced so far, so emitting one per delta makes the bytes retained for
+# reconnect replay quadratic in the delta count. A snapshot is emitted once
+# the accumulated output reaches max(MIN_BYTES, last_emitted * GROWTH),
+# which pins the amplification near GROWTH regardless of output size or of
+# how long the tool runs. Raising GROWTH trades refresh cadence for bytes.
+TOOL_RESULT_SNAPSHOT_MIN_BYTES_ENV = "QWENPAW_TOOL_RESULT_SNAPSHOT_MIN_BYTES"
+DEFAULT_TOOL_RESULT_SNAPSHOT_MIN_BYTES = 1024
+TOOL_RESULT_SNAPSHOT_MIN_BYTES = EnvVarLoader.get_int(
+    TOOL_RESULT_SNAPSHOT_MIN_BYTES_ENV,
+    default=DEFAULT_TOOL_RESULT_SNAPSHOT_MIN_BYTES,
+    min_value=1,
+)
+
+TOOL_RESULT_SNAPSHOT_GROWTH_ENV = "QWENPAW_TOOL_RESULT_SNAPSHOT_GROWTH"
+DEFAULT_TOOL_RESULT_SNAPSHOT_GROWTH = 2
+TOOL_RESULT_SNAPSHOT_GROWTH = EnvVarLoader.get_int(
+    TOOL_RESULT_SNAPSHOT_GROWTH_ENV,
+    default=DEFAULT_TOOL_RESULT_SNAPSHOT_GROWTH,
+    min_value=1,
+)
 
 # TTL for learned model capability cache entries (seconds).
 # 0 disables expiry. Stale entries from transient upstream failures

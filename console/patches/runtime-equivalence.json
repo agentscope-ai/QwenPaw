@@ -1,0 +1,31 @@
+{
+  "description": "Type declarations, comments and formatting only: the two application modules emit identical minified JavaScript to measured v4. Exact dependency patch outputs are validated separately by the installer.",
+  "esbuild": "0.25.12",
+  "options": {
+    "target": "es2022",
+    "jsx": "automatic",
+    "minifyWhitespace": true,
+    "minifySyntax": true,
+    "minifyIdentifiers": false,
+    "legalComments": "none"
+  },
+  "dependencyResolutionTreeUnchanged": true,
+  "applicationFiles": [
+    {
+      "path": "src/components/ChatMarkdown/ChatMarkdown.tsx",
+      "measuredSourceSHA256": "5340a5d748fc31531aa587ba432d233cd1da4a6d37d479f903b268426b5b45b3",
+      "committedSourceSHA256": "098966f5ec7ee51f67cddeeec718bd44a8c0271fdfa532e4188579476f8b1e11",
+      "emittedJSSHA256": "79ae3df7bda0492dafbc2c7efe50b333f99432420aeba3896713e29b8e1bf097",
+      "emittedBytes": 3902,
+      "runtimeIdentical": true
+    },
+    {
+      "path": "src/utils/markdownCjkStrong.ts",
+      "measuredSourceSHA256": "8acb410474e4cfb88bd35b634b625a8054474b31e61e650576d4b21b444c0817",
+      "committedSourceSHA256": "36ceb70c2a922bbf8712e3a96efb88de0c098de2dff363d2862bcaa4268f4256",
+      "emittedJSSHA256": "250878851ede1d0d30046ec6cfc2083d706f6939d598491aeb61f619b67a3fdc",
+      "emittedBytes": 5852,
+      "runtimeIdentical": true
+    }
+  ]
+}

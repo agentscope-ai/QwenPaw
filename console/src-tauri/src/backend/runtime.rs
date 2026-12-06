@@ -129,18 +129,36 @@ pub(crate) fn directory() -> Result<PathBuf, String> {
                 home.join(".qwenpaw")
             }
         });
-    std::fs::create_dir_all(&working).map_err(|err| err.to_string())?;
-    let directory = working
-        .canonicalize()
-        .map_err(|err| err.to_string())?
-        .join("runtime")
-        .join("shared");
-    std::fs::create_dir_all(&directory).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&working).map_err(|err| {
+        format!(
+            "Cannot create working directory {}: {err}",
+            working.display()
+        )
+    })?;
+    let working = strip_windows_verbatim_prefix(working.canonicalize().map_err(|err| {
+        format!(
+            "Cannot resolve working directory {}: {err}",
+            working.display()
+        )
+    })?);
+    let directory = working.join("runtime").join("shared");
+    std::fs::create_dir_all(&directory).map_err(|err| {
+        format!(
+            "Cannot create shared runtime directory {}: {err}",
+            directory.display()
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
-            .map_err(|err| err.to_string())?;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).map_err(
+            |err| {
+                format!(
+                    "Cannot set shared runtime permissions {}: {err}",
+                    directory.display()
+                )
+            },
+        )?;
     }
     Ok(directory)
 }
@@ -450,5 +468,66 @@ impl Runtime {
             installation.to_string_lossy().as_bytes(),
         )
         .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn normalize_windows_verbatim_str(raw: &str) -> Option<String> {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return Some(rest.to_owned());
+        }
+    }
+    None
+}
+
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(normalized) = path.to_str().and_then(normalize_windows_verbatim_str) {
+            return PathBuf::from(normalized);
+        }
+    }
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_windows_verbatim_str;
+
+    #[test]
+    fn strips_windows_verbatim_drive_prefix() {
+        assert_eq!(
+            normalize_windows_verbatim_str(r"\\?\C:\Users\runneradmin\.qwenpaw").as_deref(),
+            Some(r"C:\Users\runneradmin\.qwenpaw")
+        );
+    }
+
+    #[test]
+    fn normalizes_windows_verbatim_unc_prefix() {
+        assert_eq!(
+            normalize_windows_verbatim_str(r"\\?\UNC\server\share\.qwenpaw").as_deref(),
+            Some(r"\\server\share\.qwenpaw")
+        );
+    }
+
+    #[test]
+    fn preserves_non_drive_verbatim_and_regular_paths() {
+        assert_eq!(
+            normalize_windows_verbatim_str(r"\\?\Volume{1234}\.qwenpaw"),
+            None
+        );
+        assert_eq!(
+            normalize_windows_verbatim_str(r"C:\Users\runneradmin\.qwenpaw"),
+            None
+        );
     }
 }

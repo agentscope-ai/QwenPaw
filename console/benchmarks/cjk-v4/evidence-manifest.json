@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "description": "Immutable files selected from the completed Chrome measurement snapshot; SHA-256 covers exact bytes, not normalized text.",
+  "batch": "chrome-three-version-run-2026-12-06T11-37-42-915Z",
+  "gzip": {
+    "level": 9,
+    "mtime": 0,
+    "originalFilename": null,
+    "nodeVersion": "v24.21.0",
+    "zlibVersion": "1.3.2.1-motley-8002e91"
+  },
+  "files": [
+    {
+      "file": "comparison.csv",
+      "source": "chrome-three-comparison-20261206/comparison.csv",
+      "encoding": "identity",
+      "storedBytes": 12899,
+      "storedSHA256": "bd2805d49a9fe3e1c04738773222c0bb94ac98406486f418ab00e2f03d6b30ec",
+      "originalBytes": 12899,
+      "originalSHA256": "bd2805d49a9fe3e1c04738773222c0bb94ac98406486f418ab00e2f03d6b30ec"
+    },
+    {
+      "file": "raw-samples.jsonl",
+      "source": "chrome-three-version-run-2026-12-06T11-37-42-915Z/raw-samples.jsonl",
+      "encoding": "identity",
+      "storedBytes": 412139,
+      "storedSHA256": "86cc35cecc0486d6792beae7077c4838d5f08b30d0fc8e057fa2a543a8b50cc9",
+      "originalBytes": 412139,
+      "originalSHA256": "86cc35cecc0486d6792beae7077c4838d5f08b30d0fc8e057fa2a543a8b50cc9"
+    },
+    {
+      "file": "test-matrix.json",
+      "source": "chrome-three-version-run-2026-12-06T11-37-42-915Z/test-matrix.json",
+      "encoding": "identity",
+      "storedBytes": 25427,
+      "storedSHA256": "26d2aeb5f9dc9d70a70258b6e9a7bbe88785c1c8277cee1ee78d5a0558ce887c",
+      "originalBytes": 25427,
+      "originalSHA256": "26d2aeb5f9dc9d70a70258b6e9a7bbe88785c1c8277cee1ee78d5a0558ce887c"
+    },
+    {
+      "file": "environment.json",
+      "source": "chrome-three-source-20261206/environment.json",
+      "encoding": "identity",
+      "storedBytes": 822,
+      "storedSHA256": "277095decc71db4c7d8eae0cc83d2d50ff77633df08667ffa9e38f9f02556114",
+      "originalBytes": 822,
+      "originalSHA256": "277095decc71db4c7d8eae0cc83d2d50ff77633df08667ffa9e38f9f02556114"
+    },
+    {
+      "file": "source-verification.json",
+      "source": "chrome-three-source-20261206/source-verification.json",
+      "encoding": "identity",
+      "storedBytes": 3645,
+      "storedSHA256": "f84e5331236cf8f3c1fff158aa0eaaa89e67aac6fdc3accc85ce359771af103c",
+      "originalBytes": 3645,
+      "originalSHA256": "f84e5331236cf8f3c1fff158aa0eaaa89e67aac6fdc3accc85ce359771af103c"
+    },
+    {
+      "file": "audit.json",
+      "source": "chrome-three-comparison-20261206/audit.json",
+      "encoding": "identity",
+      "storedBytes": 6039,
+      "storedSHA256": "de567a808576288760a7858edd18579feed09006df4610e49bb3205b0ba53ff8",
+      "originalBytes": 6039,
+      "originalSHA256": "de567a808576288760a7858edd18579feed09006df4610e49bb3205b0ba53ff8"
+    },
+    {
+      "file": "build.json",
+      "source": "chrome-three-version-run-2026-12-06T11-37-42-915Z/build.json",
+      "encoding": "identity",
+      "storedBytes": 12885,
+      "storedSHA256": "f9572d327495c3497e0f1cce288d0931289df8aa4954d04d142dcdd3606f3642",
+      "originalBytes": 12885,
+      "originalSHA256": "f9572d327495c3497e0f1cce288d0931289df8aa4954d04d142dcdd3606f3642"
+    },
+    {
+      "file": "measurement-entry.tsx.txt",
+      "source": "chrome-three-version-run-2026-12-06T11-37-42-915Z/measurement-entry.tsx",
+      "encoding": "identity",
+      "storedBytes": 2298,
+      "storedSHA256": "4dfe1c82cb39f6345dac74409972a010d48cdbf58c6965bf0f43124e35ecbd65",
+      "originalBytes": 2298,
+      "originalSHA256": "4dfe1c82cb39f6345dac74409972a010d48cdbf58c6965bf0f43124e35ecbd65"
+    },
+    {
+      "file": "dom-snapshots.json.gz",
+      "source": "chrome-three-version-run-2026-12-06T11-37-42-915Z/dom-snapshots.json",
+      "encoding": "gzip",
+      "storedBytes": 44548,
+      "storedSHA256": "aee2576af0c5138f0ca6b582e167594c6d430f2e0b93dfd50b0bfba09ca17d0d",
+      "originalBytes": 8179631,
+      "originalSHA256": "ad871bf771583c88b675362c8d4a0f233137177b0e40944a14c73ed3578eedd7"
+    },
+    {
+      "file": "correctness.json.gz",
+      "source": "chrome-three-version-run-2026-12-06T11-37-42-915Z/correctness.json",
+      "encoding": "gzip",
+      "storedBytes": 3998,
+      "storedSHA256": "c3266cfbd7be28202db9a17d199ae27f003e360d43c37335605c062e82303495",
+      "originalBytes": 558889,
+      "originalSHA256": "87b4df851681f1aee1109d27d440eada8c90b629b1acd5b99665dcce189de224"
+    },
+    {
+      "file": "report.json.gz",
+      "source": "chrome-three-version-run-2026-12-06T11-37-42-915Z/report.json",
+      "encoding": "gzip",
+      "storedBytes": 41129,
+      "storedSHA256": "d0093f83e5115393f9cf1f3b71273f0f7eeddb1dd21bcfebe0a459f2e3097a65",
+      "originalBytes": 2216037,
+      "originalSHA256": "b334331370e65809aaf9f9b256a8040992c21a542507ace27d8bc15a5bff8f21"
+    }
+  ]
+}

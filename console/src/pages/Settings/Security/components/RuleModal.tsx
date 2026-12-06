@@ -91,7 +91,11 @@ export function RuleModal({
       open={open}
       onOk={onOk}
       onCancel={saving ? undefined : onCancel}
-      okText={t("common.confirm")}
+      okText={t(
+        editingRule
+          ? "confirmation.saveSecurityRule"
+          : "confirmation.addSecurityRule",
+      )}
       cancelText={t("common.cancel")}
       confirmLoading={saving}
       okButtonProps={{ disabled: saving }}

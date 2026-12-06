@@ -1,0 +1,230 @@
+{
+  "auditedAt": "2026-12-06T11:49:04.323235+00:00",
+  "auditPassed": true,
+  "rawMeasurements": 600,
+  "retainedMeasurements": 420,
+  "warmupMeasurements": 180,
+  "cases": 20,
+  "exactHTMLComparisonsIncludingLatestSelf": 3900,
+  "crossVersionComparisonsExcludingLatestSelf": 2600,
+  "allStepDOMEqualToLatest": {
+    "6ff": false,
+    "latest": true,
+    "v4": true
+  },
+  "fullVersusStreamFinalChecks": [
+    {
+      "name": "reviewer-br-original",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-br-original",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-br-original",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-space-reconstructed",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-space-reconstructed",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-space-reconstructed",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-colon-fullwidth-reconstructed",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-colon-fullwidth-reconstructed",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-colon-fullwidth-reconstructed",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-colon-ascii-reconstructed",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-colon-ascii-reconstructed",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "reviewer-colon-ascii-reconstructed",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "star-br-only",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "star-br-only",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "star-br-only",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "star-br-plus-native-tail",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "star-br-plus-native-tail",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "star-br-plus-native-tail",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "underscore-br-only",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "underscore-br-only",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "underscore-br-only",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "native-interleaved",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "native-interleaved",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "native-interleaved",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "native-only",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "native-only",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "native-only",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "astral-punc-false-closer",
+      "variant": "6ff",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "astral-punc-false-closer",
+      "variant": "latest",
+      "finalDOMFullEqualsStream": true
+    },
+    {
+      "name": "astral-punc-false-closer",
+      "variant": "v4",
+      "finalDOMFullEqualsStream": true
+    }
+  ],
+  "allFullVersusStreamFinalEqual": true,
+  "correctnessFailures": {
+    "6ff": [
+      "native-overlap",
+      "native-overlap-x500"
+    ],
+    "latest": [],
+    "v4": []
+  },
+  "performanceDOMMismatchGroups": [
+    {
+      "name": "star-br-plus-native-tail",
+      "mode": "stream",
+      "variant": "6ff",
+      "updates": [
+        3,
+        10
+      ],
+      "prefixLengths": [
+        2752,
+        9175
+      ],
+      "comparisonCount": 20,
+      "retainedComparisonCount": 14,
+      "finalEqual": true,
+      "example": {
+        "name": "star-br-plus-native-tail",
+        "mode": "stream",
+        "trial": -3,
+        "variant": "6ff",
+        "update": 3,
+        "equal": false,
+        "actualLength": 6140,
+        "expectedLength": 6140,
+        "actualSHA256": "86ea2852c35cd61c2e3e9eee389c1c2ef6c964e7cbf4a72d9729c2e812de1cca",
+        "expectedSHA256": "6a6e814324e73bd5ad7b2d0d8d1671b738fd9696a2cd2aeffc6d4a697eefbacd",
+        "offset": 6097,
+        "actualSnippet": "trong>甲。</strong>乙<br><strong>甲。</strong>乙<br><strong>甲。</strong>乙<br><strong>甲。</strong>乙<br>**</p>\n</div></div>",
+        "expectedSnippet": "trong>甲。</strong>乙<br><strong>甲。</strong>乙<br><strong>甲。</strong>乙<br>**甲。<strong>乙<br></strong></p>\n</div></div>"
+      }
+    }
+  ],
+  "allFinalDOMEqualAcrossVariants": true,
+  "correctnessSummary": {
+    "6ff": {
+      "total": 15,
+      "parserPassed": 13,
+      "browserPassed": 13
+    },
+    "latest": {
+      "total": 15,
+      "parserPassed": 15,
+      "browserPassed": 15
+    },
+    "v4": {
+      "total": 15,
+      "parserPassed": 15,
+      "browserPassed": 15
+    }
+  },
+  "sourceArtifactsUnchanged": true,
+  "runnerSHA256": "6589362ef3c5f672fa47dc38e7c1015385b7d9e7ba8ab026c36b73d9536bef48",
+  "formalReportSHA256": "b334331370e65809aaf9f9b256a8040992c21a542507ace27d8bc15a5bff8f21"
+}
