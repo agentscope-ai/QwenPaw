@@ -14,7 +14,8 @@ from contextlib import (
     contextmanager,
     nullcontext,
 )
-from typing import Callable, Dict, Iterable, Iterator, Set
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, Iterator, Set
 
 from qwenpaw.exceptions import (
     ConfigurationException,
@@ -44,6 +45,19 @@ _OLD_WORKSPACE_TASK_WAIT_SECONDS = 60.0
 _OLD_WORKSPACE_TASK_MAX_WAIT_ROUNDS = 24 * 60
 _OLD_WORKSPACE_CLEANUP_RETRY_SECONDS = 5.0
 _DRIVER_RELOAD_PREPARE_TIMEOUT = 120.0
+
+
+def _history_store_matches_path(store: Any, target: Path) -> bool:
+    """Whether *store* already writes *target*.
+
+    Only path-backed stores can answer this. A store without the
+    capability writes somewhere else, so the caller treats it as an
+    outgoing owner and drains it.
+    """
+    matches_path = getattr(store, "matches_path", None)
+    if matches_path is None:
+        return False
+    return bool(matches_path(target))
 
 
 class AgentRestoringError(RuntimeError):
@@ -278,7 +292,10 @@ class MultiAgentManager:
             and (
                 pending
                 or instance.history_store is None
-                or not instance.history_store.matches_path(target)
+                or not _history_store_matches_path(
+                    instance.history_store,
+                    target,
+                )
             )
         }
         if not owners:
