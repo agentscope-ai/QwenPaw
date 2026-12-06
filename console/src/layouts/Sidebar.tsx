@@ -49,7 +49,12 @@ import SidebarSessionList from "./SidebarSessionList";
 import DockableSidebar from "./DockableSidebar";
 import skin from "./sidebarA.module.less";
 import SidebarUsage from "./SidebarUsage";
-import { DEFAULT_AVATAR, useLocalAvatar } from "../stores/localAvatarStore";
+import {
+  DEFAULT_AVATAR,
+  selectAvatarImage,
+  useLocalAvatar,
+  useWelcomeAvatar,
+} from "../stores/localAvatarStore";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { InteractiveCard } from "../components/interaction/InteractiveCard";
 import { RunningGlow } from "../components/interaction/RunningGlow";
@@ -145,22 +150,22 @@ export default function Sidebar({
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
   const { account: cloudAccount, target: webTarget } = useWebWorkspace();
-  const localAvatar = useLocalAvatar((state) =>
-    state.selected ? state.images[state.selected] : undefined,
-  );
+  const localAvatar = useLocalAvatar(selectAvatarImage);
   useEffect(() => {
-    const reload = () => {
-      useLocalAvatar.getState().reset();
-      if (getApiToken())
-        void useLocalAvatar
+    const avatarStores = [useLocalAvatar, useWelcomeAvatar];
+    const load = () => {
+      for (const store of avatarStores) {
+        void store
           .getState()
           .load()
           .catch(() => {});
+      }
     };
-    void useLocalAvatar
-      .getState()
-      .load()
-      .catch(() => {});
+    const reload = () => {
+      for (const store of avatarStores) store.getState().reset();
+      if (getApiToken()) load();
+    };
+    load();
     window.addEventListener("qwenpaw:auth-changed", reload);
     return () => window.removeEventListener("qwenpaw:auth-changed", reload);
   }, []);

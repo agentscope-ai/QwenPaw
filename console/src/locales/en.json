@@ -589,6 +589,56 @@
     "usageDetails": "Usage details"
   },
   "settingsCenter": {
+    "appearance": {
+      "welcomeTitle": "Chat welcome screen",
+      "welcomeHint": "Leave a field blank to use the default text for your language. Plugins can override this preview.",
+      "changeAvatar": "Change welcome avatar",
+      "greeting": "Welcome heading",
+      "description": "Welcome description",
+      "prompts": "Suggested prompts",
+      "promptLimit": "Enter up to 6 prompts, one per line, with at most 160 characters each.",
+      "backgroundTitle": "Welcome background",
+      "backgroundModes": {
+        "light": "Light mode",
+        "dark": "Dark mode"
+      },
+      "backgroundStyles": {
+        "plain": "Plain",
+        "tint": "Accent tint",
+        "gradient": "Soft gradient",
+        "custom": "Custom color"
+      },
+      "backgroundColors": {
+        "light": "Light background color",
+        "dark": "Dark background color"
+      },
+      "layoutTitle": "Welcome layout",
+      "showAvatar": "Show avatar",
+      "layoutFields": {
+        "avatar_size": "Avatar size",
+        "greeting_size": "Heading size",
+        "alignment": "Alignment",
+        "stacking": "Avatar position",
+        "spacing": "Spacing"
+      },
+      "layoutOptions": {
+        "small": "Small",
+        "medium": "Medium",
+        "large": "Large",
+        "center": "Centered",
+        "left": "Left",
+        "above": "Above the heading",
+        "beside": "Beside the heading",
+        "compact": "Compact",
+        "comfortable": "Comfortable",
+        "spacious": "Spacious"
+      },
+      "preview": "Preview",
+      "reset": "Reset welcome settings",
+      "saved": "Welcome settings saved",
+      "loadFailed": "Could not load welcome settings.",
+      "saveFailed": "Could not save welcome settings."
+    },
     "backToApp": "Back to app",
     "searchPlaceholder": "Search settings",
     "noResults": "No matching settings",
@@ -618,10 +668,12 @@
     },
     "pages": {
       "general": "General",
+      "appearance": "Appearance",
       "navigation": "Sidebar"
     },
     "descriptions": {
       "general": "Language, theme and application behavior",
+      "appearance": "Customize your chat welcome screen",
       "navigation": "Sidebar visibility",
       "agents": "QwenPaw, Codex and Qoder profiles",
       "models": "Providers, credentials and model catalog",

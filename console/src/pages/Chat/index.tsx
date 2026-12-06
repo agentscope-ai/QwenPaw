@@ -14,6 +14,12 @@ import {
   ReadyChatWelcome,
 } from "./components/ChatSessionTransition";
 import { ChatWelcome } from "./components/ChatWelcome";
+import { DEFAULT_WELCOME_AVATAR, resolveWelcomeText } from "./welcomeText";
+import { selectAvatarImage, useWelcomeAvatar } from "@/stores/localAvatarStore";
+import {
+  DEFAULT_WELCOME_APPEARANCE,
+  welcomeAppearanceApi,
+} from "@/api/modules/welcomeAppearance";
 import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
 import { useAdvisorDecisionAvailability } from "./hooks/useAdvisorDecisionAvailability";
 import { loadSessionModel } from "../../features/session-settings/sessionModel";
@@ -1159,6 +1165,22 @@ const isLocalTimestampId = (id: string | null | undefined): boolean =>
 
 export default function ChatPage() {
   const { t, i18n } = useTranslation();
+  const welcomeAvatar = useWelcomeAvatar(selectAvatarImage);
+  const [welcomeAppearance, setWelcomeAppearance] = useState(
+    DEFAULT_WELCOME_APPEARANCE,
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    welcomeAppearanceApi.get(controller.signal).then(
+      (appearance) => {
+        if (!controller.signal.aborted) setWelcomeAppearance(appearance);
+      },
+      () => {
+        // Keep the localized welcome text when the profile is unavailable.
+      },
+    );
+    return () => controller.abort();
+  }, []);
   const navigate = useNavigate();
   const location = useLocation();
   const { isDark, previewTheme = {} } = useTheme();
@@ -5290,12 +5312,16 @@ export default function ChatPage() {
       welcome: {
         ...i18nConfig.welcome,
         nick: extNick ?? "QwenPaw",
-        avatar: extAvatar ?? `${import.meta.env.BASE_URL}qwenpaw.png`,
-        ...(extGreeting !== undefined ? { greeting: extGreeting } : {}),
-        ...(extDescription !== undefined
-          ? { description: extDescription }
-          : {}),
-        ...(extPrompts !== undefined ? { prompts: extPrompts } : {}),
+        avatar: extAvatar ?? welcomeAvatar ?? DEFAULT_WELCOME_AVATAR,
+        ...resolveWelcomeText(i18nConfig.welcome, welcomeAppearance, {
+          greeting: extGreeting,
+          description: extDescription,
+        }),
+        prompts:
+          extPrompts !== undefined
+            ? extPrompts
+            : welcomeAppearance.prompts?.map((value) => ({ value })) ??
+              i18nConfig.welcome.prompts,
         // SDK uses `render` if present and ignores the other fields.
         render: (props: WelcomeRenderProps) => (
           <ReadyChatWelcome
@@ -5306,7 +5332,11 @@ export default function ChatPage() {
             {wrappedWelcomeRender ? (
               wrappedWelcomeRender(props)
             ) : (
-              <ChatWelcome {...props} />
+              <ChatWelcome
+                {...props}
+                layout={welcomeAppearance.layout}
+                background={welcomeAppearance.background}
+              />
             )}
           </ReadyChatWelcome>
         ),
@@ -5904,6 +5934,8 @@ export default function ChatPage() {
     handleFileUpload,
     t,
     i18n.language,
+    welcomeAppearance,
+    welcomeAvatar,
     isDark,
     previewTheme,
     multimodalCaps,

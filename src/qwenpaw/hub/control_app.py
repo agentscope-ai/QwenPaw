@@ -58,6 +58,10 @@ from .api_models import (
 )
 from ..user_assets.avatars import AvatarStore
 from ..user_assets.avatar_routes import avatar_router
+from ..user_assets.welcome_appearance import (
+    WelcomeAppearanceStore,
+    welcome_appearance_router,
+)
 from .auth import HubAuthService, HubDatabaseBusyError, HubUser
 from .platform_access import HubPlatformConnections, mount_platform_routes
 from .bootstrap import get_hub_root
@@ -336,13 +340,31 @@ def create_hub_app(  # pylint: disable=too-many-statements
         runtime_service.root_dir / "profile" / "avatars.sqlite3",
     )
 
-    def avatar_owner(user: HubUser = Depends(require_user)) -> str:
+    def profile_owner(user: HubUser = Depends(require_user)) -> str:
         return user.user_id
 
     app.include_router(
-        avatar_router(lambda: avatar_store, avatar_owner),
+        avatar_router(lambda: avatar_store, profile_owner),
         prefix="/api",
     )
+    appearance_store = WelcomeAppearanceStore(
+        runtime_service.root_dir / "profile" / "welcome-appearance.sqlite3",
+    )
+    appearance_router = welcome_appearance_router(
+        lambda: appearance_store,
+        profile_owner,
+    )
+    welcome_avatar_store = AvatarStore(
+        runtime_service.root_dir / "profile" / "welcome-avatars.sqlite3",
+    )
+    appearance_router.include_router(
+        avatar_router(
+            lambda: welcome_avatar_store,
+            profile_owner,
+            prefix="/avatar",
+        ),
+    )
+    app.include_router(appearance_router, prefix="/api")
 
     def require_personal_runtime_user(
         path: str,

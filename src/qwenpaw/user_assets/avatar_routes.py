@@ -17,9 +17,11 @@ class AvatarSelection(BaseModel):
 def avatar_router(
     store_provider: Callable[[], AvatarStore],
     owner_dependency: Callable,
+    *,
+    prefix: str = "/profile/avatars",
 ) -> APIRouter:
     """Bind storage and trusted identity before registering endpoints."""
-    router = APIRouter(prefix="/profile/avatars", tags=["profile"])
+    router = APIRouter(prefix=prefix, tags=["profile"])
 
     @router.get("")
     async def profile(owner: str = Depends(owner_dependency)):

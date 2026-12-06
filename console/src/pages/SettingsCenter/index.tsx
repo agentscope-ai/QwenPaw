@@ -23,6 +23,7 @@ import {
   MessagesSquare,
   HeartPulse,
   Mic,
+  Palette,
   Plug,
   Radio,
   ScanLine,
@@ -62,6 +63,7 @@ import { useAgentStore } from "@/stores/agentStore";
 import { supportsPortabilityImport } from "@/utils/agentBackend";
 import { openExternalLink } from "@/utils/openExternalLink";
 import GeneralSettings from "./GeneralSettings";
+import AppearanceSettings from "./AppearanceSettings";
 import SettingsAgentSelector from "./SettingsAgentSelector";
 import styles from "./index.module.less";
 import {
@@ -130,6 +132,15 @@ const SETTINGS_GROUPS: SettingsGroupDefinition[] = [
         descriptionFallback: "Language, theme and application behavior",
         Component: GeneralSettings,
         Icon: Wrench,
+      },
+      {
+        key: "appearance",
+        labelKey: "settingsCenter.pages.appearance",
+        fallback: "Appearance",
+        descriptionKey: "settingsCenter.descriptions.appearance",
+        descriptionFallback: "Customize your chat welcome screen",
+        Component: AppearanceSettings,
+        Icon: Palette,
       },
     ],
   },
