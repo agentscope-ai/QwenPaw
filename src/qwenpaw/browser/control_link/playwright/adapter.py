@@ -702,7 +702,8 @@ class PlaywrightControlLink:
             self._page(owner, params.get("page_id")),
             _rebuild_spec(params["spec"]),
         )
-        wait_ms = float(params.get("timeout") or 30_000.0)
+        _raw_timeout = params.get("timeout")
+        wait_ms = float(_raw_timeout) if _raw_timeout is not None else 30_000.0
         await locator.wait_for(
             state=str(params.get("state", "visible")),
             timeout=wait_ms,
@@ -856,7 +857,8 @@ class PlaywrightControlLink:
         owner = require_owner(params)
         page = self._page(owner, params.get("page_id"))
         state = str(params.get("state", "load"))
-        wait_ms = float(params.get("timeout") or 30_000.0)
+        _raw_timeout = params.get("timeout")
+        wait_ms = float(_raw_timeout) if _raw_timeout is not None else 30_000.0
         await page.wait_for_load_state(state, timeout=wait_ms)
         self._touch(owner)
         return {"state": state, "url": page.url}

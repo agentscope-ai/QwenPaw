@@ -577,7 +577,9 @@ class CdpVerbsMixin:
                 reason=f"unknown load state {state!r}",
             )
         deadline = time.monotonic() + (
-            float(params.get("timeout") or 30_000.0) / 1000.0
+            float(params.get("timeout", 30_000.0)) / 1000.0
+            if params.get("timeout") is not None
+            else 30.0
         )
         while True:
             output = await self._cdp(
