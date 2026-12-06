@@ -2313,6 +2313,57 @@ describe("ChatPage coverage", () => {
     },
   );
 
+  it("treats Invalid history cursor on append-newer as end of newer history", async () => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const persisted = { id: "persisted-user", role: "user", history: true };
+    vi.mocked(sessionApi.loadHistoryAtAnchor).mockResolvedValueOnce({
+      messages: [persisted],
+      noMore: true,
+    } as Awaited<ReturnType<typeof sessionApi.loadHistoryAtAnchor>>);
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+
+    const navigation = capturedOptions.theme.rightHeader.props.children.find(
+      (child: any) => typeof child?.props?.onNavigate === "function",
+    );
+    await act(async () => {
+      navigation.props.onNavigate({
+        messageId: "persisted-user",
+        preview: "Persisted user",
+        createdAt: "2026-10-24T00:00:00Z",
+        anchor: "persisted-anchor",
+      });
+    });
+
+    vi.mocked(sessionApi.loadHistoryAtAnchor).mockRejectedValueOnce(
+      new Error("HTTP 400: Invalid history cursor"),
+    );
+    await act(async () => {
+      historyMessageWindow.getSnapshot()?.onNavigateToUserMessage(
+        {
+          messageId: "persisted-user",
+          preview: "",
+          createdAt: "",
+          anchor: "",
+        },
+        "append-newer",
+      );
+    });
+
+    await waitFor(() =>
+      expect(historyMessageWindow.getSnapshot()).toMatchObject({
+        canLoadNewer: false,
+        newerLoadFailed: false,
+        loading: false,
+      }),
+    );
+  });
+
   it("carries a detached live viewport into completed history", async () => {
     const { historyMessageWindow } = await import(
       "./historyMessageWindowStore"

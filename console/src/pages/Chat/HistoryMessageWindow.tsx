@@ -545,9 +545,15 @@ export function HistoryMessageWindowCard() {
       .find((item) => item.role === "user");
     // Optimistic SDK identities cannot be used as durable history cursors.
     // Keep the live response mounted and return to it only at the viewport edge.
-    const liveBoundary =
-      current.onReturnToLatest &&
+    const hasHistoryMessages = messages.some(
+      (item) => (item as { history?: boolean }).history === true,
+    );
+    const isOptimisticLastUser =
+      Boolean(lastUser) &&
       (lastUser as { history?: boolean } | undefined)?.history !== true;
+    const liveBoundary =
+      isOptimisticLastUser &&
+      (Boolean(current.onReturnToLatest) || hasHistoryMessages);
     if (liveBoundary || current.canLoadNewer === false) {
       const scroll = scrollRef.current;
       if (

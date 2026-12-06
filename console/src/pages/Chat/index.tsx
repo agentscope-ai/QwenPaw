@@ -2133,10 +2133,12 @@ export default function ChatPage() {
       setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
     }
   }, [backendChatId, message, queueSessionId, queueVisit, selectedAgent, t]);
+  const MAX_ACTIVE_RUN_RESUME_RETRIES = 3;
   const activeRunSyncRef = useRef({
     key: "",
     sawRunning: false,
     resumeAttempted: false,
+    resumeFailures: 0,
   });
 
   useEffect(() => {
@@ -2158,6 +2160,7 @@ export default function ChatPage() {
         key: syncKey,
         sawRunning: false,
         resumeAttempted: false,
+        resumeFailures: 0,
       };
     }
     const syncState = activeRunSyncRef.current;
@@ -2209,6 +2212,7 @@ export default function ChatPage() {
           setRunningVisit(queueVisit);
           if (activeRun && activeRun.getState() !== "disconnected") {
             syncState.resumeAttempted = false;
+            syncState.resumeFailures = 0;
             return;
           }
           if (syncState.resumeAttempted) return;
@@ -2224,9 +2228,15 @@ export default function ChatPage() {
               sessionId: queueSessionId,
               source: "direct",
             });
+            if (isCurrent(requestRevision)) {
+              syncState.resumeFailures = 0;
+            }
           } catch (error) {
             if (isCurrent(requestRevision)) {
-              syncState.resumeAttempted = false;
+              syncState.resumeFailures += 1;
+              if (syncState.resumeFailures < MAX_ACTIVE_RUN_RESUME_RETRIES) {
+                syncState.resumeAttempted = false;
+              }
             }
             throw error;
           }
@@ -2242,6 +2252,7 @@ export default function ChatPage() {
         ) {
           syncState.sawRunning = false;
           syncState.resumeAttempted = false;
+          syncState.resumeFailures = 0;
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -2260,6 +2271,7 @@ export default function ChatPage() {
       terminalEventRevision += 1;
       settleUntil = 0;
       syncState.resumeAttempted = false;
+      syncState.resumeFailures = 0;
       if (inFlight) recheckPending = true;
       else void syncRun();
     };
@@ -2275,6 +2287,7 @@ export default function ChatPage() {
         if (!terminal) return;
         terminalEventRevision += 1;
         syncState.resumeAttempted = false;
+        syncState.resumeFailures = 0;
         setRunningVisit((visit) => (visit === queueVisit ? null : visit));
       },
     );
@@ -4121,6 +4134,25 @@ export default function ChatPage() {
         historyMessageWindow.getSnapshot()?.newerLoadFailed
       )
         return;
+      let boundaryMessageId: string | undefined;
+      if (mode === "append-newer") {
+        const flatRows = (historyTurnRowsRef.current ?? []).flat();
+        const hasHistoryRows = flatRows.some(
+          (item) => (item as { history?: boolean }).history === true,
+        );
+        const lastUserRow = [...flatRows]
+          .reverse()
+          .find((item) => item.role === "user");
+        if (
+          hasHistoryRows &&
+          lastUserRow &&
+          (lastUserRow as { history?: boolean }).history !== true
+        ) {
+          historyMessageWindow.setCanLoadNewer(sessionId, false);
+          return;
+        }
+        boundaryMessageId = lastUserRow?.id;
+      }
       historyMessageWindow.setNewerLoadFailed(sessionId, false);
       historyLoadAbortRef.current?.abort();
       const controller = new AbortController();
@@ -4132,13 +4164,6 @@ export default function ChatPage() {
         );
       }
       historyMessageWindow.setLoading(sessionId, true);
-      const boundaryMessageId =
-        mode === "append-newer"
-          ? (historyTurnRowsRef.current ?? [])
-              .flat()
-              .reverse()
-              .find((item) => item.role === "user")?.id
-          : undefined;
       const isLatestTarget =
         historyMessageWindow.getSnapshot()?.userMessages.slice(-1)[0]
           ?.messageId === entry.messageId;
@@ -4242,6 +4267,12 @@ export default function ChatPage() {
             return;
           }
           if (mode === "append-newer") {
+            const errorMessage =
+              error instanceof Error ? error.message : String(error ?? "");
+            if (errorMessage.includes("Invalid history cursor")) {
+              historyMessageWindow.setCanLoadNewer(sessionId, false);
+              return;
+            }
             historyMessageWindow.setNewerLoadFailed(sessionId, true);
             return;
           }
