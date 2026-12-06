@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Reload drains history stores that cannot answer for a path (#8969)."""
 
 from pathlib import Path
@@ -27,4 +28,6 @@ def test_pathless_store_does_not_match(tmp_path: Path) -> None:
 def test_path_backed_store_delegates(tmp_path: Path) -> None:
     target = tmp_path / "history.db"
     assert _history_store_matches_path(_PathBackedStore(True), target) is True
-    assert _history_store_matches_path(_PathBackedStore(False), target) is False
+    assert (
+        _history_store_matches_path(_PathBackedStore(False), target) is False
+    )
