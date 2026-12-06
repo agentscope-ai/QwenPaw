@@ -111,7 +111,8 @@ class TestLinuxDesktopToKindAndPath:
                 "/usr/bin/microsoft-edge",
                 ("chromium", "/usr/bin/microsoft-edge"),
             ),
-            ("/opt/unknown/browser", ("chromium", "/opt/unknown/browser")),
+            ("/usr/bin/kfmclient", (None, None)),
+            ("/opt/unknown/browser", (None, None)),
         ],
     )
     def test_kind_mapping(self, exe, expected):

@@ -365,8 +365,10 @@ def _get_linux_default_browser() -> Tuple[Optional[str], Optional[str]]:
     return (None, None)
 
 
-def _linux_desktop_to_kind_and_path(exe_path: str) -> Tuple[str, str]:
-    """Map Linux browser executable name to (kind, path)."""
+def _linux_desktop_to_kind_and_path(
+    exe_path: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Map known Linux browser executables to (kind, path)."""
     name = Path(exe_path).name.lower()
     if "chrome" in name or "chromium" in name:
         return ("chromium", exe_path)
@@ -374,7 +376,7 @@ def _linux_desktop_to_kind_and_path(exe_path: str) -> Tuple[str, str]:
         return ("firefox", exe_path)
     if "edge" in name:
         return ("chromium", exe_path)
-    return ("chromium", exe_path)
+    return (None, None)
 
 
 def get_system_default_browser() -> Tuple[Optional[str], Optional[str]]:
