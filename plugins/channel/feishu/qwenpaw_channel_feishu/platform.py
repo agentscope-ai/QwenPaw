@@ -730,8 +730,6 @@ class LarkOapiPlatform:
 
     async def _dispatch_native_message_serial(self, value, callback) -> None:
         native = self._native_message(value)
-        if native["mentions_all"]:
-            return
         message_id = str(native.get("message_id") or "")
         if not message_id:
             return
@@ -741,16 +739,42 @@ class LarkOapiPlatform:
         sender_id = str(native.get("sender_open_id") or "")
         if not sender_id or sender_id == self._bot_open_id:
             return
+        message_type = native["message_type"]
+        content = native["content"]
+        is_group = native["chat_type"] == "group"
+        ignore_broadcast = is_group and self._config.get("ignore_mention_all")
+        direct_bot_mention = native["direct_bot_mention"]
+        if (
+            ignore_broadcast
+            and not direct_bot_mention
+            and (
+                native["broadcast_mention"]
+                or has_broadcast_mention(message_type, content)
+            )
+        ):
+            logger.debug("Feishu ignored broadcast without a bot mention")
+            return
+        # Preserve the host flag's legacy substring fallback when unfiltered.
+        bot_mentioned = direct_bot_mention or (
+            not ignore_broadcast and "@_all" in content
+        )
+        if (
+            is_group
+            and self._config.get("require_mention")
+            and not bot_mentioned
+        ):
+            logger.debug("Feishu ignored group message without a bot mention")
+            return
+        native["bot_mentioned"] = bot_mentioned
         sender_name = str(native.get("sender_name") or "")
         if not sender_name:
             sender_name = await self._fetch_sender_name(sender_id)
         native["sender_name"] = sender_name
         text_parts: list[str] = []
         content_parts: list[dict[str, Any]] = []
-        message_type = str(native.get("message_type") or "text")
         main_text, hints, parts = await self._parse_message_content(
             message_type,
-            str(native.get("content") or ""),
+            content,
             message_id,
         )
         if message_type == "text" and main_text:
@@ -1819,12 +1843,8 @@ class LarkOapiPlatform:
         content = str(getattr(message, "content", "") or "")
         chat_type = str(getattr(message, "chat_type", "p2p") or "p2p")
         message_type = str(getattr(message, "message_type", "text") or "text")
-        filter_broadcasts = chat_type == "group" and self._config.get(
-            "ignore_mention_all",
-            False,
-        )
-        mentioned = not filter_broadcasts and "@_all" in content
-        mentions_all = False
+        direct_bot_mention = False
+        broadcast_mention = False
         for mention in mentions:
             key = str(getattr(mention, "key", "") or "")
             mention_id = getattr(mention, "id", None)
@@ -1834,9 +1854,9 @@ class LarkOapiPlatform:
                 or open_id == "all"
                 or getattr(mention_id, "user_id", "") == "all"
             ):
-                mentions_all = True
+                broadcast_mention = True
             if self._bot_open_id and open_id == self._bot_open_id:
-                mentioned = True
+                direct_bot_mention = True
                 if key:
                     mention_keys.append(key)
         header = getattr(value, "header", None)
@@ -1860,9 +1880,8 @@ class LarkOapiPlatform:
             ),
             "thread_id": str(getattr(message, "thread_id", "") or ""),
             "parent_id": str(getattr(message, "parent_id", "") or ""),
-            "bot_mentioned": mentioned,
-            "mentions_all": filter_broadcasts
-            and (mentions_all or has_broadcast_mention(message_type, content)),
+            "direct_bot_mention": direct_bot_mention,
+            "broadcast_mention": broadcast_mention,
             "bot_mention_keys": mention_keys,
         }
 

@@ -245,16 +245,16 @@ Find `channels.feishu` in your agent's `agent.json` (e.g., `~/.qwenpaw/workspace
 
 **Feishu-specific fields:**
 
-| Field                    | Type   | Default         | Description                                                                                                                                         |
-| ------------------------ | ------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `app_id`                 | string | `""` (required) | Feishu App ID                                                                                                                                       |
-| `app_secret`             | string | `""` (required) | Feishu App Secret                                                                                                                                   |
-| `domain`                 | string | `"feishu"`      | `"feishu"` (China) or `"lark"` (International)                                                                                                      |
-| `encrypt_key`            | string | `""`            | Event encryption key (optional)                                                                                                                     |
-| `verification_token`     | string | `""`            | Event verification token (optional)                                                                                                                 |
-| `share_session_in_group` | bool   | `false`         | If `true`, all members in a group share one session; if `false`, each member gets an independent session                                            |
-| `ignore_mention_all`     | bool   | `false`         | Ignore group messages that mention everyone, even if they also mention the bot directly. Available under **Channels → Feishu → Advanced Settings**. |
-| `media_dir`              | string | `null`          | Directory for received media files                                                                                                                  |
+| Field                    | Type   | Default         | Description                                                                                                                                 |
+| ------------------------ | ------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app_id`                 | string | `""` (required) | Feishu App ID                                                                                                                               |
+| `app_secret`             | string | `""` (required) | Feishu App Secret                                                                                                                           |
+| `domain`                 | string | `"feishu"`      | `"feishu"` (China) or `"lark"` (International)                                                                                              |
+| `encrypt_key`            | string | `""`            | Event encryption key (optional)                                                                                                             |
+| `verification_token`     | string | `""`            | Event verification token (optional)                                                                                                         |
+| `share_session_in_group` | bool   | `false`         | If `true`, all members in a group share one session; if `false`, each member gets an independent session                                    |
+| `ignore_mention_all`     | bool   | `false`         | Ignore group messages that mention everyone without directly mentioning the bot. Available under **Channels → Feishu → Advanced Settings**. |
+| `media_dir`              | string | `null`          | Directory for received media files                                                                                                          |
 
 > **Tip:** Other fields (encrypt_key, verification_token, media_dir) are optional; with WebSocket mode you can omit them (defaults apply).
 

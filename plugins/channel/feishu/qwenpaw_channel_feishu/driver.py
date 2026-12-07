@@ -357,11 +357,7 @@ class FeishuDriver(SharedResponseDriver):
             session_id=self._session(sender, meta),
             user_id=meta["feishu_sender_id"],
         )
-        if (
-            group
-            and self._config.get("require_mention")
-            and not meta["bot_mentioned"]
-        ) or self._config.get("group_disabled" if group else "dm_disabled"):
+        if self._config.get("group_disabled" if group else "dm_disabled"):
             logger.debug(f"Feishu inbound event ignored by channel policy")
             return
         await self._emit(

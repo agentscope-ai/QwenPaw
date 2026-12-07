@@ -1449,7 +1449,7 @@
     "requireMention": "@メンション必須",
     "requireMentionTooltip": "有効にすると、グループチャットでは明示的に@メンションされた場合のみ応答します",
     "ignoreMentionAll": "全員への @メンションを無視",
-    "ignoreMentionAllTooltip": "有効にすると、全員への @メンションを含むグループメッセージを無視します。",
+    "ignoreMentionAllTooltip": "有効にすると、全員への @メンションを含み、ボットを直接メンションしていないグループメッセージを無視します。",
     "policyOpen": "オープン",
     "policyAllowlist": "許可リスト",
     "allowFrom": "許可ユーザー",

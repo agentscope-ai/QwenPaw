@@ -1451,7 +1451,7 @@
     "requireMention": "Требовать @упоминание",
     "requireMentionTooltip": "Бот отвечает в групповых чатах только при явном @упоминании",
     "ignoreMentionAll": "Игнорировать @все",
-    "ignoreMentionAllTooltip": "Если включено, сообщения с упоминанием всех участников группы игнорируются.",
+    "ignoreMentionAllTooltip": "Если включено, сообщения с упоминанием всех участников группы игнорируются, если в них нет прямого упоминания бота.",
     "policyOpen": "Open",
     "policyAllowlist": "Allowlist",
     "allowFrom": "Пользователи allowlist",
