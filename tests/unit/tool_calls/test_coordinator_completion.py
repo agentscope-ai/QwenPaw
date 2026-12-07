@@ -9,12 +9,17 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator
 
 import pytest
-from agentscope.message import TextBlock, ToolResultBlock, ToolResultState
+from agentscope.message import Msg, TextBlock, ToolResultBlock, ToolResultState
 from agentscope.tool import ToolChunk, ToolResponse
 
 from qwenpaw.tool_calls import ToolCoordinator, ToolCoordinatorMiddleware
-from qwenpaw.tool_calls._context import CancelReason, ToolCallContext
+from qwenpaw.tool_calls._context import (
+    CancelReason,
+    ForegroundChat,
+    ToolCallContext,
+)
 from qwenpaw.tool_calls._entry import ToolCallEntry, ToolCallStatus
+from qwenpaw.tool_calls._hint import BackgroundToolResults
 from qwenpaw.tool_calls._stream import ToolStream
 
 
@@ -1401,12 +1406,41 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
         "session-a",
         agent_id="child-agent",
         root_agent_id="agent-1",
+        run_id="child-run",
     )
     successor = await start(
         "call-direct",
         "session-a",
         "session-a",
         run_id="run-b",
+    )
+    parent = coordinator.get("call-direct", "run-a")
+    delegation = ForegroundChat("child-agent", "session-a-child")
+    parent.ctx.foreground_chats[delegation.client_message_id] = delegation
+    assert (
+        coordinator.claim_foreground_chat(
+            delegation.client_message_id,
+            "other-agent",
+            "session-a-child",
+        )
+        is None
+    )
+    assert (
+        coordinator.claim_foreground_chat(
+            delegation.client_message_id,
+            "child-agent",
+            "session-a-child",
+        )
+        is delegation
+    )
+    delegation.run_id = "child-run"
+    child_successor = await start(
+        "call-child",
+        "session-a-child",
+        "session-a",
+        agent_id="child-agent",
+        root_agent_id="agent-1",
+        run_id="child-next",
     )
     other = await start("call-other", "session-b", "session-b")
     same_session = await start(
@@ -1437,7 +1471,8 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
     direct_entry = coordinator.get("call-direct", "run-a")
     successor_entry = coordinator.get("call-direct", "run-b")
     assert successor_entry is not None and not successor_entry.ctx.is_cancelled
-    child_entry = coordinator.get("call-child")
+    assert not coordinator.get("call-child", "child-next").ctx.is_cancelled
+    child_entry = coordinator.get("call-child", "child-run")
     other_entry = coordinator.get("call-other")
     offloaded_entry = coordinator.get("call-offloaded")
     assert direct_entry is not None and direct_entry.force_cancelled is True
@@ -1453,7 +1488,13 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
 
     release.set()
     await asyncio.wait_for(
-        asyncio.gather(other, same_session, other_child, successor),
+        asyncio.gather(
+            other,
+            same_session,
+            other_child,
+            successor,
+            child_successor,
+        ),
         timeout=2,
     )
     assert offloaded_entry.background_task is not None
@@ -1853,6 +1894,30 @@ async def test_drain_logs_handler_exception(_coordinator_caplog, caplog):
     ]
     assert len(error_records) == 1
     assert "RuntimeError: handler exploded" in caplog.text
+
+
+@pytest.mark.parametrize("result_ready_first", [True, False])
+def test_completed_run_forwards_unread_background_result_once(
+    result_ready_first,
+):
+    results = BackgroundToolResults()
+    entry = results.start("A", "sales", "read_sales")
+    hint = Msg(
+        name="system",
+        role="assistant",
+        content=[TextBlock(text="sales report")],
+    )
+
+    if result_ready_first:
+        entry.hint = hint
+        assert results.pop_hints("B") == []
+    results.finish_run("A", "completed")
+    if not result_ready_first:
+        assert results.pop_hints("B") == []
+        entry.hint = hint
+
+    assert results.pop_hints("B") == [hint]
+    assert results.pop_hints("B") == []
 
 
 @pytest.mark.asyncio

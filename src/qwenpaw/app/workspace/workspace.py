@@ -29,7 +29,6 @@ from ...config.timezone import normalize_tz
 from ..._session_signals import TURN_COMMIT_KEY
 from ...schemas import AgentRequest, AgentResponse, RunStatus
 from ...runtime import Runtime
-from ...runtime.steer import current_steer
 from ..chats.models import session_storage_identity
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...config.utils import load_config
@@ -529,8 +528,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
         if isinstance(request, AgentRequest):
             # Session-owned adapters either pass the original request or
             # build it in their stream (app tasks and cron).
-            request._run_id = (
-                run.run_id
+            owner = (
+                run
                 if run is not None
                 and not request._channel_control
                 and (
@@ -538,6 +537,10 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     or run.request.payload is None
                 )
                 else None
+            )
+            request._run_id = owner.run_id if owner else None
+            request._background_tool_results = (
+                owner.background_results if owner else None
             )
         token = current_run.set(None)
         try:
@@ -555,6 +558,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         finally:
             if isinstance(request, AgentRequest):
                 request._run_id = None
+                request._background_tool_results = None
             current_run.reset(token)
 
     @_sdk_observe_stream
@@ -643,8 +647,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             legacy_messages=legacy_messages,
         )
         del legacy_messages
-        control = None
-        token = None
+        inbox = None
         failure = None
         lease = None
         lease_entered = False
@@ -667,9 +670,9 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
         async def settle() -> None:
             nonlocal failure
-            if control is not None:
+            if inbox is not None:
                 # Stop admission without waiting on an in-flight commit.
-                control.closed = True
+                inbox.closed = True
             try:
                 await stream.aclose()
             except BaseException as exc:
@@ -679,10 +682,10 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     failure = exc
                 else:
                     logger.warning("Stream cleanup failed", exc_info=True)
-            if control is not None:
+            if inbox is not None:
                 try:
                     if recorder.ready:
-                        await control.close(
+                        await inbox.close(
                             "turn_finished"
                             if failure is None
                             else (
@@ -734,11 +737,10 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 await run_sync_io(acquire_lease)
             await recorder.start()
             if backend == "qwenpaw" and recorder.ready:
-                control = getattr(request, "_run_inbox", None)
-            if control is not None:
-                control.recorder = recorder
-                control.scope = f"{self.agent_id}:{identity_key}"
-                token = current_steer.set(control)
+                inbox = getattr(request, "_run_inbox", None)
+            if inbox is not None:
+                inbox.recorder = recorder
+                inbox.scope = f"{self.agent_id}:{identity_key}"
             async for item in stream:
                 terminal = isinstance(item, AgentResponse) and item.status in (
                     RunStatus.Completed,
@@ -795,12 +797,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 if failure is None or isinstance(failure, cancelled_errors):
                     failure = exc
             finally:
-                if control is not None:
-                    if token is not None and current_steer.get() is control:
-                        try:
-                            current_steer.reset(token)
-                        except ValueError:
-                            current_steer.set(None)
                 if lease_entered:
                     try:
                         await run_async_to_completion(

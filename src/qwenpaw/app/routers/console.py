@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -32,8 +33,13 @@ from qwenpaw.schemas import (
     _coerce_content_item,
 )
 from qwenpaw.tool_calls import CancelReason
+from qwenpaw.tool_calls._context import ForegroundChat
 from qwenpaw.runtime.console_turn_state import CLIENT_ID
-from qwenpaw.runtime.session_input import InputReceipt, SessionInput
+from qwenpaw.runtime.session_input import (
+    InputReceipt,
+    SessionInput,
+    authored_messages,
+)
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
 from ...providers.thinking import ThinkingPreference
 from ...services.session_thinking import (
@@ -390,14 +396,11 @@ def _is_reconnect_request(request_data: Union[AgentRequest, dict]) -> bool:
 
 
 async def _attach_reconnect(
-    tracker: Any,
+    sessions: Any,
     chat_id: str,
-    _materialized: bool,
 ) -> tuple[list[str] | ReplayPrefix, asyncio.Queue | None]:
     """Attach with standard envelope events, including durable replay."""
-    # Both client versions understand response/message envelopes. FIFO
-    # recovery must not depend on the optional materialization flag.
-    attached = await tracker.attach_materialized(chat_id)
+    attached = await sessions.attach_materialized(chat_id)
     if attached is None:
         return [], None
     replay_prefix, queue = attached
@@ -546,14 +549,7 @@ async def post_console_chat(
     replay_prefix: list[str] | ReplayPrefix = []
     if is_reconnect:
         run = sessions.active_run(chat.id)
-        materialized_replay = (
-            request.query_params.get("materialized_replay") == "1"
-        )
-        replay_prefix, queue = await _attach_reconnect(
-            sessions,
-            chat.id,
-            materialized_replay,
-        )
+        replay_prefix, queue = await _attach_reconnect(sessions, chat.id)
         if queue is None:
             # The run finished (or never existed): reply with an
             # immediately-terminated SSE stream so the client's reader
@@ -590,6 +586,21 @@ async def post_console_chat(
         agent_request = console_channel.build_agent_request_from_native(
             native_payload,
         )
+        metadata = native_payload["message_metadata"] or {}
+        message_id = metadata.get(CLIENT_ID)
+        delegation = None
+        if ForegroundChat.is_local(message_id):
+            coordinator = request.app.state.app_services.tool_coordinator
+            delegation = coordinator.claim_foreground_chat(
+                message_id,
+                workspace.agent_id,
+                session_id,
+            )
+            if delegation is None:
+                raise HTTPException(
+                    409,
+                    detail="Foreground caller is no longer active",
+                )
         receipt, queue = await receive_channel(
             workspace,
             console_channel,
@@ -600,6 +611,16 @@ async def post_console_chat(
         )
         if queue is None:
             _raise_chat_start_error(receipt)
+
+        if delegation is not None:
+            delegation.run_id = receipt.run_id
+            if delegation.cancel_reason is not None:
+                # The caller stopped while this request was being admitted.
+                await sessions.request_stop(
+                    chat.id,
+                    reason=delegation.cancel_reason.value,
+                    expected_run_id=receipt.run_id,
+                )
 
         response_headers["X-QwenPaw-Run-Id"] = receipt.run_id
 
@@ -700,13 +721,25 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
         )
     if body.intent == "steer" and not body.expected_run_id:
         raise HTTPException(status_code=422, detail="Expected a target run ID")
+    submission = body.model_dump(
+        mode="json",
+        exclude={"chat_id", "input_id", "input"},
+    )
+    submission["input"] = authored_messages(body.input)
+    digest = hashlib.sha256(
+        json.dumps(submission, sort_keys=True).encode(),
+    ).hexdigest()
     request_context = {}
     if body.approval_level:
         request_context["approval_level"] = body.approval_level
         await _guard_decision_approval(workspace, request_context)
     for index, message in enumerate(body.input):
-        client_id = body.input_id if index == 0 else message.id
         metadata = dict(message.metadata or {})
+        if "id" in message.model_fields_set:
+            # Callers may reuse their IDs. Transcript rows belong to the host.
+            metadata["source_message_id"] = message.id
+            message.id = uuid.uuid4().hex
+        client_id = body.input_id if index == 0 else message.id
         saved_id = metadata.get(CLIENT_ID)
         if not isinstance(saved_id, str) or not saved_id:
             metadata[CLIENT_ID] = client_id
@@ -721,12 +754,31 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
     envelope = SessionInput.from_request(chat.id, agent_request)
     envelope.intent = body.intent
     envelope.input_id = body.input_id
+    envelope._submission_digest = digest
     envelope.expected_run_id = body.expected_run_id
     if body.intent == "auto" and not body.expected_run_id:
         envelope.submitted_during_run_id = body.submitted_during_run_id
-    return await workspace.deliver(envelope, native_request=agent_request)
+    receipt = await workspace.deliver(envelope, native_request=agent_request)
+    if receipt.reason == "idempotency_conflict":
+        raise HTTPException(409, receipt.reason)
+    return receipt
 
 
+@router.post("/chat/queue/{chat_id}/receipts")
+async def get_console_input_receipts(
+    chat_id: str,
+    input_ids: list[str],
+    request: Request,
+) -> list[InputReceipt | None]:
+    """Return one receipt per requested ID, in order, for this chat."""
+    workspace, chat = await _get_console_input_chat(request, chat_id)
+    return [
+        workspace.sessions.console_receipt(chat, input_id)
+        for input_id in input_ids
+    ]
+
+
+@router.get("/chat/input/{chat_id}", response_model=InputReceipt)
 @router.get("/chat/input/{chat_id}/{input_id}", response_model=InputReceipt)
 async def get_console_input(chat_id: str, input_id: str, request: Request):
     """Read the current process-local disposition of a Console submission."""
@@ -739,6 +791,7 @@ async def get_console_input(chat_id: str, input_id: str, request: Request):
     raise HTTPException(status_code=404, detail="Input receipt unavailable")
 
 
+@router.delete("/chat/input/{chat_id}", response_model=InputReceipt)
 @router.delete("/chat/input/{chat_id}/{input_id}", response_model=InputReceipt)
 async def withdraw_console_input(
     chat_id: str,
@@ -776,9 +829,10 @@ async def withdraw_console_input(
 async def pause_console_queue(chat_id: str, request: Request) -> list[str]:
     """Pause waiting Console inputs and return all their IDs."""
     workspace, chat = await _get_console_input_chat(request, chat_id)
-    return workspace.sessions.pause_console_queue(chat.id, workspace)
+    return workspace.sessions.pause_console_queue(chat.id)
 
 
+@router.post("/chat/queue/{chat_id}/resume", response_model=InputReceipt)
 @router.post(
     "/chat/input/{chat_id}/{input_id}/resume",
     response_model=InputReceipt,
@@ -847,7 +901,12 @@ async def resume_console_queue(
 
             await run_async_to_completion(stop_previous())
     if reason:
-        status = {"unknown_input": 404, "capacity": 503, "busy": 409}[reason]
+        status = {
+            "unknown_input": 404,
+            "capacity": 503,
+            "busy": 409,
+            "input_requires_original_turn": 409,
+        }[reason]
         raise HTTPException(status_code=status, detail=reason)
     return receipt
 

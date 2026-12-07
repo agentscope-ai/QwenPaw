@@ -71,6 +71,7 @@ function setup(overrides: Partial<ComponentProps<typeof OffloadBanner>> = {}) {
   const props = {
     sessionId: "s1",
     toolCallId: "tc1",
+    runId: "run-a",
     toolName: "shell",
     offloadRemaining: 30,
     killRemaining: 60,
@@ -226,13 +227,14 @@ describe("OffloadBanner auto-dismiss", () => {
     await act(async () => {
       vi.advanceTimersByTime(1500);
     });
-    expect(h.getInfo).toHaveBeenCalledWith("s1", "tc1");
+    expect(h.getInfo).toHaveBeenCalledWith("s1", "tc1", "run-a");
     await act(async () => {
       await Promise.resolve();
     });
     expect(h.registerBackgroundTask).toHaveBeenCalledWith({
       sessionId: "s1",
       toolCallId: "tc1",
+      runId: "run-a",
       toolName: "shell",
     });
     expect(h.message.info).toHaveBeenCalledWith(
@@ -387,10 +389,11 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("Move to background now"));
     });
-    expect(h.offload).toHaveBeenCalledWith("s1", "tc1");
+    expect(h.offload).toHaveBeenCalledWith("s1", "tc1", "run-a");
     expect(h.registerBackgroundTask).toHaveBeenCalledWith({
       sessionId: "s1",
       toolCallId: "tc1",
+      runId: "run-a",
       toolName: "shell",
     });
     expect(h.message.success).toHaveBeenCalledWith("Tool moved to background");
@@ -404,7 +407,7 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("Don't auto-offload"));
     });
-    expect(h.preventOffload).toHaveBeenCalledWith("s1", "tc1");
+    expect(h.preventOffload).toHaveBeenCalledWith("s1", "tc1", "run-a");
     expect(props.onUpdateRemaining).toHaveBeenCalledWith(40, 90);
     expect(h.message.info).toHaveBeenCalledWith("Continuing to wait…");
   });
@@ -414,7 +417,7 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("Delay offload"));
     });
-    expect(h.extendOffload).toHaveBeenCalledWith("s1", "tc1", 30);
+    expect(h.extendOffload).toHaveBeenCalledWith("s1", "tc1", 30, "run-a");
     expect(props.onUpdateRemaining).toHaveBeenCalledWith(40, 90);
     expect(h.message.info).toHaveBeenCalledWith(
       "Offload delayed; will remind you in +30s",
@@ -426,7 +429,7 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("Extend timeout"));
     });
-    expect(h.extendKill).toHaveBeenCalledWith("s1", "tc1", 30);
+    expect(h.extendKill).toHaveBeenCalledWith("s1", "tc1", 30, "run-a");
     expect(props.onUpdateRemaining).toHaveBeenCalledWith(40, 90);
     expect(h.message.info).toHaveBeenCalledWith("Timeout extended by 30s");
   });
@@ -436,7 +439,7 @@ describe("OffloadBanner actions", () => {
     await act(async () => {
       fireEvent.click(byLabel("tool.control.cancel"));
     });
-    expect(h.cancel).toHaveBeenCalledWith("s1", "tc1");
+    expect(h.cancel).toHaveBeenCalledWith("s1", "tc1", "run-a");
     expect(h.message.info).toHaveBeenCalledWith("Tool call cancelled");
   });
 

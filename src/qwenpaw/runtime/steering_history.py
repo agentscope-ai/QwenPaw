@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Read historical messages created with AgentScope hint-based steering."""
+"""Project AgentScope steering hints back to their original authored messages."""
 
 from ..constant import STEERING_HISTORY
 from ..schemas import ImageContent, Message
@@ -9,6 +9,43 @@ def authored_corrections(metadata):
     """Read the host's history records keyed by the actual SDK hint ID."""
     records = (metadata or {}).get(STEERING_HISTORY)
     return records if isinstance(records, dict) else {}
+
+
+def split_authored_blocks(blocks, records):
+    """Yield (record, blocks) in order. Each authored hint owns one segment."""
+    start = 0
+    for index, block in enumerate(blocks):
+        if block.type != "hint" or (record := records.get(block.id)) is None:
+            continue
+        if start < index:
+            yield None, blocks[start:index]
+        yield record, blocks[index : index + 1]
+        start = index + 1
+    if start < len(blocks):
+        yield None, blocks[start:]
+
+
+def authored_user_message(record, hint, created_at):
+    """Restore an ordinary SDK user message with the model-visible hint content."""
+    from agentscope.message import Msg
+
+    from .message_convert import _request_message_metadata
+
+    original = Message.model_validate(record)
+    metadata = _request_message_metadata(
+        "user",
+        original.metadata,
+        original.content,
+    )
+    metadata.pop(STEERING_HISTORY, None)
+    return Msg(
+        id=original.id,
+        role="user",
+        name=metadata.get("sender_id") or "user",
+        content=hint.hint,
+        created_at=metadata.get("received_at") or created_at,
+        metadata=metadata,
+    )
 
 
 def restore_authored_correction(record, hint):

@@ -380,6 +380,28 @@ def test_fork_requires_applied_runtime_marker(
             "turn_id": "t",
             "message_ids": [msg.id],
         }
+    if status == "completed":
+        # Current snapshots link the durable user record to an actual SDK block.
+        from qwenpaw.constant import STEERING_HISTORY
+
+        record = msg.model_dump(mode="json")
+        record["metadata"]["qwenpaw_transcript_position"] = {
+            "turn_id": "t",
+            "ordinal": 1,
+        }
+        state["agent"]["state"] = {
+            "context": [
+                {
+                    "role": "assistant",
+                    "content": [{"id": "hint", "type": "hint", "hint": "fix"}]
+                    if in_context
+                    else [],
+                    "metadata": {STEERING_HISTORY: {"hint": record}}
+                    if with_marker
+                    else {},
+                },
+            ],
+        }
     store.write_runtime_state(
         session_id="s",
         user_id="u",
@@ -409,7 +431,14 @@ def test_fork_requires_applied_runtime_marker(
             user_id="u",
             channel="console",
         )
-        assert state.state["agent"]["state"]["context"][0]["id"] == msg.id
+        assert (
+            state.state["agent"]["state"]["context"]
+            == store.read_runtime_state(
+                session_id="s",
+                user_id="u",
+                channel="console",
+            ).state["agent"]["state"]["context"]
+        )
         copied = child._conn.execute(
             "SELECT envelope_json FROM transcript_messages",
         ).fetchone()[0]

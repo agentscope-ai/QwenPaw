@@ -42,14 +42,14 @@ it("addresses the selected paused input in the agent's chat", async () => {
   await chatApi.resumeChatQueue("chat/id", "input/2", "agent-a", "input");
 
   expect(request).toHaveBeenCalledWith(
-    "/console/chat/input/chat%2Fid/input%2F2/resume?scope=input",
+    "/console/chat/queue/chat%2Fid/resume?input_id=input%2F2&scope=input",
     { method: "POST", headers: { "X-Agent-Id": "agent-a" } },
   );
 });
 
 it.each([
   ["withdrawChatInput", ""],
-  ["deleteChatInput", "?discard=true"],
+  ["deleteChatInput", "&discard=true"],
 ] as const)(
   "sends %s with the correct discard choice",
   async (action, query) => {
@@ -57,7 +57,7 @@ it.each([
     await chatApi[action]("chat/id", "input/2", "agent-a");
 
     expect(request).toHaveBeenCalledExactlyOnceWith(
-      `/console/chat/input/chat%2Fid/input%2F2${query}`,
+      `/console/chat/input/chat%2Fid?input_id=input%2F2${query}`,
       { method: "DELETE", headers: { "X-Agent-Id": "agent-a" } },
     );
   },

@@ -499,7 +499,7 @@ class BaseChannel(ABC):
         return self.access_control_dm or self.access_control_group
 
     async def _access_control_gate(self, payload: Any) -> bool:
-        """Check access control. Returns True if blocked."""
+        """Return True after handling a denial, including any native reply cleanup."""
         sender_id = self._acl_identity(payload)
         if isinstance(payload, dict):
             raw_meta = payload.get("meta") or {}
@@ -1375,6 +1375,10 @@ class BaseChannel(ABC):
                 )
 
                 yield f"data: {data}\n\n"
+
+                # Authored inputs belong in replay; only outbound events reach IM.
+                if obj == "message" and getattr(event, "role", None) == "user":
+                    continue
 
                 # --- streaming path ---
                 handled_by_streaming = False

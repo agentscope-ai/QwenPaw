@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from enum import StrEnum
+from uuid import uuid4
 from typing import Any
 
 
@@ -65,6 +66,29 @@ class OffloadReason(StrEnum):
     TIMEOUT = "timeout"
 
 
+# Foreground agent chats cross the runtime's own console HTTP endpoint.
+# A different runtime can still return its run ID in the response header.
+_DELEGATION_PREFIX = uuid4().hex + "."
+
+
+@dataclass
+class ForegroundChat:
+    agent_id: str
+    session_id: str
+    run_id: str | None = None
+    claimed: bool = False
+    cancel_reason: CancelReason | None = None
+    client_message_id: str = field(
+        default_factory=lambda: _DELEGATION_PREFIX + uuid4().hex,
+    )
+
+    @staticmethod
+    def is_local(message_id: object) -> bool:
+        return isinstance(message_id, str) and message_id.startswith(
+            _DELEGATION_PREFIX,
+        )
+
+
 @dataclass
 class ToolCallContext:
     """Per-call runtime handle injected via ContextVar."""
@@ -92,6 +116,7 @@ class ToolCallContext:
     governance_metadata: dict[str, Any] = field(default_factory=dict)
     root_agent_id: str = ""
     run_id: str | None = None
+    foreground_chats: dict[str, ForegroundChat] = field(default_factory=dict)
 
     @property
     def is_cancelled(self) -> bool:

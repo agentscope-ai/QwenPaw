@@ -354,6 +354,7 @@ async def test_stop_agent_chat_async_forwards_reason_and_initiator(
         "bot_b",
         cancel_reason="timeout",
         initiator="caller-session-9",
+        expected_run_id="child-run",
     )
 
     assert stopped is True
@@ -364,6 +365,7 @@ async def test_stop_agent_chat_async_forwards_reason_and_initiator(
                 "chat_id": "session-1",
                 "cancel_reason": "timeout",
                 "initiator": "caller-session-9",
+                "expected_run_id": "child-run",
             },
             "headers": {"X-Agent-Id": "bot_b"},
         },
@@ -657,6 +659,7 @@ async def test_chat_with_agent_propagates_parent_task_cancel(monkeypatch):
     stop_calls = []
 
     async def fake_collect_async(*_args, **_kwargs):
+        _kwargs["delegation"].run_id = "accepted-child"
         collect_started.set()
         await asyncio.Event().wait()
 
@@ -690,8 +693,8 @@ async def test_chat_with_agent_propagates_parent_task_cancel(monkeypatch):
         offload_deadline=None,
         cancel_event=asyncio.Event(),
         cancel_reason=CancelReason.USER,
+        run_id="parent-run",
     )
-    ctx.cancel_event.set()
     token = set_call_context(ctx)
     try:
         task = asyncio.create_task(
@@ -708,7 +711,7 @@ async def test_chat_with_agent_propagates_parent_task_cancel(monkeypatch):
     finally:
         reset_call_context(token)
 
-    assert stop_calls
+    assert stop_calls[0][1]["expected_run_id"] == "accepted-child"
 
 
 @pytest.mark.parametrize(
@@ -763,6 +766,7 @@ async def test_chat_with_agent_propagates_timeout_to_target_stop(
             {
                 "cancel_reason": expected_reason,
                 "initiator": "parent-session",
+                "expected_run_id": None,
             },
         ),
     ]
@@ -864,6 +868,7 @@ async def test_chat_with_agent_normalizes_agent_ids(monkeypatch):
         request_payload,
         to_agent,
         _timeout,
+        **_kwargs,
     ):
         captured["to_agent"] = to_agent
         captured["session_id"] = request_payload["session_id"]
@@ -929,7 +934,13 @@ async def test_chat_with_agent_returns_clear_error_when_agent_missing(
 async def test_spawn_subagent_inherits_root_channel_context(monkeypatch):
     captured = {}
 
-    async def fake_collect(_base_url, request_payload, to_agent, _timeout):
+    async def fake_collect(
+        _base_url,
+        request_payload,
+        to_agent,
+        _timeout,
+        **_kwargs,
+    ):
         captured["payload"] = request_payload
         captured["agent_id"] = to_agent
         return {
@@ -985,6 +996,7 @@ async def test_spawn_subagent_inherits_approval_level(monkeypatch):
         request_payload,
         _to_agent,
         _timeout,
+        **_kwargs,
     ):
         captured["payload"] = request_payload
         return {
@@ -1448,7 +1460,7 @@ async def test_spawn_subagent_empty_batch_uses_single_task(
 ):
     collected = []
 
-    async def fake_collect(_base, payload, _agent_id, _timeout):
+    async def fake_collect(_base, payload, _agent_id, _timeout, **_kwargs):
         collected.append(payload)
         return {
             "output": [
@@ -1837,7 +1849,7 @@ async def test_spawn_subagent_top_level_string_bools(monkeypatch):
     collected: list[dict] = []
     forked: list[str] = []
 
-    async def fake_collect(_base, payload, _agent_id, _timeout):
+    async def fake_collect(_base, payload, _agent_id, _timeout, **_kwargs):
         collected.append(payload)
         return {
             "output": [
@@ -2113,7 +2125,7 @@ async def test_spawn_foreground_omitted_timeout_waits_600(monkeypatch):
 
     captured: dict = {}
 
-    async def fake_collect(_base, _payload, _agent_id, timeout):
+    async def fake_collect(_base, _payload, _agent_id, timeout, **_kwargs):
         captured["timeout"] = timeout
         return {
             "output": [
@@ -2144,7 +2156,7 @@ async def test_spawn_foreground_uses_coordinator_owned_http_timeout(
 
     captured = {}
 
-    async def fake_collect(_base, _payload, _agent_id, timeout):
+    async def fake_collect(_base, _payload, _agent_id, timeout, **_kwargs):
         captured["timeout"] = timeout
         return {
             "output": [
@@ -2214,7 +2226,11 @@ async def test_spawn_foreground_stops_subagent_when_cancelled(monkeypatch):
     assert stop_calls == [
         (
             (None, "sub-cancel", "bot-a"),
-            {"cancel_reason": None, "initiator": None},
+            {
+                "cancel_reason": None,
+                "initiator": None,
+                "expected_run_id": None,
+            },
         ),
     ]
 
@@ -2261,7 +2277,7 @@ async def test_spawn_fork_foreground_omitted_timeout_waits_600(monkeypatch):
             "worktree_branch": "",
         }
 
-    async def fake_collect(_base, _payload, _agent_id, timeout):
+    async def fake_collect(_base, _payload, _agent_id, timeout, **_kwargs):
         captured["timeout"] = timeout
         return {
             "output": [
@@ -2346,7 +2362,11 @@ async def test_spawn_fork_foreground_stops_subagent_when_cancelled(
     assert stop_calls == [
         (
             (None, "fork-cancel", "bot-a"),
-            {"cancel_reason": None, "initiator": None},
+            {
+                "cancel_reason": None,
+                "initiator": None,
+                "expected_run_id": None,
+            },
         ),
     ]
     assert failed_calls == [

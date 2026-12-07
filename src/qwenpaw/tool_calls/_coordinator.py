@@ -14,15 +14,21 @@ from typing import Any, AsyncGenerator, Awaitable, Callable
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.tool import ToolChunk, ToolResponse
 
+from ..runtime.turn_context import current_run_streams, detached_turn_context
 from ._context import (
     CancelReason,
+    ForegroundChat,
     OffloadReason,
     ToolCallContext,
     format_cancel_message,
 )
 from ._ctxvars import reset_call_context, set_call_context
 from ._entry import ToolCallEntry, ToolCallStatus
-from ._hint import make_offload_hint_msg
+from ._hint import (
+    BackgroundResult,
+    BackgroundToolResults,
+    make_offload_hint_msg,
+)
 from ._hooks import ToolHookRegistry
 from ._stream import ToolStream, _SENTINEL as _STREAM_SENTINEL
 from ._timeout_helper import (
@@ -112,6 +118,7 @@ class ToolCoordinator:
         background_result_processor: BackgroundResultProcessor | None = None,
         allow_offload: bool = True,
         run_id: str | None = None,
+        background_results: BackgroundToolResults | None = None,
     ) -> AsyncGenerator[Any, None]:
         entry = self._create_entry(
             tool_call,
@@ -132,16 +139,20 @@ class ToolCoordinator:
             )
             ctx.offload_deadline = None
 
-        async with self._entries_lock:
-            self._entries[entry.key] = entry
+        async def produce():
+            await self._run_tool_with_hooks(next_handler, tool_call, entry)
 
+        name = f"toolcall-{ctx.tool_call_id}"
+        owner = current_run_streams.get()
+        async with self._entries_lock:
+            entry.background_task = (
+                owner.start_tool(produce, name)
+                if owner is not None
+                else asyncio.create_task(produce(), name=name)
+            )
+            self._entries[entry.key] = entry
         chunk_queue: asyncio.Queue[Any] = asyncio.Queue()
         entry.stream.add_subscriber(chunk_queue)
-
-        entry.background_task = asyncio.create_task(
-            self._run_tool_with_hooks(next_handler, tool_call, entry),
-            name=f"toolcall-{ctx.tool_call_id}",
-        )
 
         terminal = "completed"
         try:
@@ -205,9 +216,12 @@ class ToolCoordinator:
                 yield await self._finalize_completed(entry)
                 return
 
+            if owner is not None:
+                owner.detach_tool(entry.background_task)
             yield await self._begin_offload(
                 entry,
                 background_result_processor,
+                background_results,
             )
         except (asyncio.CancelledError, GeneratorExit):
             if entry.status == ToolCallStatus.RUNNING:
@@ -287,14 +301,23 @@ class ToolCoordinator:
         self,
         entry: ToolCallEntry,
         background_result_processor: BackgroundResultProcessor | None,
+        background_results: BackgroundToolResults | None,
     ) -> ToolResponse:
         ctx = entry.ctx
         entry.status = ToolCallStatus.OFFLOADED
         ctx.offload_deadline = None
 
+        result = None
+        if background_results is not None and ctx.run_id is not None:
+            result = background_results.start(
+                ctx.run_id,
+                ctx.tool_call_id,
+                ctx.tool_name,
+            )
         asyncio.create_task(
-            self._supervise(entry, background_result_processor),
+            self._supervise(entry, background_result_processor, result),
             name=f"toolcall-supervise-{ctx.tool_call_id}",
+            context=detached_turn_context(),
         )
 
         for handler in list(self._offloaded_handlers):
@@ -325,6 +348,11 @@ class ToolCoordinator:
                 f"Continue other work; do not re-run the same tool. "
                 f"You will be notified when it finishes."
             )
+        if result is not None:
+            text += (
+                f" To check later, use read_background_result with "
+                f"run_id={ctx.run_id} and tool_call_id={ctx.tool_call_id}."
+            )
         return ToolResponse(
             content=[
                 TextBlock(
@@ -345,26 +373,6 @@ class ToolCoordinator:
     # ================================================================
     # INDEX / QUERY
     # ================================================================
-    def _active_entries(
-        self,
-        tool_call_id: str,
-        session_id: str | None,
-    ) -> list[ToolCallEntry]:
-        return [
-            entry
-            for entry in self._entries.values()
-            if entry.ctx.tool_call_id == tool_call_id
-            and (session_id is None or entry.ctx.session_id == session_id)
-        ]
-
-    def _active_entry(
-        self,
-        tool_call_id: str,
-        session_id: str | None,
-    ) -> ToolCallEntry | None:
-        matches = self._active_entries(tool_call_id, session_id)
-        return matches[0] if len(matches) == 1 else None
-
     def get(
         self,
         tool_call_id: str,
@@ -372,23 +380,44 @@ class ToolCoordinator:
         *,
         session_id: str | None = None,
     ) -> ToolCallEntry | None:
+        """Resolve a call within its session, including recent completions."""
+        self._purge_completed_cache()
         if run_id is not None:
             key = (run_id, tool_call_id)
-            self._purge_completed_cache()
             entry = self._entries.get(key)
             if entry is None and key in self._completed_cache:
                 entry = self._completed_cache[key][0]
-            if entry is None or (
-                session_id is not None and entry.ctx.session_id != session_id
+            if entry and (
+                session_id is None or entry.ctx.session_id == session_id
             ):
-                return None
-            return entry
+                return entry
+            return None
 
-        active = self._active_entries(tool_call_id, session_id)
-        if active:
-            # An unqualified call ID cannot select between concurrent runs.
-            return active[0] if len(active) == 1 else None
-        return self._get_completed(tool_call_id, session_id)
+        matches = [
+            entry
+            for entry in self._entries.values()
+            if entry.ctx.tool_call_id == tool_call_id
+            and (session_id is None or entry.ctx.session_id == session_id)
+        ]
+        matches.extend(
+            entry
+            for key, (entry, _) in self._completed_cache.items()
+            if key not in self._entries
+            and entry.ctx.tool_call_id == tool_call_id
+            and (session_id is None or entry.ctx.session_id == session_id)
+        )
+        return matches[0] if len(matches) == 1 else None
+
+    def _active_entry(
+        self,
+        tool_call_id: str,
+        session_id: str | None,
+        run_id: str | None,
+    ) -> ToolCallEntry | None:
+        entry = self.get(tool_call_id, run_id, session_id=session_id)
+        if entry and entry.status != ToolCallStatus.COMPLETED:
+            return entry
+        return None
 
     def list_entries(
         self,
@@ -398,22 +427,6 @@ class ToolCoordinator:
         if session_id is not None:
             entries = [e for e in entries if e.ctx.session_id == session_id]
         return entries
-
-    def _get_completed(
-        self,
-        tool_call_id: str,
-        session_id: str | None,
-    ) -> ToolCallEntry | None:
-        self._purge_completed_cache()
-        return next(
-            (
-                entry
-                for (entry, _) in reversed(self._completed_cache.values())
-                if entry.ctx.tool_call_id == tool_call_id
-                and (session_id is None or entry.ctx.session_id == session_id)
-            ),
-            None,
-        )
 
     def _store_completed(self, entry: ToolCallEntry) -> None:
         self._purge_completed_cache()
@@ -474,8 +487,9 @@ class ToolCoordinator:
         *,
         reason: OffloadReason = OffloadReason.USER,
         session_id: str | None = None,
+        run_id: str | None = None,
     ) -> bool:
-        entry = self._active_entry(tool_call_id, session_id)
+        entry = self._active_entry(tool_call_id, session_id, run_id)
         if entry is None or entry.status != ToolCallStatus.RUNNING:
             return False
         # Refuse unbounded background: require an existing or seedable kill.
@@ -493,8 +507,9 @@ class ToolCoordinator:
         reason: CancelReason = CancelReason.USER,
         force: bool = False,
         session_id: str | None = None,
+        run_id: str | None = None,
     ) -> bool:
-        entry = self._active_entry(tool_call_id, session_id)
+        entry = self._active_entry(tool_call_id, session_id, run_id)
         if entry is None:
             return False
         await self._cancel_entry(entry, reason, force)
@@ -524,6 +539,25 @@ class ToolCoordinator:
         else:
             entry.ctx.cancel_event.set()
 
+    def claim_foreground_chat(
+        self,
+        message_id: str,
+        agent_id: str,
+        session_id: str,
+    ) -> ForegroundChat | None:
+        """Resolve a one-use delegation to the calling tool before admission."""
+        for entry in self._entries.values():
+            chat = entry.ctx.foreground_chats.get(message_id)
+            if (
+                chat is not None
+                and not chat.claimed
+                and not entry.ctx.is_cancelled
+                and (chat.agent_id, chat.session_id) == (agent_id, session_id)
+            ):
+                chat.claimed = True
+                return chat
+        return None
+
     async def cancel_running_for_session(
         self,
         session_id: str,
@@ -540,22 +574,45 @@ class ToolCoordinator:
         Stop. Explicitly offloaded work is excluded because it is no longer
         part of the foreground response lifecycle.
 
-        Match the pinned run and the session or root owner. A call without
-        a run ID matches only tools from unmanaged execution paths.
+        Follow the host's admission receipts for foreground delegations.
+        Unmanaged calls retain the session-based stop contract.
         """
         if not session_id or not agent_id:
             return 0
-        entries = [
+        active = [
             entry
             for entry in self._entries.values()
             if entry.status == ToolCallStatus.RUNNING
-            and entry.ctx.run_id == run_id
-            and (session_id, agent_id)
-            in (
-                (entry.ctx.session_id, entry.ctx.agent_id),
-                (entry.ctx.root_session_id, entry.ctx.root_agent_id),
-            )
         ]
+        if run_id is None:
+            entries = [
+                entry
+                for entry in active
+                if entry.ctx.run_id is None
+                and (session_id, agent_id)
+                in (
+                    (entry.ctx.session_id, entry.ctx.agent_id),
+                    (entry.ctx.root_session_id, entry.ctx.root_agent_id),
+                )
+            ]
+        else:
+            by_owner = {}
+            for entry in active:
+                ctx = entry.ctx
+                by_owner.setdefault(
+                    (ctx.agent_id, ctx.session_id, ctx.run_id),
+                    [],
+                ).append(entry)
+            owners = [(agent_id, session_id, run_id)]
+            entries = []
+            while owners:
+                for entry in by_owner.pop(owners.pop(), ()):
+                    entries.append(entry)
+                    owners.extend(
+                        (child.agent_id, child.session_id, child.run_id)
+                        for child in entry.ctx.foreground_chats.values()
+                        if child.claimed and child.run_id is not None
+                    )
         for entry in entries:
             await self._cancel_entry(entry, reason, force=True)
         return len(entries)
@@ -567,13 +624,14 @@ class ToolCoordinator:
         seconds: float | None = None,
         no_deadline: bool = False,
         session_id: str | None = None,
+        run_id: str | None = None,
     ) -> bool:
         """Extend foreground wait time (postpone offload). No effect on
         kill_deadline.
 
         Kept async (despite no await) for interface consistency with
         cancel() and other coordinator methods that callers await."""
-        entry = self._active_entry(tool_call_id, session_id)
+        entry = self._active_entry(tool_call_id, session_id, run_id)
         if entry is None or entry.status != ToolCallStatus.RUNNING:
             return False
 
@@ -598,12 +656,13 @@ class ToolCoordinator:
         seconds: float | None = None,
         no_deadline: bool = False,
         session_id: str | None = None,
+        run_id: str | None = None,
     ) -> bool:
         """Extend maximum execution time. Works in both foreground and
         background phases.
 
         Kept async for interface consistency with cancel()."""
-        entry = self._active_entry(tool_call_id, session_id)
+        entry = self._active_entry(tool_call_id, session_id, run_id)
         if entry is None:
             return False
 
@@ -940,6 +999,7 @@ class ToolCoordinator:
         self,
         entry: ToolCallEntry,
         background_result_processor: BackgroundResultProcessor | None,
+        result: BackgroundResult | None = None,
     ) -> None:
         bg = entry.background_task
         if bg is None:
@@ -959,7 +1019,11 @@ class ToolCoordinator:
             except Exception:
                 logger.exception("background result processor failed")
 
-        entry.pending_hint = make_offload_hint_msg(entry)
+        hint = make_offload_hint_msg(entry)
+        if result is None:
+            entry.pending_hint = hint
+        else:
+            result.hint = hint
 
         for handler in list(self._completion_handlers):
             try:

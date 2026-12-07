@@ -205,6 +205,49 @@ async def test_closing_a_replaced_direct_stream_keeps_its_successor_running():
         assert await registry.wait_all_done(1)
 
 
+async def test_unaddressed_direct_stream_preserves_chat_replay(monkeypatch):
+    from qwenpaw.app.sessions.runtime import current_run
+    from qwenpaw.schemas import Event, RunStatus
+
+    registry = SessionRegistry(completed_run_max=1)
+    lookup = AsyncMock(return_value="chat")
+    workspace = SimpleNamespace(
+        chat_manager=SimpleNamespace(get_chat_id_by_session=lookup),
+    )
+    request = SimpleNamespace(channel="api", session_id="session", user_id="u")
+    completed = Event(object="response", status=RunStatus.Completed)
+    runs = []
+
+    async def stream(_):
+        runs.append(current_run.get())
+        yield completed
+
+    async def read_direct():
+        direct = registry.stream_direct(
+            workspace,
+            request,
+            stream,
+            AsyncMock(),
+        )
+        async with asyncio.timeout(1):
+            return [item async for item in direct]
+
+    assert await read_direct() == [completed]
+    lookup.return_value = None
+    serialize = Mock(return_value=completed.model_dump_json())
+    monkeypatch.setattr(Event, "model_dump_json", serialize)
+
+    [event] = await read_direct()
+    assert event is completed
+    assert runs[-1].outcome == "completed"
+    output = await registry.attach("chat")
+    assert output is not None
+    [response, marker, end] = await _drain(output, 3)
+    assert json.loads(response.removeprefix("data:"))["status"] == "completed"
+    assert (marker, end) == (REPLAY_END_SSE, None)
+    serialize.assert_not_called()
+
+
 async def test_completed_replay_can_expire_immediately():
     registry = SessionRegistry(reconnect_grace_seconds=0)
     event = "data: done\n\n"

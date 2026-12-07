@@ -35,9 +35,9 @@ export interface ChatStatusResponse {
 
 const FILES_PREVIEW = "/files/preview";
 const chatInputPath = (chatId: string, inputId: string) =>
-  `/console/chat/input/${encodeURIComponent(chatId)}/${encodeURIComponent(
-    inputId,
-  )}`;
+  `/console/chat/input/${encodeURIComponent(
+    chatId,
+  )}?input_id=${encodeURIComponent(inputId)}`;
 
 export const chatApi = {
   resolveChat: (
@@ -363,16 +363,21 @@ export const chatApi = {
       }),
     }),
 
-  getInputReceipt: (
+  getInputReceipts: (
     chatId: string,
-    inputId: string,
+    inputIds: string[],
     agentId: string,
     signal?: AbortSignal,
   ) =>
-    request<InputReceipt>(chatInputPath(chatId, inputId), {
-      headers: { "X-Agent-Id": agentId },
-      signal,
-    }),
+    request<(InputReceipt | null)[]>(
+      `/console/chat/queue/${encodeURIComponent(chatId)}/receipts`,
+      {
+        method: "POST",
+        headers: { "X-Agent-Id": agentId },
+        body: JSON.stringify(inputIds),
+        signal,
+      },
+    ),
 
   withdrawChatInput: (chatId: string, inputId: string, agentId: string) =>
     request<InputReceipt>(chatInputPath(chatId, inputId), {
@@ -381,7 +386,7 @@ export const chatApi = {
     }),
 
   deleteChatInput: (chatId: string, inputId: string, agentId: string) =>
-    request<InputReceipt>(`${chatInputPath(chatId, inputId)}?discard=true`, {
+    request<InputReceipt>(`${chatInputPath(chatId, inputId)}&discard=true`, {
       method: "DELETE",
       headers: { "X-Agent-Id": agentId },
     }),
@@ -402,7 +407,9 @@ export const chatApi = {
     scope: "input" | "next" | "queue" = "queue",
   ) =>
     request<InputReceipt>(
-      `${chatInputPath(chatId, inputId)}/resume?scope=${scope}`,
+      `/console/chat/queue/${encodeURIComponent(
+        chatId,
+      )}/resume?input_id=${encodeURIComponent(inputId)}&scope=${scope}`,
       {
         method: "POST",
         headers: { "X-Agent-Id": agentId },

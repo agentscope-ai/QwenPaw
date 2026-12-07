@@ -216,7 +216,8 @@ def test_ordinary_host_metadata_is_not_mistaken_for_sdk_envelope(value):
 @pytest.mark.parametrize("kind", ["image", "tool_result", "hint"])
 def test_preview_and_author_metadata_survive_host_json_history(kind):
     from agentscope.message import Msg
-    from qwenpaw.plugins._messages import from_host, to_host
+    from qwenpaw.constant import STEERING_HISTORY
+    from qwenpaw.plugins._messages import from_host, model_messages, to_host
     from qwenpaw.plugins.messages import Attachment, ContentBlock, Message
 
     image = ContentBlock(
@@ -249,7 +250,8 @@ def test_preview_and_author_metadata_survive_host_json_history(kind):
     }
     public = Message("assistant", (block,), metadata=metadata)
     saved = to_host(public).model_dump_json()
-    restored = from_host(Msg.model_validate_json(saved))
+    host = Msg.model_validate_json(saved)
+    restored = from_host(host)
     assert restored.metadata == metadata
     restored_image = (
         restored.content[0]
@@ -257,6 +259,13 @@ def test_preview_and_author_metadata_survive_host_json_history(kind):
         else restored.content[0].output[0]
     )
     assert restored_image.attachment == image.attachment
+    if kind == "hint":
+        host.metadata[STEERING_HISTORY] = {
+            host.content[0].id: {"id": "correction", "metadata": {}},
+        }
+        [user] = model_messages([host])
+        assert user.content == restored.content[0].output
+        assert STEERING_HISTORY not in user.metadata
 
 
 @pytest.mark.parametrize("kind", ["text", "thinking", "image"])

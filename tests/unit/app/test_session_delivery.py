@@ -112,6 +112,48 @@ async def test_notice_starts_only_work_authorized_by_policy(notice_workspace):
     assert messages[0].metadata["session_input_origin"]["actor"] == "ci"
 
 
+@pytest.mark.parametrize("renewed_text", ["summarize", "delete"])
+async def test_queued_notice_rechecks_the_policy_instruction(
+    notice_workspace,
+    renewed_text,
+):
+    workspace, calls = notice_workspace
+    chat = await workspace.chat_manager.get_or_create_chat(
+        "chat",
+        "human",
+        "console",
+    )
+    release = asyncio.Event()
+
+    async def busy(_):
+        await release.wait()
+        yield DONE
+
+    instruction = "summarize"
+
+    def policy(envelope, view):
+        return StartWork(user_input(chat.id, instruction).payload)
+
+    workspace.sessions.notice_policy = policy
+    workspace.sessions.start_if_idle(
+        chat.id,
+        RunRequest(None, busy, workspace),
+    )
+    try:
+        receipt = await workspace.deliver(build_notice(chat.id, "42"))
+        assert receipt.disposition == "followup_queued"
+        instruction = renewed_text
+    finally:
+        release.set()
+        assert await workspace.sessions.wait_all_done(1)
+    if renewed_text == "summarize":
+        assert receipt.status == "completed"
+        assert calls[0][0].content[0].text == renewed_text
+    else:
+        assert receipt.reason == "authorization_changed"
+        assert not calls
+
+
 async def test_recorded_notice_retries_are_scoped_to_the_destination(
     notice_workspace,
 ):
@@ -194,6 +236,137 @@ async def test_retries_and_revoked_followup_are_scoped_to_one_input():
     assert accepted.status == "completed"
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "revoke_queued",
+        "restart_at_admission",
+        "restart_at_acl",
+        "replace_at_acl",
+    ],
+)
+async def test_native_input_stays_with_its_authorized_channel(
+    notice_workspace,
+    tmp_path,
+    monkeypatch,
+    change,
+):
+    from qwenpaw.app.channels.access_control import get_access_control_store
+    from qwenpaw.app.channels.isolated_proxy import IsolatedChannelProxy
+    from qwenpaw.channel_protocol.models import IdentityParams
+
+    workspace, _ = notice_workspace
+    sessions = workspace.sessions
+    release = asyncio.Event()
+    executed = []
+
+    async def stream(request):
+        executed.append(request.acl_sender_id)
+        await release.wait()
+        yield DONE
+
+    proxy = object.__new__(IsolatedChannelProxy)
+    proxy.channel = "im"
+    generation = 1
+    proxy._identity = lambda: IdentityParams("im", "instance", generation)
+    proxy._stream_session_response = stream
+    proxy._text_merge = {}
+    proxy.channel_process = SimpleNamespace(call=AsyncMock())
+    workspace.channel_manager.get_channel.return_value = proxy
+    workspace.workspace_dir = tmp_path
+    proxy._workspace = workspace
+    proxy._ingress_open = True
+    proxy._language = "en"
+    proxy.access_control_dm = True
+    proxy.send_content_parts = AsyncMock()
+    acl = get_access_control_store(tmp_path)
+    acl.add_to_whitelist("im", "bob")
+    chat = await workspace.chat_manager.get_or_create_chat(
+        "thread",
+        "room",
+        "im",
+    )
+
+    async def submit(sender):
+        request = AgentRequest(
+            session_id="thread",
+            channel="im",
+            user_id="room",
+            acl_sender_id=sender,
+            channel_meta={"response_handle": sender},
+        )
+        envelope = proxy._session_input(
+            chat.id,
+            request,
+            proxy.session_source(),
+        )
+        return await workspace.deliver(envelope, native_request=request)
+
+    try:
+        await submit("alice")
+        if change == "restart_at_admission":
+
+            async def restart():
+                nonlocal generation
+                generation += 1
+
+            workspace._wait_execution_ready = restart
+        queued = await submit("bob")
+        if change == "revoke_queued":
+            assert queued.disposition == "followup_queued"
+            acl.add_to_blacklist("im", "bob")
+        elif change in ("restart_at_acl", "replace_at_acl"):
+            check = acl.check_or_add_pending
+
+            def change_channel(*args, **kwargs):
+                nonlocal generation
+                result = check(*args, **kwargs)
+                if change == "restart_at_acl":
+                    generation += 1
+                else:
+                    workspace.channel_manager.get_channel.return_value = (
+                        object()
+                    )
+                return result
+
+            monkeypatch.setattr(acl, "check_or_add_pending", change_channel)
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(1)
+    assert executed == ["alice"]
+    if change == "restart_at_admission":
+        assert (queued.disposition, queued.reason) == (
+            "rejected",
+            "stale_generation",
+        )
+        proxy.channel_process.call.assert_not_awaited()
+        return
+    assert (queued.status, queued.reason) == (
+        "failed",
+        "authorization_changed",
+    )
+    finishes = [
+        (
+            method,
+            params["generation"],
+            params["response_handle"],
+            params["outcome"],
+        )
+        for (method, params), _ in proxy.channel_process.call.await_args_list
+    ]
+    if change == "restart_at_acl":
+        assert not finishes
+        proxy.send_content_parts.assert_not_awaited()
+        return
+    if change == "replace_at_acl":
+        assert finishes == [("channel.response.finish", 1, "bob", "cancelled")]
+        proxy.send_content_parts.assert_not_awaited()
+        return
+    assert finishes == [("channel.response.finish", 1, "bob", "completed")]
+    proxy.send_content_parts.assert_awaited_once()
+    assert proxy.send_content_parts.await_args.args[0] == "bob"
+
+
 async def test_receipt_window_starts_when_the_session_releases_an_input():
     sessions = SessionRegistry(receipt_limit=2)
     release = asyncio.Event()
@@ -215,7 +388,7 @@ async def test_receipt_window_starts_when_the_session_releases_an_input():
     try:
         started = await submit(active, "running")
         paused = await submit(waiting, "later")
-        sessions.pause_console_queue(chat.id, None)
+        sessions.pause_console_queue(chat.id)
         for index in range(3):
             other = user_input("two", str(index))
             await submit(other, str(index))

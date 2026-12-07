@@ -12,6 +12,7 @@ from ...runtime.session_input import (
     InputReceipt,
     UserInput,
     WaiterSignal,
+    authored_messages,
 )
 from ...schemas import AgentRequest
 from .runtime import RunRequest
@@ -35,6 +36,10 @@ class StartWork:
     input: UserInput
     start_only: bool = False
 
+    def authorization(self):
+        """Snapshot the policy decision, excluding generated message IDs."""
+        return self.start_only, authored_messages(self.input.messages)
+
 
 async def workspace_accepts_input(workspace) -> bool:
     wait_ready = getattr(workspace, "_wait_execution_ready", None)
@@ -46,24 +51,34 @@ async def workspace_accepts_input(workspace) -> bool:
     return True
 
 
+async def _channel_is_current(workspace, channel, envelope):
+    current = await workspace.channel_manager.get_channel(channel.channel)
+    return current is channel and (
+        channel.channel == "console"
+        or channel.session_source()
+        == (envelope.source.account, envelope.source.generation)
+    )
+
+
 def prepare_channel_run(workspace, channel, envelope, request, stream=None):
     """Bind a delivery to the current workspace and channel."""
     console = channel.channel == "console"
-    identity = getattr(channel, "_identity", None)
-    generation = identity() if identity else None
-
-    async def reauthorize():
-        current = await workspace.channel_manager.get_channel(channel.channel)
-        if current is not channel or (identity and identity() != generation):
-            return False
-        if not console and await channel._access_control_gate(request):
-            return False
-        return True
-
     discard = getattr(channel, "discard_session_input", None)
 
+    async def reauthorize():
+        nonlocal discard
+        if not await _channel_is_current(workspace, channel, envelope):
+            return False
+        if console:
+            return True
+        if await channel._access_control_gate(request):
+            # The access gate owns the denial reply on this route.
+            discard = None
+            return False
+        return await _channel_is_current(workspace, channel, envelope)
+
     async def release(status):
-        if channel.session_source() == (
+        if discard is not None and channel.session_source() == (
             envelope.source.account,
             envelope.source.generation,
         ):
@@ -99,6 +114,12 @@ async def receive_channel(
         return InputReceipt.for_input(envelope, "workspace_unavailable"), None
     if await workspace.chat_manager.get_chat(envelope.session_id) is None:
         return InputReceipt.for_input(envelope, "unknown_session"), None
+    if channel.channel != "console" and not await _channel_is_current(
+        workspace,
+        channel,
+        envelope,
+    ):
+        return InputReceipt.for_input(envelope, "stale_generation"), None
     work = prepare_channel_run(workspace, channel, envelope, request, stream)
     return await workspace.sessions.admit(
         work,
@@ -154,13 +175,24 @@ async def deliver(workspace, envelope, native_request=None):
             acl_sender_id=source.actor,
         )
 
+        authorization = directive.authorization()
+
         async def still_authorized():
             current = await workspace.chat_manager.get_chat(chat.id)
             policy = workspace.sessions.notice_policy
+            if current is None or policy is None:
+                return False
+            address = current.channel, current.session_id, current.user_id
+            if address != (
+                request.channel,
+                request.session_id,
+                request.user_id,
+            ):
+                return False
+            renewed = policy(envelope, SessionView(current, None))
             return (
-                current is not None
-                and policy is not None
-                and policy(envelope, SessionView(current, None)) == directive
+                isinstance(renewed, StartWork)
+                and renewed.authorization() == authorization
             )
 
         # The policy mandate executes through the workspace. Its producer
@@ -225,14 +257,7 @@ async def deliver(workspace, envelope, native_request=None):
             acl_sender_id=source.actor,
             channel_meta=channel_meta,
         )
-        if native:
-            if await channel._access_control_gate(request):
-                return InputReceipt.for_input(envelope, "unauthorized_source")
-            current = await workspace.channel_manager.get_channel(chat.channel)
-            if current is not channel or channel.session_source() != (
-                source.account,
-                source.generation,
-            ):
-                return InputReceipt.for_input(envelope, "stale_generation")
+        if native and await channel._access_control_gate(request):
+            return InputReceipt.for_input(envelope, "unauthorized_source")
     receipt, _ = await receive_channel(workspace, channel, envelope, request)
     return receipt

@@ -16,7 +16,9 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
-from .steer import current_steer, SteerMiddleware
+from agentscope.middleware import SteeringMiddleware
+
+from .steer import RunInbox
 
 from .._session_request import is_ephemeral_request
 from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
@@ -491,6 +493,16 @@ class AgentBuilder:
             request_context,
         )
         extra_tools.extend(driver_tools)
+        background_results = request_context.get("background_tool_results")
+        if background_results is not None:
+            extra_tools.append(
+                self._wrap_tool(
+                    background_results.read_background_result,
+                    agent_id,
+                    request_context,
+                    governor,
+                ),
+            )
         if not hasattr(ctx, "extras") or ctx.extras is None:
             ctx.extras = {}
         ctx.extras["driver_prompt_hints"] = driver_prompt_hints
@@ -817,6 +829,11 @@ class AgentBuilder:
                 if key not in {"agent_id", "session_id", "user_id", "channel"}
             )
         rc["run_id"] = getattr(request, "_run_id", None)
+        rc["background_tool_results"] = getattr(
+            request,
+            "_background_tool_results",
+            None,
+        )
         mode_state = getattr(ctx, "mode_state", {}) or {}
         mission_state = mode_state.get("mission", {})
         if isinstance(mission_state, dict) and mission_state.get("active"):
@@ -1435,11 +1452,9 @@ class AgentBuilder:
         5. Mode-contributed middlewares — e.g. AdvisorMiddleware from
            Advisor Mode (innermost)
         """
-        control = current_steer.get()
+        inbox = RunInbox.for_request(getattr(ctx, "request", None))
         mws: list[Any] = (
-            [SteerMiddleware(control)]
-            if control and control.owns_request(ctx.request)
-            else []
+            [SteeringMiddleware(inbox)] if inbox is not None else []
         )
 
         pruning_middleware = None
