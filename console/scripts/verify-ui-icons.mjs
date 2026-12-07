@@ -65,6 +65,8 @@ function references(path, text) {
           ...(kind === "export" ? [element.name.text] : []),
         );
       }
+    } else if (ts.isNamespaceExport(bindings)) {
+      add(literal, "export namespace", typeOnly, bindings.name.text);
     } else {
       add(literal, kind, typeOnly, "*");
     }
@@ -136,7 +138,10 @@ function check(baseRef, targetRef) {
     "--",
     "console/src/",
   ).split("\0");
-  const deletedBlobs = new Map();
+  const moveSources = new Map();
+  const recordMoveSource = (blob) => {
+    moveSources.set(blob, (moveSources.get(blob) ?? 0) + 1);
+  };
   const changed = [];
 
   for (let i = 0; i < changes.length - 1; ) {
@@ -145,14 +150,14 @@ function check(baseRef, targetRef) {
     const to = status.startsWith("R") ? changes[i++] : from;
     if (!isProductionSource(to)) continue;
     if (status === "D") {
-      deletedBlobs.set(oldBlob, (deletedBlobs.get(oldBlob) ?? 0) + 1);
+      recordMoveSource(oldBlob);
     } else {
-      changed.push({ status, from, to, newBlob });
+      changed.push({ status, from, to, oldBlob, newBlob });
     }
   }
 
-  const violations = [];
-  for (const { status, from, to, newBlob } of changed) {
+  const additions = [];
+  for (const { status, from, to, oldBlob, newBlob } of changed) {
     // Compare bindings instead of diff lines so reformatting and renames do
     // not make an existing reference new, but additional bindings still do.
     const existing = new Map();
@@ -161,18 +166,27 @@ function check(baseRef, targetRef) {
         existing.set(key, (existing.get(key) ?? 0) + 1);
       }
     }
+    const current = references(to, git("show", `${target}:${to}`));
+    // A move can leave a forwarding module at the original path.
+    if (status === "M" && existing.size > 0 && current.length === 0) {
+      recordMoveSource(oldBlob);
+    }
+
     const added = [];
-    for (const ref of references(to, git("show", `${target}:${to}`))) {
+    for (const ref of current) {
       const remaining = existing.get(ref.key) ?? 0;
       if (remaining > 0) existing.set(ref.key, remaining - 1);
       else added.push(ref);
     }
+    if (added.length) additions.push({ status, newBlob, added });
+  }
 
-    // Git can report an exact move over a tracked file as D + M, not R.
-    // Consume the deleted blob once so an extra copy still counts as new.
-    const availableMoves = deletedBlobs.get(newBlob) ?? 0;
-    if (status === "M" && added.length && availableMoves) {
-      deletedBlobs.set(newBlob, availableMoves - 1);
+  // Exact moves can appear as D + M or M + A. Each source covers one target.
+  const violations = [];
+  for (const { status, newBlob, added } of additions) {
+    const availableMoves = moveSources.get(newBlob) ?? 0;
+    if ((status === "A" || status === "M") && availableMoves > 0) {
+      moveSources.set(newBlob, availableMoves - 1);
       continue;
     }
     for (const ref of added) violations.push(ref);

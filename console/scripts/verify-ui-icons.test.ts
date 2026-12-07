@@ -130,6 +130,28 @@ describe("incremental Console UI icon gate", () => {
     }
   });
 
+  it("checks public namespace export names but ignores local import aliases", () => {
+    const path = "console/src/plugins/namespace.ts";
+    write(
+      path,
+      'import * as OldLocal from "@ant-design/icons";\n' +
+        'export * as OldPublic from "@ant-design/icons";',
+    );
+    commit("Add legacy namespaces");
+
+    write(
+      path,
+      'import * as NewLocal from "@ant-design/icons";\n' +
+        'export * as NewPublic from "@ant-design/icons";',
+    );
+    commit("Rename the local and public namespaces");
+
+    const result = run("HEAD^1");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`${path}:2:`);
+    expect(result.stderr).not.toContain(`${path}:1:`);
+  });
+
   it("checks production modules in nested test and tests directories", () => {
     write(
       "console/src/App.ts",
@@ -182,6 +204,40 @@ describe("incremental Console UI icon gate", () => {
     expect(
       result.stderr.match(/New reference to @ant-design\/icons/g),
     ).toHaveLength(2);
+  });
+
+  it.each([false, true])(
+    "checks a move that keeps a forwarding module (extra copy: %s)",
+    (extraCopy) => {
+      const original = "console/src/plugins/host.ts";
+      const moved = "console/src/plugins/component.ts";
+      renameSync(join(directory, original), join(directory, moved));
+      write(original, 'export * from "./component";');
+      if (extraCopy) write("console/src/plugins/duplicate.ts", legacy);
+      commit("Move the legacy module and keep its entry point");
+
+      const result = run("HEAD^1");
+      expect(result.status).toBe(extraCopy ? 1 : 0);
+      const violations = result.stderr.match(
+        /New reference to @ant-design\/icons/g,
+      );
+      expect(violations ?? []).toHaveLength(extraCopy ? 2 : 0);
+    },
+  );
+
+  it("rejects an exact copy when the modified source still uses the legacy package", () => {
+    const copy = "console/src/plugins/component.ts";
+    write(copy, legacy);
+    write(
+      "console/src/plugins/host.ts",
+      `${legacy}\nexport const label = true;`,
+    );
+    commit("Copy the legacy module and modify its original");
+
+    const result = run("HEAD^1");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`${copy}:1:`);
+    expect(result.stderr).toContain(`${copy}:2:`);
   });
 
   it("does not grandfather a legacy reference moved from tests into production", () => {
