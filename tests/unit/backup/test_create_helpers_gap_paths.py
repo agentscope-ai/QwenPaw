@@ -265,6 +265,36 @@ class TestAddSkillPool:
             assert abs(fresh_info.date_time[5] - expected[5]) <= 1
             assert zf.read(fresh_info.filename) == fresh.read_bytes()
 
+    def test_clamps_far_future_mtime_to_the_zip_ceiling(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """The DOS header tops out at 2107; later dates clamp to it (#9026).
+
+        A year-2200 mtime used to escape as ``struct.error`` from the same
+        ``zf.write`` path as the pre-1980 case.
+        """
+        pool = tmp_path / "skill_pool"
+        pool.mkdir()
+        futuristic = pool / "from-the-future.md"
+        futuristic.write_text("placeholder", encoding="utf-8")
+        os.utime(futuristic, (7_258_118_400, 7_258_118_400))  # year 2200
+        monkeypatch.setattr(
+            "qwenpaw.agents.skill_system.store.get_skill_pool_dir",
+            lambda: pool,
+        )
+
+        with _zip(tmp_path) as zf:
+            assert ch.add_skill_pool(zf) is True
+
+        with zipfile.ZipFile(tmp_path / "backup.zip") as zf:
+            info = zf.getinfo(
+                f"{PREFIX_SKILL_POOL}from-the-future.md",
+            )
+            assert info.date_time == ch._ZIP_MAX_TIME
+            assert zf.read(info.filename) == b"placeholder"
+
     def test_stop_event_cancels(self, tmp_path, monkeypatch):
         pool = tmp_path / "skill_pool"
         pool.mkdir()

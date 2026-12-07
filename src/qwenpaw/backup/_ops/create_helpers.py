@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import sqlite3
 import stat
 import tempfile
@@ -40,16 +41,19 @@ class BackupCancelled(Exception):
 
 
 _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
+_ZIP_MAX_TIME = (2107, 12, 31, 23, 59, 58)
 
 
 def _zip_add_file(zf: zipfile.ZipFile, path, arcname: str) -> None:
     """Add *path* under *arcname* with a ZIP-safe member timestamp.
 
     ``ZipFile.write`` copies the file's mtime into the member header, and
-    the ZIP format cannot represent dates before 1980 — one old file (for
-    example a skill checked out with a historical mtime) would abort the
-    whole backup. Record the clamped time instead; the file bytes are
-    stored unchanged.
+    the ZIP format cannot represent dates before 1980 or after
+    2107-12-31 23:59:58 — one old (for example a skill checked out with a
+    historical mtime) or far-future-dated file would abort the whole
+    backup. Record the clamped time instead, stream the bytes through
+    ``shutil.copyfileobj`` so peak memory stays bounded, and keep the
+    permission bits on POSIX.
     """
     path = Path(path)
     try:
@@ -58,11 +62,13 @@ def _zip_add_file(zf: zipfile.ZipFile, path, arcname: str) -> None:
         stamp = None
     if not stamp or stamp < _ZIP_EPOCH:
         stamp = _ZIP_EPOCH
+    elif stamp > _ZIP_MAX_TIME:
+        stamp = _ZIP_MAX_TIME
     info = zipfile.ZipInfo(arcname, date_time=stamp)
     info.compress_type = zf.compression
     info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
-    with path.open("rb") as source:
-        zf.writestr(info, source.read())
+    with path.open("rb") as source, zf.open(info, "w") as target:
+        shutil.copyfileobj(source, target)
 
 
 def _session_manifest(workspace: Path) -> tuple:
