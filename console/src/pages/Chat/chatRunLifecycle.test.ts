@@ -18,7 +18,7 @@ import {
   pauseChatQueue,
   recoverSendingQueueHead,
   waitForChatStatusIdle,
-  refreshHostInput,
+  refreshHostInputs,
   resumeChatQueue,
 } from "./chatRunLifecycle";
 import {
@@ -192,6 +192,28 @@ describe("background queue transport handoff", () => {
       await withBackgroundSendLock(key, () => "foreground acquired both"),
     ).toBe("foreground acquired both");
   }
+
+  it("waits on status only before sending a pending input in another chat", async () => {
+    const status = deferred<{ status: "idle" }>();
+    vi.mocked(request).mockImplementationOnce(() => status.promise);
+    const sent = vi.fn<typeof fetch>(async () => new Response(null));
+    vi.stubGlobal("fetch", sent);
+    finishFixtures.push(() => status.resolve({ status: "idle" }));
+    const worker = startBackgroundQueue(key, "runtime-a", key);
+    workers.push(worker);
+    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    expect(vi.mocked(request).mock.calls.map(([url]) => url)).toEqual([
+      `/chats/${key}/status`,
+    ]);
+    expect(sent).not.toHaveBeenCalled();
+    status.resolve({ status: "idle" });
+    await worker;
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(request).mock.calls.map(([url]) => url)).toEqual([
+      `/chats/${key}/status`,
+      `/chats/${key}/status`,
+    ]);
+  });
 
   it.each([200, 503])(
     "releases pending headers, keeps unknown receipt sending and cancels a late HTTP %s body",
@@ -469,7 +491,7 @@ describe("recovering the result of Resume", () => {
       .getQueue(key)
       .map((item) => item.hostInput);
 
-  it.each(["partly available", "unavailable"])(
+  it.each(["available", "unavailable"])(
     "reconciles Resume before the first poll after Stop when receipts are %s",
     async (availability) => {
       const [first, second] = ["warranty", "delivery"].map((text) => {
@@ -478,32 +500,33 @@ describe("recovering the result of Resume", () => {
         return input;
       });
       store().pauseQueue(key);
-      const fetch = vi
-        .mocked(request)
-        .mockImplementation(async (path, options) => {
-          if (
-            availability === "unavailable" ||
-            path.endsWith(first.clientMessageId!)
-          )
-            throw new TypeError("connection lost");
-          return {
-            status: options?.method === "POST" ? "pending" : "paused",
-            disposition: "queued",
-          };
-        });
+      const fetch = vi.mocked(request).mockImplementation(async (path) => {
+        if (availability === "unavailable")
+          throw new TypeError("connection lost");
+        const receipt = { status: "paused", disposition: "queued" };
+        return path.endsWith("/receipts")
+          ? [receipt, receipt]
+          : { ...receipt, status: "pending" };
+      });
 
       if (availability === "unavailable") {
         await expect(resume()).rejects.toThrow();
-        expect(
-          fetch.mock.calls.map(([, options]) => options?.method),
-        ).not.toContain("POST");
+        expect(fetch).toHaveBeenCalledExactlyOnceWith(
+          "/console/chat/queue/chat-a/receipts",
+          expect.objectContaining({
+            body: JSON.stringify([
+              first.clientMessageId,
+              second.clientMessageId,
+            ]),
+          }),
+        );
         expect(store().getRunState(key)).toBe("paused");
         return;
       }
       await resume();
 
       expect(fetch).toHaveBeenCalledWith(
-        `/console/chat/input/chat-a/${second.clientMessageId}/resume?scope=queue`,
+        `/console/chat/queue/chat-a/resume?input_id=${first.clientMessageId}&scope=queue`,
         expect.objectContaining({ method: "POST" }),
       );
       expect(states()).toEqual(["pending", "pending"]);
@@ -522,14 +545,13 @@ describe("recovering the result of Resume", () => {
       const fetch = vi
         .mocked(request)
         .mockImplementation(async (path, options) => {
-          if (options?.method === "POST")
+          if (!path.endsWith("/receipts"))
             throw new TypeError("connection lost");
-          return {
-            status: path.endsWith(warranty.clientMessageId!)
-              ? "completed"
-              : "pending",
+          const ids: string[] = JSON.parse(String(options?.body));
+          return ids.map((id) => ({
+            status: id === warranty.clientMessageId ? "completed" : "pending",
             disposition: "queued",
-          };
+          }));
         });
       if (scope === "queue") {
         await resume();
@@ -553,10 +575,10 @@ describe("recovering the result of Resume", () => {
       ]);
       expect(store().getRunState(key)).toBe("running");
       const commands = fetch.mock.calls
-        .filter(([, options]) => options?.method === "POST")
+        .filter(([path]) => !path.endsWith("/receipts"))
         .map(([path]) => path);
       expect(commands).toEqual([
-        `/console/chat/input/chat-a/${warranty.clientMessageId}/resume?scope=${scope}`,
+        `/console/chat/queue/chat-a/resume?input_id=${warranty.clientMessageId}&scope=${scope}`,
       ]);
     },
   );
@@ -565,31 +587,25 @@ describe("recovering the result of Resume", () => {
     "keeps the inputs when Resume never reaches the host (%s)",
     async (connection) => {
       pausedInputs();
-      const fetch = vi
-        .mocked(request)
-        .mockImplementation(async (_, options) => {
-          if (options?.method === "POST" || connection === "host unreachable")
-            throw new TypeError("connection lost");
-          return { status: "paused", disposition: "queued" };
-        });
+      const fetch = vi.mocked(request).mockImplementation(async (path) => {
+        if (!path.endsWith("/receipts") || connection === "host unreachable")
+          throw new TypeError("connection lost");
+        return Array(2).fill({ status: "paused", disposition: "queued" });
+      });
       await expect(resume()).rejects.toThrow("connection lost");
       if (connection === "host unreachable") {
         expect(states()).toEqual(["unconfirmed", "unconfirmed"]);
         expect(store().getRunState(key)).toBe("running");
-        fetch.mockResolvedValue({ status: "paused", disposition: "queued" });
-        await Promise.all(
-          store()
-            .getQueue(key)
-            .map((item) =>
-              refreshHostInput(
-                key,
-                undefined,
-                "agent-a",
-                key,
-                item,
-                "send failed",
-              ),
-            ),
+        fetch.mockResolvedValue(
+          Array(2).fill({ status: "paused", disposition: "queued" }),
+        );
+        await refreshHostInputs(
+          key,
+          undefined,
+          "agent-a",
+          key,
+          store().getQueue(key),
+          "send failed",
         );
       } else {
         expect(store().getRunState(key)).toBe("paused");

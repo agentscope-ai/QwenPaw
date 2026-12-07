@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from collections import deque
@@ -27,6 +28,16 @@ logger = logging.getLogger(__name__)
 _create_task = asyncio.create_task
 # Keep Stop decisions after the associated run and session retire.
 _RECENT_CONSOLE_STOPS = 4096
+
+
+def _steer_content_digest(envelope):
+    messages = envelope.payload.messages
+    if len(messages) == 1:
+        wire = messages[0].model_dump(mode="json", include={"content"})
+        return hashlib.sha256(
+            json.dumps(wire, sort_keys=True).encode(),
+        ).digest()
+    return None
 
 
 class RunUnavailableError(ValueError):
@@ -169,6 +180,7 @@ class SessionRegistry:
                     else None
                 ),
                 steering=steerable,
+                replayable=chat_id is not None,
             ),
         )
         events = run.events
@@ -219,7 +231,14 @@ class SessionRegistry:
         return [s for s in self._sessions.values() if s.active is not None]
 
     def _launch(self, session, work, delayed=False):
-        run = AgentRun(work, RunEventStream(self._subscriber_queue_max))
+        run = AgentRun(
+            work,
+            RunEventStream(
+                self._subscriber_queue_max,
+                replayable=work.replayable,
+            ),
+            background_results=session.background_results,
+        )
 
         async def supervise():
             outcome = await run.execute(session.chat_id, delayed)
@@ -314,7 +333,7 @@ class SessionRegistry:
     def _retire(self, session):
         session.active = None
         self._last_finish = datetime.now(timezone.utc)
-        if not session.paused:
+        if session.can_retire:
             self._sessions.pop(session.chat_id, None)
         session.idle.set_result(None)
 
@@ -336,12 +355,37 @@ class SessionRegistry:
             self._remember(envelope, receipt)
         return receipt, queue
 
+    @staticmethod
+    def _matches_submission(work, previous):
+        envelope = work.envelope
+        if envelope._submission_digest is None:
+            return True
+        if previous._submission_digest is not None:
+            return previous._submission_digest == envelope._submission_digest
+        # An ordinary retry may acknowledge an offer from the older exact-turn
+        # endpoint. Its acknowledgement covers one message and no approval override.
+        return (
+            previous._steer_content_digest is not None
+            and envelope.intent == "auto"
+            and envelope.expected_run_id is None
+            and work.approval_override is None
+            and previous._steer_content_digest
+            == _steer_content_digest(envelope)
+        )
+
     def _admit(self, work, subscribe=False, start_only=False):
         envelope = work.envelope
         if envelope.session_id in self._closing_chats:
             return InputReceipt.for_input(envelope, "unknown_session"), None
         previous = self.input_receipt(envelope)
         if previous:
+            if not self._matches_submission(work, previous):
+                return (
+                    InputReceipt.for_input(envelope, "idempotency_conflict"),
+                    None,
+                )
+            if previous._submission_digest is None:
+                previous._submission_digest = envelope._submission_digest
             return previous, None
         receipt = work.receipt = InputReceipt.for_input(envelope)
         receipt.sequence = next(self._order)
@@ -440,6 +484,9 @@ class SessionRegistry:
                         envelope.session_id
                     ].take_pending_console_input(admission)
                     admission.status = stored["status"]
+                admission._steer_content_digest = _steer_content_digest(
+                    envelope,
+                )
                 self._remember(envelope, admission)
                 if stored["status"] != "accepted":
                     self._archive_receipt(envelope)
@@ -489,15 +536,15 @@ class SessionRegistry:
         accepted = bool(
             session and session.withdraw_console_input(receipt, discard),
         )
-        if accepted and not session.active and not session.paused:
+        if accepted and session.can_retire:
             self._sessions.pop(chat.id)
         return receipt, accepted
 
-    def pause_console_queue(self, chat_id, owner):
+    def pause_console_queue(self, chat_id):
         session = self._sessions.get(chat_id)
         if not session:
             return []
-        session.pause_console_queue(owner)
+        session.pause_console_queue()
         return [
             work.receipt.input_id for work in session.paused_console_inputs()
         ]
@@ -591,6 +638,13 @@ class SessionRegistry:
                     raise
             session.paused.remove(selected)
         else:
+            # The legacy turn endpoint offers content only to the current
+            # reply. It has no execution route for a replacement run.
+            if any(
+                item.receipt is receipt and item.stream is None
+                for item in session.pending
+            ):
+                return receipt, None, "input_requires_original_turn"
             work = (
                 session.take_pending_console_input(receipt, owner)
                 if run
@@ -659,7 +713,9 @@ class SessionRegistry:
 
     def retain_pending_input(self, receipt, reserve, batch_size):
         """Keep ingress capacity reserved while this input waits in the session."""
-        if receipt.disposition not in ("steer_accepted", "followup_queued"):
+        if not receipt.awaiting_execution or (
+            receipt.disposition not in ("steer_accepted", "followup_queued")
+        ):
             return
         session = self._sessions.get(receipt.session_id)
         if session:
@@ -687,6 +743,7 @@ class SessionRegistry:
     def _remember(self, envelope, receipt):
         if receipt.sequence is None:
             receipt.sequence = next(self._order)
+        receipt._submission_digest = envelope._submission_digest
         self._receipts.update((key, receipt) for key in envelope.delivery_keys)
 
     def _archive_receipt(self, envelope):
@@ -715,6 +772,7 @@ class SessionRegistry:
             RunRequest(None, None, owner),
             RunEventStream(self._subscriber_queue_max),
             task=start(),
+            background_results=session.background_results,
         )
         if session.idle.done():
             session.idle = asyncio.get_running_loop().create_future()
@@ -831,7 +889,7 @@ class SessionRegistry:
     def _retain_replay(self, chat_id, events):
         """Keep recent terminal output available to reconnecting clients."""
         self._forget_replay(chat_id)
-        if self._reconnect_grace_seconds == 0:
+        if events.replay is None or self._reconnect_grace_seconds == 0:
             return
         timer = asyncio.get_running_loop().call_later(
             self._reconnect_grace_seconds,
@@ -845,7 +903,7 @@ class SessionRegistry:
     def _output(self, chat_id):
         run = self.active_run(chat_id)
         if run:
-            return run.events
+            return run.events if run.events.replay is not None else None
         entry = self._completed_streams.get(chat_id)
         return entry[0] if entry else None
 

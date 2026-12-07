@@ -353,6 +353,7 @@ export interface SessionIdentity {
   sessionId: string;
   userId: string;
   channel: string;
+  source?: ChatSpec["source"];
 }
 
 // ---------------------------------------------------------------------------
@@ -2044,6 +2045,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         (isLocalTimestamp(sdkSessionId) ? sdkSessionId : ""),
       userId: session?.userId || DEFAULT_USER_ID,
       channel: session?.channel || DEFAULT_CHANNEL,
+      ...(session?.source ? { source: session.source } : {}),
     };
   }
 
@@ -2476,6 +2478,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       channel: listEntry?.channel || DEFAULT_CHANNEL,
       messages,
       meta: listEntry?.meta || {},
+      source: listEntry?.source,
       realId:
         listEntry?.realId ?? (backendId !== displayId ? backendId : undefined),
       generating,

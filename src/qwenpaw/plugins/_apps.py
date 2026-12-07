@@ -485,11 +485,11 @@ class Services:  # pylint: disable=protected-access
         from ..runtime.turn_context import current_run_streams
         from .sdk import _RunStreams
 
-        owned = _RunStreams()
+        owned = _RunStreams(self.plugin._instance.activity)
 
         # Keep related adapter declarations and lifecycle ordering together.
         # pylint: disable-next=too-many-branches,too-many-statements
-        async def run(_payload):
+        async def run():
             from ..app.sessions import response_outcome
 
             # Do not execute author/model code until status persistence and
@@ -584,24 +584,19 @@ class Services:  # pylint: disable=protected-access
                 )
                 self.plugin._instance.activity.retain_cleanup(saving)
                 terminal = await run_async_to_completion(saving)
-            # This SDK API subscribes to snapshots; history owns complete chat
-            # output. Do not fill the native tracker's replay buffer with
-            # tokens.
-            return (
-                "data: "
-                + json.dumps(plain(terminal), ensure_ascii=False)
-                + "\n\n"
-            )
+            return terminal.status
 
-        async def produce(payload):
+        async def produce(_payload):
             with self.plugin._admission():
                 token = current_run_streams.set(owned)
                 try:
-                    event = await run(payload)
+                    outcome = await run()
                 finally:
                     owned.closing = True
                     current_run_streams.reset(token)
-            yield event
+            # Public task subscribers read the persisted snapshot separately.
+            terminal = {"object": "response", "status": outcome}
+            yield f"data: {json.dumps(terminal)}\n\n"
 
         from .custody import stop_task
         from ..app.sessions.runtime import RunRequest

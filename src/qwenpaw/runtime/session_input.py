@@ -3,13 +3,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr
 
 from ..schemas import AgentRequest, Message
+
+
+def authored_messages(messages: Sequence[Message]) -> list[dict]:
+    """Stable submission content for retries and policy reauthorization."""
+    return [
+        message.model_dump(
+            mode="json",
+            exclude={"id"} if "id" not in message.model_fields_set else None,
+        )
+        for message in messages
+    ]
 
 
 def reply_scope(metadata):
@@ -105,6 +117,7 @@ class SessionInput(BaseModel):
     """Serializable delivery addressed to a host chat across run lifetimes."""
 
     model_config = ConfigDict(extra="forbid")
+    _submission_digest: str | None = PrivateAttr(default=None)
     schema_version: Literal[1] = 1
     input_id: str = Field(default_factory=lambda: uuid4().hex)
     session_id: str
@@ -121,6 +134,11 @@ class SessionInput(BaseModel):
     submitted_during_run_id: str | None = None
     correlation_id: str | None = None
     causation_id: str | None = None
+
+    @property
+    def requires_active_run(self) -> bool:
+        """An explicit steer or run target cannot become a later turn."""
+        return self.intent == "steer" or bool(self.expected_run_id)
 
     @property
     def delivery_keys(self):
@@ -163,6 +181,8 @@ class InputReceipt(BaseModel):
 
     session_id: str
     input_id: str
+    _submission_digest: str | None = PrivateAttr(default=None)
+    _steer_content_digest: bytes | None = PrivateAttr(default=None)
     run_id: str | None = Field(
         default=None,
         description="Run assigned at admission or by Send now.",
@@ -191,6 +211,11 @@ class InputReceipt(BaseModel):
         "deleted",
     ] = "pending"
     reason: str | None = None
+
+    @property
+    def awaiting_execution(self) -> bool:
+        """Keep a queue slot until an admitted input is consumed or released."""
+        return self.status in ("pending", "claimed")
 
     @classmethod
     def for_input(cls, envelope, reason=None):

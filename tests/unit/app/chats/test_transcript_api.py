@@ -1863,7 +1863,7 @@ async def test_delete_drains_history_migration_before_staging(
         transcript_store=store,
         session=session,
         chat_manager=manager,
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
     )
     entered = threading.Event()
     release = threading.Event()

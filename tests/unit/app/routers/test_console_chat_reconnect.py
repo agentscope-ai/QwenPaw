@@ -277,9 +277,11 @@ async def test_reconnect_with_active_run_replays_buffer_and_marker(
 
 
 @pytest.mark.asyncio
-async def test_reconnect_can_request_one_materialized_replay_snapshot(
+@pytest.mark.parametrize("query", [b"", b"materialized_replay=1"])
+async def test_reconnect_returns_one_materialized_replay_snapshot(
     app,
     console_workspace,
+    query,
 ):
     """Chat can replace a replay prefix with one equivalent response."""
     from starlette.requests import Request
@@ -319,7 +321,7 @@ async def test_reconnect_can_request_one_materialized_replay_snapshot(
             "type": "http",
             "method": "POST",
             "path": "/api/console/chat",
-            "query_string": b"materialized_replay=1",
+            "query_string": query,
             "headers": [],
             "app": app,
         },
@@ -419,3 +421,101 @@ async def test_new_message_rejects_active_run(
         "use a different session_id."
     )
     assert console_workspace.console_channel.stream_calls == []
+
+
+@pytest.mark.asyncio
+async def test_parent_stop_during_foreground_child_admission(
+    app,
+    console_workspace,
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from qwenpaw.agents.tools import agent_management
+    from qwenpaw.app.routers import console
+    from qwenpaw.tool_calls import ToolCoordinator
+
+    workspace = console_workspace
+    workspace.agent_id = "default"
+    coordinator = ToolCoordinator()
+    app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
+    receiving, release = asyncio.Event(), asyncio.Event()
+    server_tasks, children = [], []
+    receive = console.receive_channel
+
+    async def held_admission(*args, **kwargs):
+        receiving.set()
+        await release.wait()
+        result = await receive(*args, **kwargs)
+        children.append(workspace.sessions.active_run("chat-1"))
+        return result
+
+    async def server(request):
+        # The ASGI server can finish admission after its HTTP client leaves.
+        task = asyncio.create_task(
+            httpx.ASGITransport(app=app).handle_async_request(request),
+        )
+        server_tasks.append(task)
+        return await asyncio.shield(task)
+
+    monkeypatch.setattr(console, "receive_channel", held_admission)
+    monkeypatch.setattr(
+        console,
+        "_persist_pending_project_dirs",
+        AsyncMock(side_effect=lambda _ws, chat, _payload: chat),
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "async_api_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(server),
+            **kwargs,
+        ),
+    )
+
+    async def delegate(tool_call):
+        await agent_management._collect_foreground_agent_chat(
+            {
+                "session_id": "console:default",
+                "input": [
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "hello"}],
+                    },
+                ],
+            },
+            "default",
+            "console:default",
+            30,
+            tool_name="spawn_subagent",
+        )
+        yield
+
+    async def run():
+        async for _ in coordinator.execute(
+            SimpleNamespace(id="spawn", name="spawn_subagent"),
+            delegate,
+            session_id="parent-session",
+            agent_id="parent",
+            root_session_id="parent-session",
+            run_id="parent-run",
+        ):
+            pass
+
+    async with asyncio.timeout(3):
+        parent = asyncio.create_task(run())
+        try:
+            await receiving.wait()
+            assert (
+                await coordinator.cancel_running_for_session(
+                    "parent-session",
+                    agent_id="parent",
+                    run_id="parent-run",
+                )
+                == 1
+            )
+            await parent
+        finally:
+            release.set()
+            await asyncio.gather(*server_tasks)
+        assert len(children) == 1 and children[0].outcome == "cancelled"

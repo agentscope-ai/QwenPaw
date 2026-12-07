@@ -7,6 +7,7 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from ...runtime.steering_history import authored_corrections
 from .context_revisions import read_revision_state, revision_retired
 
 
@@ -392,12 +393,31 @@ def steer_fork_boundary(
             return False
     if not applied_ids:
         return True
+    # A fork can carry a correction only while its model-visible block survives.
+    preserved = set()
+    for message in agent_state.get("context", []):
+        if message.get("role") != "assistant":
+            continue
+        records = authored_corrections(message.get("metadata"))
+        if not records:
+            continue
+        for block in message.get("content", []):
+            if block.get("type") != "hint":
+                continue
+            record = records.get(block["id"])
+            if record:
+                position = (
+                    record["metadata"].get("qwenpaw_transcript_position") or {}
+                )
+                if position.get("turn_id") == turn_id:
+                    preserved.add(record["id"])
+    if applied_ids.issubset(preserved):
+        return True
+    # Previously saved snapshots used separate user messages and a turn marker.
     marker = agent_state.get("middle_context", {}).get(
         "qwenpaw_steer_boundary",
         {},
     )
-    # A compressed-away steer requires recall proof beyond this release.
-    # Hide that boundary rather than claiming a complete fork capability.
     context_ids = {
         msg.get("id")
         for msg in agent_state.get("context", [])

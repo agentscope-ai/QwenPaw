@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "../../../contexts/ThemeContext";
 import {
+  backgroundTaskKey,
   selectTasksForSession,
   useBackgroundTasksStore,
 } from "../../../stores/backgroundTasksStore";
@@ -186,28 +187,18 @@ export default function ChatSenderTabsPanel({
   }, [hasQueue, queueItems, withdrawForEditing]);
 
   useEffect(() => {
-    if (activeTab === "bg" && !hasBg && hasQueue) {
-      setActiveTab("queue");
-      return;
-    }
-    if (activeTab === "queue" && !hasQueue && hasBg) {
-      setActiveTab("bg");
-      return;
-    }
-    if (!hasBg && !hasQueue) return;
-    if (activeTab === "bg" && !hasBg) setActiveTab("queue");
-    if (activeTab === "queue" && !hasQueue) setActiveTab("bg");
+    if (activeTab === "bg" && !hasBg && hasQueue) setActiveTab("queue");
+    if (activeTab === "queue" && !hasQueue && hasBg) setActiveTab("bg");
   }, [activeTab, hasBg, hasQueue]);
 
   const handleCancelAll = useCallback(async () => {
     if (runningTasks.length === 0 || batchBusy) return;
     setBatchBusy(true);
     try {
-      await Promise.allSettled(
-        runningTasks.map((task) =>
-          cancelBackgroundTask(task.sessionId, task.toolCallId),
-        ),
+      const results = await Promise.allSettled(
+        runningTasks.map((task) => cancelBackgroundTask(task)),
       );
+      if (results.some((result) => result.status === "rejected")) return;
       message.info(
         t("tool.control.bgQueue.cancelAllDone", "Cancelled all running tasks"),
       );
@@ -219,9 +210,9 @@ export default function ChatSenderTabsPanel({
   const handleClearFinished = useCallback(() => {
     if (finishedTasks.length === 0 || batchBusy) return;
     for (const task of finishedTasks) {
-      stopBackgroundTaskWatcher(task.toolCallId);
+      stopBackgroundTaskWatcher(backgroundTaskKey(task));
     }
-    removeTasks(finishedTasks.map((task) => task.toolCallId));
+    removeTasks(finishedTasks.map(backgroundTaskKey));
     message.info(
       t("tool.control.bgQueue.clearAllDone", "Cleared completed tasks"),
     );
@@ -535,9 +526,8 @@ export default function ChatSenderTabsPanel({
       <div style={{ padding: "8px 12px" }}>
         {activeTab === "bg" && hasBg && (
           <BackgroundTaskPanel
-            sessionId={bgSessionId}
-            embedded
-            showFinished={showFinished}
+            tasks={showFinished ? sessionTasks : runningTasks}
+            hiddenCount={showFinished ? 0 : finishedTasks.length}
           />
         )}
         {activeTab === "queue" && hasQueue && (

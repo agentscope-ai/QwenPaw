@@ -47,11 +47,59 @@ _activation_owners = ContextVar("sdk_activation_owners", default=frozenset())
 
 
 class _RunStreams:
-    def __init__(self):
+    def __init__(self, activity):
+        self.activity = activity
         self.tasks = set()
         self.scopes = {}
         self.streams = {}
         self.closing = False
+
+    def start_tool(self, run, name):
+        """Join the tool and its SDK descendants until the coordinator offloads it."""
+        if self.closing:
+            raise StaleContextError("The owning run is closing")
+        child = _RunStreams(self.activity)
+
+        async def produce():
+            token = current_run_streams.set(child)
+            try:
+                await run()
+            finally:
+                current_run_streams.reset(token)
+                child.closing = True
+                if child.tasks or child.streams or child.scopes:
+                    from ..utils.io_utils import run_async_to_completion
+
+                    cleanup = asyncio.create_task(child._close_tool())
+                    child.activity.retain_cleanup(cleanup)
+                    await run_async_to_completion(cleanup)
+
+        task = asyncio.create_task(produce(), name=name)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
+
+    def detach_tool(self, task):
+        """Release the foreground owner when the coordinator takes over."""
+        self.tasks.discard(task)
+        task.remove_done_callback(self.tasks.discard)
+
+    async def _close_tool(self):
+        pending = {task for task in self.tasks if not task.done()}
+        for task in pending:
+            if not task.cancelling():
+                task.cancel()
+        if pending:
+            await asyncio.wait(pending)
+        while self.streams or self.scopes:
+            for close in self.closers():
+                try:
+                    await close()
+                except Exception:
+                    # Remaining scopes keep their release handles for retry.
+                    pass
+            if self.streams or self.scopes:
+                await self.activity.retry_cleanup()
 
     def retain(self, stream):
         async def close():
@@ -484,6 +532,8 @@ class PluginContext:  # pylint: disable=protected-access
             ),
             f"tool:{name}",
             deadline=deadline,
+            wait_for_cleanup=call_context is not None
+            and current_run_streams.get() is None,
         )
         try:
             async for event in stream:

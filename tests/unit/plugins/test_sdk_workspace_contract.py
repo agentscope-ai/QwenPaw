@@ -310,8 +310,13 @@ async def test_explicit_background_delegation_and_started_task_survive_request(
             user_id="alice",
         )
         assert started.status == 200
-        path = "/api/workspace-probe/task/" + started.json()["id"]
+        chat_id = started.json()["id"]
+        path = "/api/workspace-probe/task/" + chat_id
+        workspace = await host._workspace("test")
         try:
+            run = workspace.sessions.active_run(chat_id)
+            assert run is not None
+            result = run.background_results.start(run.run_id, "tool-1", "work")
             assert (await host.request("GET", path, user_id="alice")).json()[
                 "status"
             ] == "running"
@@ -328,6 +333,9 @@ async def test_explicit_background_delegation_and_started_task_survive_request(
                         break
                     await asyncio.sleep(0.01)
             assert status == "completed"
+            assert await workspace.sessions.wait_all_done(WAIT_TIMEOUT)
+            assert run.outcome == "completed"
+            assert result.notify_followup
         finally:
             (tmp_path / "release").touch()
 

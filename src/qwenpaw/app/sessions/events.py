@@ -59,11 +59,15 @@ class Subscription(asyncio.Queue):
 
 
 class RunEventStream:
-    """Publish a run's output and retain its folded or persisted replay."""
+    """Deliver native output and retain SSE replay for addressable chats."""
 
-    def __init__(self, max_events=DEFAULT_SUBSCRIBER_QUEUE_MAX):
+    def __init__(
+        self,
+        max_events=DEFAULT_SUBSCRIBER_QUEUE_MAX,
+        replayable=True,
+    ):
         self.max_events = max_events
-        self.replay = ReplayStore()
+        self.replay = ReplayStore() if replayable else None
         self.queues = set()
         self.reader = None
         self.reader_ready = asyncio.Event()
@@ -120,7 +124,8 @@ class RunEventStream:
                 self.queues.discard(queue)
 
     def publish(self, event):
-        self.replay.append(event, replay_receipt.get())
+        if self.replay is not None:
+            self.replay.append(event, replay_receipt.get())
         for line in event.splitlines():
             if line.startswith("data:"):
                 try:
@@ -139,7 +144,15 @@ class RunEventStream:
 
     async def publish_native(self, event):
         """A direct caller consumes the original typed events with backpressure."""
-        if hasattr(event, "model_dump_json"):
+        if self.replay is None:
+            outcome = response_outcome(
+                getattr(event, "object", None),
+                getattr(event, "status", None),
+                getattr(event, "error", None),
+            )
+            if outcome:
+                self.outcome = outcome
+        elif hasattr(event, "model_dump_json"):
             self.publish(f"data: {event.model_dump_json()}\n\n")
         if self.reader is not None:
             await self.reader.put(event)

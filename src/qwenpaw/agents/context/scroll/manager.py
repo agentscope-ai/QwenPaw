@@ -47,7 +47,7 @@ from .continuation_summary import (
 )
 from .eviction_index import EvictionIndex, Leaf, render_live_turn_banner
 from .history import HistoryStore
-from .serialize import msg_to_entries
+from .serialize import authored_segments, msg_to_entries
 from ..types import DECISION_COMPACTED, ContextWindowUnfitError
 from ...utils.tool_message_utils import _remove_unpaired_tool_messages
 
@@ -978,6 +978,19 @@ class ScrollContextManager:
         )
         return self._render_summary_records(records, max_chars)
 
+    def _summary_entries(self, msg: Msg, pointer: str):
+        """Label summary evidence with the speaker who contributed it."""
+        for segment in authored_segments(msg):
+            role = segment.role
+            prefix = f"{pointer} role={role}"
+            if segment is not msg and role == "user":
+                prefix += f" sender={segment.name!r}"
+            timestamp = self._summary_timestamp(segment.created_at)
+            if timestamp:
+                prefix += f" created_at={timestamp}"
+            for entry in msg_to_entries(segment):
+                yield role, prefix, entry
+
     def _summary_archived_records(
         self,
         middle: list[Msg],
@@ -992,15 +1005,8 @@ class ScrollContextManager:
             mid = getattr(msg, "id", None) or str(id(msg))
             span = self._seq_by_id.get(mid)
             pointer = f"[seq:{span[0]}-{span[1]}]" if span else "[seq:unknown]"
-            role = getattr(msg, "role", "unknown")
-            prefix = f"{pointer} role={role}"
-            timestamp = self._summary_timestamp(
-                getattr(msg, "created_at", None),
-            )
-            if timestamp:
-                prefix += f" created_at={timestamp}"
             result_position = 0
-            for entry in msg_to_entries(msg):
+            for role, prefix, entry in self._summary_entries(msg, pointer):
                 if entry.kind == "tool_result":
                     result_content = self._summary_result_content(
                         durable_contents,

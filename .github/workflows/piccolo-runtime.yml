@@ -96,7 +96,7 @@ jobs:
       - name: Install production installer dependencies
         run: >-
           python -m pip install httpx pydantic python-dotenv psutil
-          'agentscope[model-ollama,classifier-jev]==2.0.10'
+          'agentscope[model-ollama,classifier-jev]==2.0.12'
           'apscheduler>=3.11.2,<4' filelock fastapi jsonschema pyjwt
           google-genai pillow keyring cryptography python-socks tiktoken
           json-repair shortuuid

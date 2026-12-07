@@ -3,9 +3,11 @@
 
 import asyncio
 import base64
+import json
 from dataclasses import replace
 
 import httpx
+import pytest
 from fastapi import BackgroundTasks
 from PIL import Image
 
@@ -51,9 +53,15 @@ class Plugin:
                 block for message in request.messages for block in message.content
             ]
             call = {
+                "tools": [t["function"]["name"] for t in request.tools],
                 "texts": [block.text for block in blocks if block.type == "text"],
                 "results": [(b.id, str(b.output)) for b in blocks if b.type == "tool_result"],
                 "hints": [str(b.output) for b in blocks if b.type == "hint"],
+                "corrections": [
+                    [m.attributes["id"], m.metadata["client_message_id"], m.name]
+                    for m in request.messages
+                    if m.role == "user" and m.metadata.get("input_kind") == "steer"
+                ],
                 "images": [
                     block.attachment.url for block in blocks if block.type == "image"
                 ],
@@ -91,10 +99,13 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
 ):
     from qwenpaw.app.channels import manager
     from qwenpaw.app.channels.base import BaseChannel
+    from qwenpaw.app.sessions.runtime import SessionRuntime
 
     monkeypatch.setattr(manager, "_CHANNEL_QUEUE_MAXSIZE", 3)
+    monkeypatch.setattr(SessionRuntime, "max_pending", 3)
 
-    tool_entered, release = asyncio.Event(), asyncio.Event()
+    first_tool_entered, release_first = asyncio.Event(), asyncio.Event()
+    second_tool_entered, release_second = asyncio.Event(), asyncio.Event()
     handoffs = asyncio.Queue()
     finish_handoff = asyncio.Event()
     image_path = tmp_path / "sales.png"
@@ -139,8 +150,12 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
 
         async def read_sales(call):
             tool_calls.append(call)
-            tool_entered.set()
-            await release.wait()
+            if call.tool_call_id == "sales-1":
+                first_tool_entered.set()
+                await release_first.wait()
+            else:
+                second_tool_entered.set()
+                await release_second.wait()
             return ToolResult.text("sales table")
 
         # Bind the barrier to the registered tool using the loaded plugin instance.
@@ -155,7 +170,7 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                     in_thread("analyze-sales", "a", "sales"),
                 )
                 first = await handoffs.get()
-                await tool_entered.wait()
+                await first_tool_entered.wait()
                 subscription = await workspace.sessions.attach(
                     first.session_id,
                 )
@@ -193,24 +208,39 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 full = await queues.admit(*lane, last, timeout=0)
                 assert full.reason_code == "QUEUE_CAPACITY_TIMEOUT"
                 assert full.retryable
-                waiting = asyncio.create_task(queues.admit(*lane, last))
-                await asyncio.sleep(0)
-                assert not waiting.done()
+                async with asyncio.TaskGroup() as group:
+                    waiting = group.create_task(queues.admit(*lane, last))
+                    await asyncio.sleep(0)
+                    assert not waiting.done()
+                    release_first.set()
+                    await second_tool_entered.wait()
+                    assert all(r.status == "applied" for r in corrections)
+                    assert (await asyncio.wait_for(waiting, 2)).accepted
+                last_receipt = await handoffs.get()
+                assert last_receipt.disposition == "followup_queued"
             finally:
                 finish_handoff.set()
-                release.set()
-            assert (await waiting).accepted
-            last_receipt = await handoffs.get()
+                release_first.set()
+                release_second.set()
             stream = [
-                event
+                json.loads(event.removeprefix("data: "))
                 async for event in workspace.sessions.stream_from_queue(
                     subscription,
                     first.session_id,
                 )
             ]
-            assert len(stream) > 2
+            streamed_inputs = [
+                event["content"]
+                for event in stream
+                if event.get("object") == "message"
+                and event.get("role") == "user"
+            ]
+            assert [parts[0]["text"] for parts in streamed_inputs] == [
+                "east-only",
+                "sort-by-total",
+            ]
+            assert streamed_inputs[0][1]["image_url"] == image_url
             assert await workspace.sessions.wait_all_done(5)
-            assert all(receipt.status == "applied" for receipt in corrections)
             assert all(
                 receipt.run_id == first.run_id for receipt in corrections
             )
@@ -238,10 +268,12 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
             assert "different-thread" not in texts
             assert successor["texts"][-1] == "different-thread"
             assert last_call["texts"][-1] == "fresh-message"
+            sent = ctx.storage.read_json("sent.json", [])
+            sent_text = "\n".join(reply["text"] for reply in sent)
+            assert "east-only" not in sent_text
+            assert "sort-by-total" not in sent_text
             assert [
-                reply["target"]
-                for reply in ctx.storage.read_json("sent.json", [])
-                if reply["text"] == "sorted"
+                reply["target"] for reply in sent if reply["text"] == "sorted"
             ] == ["sales:message:a", "other:message:d", "last:message:e"]
             assert [call.tool_call_id for call in tool_calls] == [
                 "sales-1",
@@ -287,14 +319,94 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
             assert [m.metadata["sender_id"] for m in authored[1:3]] == [
                 "allowed-name",
             ] * 2
+            assert after["corrections"] == [
+                [
+                    m.id,
+                    m.metadata["client_message_id"],
+                    m.metadata["sender_id"],
+                ]
+                for m in authored[1:3]
+            ]
             assert all(
                 m.metadata["run_id"] == first.run_id for m in authored[1:3]
             )
 
 
+async def test_foreground_stop_joins_actual_sdk_tool_cleanup(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.plugins import custody
+
+    entered, release, wrapper_done = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+    producers = []
+
+    async def read_sales(call):
+        producers.append(asyncio.current_task())
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    pass
+
+    original = custody.stop_task
+
+    async def stop(producer, label):
+        if label == "tool:read_sales":
+            producer.cancel()
+            wrapper_done.set()
+            raise TimeoutError("SDK producer is still cleaning up")
+        await original(producer, label)
+
+    monkeypatch.setattr(custody, "stop_task", stop)
+    async with PluginTestHost(tmp_path / "host") as host:
+        plugin = await host.load(
+            make_plugin(
+                tmp_path,
+                SOURCE,
+                ["channels", "providers", "tools", "storage"],
+            ),
+        )
+        monkeypatch.setattr(plugin, "read_sales", read_sales, raising=False)
+        await host.configure_chat_model("steering-provider", "steering-model")
+        await host.start_channel(CHANNEL, {})
+        workspace = await host._workspace("test")
+        coordinator = host._app_services.tool_coordinator
+        async with asyncio.timeout(12):
+            try:
+                await host.receive_channel(CHANNEL, incoming("Run A", "a"))
+                await entered.wait()
+                (chat_id,) = await workspace.sessions.list_active_tasks()
+                run = workspace.sessions.active_run(chat_id)
+                entry = coordinator.get("sales-1", run.run_id)
+                assert await coordinator.cancel("sales-1", force=True)
+                stopping = asyncio.create_task(
+                    workspace.sessions.request_stop(chat_id),
+                )
+                await wrapper_done.wait()
+                # The SDK wrapper has returned while its producer is still live.
+                _, pending = await asyncio.wait({stopping}, timeout=0.05)
+                assert pending and not producers[0].done()
+                assert not entry.background_task.done()
+            finally:
+                release.set()
+            assert await stopping
+            assert producers[0].done() and run.outcome == "cancelled"
+
+
+@pytest.mark.parametrize("first_outcome", ["completed", "cancelled"])
 async def test_late_tool_result_keeps_original_run_ownership(
     tmp_path,
     monkeypatch,
+    first_outcome,
 ):
     old_call, new_call = asyncio.Event(), asyncio.Event()
     old_reasoning, release_old, release_new = (
@@ -307,6 +419,11 @@ async def test_late_tool_result_keeps_original_run_ownership(
     callbacks = {}
     model_inputs = []
     finished = asyncio.Event()
+    lookup_started = asyncio.Event()
+    monkeypatch.setattr(
+        "qwenpaw.tool_calls._coordinator._COMPLETED_CACHE_MAX",
+        1,
+    )
 
     async def business_service(request):
         call_id = request.headers["X-Tool-Call-ID"]
@@ -348,7 +465,28 @@ async def test_late_tool_result_keeps_original_run_ownership(
             )
         if index == 1:
             old_reasoning.set()
-            await asyncio.Event().wait()
+            if first_outcome == "cancelled":
+                await release_old.wait()
+            return ContentBlock(text="A finished")
+        if index in (4, 5):
+            lookup_started.set()
+            listing = index == 4
+            arguments = (
+                {}
+                if listing
+                else {
+                    "run_id": first.run_id,
+                    "tool_call_id": "sales-0",
+                }
+            )
+            return ContentBlock(
+                "tool_call",
+                id="list-background" if listing else "read-background",
+                name="read_background_result",
+                arguments=json.dumps(arguments),
+            )
+        if index == 6:
+            return ContentBlock(text="C finished")
         return ContentBlock(text="B finished")
 
     async with (
@@ -404,8 +542,12 @@ async def test_late_tool_result_keeps_original_run_ownership(
                 )
                 assert await coordinator.request_offload("sales-0")
                 await old_reasoning.wait()
-                assert await workspace.sessions.request_stop(chat_id)
-                assert first.outcome == "cancelled"
+                assert "read_background_result" in model_inputs[1]["tools"]
+                if first_outcome == "cancelled":
+                    assert await workspace.sessions.request_stop(chat_id)
+                else:
+                    assert await workspace.sessions.wait_all_done(5)
+                assert first.outcome == first_outcome
 
                 await host.receive_channel(CHANNEL, incoming("Run B", "b"))
                 await new_call.wait()
@@ -419,10 +561,11 @@ async def test_late_tool_result_keeps_original_run_ownership(
                 assert (
                     await callbacks["sales-0"]
                 ).text == "LATE_RESULT_FROM_A"
-                assert (
-                    coordinator.get("sales-0", first.run_id).status
-                    == ToolCallStatus.COMPLETED
-                )
+                old_entry = coordinator.get("sales-0", first.run_id)
+                assert old_entry.status == ToolCallStatus.COMPLETED
+                assert [
+                    block.text for block in old_entry.final_response.content
+                ] == ["LATE_RESULT_FROM_A"]
                 assert (
                     coordinator.get("sales-2", second.run_id).status
                     == ToolCallStatus.RUNNING
@@ -444,8 +587,13 @@ async def test_late_tool_result_keeps_original_run_ownership(
             for _, result in model_inputs[-1]["results"]
         ), [call["results"] for call in model_inputs]
         assert all(
-            "LATE_RESULT_FROM_A" not in str(call) for call in model_inputs
+            "LATE_RESULT_FROM_A" not in str(call) for call in model_inputs[:-1]
         )
+        if first_outcome == "completed":
+            assert model_inputs[-1]["texts"].count("LATE_RESULT_FROM_A") == 1
+        else:
+            assert "LATE_RESULT_FROM_A" not in str(model_inputs[-1])
+        assert second.outcome == "completed"
         chat = await workspace.chat_manager.get_chat(chat_id)
         identity = dict(
             session_id=chat.session_id,
@@ -454,6 +602,19 @@ async def test_late_tool_result_keeps_original_run_ownership(
         )
         history = workspace.transcript_store.get_page(**identity)
         snapshot = workspace.transcript_store.read_runtime_state(**identity)
-        assert "LATE_RESULT_FROM_A" not in str(history.messages)
-        assert "LATE_RESULT_FROM_A" not in str(snapshot.state)
-        assert second.outcome == "completed"
+        if first_outcome == "cancelled":
+            assert "LATE_RESULT_FROM_A" not in str(history.messages)
+            assert "LATE_RESULT_FROM_A" not in str(snapshot.state)
+            assert coordinator.get("sales-0", first.run_id) is None
+            async with asyncio.timeout(5):
+                await host.receive_channel(CHANNEL, incoming("Run C", "c"))
+                await lookup_started.wait()
+                assert await workspace.sessions.wait_all_done(5)
+            assert "LATE_RESULT_FROM_A" not in str(model_inputs[4:6])
+            listings = dict(model_inputs[5]["results"])
+            assert first.run_id in listings["list-background"]
+            assert "sales-0" in listings["list-background"]
+            assert (
+                "LATE_RESULT_FROM_A"
+                in dict(model_inputs[6]["results"])["read-background"]
+            )

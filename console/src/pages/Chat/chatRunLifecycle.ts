@@ -102,42 +102,65 @@ export function applyHostInputReceipt(
 
 export const submittingHostInputs = new Set<string>();
 
-export async function refreshHostInput(
+/** Read a chat's receipts together. A recovering submission still needs its
+ * send lock before a missing receipt can be treated as a failed admission. */
+export async function refreshHostInputs(
   chatId: string,
   signal: AbortSignal | undefined,
   agentId: string,
   queueKey: string,
-  item: QueueItem,
+  items: QueueItem[],
   errorMessage: string,
 ) {
-  if (submittingHostInputs.has(item.id)) return;
+  const confirmed = new Map<string, InputReceipt>();
+  const groups = new Map<string, QueueItem[]>();
+  const reads: Promise<unknown>[] = [];
   const store = useMessageQueueStore.getState();
-  // A row action can advance this input while its status read is in flight.
-  const isCurrent = () =>
-    !signal?.aborted &&
-    store.getQueue(queueKey).find((entry) => entry.id === item.id)
-      ?.hostInput === item.hostInput;
-  const read = async () => {
+
+  async function read(agent: string, group: QueueItem[]) {
+    const ids = group.map((item) => item.clientMessageId ?? item.id);
+    let receipts: (InputReceipt | null)[];
     try {
-      const receipt = await chatApi.getInputReceipt(
-        chatId,
-        item.clientMessageId ?? item.id,
-        agentId,
-        signal,
-      );
-      if (!isCurrent()) return;
-      applyHostInputReceipt(queueKey, item.id, receipt, errorMessage);
-      return receipt;
+      receipts = await chatApi.getInputReceipts(chatId, ids, agent, signal);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 404 && isCurrent()) {
+      if (!(error instanceof ApiError && error.status === 404)) return;
+      receipts = group.map(() => null);
+    }
+    if (signal?.aborted) return;
+    for (const [index, item] of group.entries()) {
+      // A row action may have advanced or removed this input during the read.
+      const current = store
+        .getQueue(queueKey)
+        .find((row) => row.id === item.id);
+      if (current?.hostInput !== item.hostInput) continue;
+      const receipt = receipts[index];
+      if (receipt) {
+        applyHostInputReceipt(queueKey, item.id, receipt, errorMessage);
+        confirmed.set(item.id, receipt);
+      } else if (receipt === null) {
         store.setItemStatus(queueKey, item.id, "failed", errorMessage);
       }
     }
-  };
-  if (item.hostInput === "submitting") {
-    return withSendLock(item.clientMessageId ?? item.id, read);
   }
-  return read();
+
+  for (const item of items) {
+    if (!item.hostInput || submittingHostInputs.has(item.id)) continue;
+    const agent = item.agentId || agentId;
+    if (item.hostInput === "submitting") {
+      reads.push(
+        withSendLock(item.clientMessageId ?? item.id, () =>
+          read(agent, [item]),
+        ),
+      );
+    } else {
+      const group = groups.get(agent);
+      if (group) group.push(item);
+      else groups.set(agent, [item]);
+    }
+  }
+  for (const [agent, group] of groups) reads.push(read(agent, group));
+  await Promise.all(reads);
+  return confirmed;
 }
 
 /** Only an explicit backend idle state permits a subsequent queued turn. */
@@ -238,19 +261,15 @@ export async function resumeChatQueue(
     items.every((item) => item.hostInput && item.hostInput !== "paused")
   ) {
     // Stop parks host inputs immediately. Resume can precede the receipt poll.
-    const receipts = await Promise.all(
-      items.map((item) =>
-        refreshHostInput(
-          chatId,
-          undefined,
-          agentId,
-          queueKey,
-          item,
-          errorMessage,
-        ),
-      ),
+    const receipts = await refreshHostInputs(
+      chatId,
+      undefined,
+      agentId,
+      queueKey,
+      items,
+      errorMessage,
     );
-    unconfirmed = items.filter((_, index) => !receipts[index]);
+    unconfirmed = items.filter((item) => !receipts.has(item.id));
     items = store.getDispatchQueue(queueKey);
   }
   if (!items.length) return;
@@ -307,10 +326,13 @@ async function releaseHostInputs(
     // A lost response can leave the whole queue released on the host.
     store.updateResumedHostInputs(queueKey, ids, "unconfirmed");
     const current = store.getQueue(queueKey).filter((item) => ids.has(item.id));
-    const receipts = await Promise.all(
-      current.map((item) =>
-        refreshHostInput(chatId, signal, agentId, queueKey, item, errorMessage),
-      ),
+    const receipts = await refreshHostInputs(
+      chatId,
+      signal,
+      agentId,
+      queueKey,
+      current,
+      errorMessage,
     );
     const outstanding = store
       .getQueue(queueKey)
@@ -328,10 +350,8 @@ async function releaseHostInputs(
     ) {
       throw error;
     }
-    return receipts.find(
-      (receipt) =>
-        receipt &&
-        ["pending", "claimed", "applied", "completed"].includes(receipt.status),
+    return [...receipts.values()].find((receipt) =>
+      ["pending", "claimed", "applied", "completed"].includes(receipt.status),
     );
   }
   store.updateResumedHostInputs(queueKey, ids, "pending");
@@ -386,12 +406,12 @@ export async function recoverSendingQueueHead(
       });
       return;
     }
-    await refreshHostInput(
+    await refreshHostInputs(
       chatId,
       signal,
       agentId,
       queueKey,
-      head,
+      [head],
       errorMessage,
     );
     await waitForPoll(signal);

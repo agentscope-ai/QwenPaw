@@ -134,7 +134,7 @@ def register(plugin, spec):
                         session_id=request.session_id,
                     ),
                 ):
-                    owned = _RunStreams()
+                    owned = _RunStreams(plugin._instance.activity)
                     owner_token = current_run_streams.set(owned)
                     source = None
                     status = "completed"

@@ -2477,10 +2477,16 @@ class QwenPawAgent(Agent):
         session_id = request_context.get("session_id")
         if not session_id:
             return
-        hints = await mgr.pop_pending_hints(
-            session_id,
-            run_id=request_context.get("run_id"),
-            agent_id=request_context.get("agent_id"),
+        run_id = request_context.get("run_id")
+        results = request_context.get("background_tool_results")
+        hints = (
+            results.pop_hints(run_id)
+            if results is not None
+            else await mgr.pop_pending_hints(
+                session_id,
+                run_id=run_id,
+                agent_id=request_context.get("agent_id"),
+            )
         )
         for hint in hints:
             self.state.context.append(hint)

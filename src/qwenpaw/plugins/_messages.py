@@ -5,7 +5,11 @@ from copy import deepcopy
 from dataclasses import replace
 
 from ..constant import STEERING_HISTORY
-from ..runtime.steering_history import authored_corrections
+from ..runtime.steering_history import (
+    authored_corrections,
+    authored_user_message,
+    split_authored_blocks,
+)
 from .messages import Attachment, ContentBlock, Message
 from .errors import SDKError
 
@@ -407,30 +411,33 @@ def to_host(message: Message):
         raise SDKError(f"Invalid message: {exc}") from exc
 
 
-def from_host(message) -> Message:
+def from_host(message, converted_content=None) -> Message:
+    """Convert a host message, reusing its prepared blocks for projections."""
     content = message.content
     metadata, previews, block_metadata = _take_previews(
         message.metadata,
         () if isinstance(content, str) else content,
     )
-    blocks = (
-        (ContentBlock(text=content),)
-        if isinstance(content, str)
-        else tuple(
-            _from_block(block, previews, block_metadata, str(index))
-            for index, block in enumerate(content)
+    if converted_content is None:
+        converted_content = (
+            (ContentBlock(text=content),)
+            if isinstance(content, str)
+            else tuple(
+                _from_block(block, previews, block_metadata, str(index))
+                for index, block in enumerate(content)
+            )
         )
-    )
     attributes = (
-        message.model_dump(mode="json")
+        message.model_dump(
+            mode="json",
+            exclude={"name", "role", "content", "metadata"},
+        )
         if hasattr(message, "model_dump")
         else {}
     )
-    for key in ("name", "role", "content", "metadata"):
-        attributes.pop(key, None)
     return Message(
         message.role,
-        blocks,
+        converted_content,
         message.name or "",
         metadata,
         attributes,
@@ -446,16 +453,20 @@ def model_messages(messages):
         if message.role != "assistant" or not originals:
             yield message
             continue
-        segment = []
-        for block in message.content:
-            original = originals.get(block.id)
-            if block.type != "hint" or original is None:
-                segment.append(block)
-                continue
-            if segment:
-                yield replace(message, content=tuple(segment))
-                segment.clear()
-            author = original["metadata"]["sender_id"]
-            yield Message("user", block.output, author)
-        if segment:
-            yield replace(message, content=tuple(segment))
+        start = 0
+        for original, blocks in split_authored_blocks(
+            host.content,
+            originals,
+        ):
+            end = start + len(blocks)
+            if original is None:
+                yield replace(message, content=message.content[start:end])
+            else:
+                user = authored_user_message(
+                    original,
+                    blocks[0],
+                    host.created_at,
+                )
+                # The outer message owns preview references by block position.
+                yield from_host(user, message.content[start].output)
+            start = end

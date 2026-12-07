@@ -29,7 +29,7 @@ import {
 import {
   awaitInChatScope,
   recoverSendingQueueHead,
-  waitForChatIdle,
+  waitForChatStatusIdle,
 } from "./chatRunLifecycle";
 import sessionApi from "./sessionApi";
 
@@ -77,7 +77,7 @@ export async function startBackgroundQueue(
               );
               return true;
             }
-            if (!(await waitForChatIdle(chatId, signal, agentId, queueKey)))
+            if (!(await waitForChatStatusIdle(chatId, signal, agentId)))
               return false;
           } catch (error) {
             if (
@@ -106,12 +106,7 @@ export async function startBackgroundQueue(
 
           const item = store.setItemStatus(queueKey, current.id, "sending");
           if (!item) return false;
-          return sendBackgroundInput(
-            item,
-            queueKey,
-            backendSessionId,
-            signal,
-          );
+          return sendBackgroundInput(item, queueKey, backendSessionId, signal);
         },
         signal,
       );

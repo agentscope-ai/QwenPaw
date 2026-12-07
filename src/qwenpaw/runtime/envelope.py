@@ -103,7 +103,11 @@ class Envelope:
     ``stream_query`` produced.
     """
 
-    def __init__(self, session_id: str = "") -> None:
+    def __init__(
+        self,
+        session_id: str = "",
+        run_id: str | None = None,
+    ) -> None:
         from ..schemas import (
             AgentResponse,
             Message,
@@ -120,6 +124,7 @@ class Envelope:
         )
         self._response.session_id = session_id
 
+        self._run_id = run_id
         self._message_id = _gen_msg_id()
         self._completed_message = Message(
             id=self._message_id,
@@ -137,6 +142,7 @@ class Envelope:
         self._tool_calls: Dict[str, Dict[str, Any]] = {}
         self._data_blocks: Dict[str, Dict[str, Any]] = {}
 
+        self._steer_events: dict[str, list[schemas.Message]] = {}
         self.input_anchor: str | None = None
         self.steer_scope = ""
         self._seq_counter = 0
@@ -262,10 +268,11 @@ class Envelope:
             "initial_user_message_id": anchor,
         }
 
-    def append_steer(self, message: schemas.Message) -> None:
-        """Publish a committed input without opening a second response."""
+    def publish_steer(self, hint_id, message, prefix):
+        """Publish the authored message at the corresponding SDK hint event."""
         self._response.output.append(message)
         self.input_anchor = message.id
+        self._steer_events[hint_id] = [*prefix, message]
 
     # ------------------------------------------------------------------
     # Event translation
@@ -477,10 +484,11 @@ class Envelope:
             stub_content = DataContent(
                 type=ContentType.DATA,
                 data=FunctionCall(
+                    run_id=self._run_id,
                     call_id=call_id,
                     name=event.tool_call_name,
                     arguments="",
-                ).model_dump(),
+                ).model_dump(exclude_none=True),
                 delta=True,
                 index=0,
             )
@@ -531,10 +539,11 @@ class Envelope:
             final_content = DataContent(
                 type=ContentType.DATA,
                 data=FunctionCall(
+                    run_id=self._run_id,
                     call_id=call_id,
                     name=state["name"],
                     arguments=arguments,
-                ).model_dump(),
+                ).model_dump(exclude_none=True),
                 delta=False,
             )
             state["message"].add_content(new_content=final_content)
@@ -571,10 +580,11 @@ class Envelope:
             stub_content = DataContent(
                 type=ContentType.DATA,
                 data=FunctionCallOutput(
+                    run_id=self._run_id,
                     call_id=call_id,
                     name=state["name"],
                     output="",
-                ).model_dump(),
+                ).model_dump(exclude_none=True),
                 delta=False,
                 index=0,
             )
@@ -833,20 +843,9 @@ class Envelope:
             self._response.output.append(err_message)
             yield self._tag_seq(err_message)
 
-        # === HINT_BLOCK (P2-2: warn and drop) ===
-        # ``EventType.HINT_BLOCK`` does not exist in every agentscope version;
-        # guard the lookup so an unmatched event falls through to a no-op
-        # instead of raising AttributeError and killing the whole turn.
-        elif (_hb := getattr(EventType, "HINT_BLOCK", None)) is not None and (
-            evt_type == _hb.value
-        ):
-            source = getattr(event, "source", None) or ""
-            logger.warning(
-                "HintBlockEvent received but not rendered: "
-                "block_id=%s source=%s",
-                getattr(event, "block_id", "?"),
-                source,
-            )
+        elif evt_type == EventType.HINT_BLOCK.value:
+            for output in self._steer_events.pop(event.block_id, []):
+                yield _EventMetadataExcludedOutput(output)
 
     # ------------------------------------------------------------------
     # Tool result snapshot emission gate
@@ -892,8 +891,8 @@ class Envelope:
     # Tool result content builder
     # ------------------------------------------------------------------
 
-    @staticmethod
     def _build_tool_result_content(
+        self,
         call_id: str,
         state: Dict[str, Any],
         ContentType: Any,
@@ -922,10 +921,11 @@ class Envelope:
             tool_output = text_acc
 
         data_dict = FunctionCallOutput(
+            run_id=self._run_id,
             call_id=call_id,
             name=state["name"],
             output=tool_output,
-        ).model_dump()
+        ).model_dump(exclude_none=True)
         if tool_state is not None:
             data_dict["state"] = tool_state
 
@@ -1107,10 +1107,11 @@ class Envelope:
                 content = DataContent(
                     type=ContentType.DATA,
                     data=FunctionCall(
+                        run_id=self._run_id,
                         call_id=call_id,
                         name=state["name"],
                         arguments=arguments,
-                    ).model_dump(),
+                    ).model_dump(exclude_none=True),
                     delta=False,
                     index=0,
                     msg_id=call_message.id,

@@ -253,7 +253,7 @@ class ModelService:
             ) as base:
                 lease = ModelLease()
                 base.resources.defer(lease.close, "configured model transport")
-                owned = _RunStreams()
+                owned = _RunStreams(plugin._instance.activity)
                 owner_token = current_run_streams.set(owned)
                 deadline_token = model_deadline.set(deadline)
                 workspace_token = model_workspace_id.set(context.workspace_id)

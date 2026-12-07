@@ -17,10 +17,12 @@ from agentscope.message import ToolResultState
 from ...config.config import load_agent_config
 from ...config.utils import read_last_api
 from ...constant import (
+    QWENPAW_CLIENT_MESSAGE_ID_KEY,
     DEFAULT_SPAWN_FOREGROUND_TIMEOUT_SECONDS,
     DEFAULT_STREAM_TASK_TIMEOUT_SECONDS,
 )
 from ...runtime.tool_registry import tool_descriptor
+from ...tool_calls._context import CancelReason, ForegroundChat
 from ...utils.runtime_api import (
     api_client,
     async_api_client,
@@ -83,7 +85,6 @@ def _cooperative_cancel_response(tool_name: str) -> ToolChunk | None:
     safe to expose it as a normal tool error and let the agent loop continue.
     """
     from ...tool_calls import (
-        CancelReason,
         format_cancel_message,
         get_call_context,
     )
@@ -379,6 +380,7 @@ async def collect_final_agent_chat_response_async(
     request_payload: Dict[str, Any],
     to_agent: str,
     timeout: float,
+    delegation: ForegroundChat | None = None,
 ) -> Optional[Dict[str, Any]]:
     """Async SSE collect so coordinator cancel closes the HTTP stream.
 
@@ -398,6 +400,9 @@ async def collect_final_agent_chat_response_async(
             headers=_request_headers(to_agent),
         ) as response:
             response.raise_for_status()
+            if delegation is not None:
+                delegation.run_id = response.headers.get("X-QwenPaw-Run-Id")
+
             async for line in response.aiter_lines():
                 if line:
                     parsed = parse_agent_sse_line(line)
@@ -413,6 +418,7 @@ async def stop_agent_chat_async(
     timeout: float = AGENT_CHAT_STOP_TIMEOUT,
     cancel_reason: Optional[str] = None,
     initiator: Optional[str] = None,
+    expected_run_id: str | None = None,
 ) -> bool:
     """Stop an inter-agent chat running on the target agent.
 
@@ -429,6 +435,8 @@ async def stop_agent_chat_async(
         timeout=httpx.Timeout(timeout),
     ) as client:
         params = {"chat_id": session_id}
+        if expected_run_id is not None:
+            params["expected_run_id"] = expected_run_id
         if cancel_reason:
             params["cancel_reason"] = cancel_reason
         if initiator:
@@ -447,6 +455,7 @@ async def _stop_cancelled_agent_chat(
     session_id: str,
     to_agent: str,
     tool_name: str = "chat_with_agent",
+    expected_run_id: str | None = None,
 ) -> None:
     """Best-effort stop of a target chat after caller cancellation."""
     from ...tool_calls import get_call_context
@@ -466,6 +475,7 @@ async def _stop_cancelled_agent_chat(
                 to_agent,
                 cancel_reason=cancel_reason,
                 initiator=initiator,
+                expected_run_id=expected_run_id,
             ),
         )
     except Exception as exc:  # pylint: disable=broad-except
@@ -1129,26 +1139,49 @@ async def _collect_foreground_agent_chat(
     tool_name: str,
 ) -> Dict[str, Any]:
     """Collect a foreground agent chat with a shared cancel contract."""
-    from ...tool_calls import cancellable_wait
+    from ...tool_calls import cancellable_wait, get_call_context
 
+    ctx = get_call_context()
+    delegation = None
+    if ctx is not None and ctx.run_id is not None:
+        delegation = ForegroundChat(to_agent, session_id)
+        ctx.foreground_chats[delegation.client_message_id] = delegation
+        message = request_payload["input"][0]
+        message.setdefault("metadata", {})[
+            QWENPAW_CLIENT_MESSAGE_ID_KEY
+        ] = delegation.client_message_id
+    collecting = asyncio.create_task(
+        collect_final_agent_chat_response_async(
+            None,
+            request_payload,
+            to_agent,
+            _foreground_http_timeout(wait_seconds),
+            delegation=delegation,
+        ),
+    )
     try:
         return await cancellable_wait(
-            collect_final_agent_chat_response_async(
-                None,
-                request_payload,
-                to_agent,
-                _foreground_http_timeout(wait_seconds),
-            ),
+            collecting,
             fallback_secs=float(wait_seconds),
             as_kill_deadline=True,
         )
     except asyncio.CancelledError:
-        await _stop_cancelled_agent_chat(
-            session_id,
-            to_agent,
-            tool_name=tool_name,
-        )
+        if delegation is not None:
+            delegation.cancel_reason = ctx.cancel_reason or CancelReason.USER
+        if not collecting.done():
+            collecting.cancel()
+            await asyncio.gather(collecting, return_exceptions=True)
+        if delegation is None or delegation.run_id is not None:
+            await _stop_cancelled_agent_chat(
+                session_id,
+                to_agent,
+                tool_name=tool_name,
+                expected_run_id=delegation.run_id if delegation else None,
+            )
         raise
+    finally:
+        if delegation is not None:
+            ctx.foreground_chats.pop(delegation.client_message_id, None)
 
 
 def _watchdog_timeout_from_submit_result(task_result: Any) -> int:

@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from ...tool_calls import ToolCallEntry, ToolCoordinator
 
 router = APIRouter(prefix="/tool-calls", tags=["tool-calls"])
 
@@ -18,6 +21,7 @@ router = APIRouter(prefix="/tool-calls", tags=["tool-calls"])
 
 
 class ToolCallInfo(BaseModel):
+    run_id: str | None = None
     tool_call_id: str
     tool_name: str
     session_id: str
@@ -56,7 +60,7 @@ class ExtendRequest(BaseModel):
 # ─── Helpers ───
 
 
-def _get_coordinator(request: Request) -> Any:
+def _get_coordinator(request: Request) -> ToolCoordinator:
     app_services = getattr(request.app.state, "app_services", None)
     if app_services is None:
         raise HTTPException(503, "Service not available")
@@ -66,72 +70,42 @@ def _get_coordinator(request: Request) -> Any:
     return coordinator
 
 
-def _safe_log_token(value: str) -> str:
-    """Neutralize CR/LF so untrusted IDs cannot forge log lines (CWE-117)."""
-    return value.replace("\r", "\\r").replace("\n", "\\n")
-
-
 def _get_entry(
-    coordinator: Any,
+    coordinator: ToolCoordinator,
     tool_call_id: str,
-    session_id: str = "",
-) -> Any:
-    """Look up by tool_call_id and enforce session scoping.
-
-    When *session_id* is provided it must match ``entry.ctx.session_id``;
-    otherwise the call is treated as not found (404). This prevents
-    cross-session cancel/offload/stream using only a leaked tool_call_id.
-    """
-    entry = coordinator.get(tool_call_id, session_id=session_id or None)
+    session_id: str,
+    run_id: str | None,
+) -> ToolCallEntry:
+    """Resolve the scoped call or return the API's not-found response."""
+    entry = coordinator.get(tool_call_id, run_id=run_id, session_id=session_id)
     if entry is None:
-        raise HTTPException(404, "Tool call not found")
-    if session_id and entry.ctx.session_id != session_id:
-        import logging
-
-        logging.getLogger(__name__).warning(
-            "session_id mismatch: url=%s backend=%s tc=%s",
-            _safe_log_token(session_id),
-            _safe_log_token(entry.ctx.session_id),
-            _safe_log_token(tool_call_id),
-        )
         raise HTTPException(404, "Tool call not found")
     return entry
 
 
-def _entry_to_info(entry: Any, coordinator: Any = None) -> ToolCallInfo:
-    loop = asyncio.get_running_loop()
-    now = loop.time()
-    elapsed = now - entry.ctx.started_at
+def _entry_to_info(
+    entry: ToolCallEntry,
+    coordinator: ToolCoordinator,
+) -> ToolCallInfo:
     ctx = entry.ctx
-
-    offload_remaining = None
-    if ctx.offload_deadline is not None:
-        offload_remaining = max(0.0, ctx.offload_deadline - now)
-
-    kill_remaining = None
-    if ctx.kill_deadline is not None:
-        kill_remaining = max(0.0, ctx.kill_deadline - now)
-
-    max_internal = None
-    if coordinator is not None:
-        hook = coordinator.hooks.get(ctx.tool_name)
-        if hook is not None:
-            max_internal = hook.max_internal_timeout_secs
-
+    now = asyncio.get_running_loop().time()
+    hook = coordinator.hooks.get(ctx.tool_name)
     return ToolCallInfo(
+        run_id=ctx.run_id,
         tool_call_id=ctx.tool_call_id,
         tool_name=ctx.tool_name,
         session_id=ctx.session_id,
         agent_id=ctx.agent_id,
         status=entry.status.value,
         started_at=ctx.started_at,
-        elapsed=elapsed,
-        offload_remaining=offload_remaining,
-        kill_remaining=kill_remaining,
+        elapsed=now - ctx.started_at,
+        **_remaining_snapshot(entry, now),
         extra=ctx.extra,
         end_state=entry.end_state,
         force_cancelled=entry.force_cancelled,
-        max_internal_timeout_secs=max_internal,
+        max_internal_timeout_secs=hook.max_internal_timeout_secs
+        if hook is not None
+        else None,
         offload_reason=(
             ctx.offload_reason.value
             if ctx.offload_reason is not None
@@ -140,10 +114,11 @@ def _entry_to_info(entry: Any, coordinator: Any = None) -> ToolCallInfo:
     )
 
 
-def _remaining_snapshot(entry: Any) -> dict[str, float | None]:
+def _remaining_snapshot(
+    entry: ToolCallEntry,
+    now: float,
+) -> dict[str, float | None]:
     """Return current remaining values for an entry's deadlines."""
-    loop = asyncio.get_running_loop()
-    now = loop.time()
     ctx = entry.ctx
     return {
         "offload_remaining": (
@@ -178,9 +153,10 @@ async def get_call(
     session_id: str,
     tool_call_id: str,
     request: Request,
+    run_id: str | None = None,
 ) -> ToolCallInfo:
     coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, run_id)
     return _entry_to_info(entry, coordinator)
 
 
@@ -189,10 +165,15 @@ async def offload_call(
     session_id: str,
     tool_call_id: str,
     request: Request,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
-    _get_entry(coordinator, tool_call_id, session_id)
-    ok = await coordinator.request_offload(tool_call_id, session_id=session_id)
+    _get_entry(coordinator, tool_call_id, session_id, run_id)
+    ok = await coordinator.request_offload(
+        tool_call_id,
+        session_id=session_id,
+        run_id=run_id,
+    )
     if not ok:
         raise HTTPException(
             409,
@@ -208,14 +189,16 @@ async def cancel_call(
     tool_call_id: str,
     request: Request,
     body: CancelRequest | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
-    _get_entry(coordinator, tool_call_id, session_id)
+    _get_entry(coordinator, tool_call_id, session_id, run_id)
     force = body.force if body else False
     ok = await coordinator.cancel(
         tool_call_id,
         force=force,
         session_id=session_id,
+        run_id=run_id,
     )
     if not ok:
         raise HTTPException(409, "Cannot cancel")
@@ -231,9 +214,10 @@ async def extend_deadline(
     tool_call_id: str,
     request: Request,
     body: ExtendRequest,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, run_id)
 
     if body.target == "kill":
         ok = await coordinator.extend_kill_deadline(
@@ -241,6 +225,7 @@ async def extend_deadline(
             seconds=body.seconds,
             no_deadline=body.no_deadline,
             session_id=session_id,
+            run_id=run_id,
         )
     else:
         ok = await coordinator.extend_offload_deadline(
@@ -248,6 +233,7 @@ async def extend_deadline(
             seconds=body.seconds,
             no_deadline=body.no_deadline,
             session_id=session_id,
+            run_id=run_id,
         )
 
     if not ok:
@@ -259,7 +245,7 @@ async def extend_deadline(
     return {
         "status": "accepted",
         "tool_call_id": tool_call_id,
-        **_remaining_snapshot(entry),
+        **_remaining_snapshot(entry, asyncio.get_running_loop().time()),
     }
 
 
@@ -268,9 +254,10 @@ async def get_output(
     session_id: str,
     tool_call_id: str,
     request: Request,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, run_id)
     content_blocks = []
     if entry.final_response and entry.final_response.content:
         for block in entry.final_response.content:
@@ -288,9 +275,10 @@ async def stream_output(
     session_id: str,
     tool_call_id: str,
     request: Request,
+    run_id: str | None = None,
 ) -> StreamingResponse:
     coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, run_id)
 
     async def _generate():
         async for chunk in entry.stream.subscribe():

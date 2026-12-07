@@ -176,12 +176,12 @@ import {
   type HistoryNavigationMode,
 } from "./historyMessageWindowStore";
 import { QuoteSelection } from "./QuoteSelection";
-import { cancelSdkChatRequest } from "./sdkCancellation";
+import { cancelSdkChatRequest, ChatRunCancellation } from "./sdkCancellation";
 import {
   applyHostInputReceipt,
   awaitQueueAcceptance,
   recoverSendingQueueHead,
-  refreshHostInput,
+  refreshHostInputs,
   pauseChatQueue,
   resumeChatQueue,
   submittingHostInputs,
@@ -582,10 +582,11 @@ const EMPTY_QUEUE: QueueItem[] = [];
 // request transforms need the full request pipeline for their next turn.
 function canSubmitHostInput(
   input: QueueItemInput | QueueItem,
-  usesQwenPawBackend: boolean,
+  supportsConsoleInput: boolean,
 ) {
   return (
-    usesQwenPawBackend &&
+    supportsConsoleInput &&
+    (!input.channel || input.channel === DEFAULT_CHANNEL) &&
     !input.text.startsWith("/") &&
     !input.images?.length &&
     !input.mentions?.length &&
@@ -946,6 +947,7 @@ export default function ChatPage() {
   // The explicit /chat route is a fresh draft, even if history remembers an
   // older active Chat. Storage identity must follow the same route as the SDK.
   const queueSessionId = chatId ?? "new";
+  const runCancellation = useRef(new ChatRunCancellation());
   const queueKey = getQueueKey(selectedAgent, queueSessionId);
   const transformHistorySessionRef =
     useRef<
@@ -1137,6 +1139,11 @@ export default function ChatPage() {
   const selectedAgentBackend = selectedAgentInfo?.backend ?? "qwenpaw";
   const backendCapabilities = useBackendCapabilities(selectedAgentInfo);
   const usesQwenPawBackend = requiresQwenPawModel(selectedAgentBackend);
+  const sessionIdentity = sessionApi.getSessionIdentity(chatId);
+  const supportsConsoleInput =
+    usesQwenPawBackend &&
+    sessionIdentity.channel === DEFAULT_CHANNEL &&
+    sessionIdentity.source !== "subagent";
   // An Advisor conversation runs two models, so its pill shows the pair.
   const advisorConversation = useIsAdvisorConversation();
   useAdvisorDecisionAvailability({
@@ -1350,7 +1357,11 @@ export default function ChatPage() {
       const canSend = () =>
         !signal.aborted &&
         isChatActiveRef.current &&
-        (explicitSend || ownsQueueRef.current) &&
+        (explicitSend ||
+          (ownsQueueRef.current &&
+            !runCancellation.current.isStopping(
+              `${selectedAgent}:${queueSessionId}`,
+            ))) &&
         queueKeyRef.current === queueKey &&
         sdkSessionAdapter.isReady(chatIdRef.current) &&
         (item.agentId || selectedAgent) === selectedAgent;
@@ -1753,7 +1764,7 @@ export default function ChatPage() {
   const recoverLegacySubmission = useSteerReceipts(
     backendChatId || undefined,
     selectedAgent,
-    usesQwenPawBackend,
+    supportsConsoleInput,
     Boolean(chatLoading),
   );
 
@@ -1875,55 +1886,101 @@ export default function ChatPage() {
     }
   }, []);
 
-  const stopBackendRun = useCallback(async () => {
-    if (
-      !backendChatId ||
-      queueVisitRef.current !== queueVisit ||
-      !isChatActiveRef.current
-    ) {
-      return;
-    }
-    pauseConsoleQueue(queueKey);
-    setStoppingVisit(queueVisit);
-    try {
-      // A disconnected run can outlive the SDK's sender loading state.
-      const canceled = await chatRef.current?.execution.cancel({
-        sessionId: queueSessionId,
-      });
-      if (canceled?.status === "failed") throw canceled.error;
-      if (!canceled || canceled.status === "not-found") {
-        const result = await chatApi.stopChat(backendChatId, selectedAgent);
-        if (result.stopped) markTurnStopped(queueSessionId);
-      }
-      setRunningVisit((visit) => (visit === queueVisit ? null : visit));
-    } catch (error) {
-      if (queueVisitRef.current === queueVisit) {
-        message.error(
-          error instanceof Error
-            ? error.message
-            : t("chat.composer.stopFailed"),
-        );
-        recheckActiveRunRef.current?.();
-      }
-    } finally {
-      setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
-    }
-  }, [
-    backendChatId,
-    message,
-    pauseConsoleQueue,
-    queueKey,
-    queueSessionId,
-    queueVisit,
-    selectedAgent,
-    t,
-  ]);
   const activeRunSyncRef = useRef(createActiveRunSync("", null));
   const notifyRecoveryExhaustedRef = useRef(() => {});
   notifyRecoveryExhaustedRef.current = () => {
     message.error(t("chat.recoveryExhausted"));
   };
 
+  const getObservedRunId = useCallback(() => {
+    const state = activeRunSyncRef.current;
+    return state.key === `${selectedAgent}:${queueSessionId}`
+      ? state.runId ?? undefined
+      : undefined;
+  }, [queueSessionId, selectedAgent]);
+
+  const settleStoppedRun = useCallback((key: string, target: string) => {
+    const state = activeRunSyncRef.current;
+    if (state.key !== key) return true;
+    if (
+      (state.runId && state.runId !== target) ||
+      (state.handoffRunId && state.handoffRunId !== target)
+    )
+      return false;
+    state.runId = null;
+    state.handoffRunId = null;
+    setRunningVisit(null);
+    setChatLoading(false);
+    // Invalidate polls started before the acknowledgement, then refresh history.
+    recheckActiveRunRef.current?.();
+    return true;
+  }, []);
+
+  const stopBackendRun = useCallback(
+    async (attached: boolean) => {
+      if (
+        !backendChatId ||
+        queueVisitRef.current !== queueVisit ||
+        !isChatActiveRef.current
+      ) {
+        return;
+      }
+      const target = getObservedRunId();
+      setStoppingVisit(queueVisit);
+      try {
+        // A disconnected run can outlive the SDK's sender loading state.
+        const canceled = attached
+          ? await chatRef.current?.execution.cancel({
+              sessionId: queueSessionId,
+            })
+          : undefined;
+        if (canceled?.status === "failed") throw canceled.error;
+        if (!canceled || canceled.status === "not-found") {
+          if (!target) return;
+          const stopped = await runCancellation.current.confirmStop(
+            `${selectedAgent}:${queueSessionId}`,
+            async () =>
+              (await chatApi.stopChat(backendChatId, selectedAgent, target))
+                .stopped,
+          );
+          if (
+            stopped &&
+            settleStoppedRun(`${selectedAgent}:${queueSessionId}`, target)
+          ) {
+            pauseConsoleQueue(queueKey);
+            markTurnStopped(queueSessionId);
+          } else {
+            recheckActiveRunRef.current?.();
+          }
+        }
+      } catch (error) {
+        if (queueVisitRef.current === queueVisit) {
+          message.error(
+            error instanceof Error
+              ? error.message
+              : t("chat.composer.stopFailed"),
+          );
+          recheckActiveRunRef.current?.();
+        }
+      } finally {
+        scheduleNextSend();
+        setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
+      }
+    },
+    [
+      backendChatId,
+      getObservedRunId,
+      settleStoppedRun,
+      message,
+      pauseConsoleQueue,
+      queueKey,
+      queueSessionId,
+      queueVisit,
+      selectedAgent,
+      scheduleNextSend,
+      t,
+    ],
+  );
   useEffect(() => {
     if (
       !usesQwenPawBackend ||
@@ -2701,19 +2758,12 @@ export default function ChatPage() {
     [queueKey, queueSessionId, selectedAgent, t],
   );
 
-  const getObservedRunId = useCallback(() => {
-    const state = activeRunSyncRef.current;
-    return state.key === `${selectedAgent}:${queueSessionId}`
-      ? state.runId ?? undefined
-      : undefined;
-  }, [queueSessionId, selectedAgent]);
-
   const enqueueComposerInput = useCallback(
     (input: QueueItemInput, runningChatId?: string, duringRunId?: string) => {
       // When the running reply has not identified itself yet, keep the input
       // in the browser's queue so Stop can still pause it.
       const hostChat =
-        duringRunId && canSubmitHostInput(input, usesQwenPawBackend)
+        duringRunId && canSubmitHostInput(input, supportsConsoleInput)
           ? runningChatId
           : undefined;
       const item = useMessageQueueStore.getState().enqueue(queueKey, {
@@ -2732,7 +2782,14 @@ export default function ChatPage() {
         void submitHostChatInput(hostChat, item, input.text, duringRunId);
       return true;
     },
-    [message, queueKey, submitHostChatInput, t, usesQwenPawBackend],
+    [
+      message,
+      queueKey,
+      submitHostChatInput,
+      supportsConsoleInput,
+      t,
+      usesQwenPawBackend,
+    ],
   );
 
   const hasHostInputs = messageQueue.some((item) => item.hostInput);
@@ -2742,19 +2799,13 @@ export default function ChatPage() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       const items = useMessageQueueStore.getState().getQueue(queueKey);
-      await Promise.all(
-        items
-          .filter((item) => item.hostInput)
-          .map((item) =>
-            refreshHostInput(
-              backendChatId,
-              controller.signal,
-              item.agentId || selectedAgent,
-              queueKey,
-              item,
-              t("chat.queue.sendFailed"),
-            ),
-          ),
+      await refreshHostInputs(
+        backendChatId,
+        controller.signal,
+        selectedAgent,
+        queueKey,
+        items,
+        t("chat.queue.sendFailed"),
       );
       if (!controller.signal.aborted) timer = setTimeout(poll, 1000);
     };
@@ -2995,13 +3046,16 @@ export default function ChatPage() {
           const duringRunId = duringReply ? getObservedRunId() : undefined;
           const hostChat =
             (!duringReply || duringRunId) &&
-            canSubmitHostInput(item, usesQwenPawBackend)
+            canSubmitHostInput(item, supportsConsoleInput)
               ? backendChatId
               : undefined;
           const fresh = store.enqueue(
             queueKey,
             {
               ...item,
+              channel:
+                item.channel ||
+                sessionApi.getSessionIdentity(sessionId).channel,
               hostInput: hostChat ? "submitting" : undefined,
             },
             item,
@@ -3108,7 +3162,7 @@ export default function ChatPage() {
       getObservedRunId,
       showDetachedRunStop,
       t,
-      usesQwenPawBackend,
+      supportsConsoleInput,
     ],
   );
 
@@ -4122,6 +4176,7 @@ export default function ChatPage() {
       // during this POST belongs to us. Resuming it would abort the original
       // request before the SDK can acknowledge and consume its draft.
       const currentSync = activeRunSyncRef.current;
+      const priorRunId = currentSync.runId;
       const tracksSubmission =
         currentSync.key === `${entrySnapshot.agentId}:${fallbackLocalChatId}` &&
         currentSync.visit === queueVisitRef.current;
@@ -4145,6 +4200,7 @@ export default function ChatPage() {
       const runState = activeRunSyncRef.current;
       if (
         runId &&
+        runState.runId === priorRunId &&
         runState.key === `${requestSnapshot.agentId}:${fallbackLocalChatId}`
       ) {
         runState.runId = runId;
@@ -5763,7 +5819,7 @@ export default function ChatPage() {
                   loading={stoppingDetachedRun}
                   onClick={() =>
                     backendChatId
-                      ? void stopBackendRun()
+                      ? void stopBackendRun(Boolean(loading))
                       : void chatRef.current?.execution.cancel({
                           sessionId: queueSessionId,
                         })
@@ -5878,7 +5934,14 @@ export default function ChatPage() {
       },
       api: {
         ...defaultConfig.api,
-        fetch: customFetch,
+        fetch: (data: Parameters<typeof customFetch>[0]) =>
+          runCancellation.current.bind(
+            `${data.agent_id || selectedAgent}:${
+              data.chatSessionId || data.session_id
+            }`,
+            data.signal,
+            customFetch(data),
+          ),
         responseParser: (chunk: string) => {
           const payload = JSON.parse(chunk) as Record<string, unknown>;
           // CoPaw's wire enum uses "cancelled"; the SDK uses "canceled".
@@ -6054,6 +6117,7 @@ export default function ChatPage() {
         onFileCardClick,
         async cancel(
           data: IAgentScopeRuntimeWebUITransportContext & {
+            signal?: AbortSignal;
             abort?: () => void;
           },
         ) {
@@ -6063,27 +6127,43 @@ export default function ChatPage() {
             {},
             selectedAgent,
           );
-          const stopped = await cancelSdkChatRequest(data, {
-            resolveBackendSessionId: (sessionId) =>
-              sessionApi.getRealIdForSession(sessionId),
-            stopChat: (sessionId) => {
-              pauseConsoleQueue(getQueueKey(snapshot.agentId, sessionId));
-              if (data.chatSessionId && data.chatSessionId !== sessionId)
-                pauseConsoleQueue(
-                  getQueueKey(snapshot.agentId, data.chatSessionId),
-                );
-              return chatApi.stopChat(sessionId, snapshot.agentId);
-            },
-            onError: (error) => {
-              console.error("Failed to stop chat:", error);
-              message.error(
-                error instanceof Error
-                  ? error.message
-                  : t("chat.queue.sendFailed"),
-              );
-            },
-          });
-          if (stopped) {
+          const chatId = data.chatSessionId || data.session_id;
+          if (!chatId)
+            throw new Error("Missing chat identity for cancellation");
+          const syncKey = `${snapshot.agentId}:${chatId}`;
+          const state = activeRunSyncRef.current;
+          const observed = state.key === syncKey ? state.runId : null;
+          const bound = runCancellation.current.get(data.signal);
+          let target: string | null | undefined;
+          const stopped = await runCancellation.current
+            .confirmStop(syncKey, async () => {
+              target = data.signal ? await bound : observed;
+              if (!target) {
+                data.abort?.();
+                return false;
+              }
+              const runId = target;
+              return cancelSdkChatRequest(data, {
+                resolveBackendSessionId: (sessionId) =>
+                  sessionApi.getRealIdForSession(sessionId),
+                stopChat: (sessionId) =>
+                  chatApi.stopChat(sessionId, snapshot.agentId, runId),
+                onError: (error) => {
+                  console.error("Failed to stop chat:", error);
+                  message.error(
+                    error instanceof Error
+                      ? error.message
+                      : t("chat.queue.sendFailed"),
+                  );
+                },
+              });
+            })
+            .finally(scheduleNextSend);
+          if (stopped && target && settleStoppedRun(syncKey, target)) {
+            const backendId = sessionApi.getRealIdForSession(chatId) || chatId;
+            pauseConsoleQueue(getQueueKey(snapshot.agentId, backendId));
+            if (chatId !== backendId)
+              pauseConsoleQueue(getQueueKey(snapshot.agentId, chatId));
             markTurnStopped(data.session_id || data.chatSessionId);
           }
         },
@@ -6146,11 +6226,13 @@ export default function ChatPage() {
             .getState()
             .beginTurn(snapshot.agentId, snapshot.sessionId);
           headlineStreamFilterRef.current = createHeadlineFilterState();
+          const priorRunId = activeRunSyncRef.current.runId;
           let response: Response;
           try {
-            response = await fetch(
-              getApiUrl("/console/chat?materialized_replay=1"),
-              {
+            response = await runCancellation.current.bind(
+              syncKey,
+              data.signal,
+              fetch(getApiUrl("/console/chat?materialized_replay=1"), {
                 method: "POST",
                 headers,
                 body: JSON.stringify({
@@ -6160,7 +6242,7 @@ export default function ChatPage() {
                   channel: snapshot.channel,
                 }),
                 signal: data.signal,
-              },
+              }),
             );
           } catch (error) {
             releaseAttempt();
@@ -6173,7 +6255,10 @@ export default function ChatPage() {
             ? sessionApi.getRealIdForSession(displayChatId) || displayChatId
             : null;
 
-          if (activeRunSyncRef.current.key === syncKey) {
+          if (
+            activeRunSyncRef.current.key === syncKey &&
+            activeRunSyncRef.current.runId === priorRunId
+          ) {
             activeRunSyncRef.current.runId =
               response.headers?.get("X-QwenPaw-Run-Id") ?? null;
           }
@@ -6338,7 +6423,9 @@ export default function ChatPage() {
     showSenderBeforeUI,
     showDetachedRunStop,
     stoppingDetachedRun,
+    scheduleNextSend,
     stopBackendRun,
+    settleStoppedRun,
     pauseConsoleQueue,
     updateWaitingInput,
     restoreWaitingInput,

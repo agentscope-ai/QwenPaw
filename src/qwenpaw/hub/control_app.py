@@ -1784,11 +1784,18 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 await upstream.aclose()
                 await client.aclose()
 
-        return StreamingResponse(
+        response = StreamingResponse(
             stream_upstream(),
             status_code=upstream.status_code,
             headers=response_headers,
         )
+        if "x-qwenpaw-run-id" in upstream.headers:
+            # Cross-origin Console Stop needs the ID of this streamed run.
+            response.headers.append(
+                "Access-Control-Expose-Headers",
+                "X-QwenPaw-Run-Id",
+            )
+        return response
 
     @app.websocket("/api/{path:path}")
     async def personal_runtime_websocket_proxy(

@@ -147,7 +147,11 @@ describe("useToolCallControl", () => {
       await Promise.resolve();
     });
 
-    expect(getInfo).toHaveBeenCalledWith("backend-ready", "tc-retry");
+    expect(getInfo).toHaveBeenCalledWith(
+      "backend-ready",
+      "tc-retry",
+      undefined,
+    );
     expect(result.current.offloadRemaining).toBe(12);
     expect(result.current.killRemaining).toBe(40);
   });

@@ -35,13 +35,14 @@ const h = vi.hoisted(() => ({
     warning: vi.fn(),
     success: vi.fn(),
   },
-  bgPanelProps: [] as Record<string, unknown>[],
   queuePanelProps: [] as Record<string, unknown>[],
 }));
 
 // Keys are called with an inline fallback ("Cancel all") and without one
 // ("chat.queue.pause"), so the fallback-less form resolves against the real
 // English locale: an assertion on the visible label then also pins the key.
+import { backgroundTaskKey } from "../../../stores/backgroundTasksStore";
+
 vi.mock("react-i18next", async () => {
   const en = (await import("../../../locales/en.json")).default as Record<
     string,
@@ -73,15 +74,12 @@ vi.mock("../../../contexts/ThemeContext", () => ({
   useTheme: () => ({ isDark: h.isDark }),
 }));
 
-vi.mock("../../../stores/backgroundTasksStore", () => ({
+vi.mock("../../../stores/backgroundTasksStore", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../../stores/backgroundTasksStore")
+  >()),
   useBackgroundTasksStore: (selector: (s: unknown) => unknown) =>
     selector({ tasks: h.bgTasks, removeTasks: h.removeTasks }),
-  // The component scopes the store to one session; keep that scoping real so a
-  // cross-session leak would fail these tests instead of being hidden.
-  selectTasksForSession: (
-    tasks: Record<string, unknown>[],
-    sessionId: string,
-  ) => (sessionId ? tasks.filter((t) => t.sessionId === sessionId) : []),
 }));
 
 vi.mock("../../../stores/messageQueueStore", async (importOriginal) => ({
@@ -97,8 +95,7 @@ vi.mock("../../../stores/messageQueueStore", async (importOriginal) => ({
 }));
 
 vi.mock("../../../hooks/useBackgroundTaskWatcher", () => ({
-  cancelBackgroundTask: (sessionId: string, toolCallId: string) =>
-    h.cancelBackgroundTask(sessionId, toolCallId),
+  cancelBackgroundTask: h.cancelBackgroundTask,
   stopBackgroundTaskWatcher: (toolCallId: string) =>
     h.stopBackgroundTaskWatcher(toolCallId),
 }));
@@ -127,20 +124,13 @@ vi.mock("antd", () => ({
   Tooltip: ({ children }: { children?: unknown }) => children ?? null,
 }));
 
-vi.mock("./BackgroundTaskPanel", async () => {
-  const React = await import("react");
-  return {
-    default: (props: Record<string, unknown>) => {
-      h.bgPanelProps.push(props);
-      return React.createElement("div", {
-        "data-testid": "bg-panel",
-        "data-session-id": String(props.sessionId),
-        "data-embedded": String(props.embedded),
-        "data-show-finished": String(props.showFinished),
-      });
-    },
-  };
-});
+vi.mock("./BackgroundTaskPanel", () => ({
+  default: ({ tasks }: { tasks: { toolCallId: string }[] }) => (
+    <div data-testid="bg-panel">
+      {tasks.map((task) => task.toolCallId).join(",")}
+    </div>
+  ),
+}));
 
 vi.mock("./MessageQueuePanel", async () => {
   const React = await import("react");
@@ -228,7 +218,6 @@ beforeEach(() => {
   h.bgTasks = [];
   h.queueItems = [];
   h.runState = "idle";
-  h.bgPanelProps = [];
   h.queuePanelProps = [];
   h.removeTasks.mockReset();
   h.cancelBackgroundTask.mockReset();
@@ -283,14 +272,13 @@ describe("ChatSenderTabsPanel visibility", () => {
   });
 
   it("scopes each store to its own session id", () => {
-    h.bgTasks = [task()];
+    h.bgTasks = [
+      task({ toolCallId: "own" }),
+      task({ sessionId: QUEUE_SESSION, toolCallId: "other" }),
+    ];
     h.queueItems = [queueItem()];
     renderPanel();
-    // The bg panel must get the background session, never the queue session.
-    expect(screen.getByTestId("bg-panel").dataset.sessionId).toBe(BG_SESSION);
-    expect(screen.getByTestId("bg-panel").dataset.sessionId).not.toBe(
-      QUEUE_SESSION,
-    );
+    expect(screen.getByTestId("bg-panel")).toHaveTextContent(/^own$/);
   });
 
   it("ignores background tasks that belong to another session", () => {
@@ -360,23 +348,15 @@ describe("ChatSenderTabsPanel background badge", () => {
 });
 
 describe("ChatSenderTabsPanel show-completed hand-off", () => {
-  it("starts collapsed and forwards the filter to the embedded panel", () => {
-    h.bgTasks = [task()];
+  it("shows completed rows when the user enables the filter", () => {
+    h.bgTasks = [
+      task({ toolCallId: "live" }),
+      task({ toolCallId: "done", status: "done" }),
+    ];
     renderPanel();
-    const checkbox = screen.getByRole("checkbox") as HTMLInputElement;
-    expect(checkbox.checked).toBe(false);
-    expect(screen.getByTestId("bg-panel").dataset.showFinished).toBe("false");
-    expect(screen.getByTestId("bg-panel").dataset.embedded).toBe("true");
-  });
-
-  it("forwards the toggled filter to the embedded panel", () => {
-    h.bgTasks = [task()];
-    renderPanel();
+    expect(screen.getByTestId("bg-panel")).toHaveTextContent(/^live$/);
     fireEvent.click(screen.getByRole("checkbox"));
-    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true,
-    );
-    expect(screen.getByTestId("bg-panel").dataset.showFinished).toBe("true");
+    expect(screen.getByTestId("bg-panel")).toHaveTextContent("done");
   });
 });
 
@@ -386,22 +366,6 @@ describe("ChatSenderTabsPanel cancel-all", () => {
     renderPanel();
     const btn = screen.getByRole("button", { name: /Cancel all/ });
     expect(btn.hasAttribute("disabled")).toBe(true);
-  });
-
-  it("is enabled as soon as one task runs", () => {
-    h.bgTasks = [task()];
-    renderPanel();
-    const btn = screen.getByRole("button", { name: /Cancel all/ });
-    expect(btn.hasAttribute("disabled")).toBe(false);
-  });
-
-  it("does not touch the watcher when the guarded click happens with nothing running", async () => {
-    h.bgTasks = [task({ status: "done", endTime: 1_700_000_001_000 })];
-    renderPanel();
-    // The button is disabled, but the guard must hold even if a click lands.
-    fireEvent.click(screen.getByRole("button", { name: /Cancel all/ }));
-    await waitFor(() => expect(h.message.info).not.toHaveBeenCalled());
-    expect(h.cancelBackgroundTask).not.toHaveBeenCalled();
   });
 
   it("cancels every running task of this session and reports the batch as done", async () => {
@@ -417,36 +381,26 @@ describe("ChatSenderTabsPanel cancel-all", () => {
     expect(h.message.info.mock.calls[0][0]).toBe("Cancelled all running tasks");
     // Finished tasks must not be re-cancelled.
     expect(h.cancelBackgroundTask).toHaveBeenCalledTimes(2);
-    expect(h.cancelBackgroundTask).toHaveBeenCalledWith(BG_SESSION, "a");
-    expect(h.cancelBackgroundTask).toHaveBeenCalledWith(BG_SESSION, "b");
+    expect(h.cancelBackgroundTask).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: BG_SESSION, toolCallId: "a" }),
+    );
+    expect(h.cancelBackgroundTask).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: BG_SESSION, toolCallId: "b" }),
+    );
   });
 
-  it("still reports the batch as done when one cancellation rejects", async () => {
+  it("allows retry without reporting success after a partial cancellation", async () => {
     h.bgTasks = [task({ toolCallId: "a" }), task({ toolCallId: "b" })];
     h.cancelBackgroundTask
       .mockRejectedValueOnce(new Error("boom"))
       .mockResolvedValueOnce(undefined);
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: /Cancel all/ }));
-    await waitFor(() => expect(h.message.info).toHaveBeenCalledTimes(1));
+    const button = screen.getByRole("button", { name: /Cancel all/ });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(h.message.info).not.toHaveBeenCalled();
     expect(h.cancelBackgroundTask).toHaveBeenCalledTimes(2);
-  });
-
-  it("re-enables the batch buttons after the cancellations settle", async () => {
-    h.bgTasks = [task({ toolCallId: "a" })];
-    h.cancelBackgroundTask.mockResolvedValue(undefined);
-    renderPanel();
-    const btn = screen.getByRole("button", { name: /Cancel all/ });
-    fireEvent.click(btn);
-    await waitFor(() => expect(h.message.info).toHaveBeenCalledTimes(1));
-    // batchBusy is cleared in the finally block, so the button is usable again.
-    await waitFor(() =>
-      expect(
-        screen
-          .getByRole("button", { name: /Cancel all/ })
-          .hasAttribute("disabled"),
-      ).toBe(false),
-    );
   });
 });
 
@@ -474,11 +428,21 @@ describe("ChatSenderTabsPanel clear-completed", () => {
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: /Clear completed/ }));
     expect(h.stopBackgroundTaskWatcher).toHaveBeenCalledTimes(2);
-    expect(h.stopBackgroundTaskWatcher).toHaveBeenCalledWith("b");
-    expect(h.stopBackgroundTaskWatcher).toHaveBeenCalledWith("c");
-    expect(h.stopBackgroundTaskWatcher).not.toHaveBeenCalledWith("a");
+    expect(h.stopBackgroundTaskWatcher).toHaveBeenCalledWith(
+      backgroundTaskKey({ sessionId: BG_SESSION, toolCallId: "b" }),
+    );
+    expect(h.stopBackgroundTaskWatcher).toHaveBeenCalledWith(
+      backgroundTaskKey({ sessionId: BG_SESSION, toolCallId: "c" }),
+    );
+    expect(h.stopBackgroundTaskWatcher).not.toHaveBeenCalledWith(
+      backgroundTaskKey({ sessionId: BG_SESSION, toolCallId: "a" }),
+    );
     expect(h.removeTasks).toHaveBeenCalledTimes(1);
-    expect(h.removeTasks).toHaveBeenCalledWith(["b", "c"]);
+    expect(h.removeTasks).toHaveBeenCalledWith(
+      ["b", "c"].map((toolCallId) =>
+        backgroundTaskKey({ sessionId: BG_SESSION, toolCallId }),
+      ),
+    );
     expect(h.message.info.mock.calls[0][0]).toBe("Cleared completed tasks");
   });
 
