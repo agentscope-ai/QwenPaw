@@ -315,6 +315,58 @@ async def test_close_cancels_retry_backoff(
     assert manager.get_auto_memory_interval() == 0
 
 
+@pytest.mark.parametrize("close_failures", [1, 2])
+async def test_close_retries_failed_initial_binding_cleanup(
+    tmp_path,
+    scope_server,
+    monkeypatch,
+    close_failures,
+):
+    scope_server.failure = 403
+    close = manager_module.PowerContextMemoryClient.close
+    attempted_clients = []
+
+    async def fail_cleanup(client):
+        attempted_clients.append(client)
+        if len(attempted_clients) <= close_failures:
+            raise OSError("injected close failure")
+        await close(client)
+
+    monkeypatch.setattr(
+        manager_module.PowerContextMemoryClient,
+        "close",
+        fail_cleanup,
+    )
+    manager = make_manager(tmp_path, scope_server)
+    try:
+        await manager.start()
+        assert not scope_server.connection_closed.is_set()
+        assert not attempted_clients[0]._http.is_closed
+        assert not manager.list_memory_tools()
+        assert not manager.can_reuse_on_reload()
+        result = await manager.memory_search("check")
+        assert result.state == ToolResultState.ERROR
+        assert "HTTP 403" in result.content[0].text
+
+        for _ in range(close_failures - 1):
+            assert not await manager.close()
+            assert not scope_server.connection_closed.is_set()
+            assert not attempted_clients[0]._http.is_closed
+
+        assert await manager.close()
+        await wait_until(scope_server.connection_closed.is_set)
+        assert attempted_clients[0]._http.is_closed
+    finally:
+        monkeypatch.setattr(
+            manager_module.PowerContextMemoryClient,
+            "close",
+            close,
+        )
+        for client in attempted_clients:
+            await close(client)
+        assert await manager.close()
+
+
 async def test_close_retries_failed_unbound_connection_cleanup(
     tmp_path,
     scope_server,

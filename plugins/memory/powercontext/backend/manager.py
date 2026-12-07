@@ -181,7 +181,9 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 client = None
         finally:
             if client is not None and self._client is not client:
-                await self._close_client(client)
+                self._binding_client = client
+                if await self._close_client(client):
+                    self._binding_client = None
 
     def _record_binding_failure(self, exc: Exception) -> bool:
         retry = (

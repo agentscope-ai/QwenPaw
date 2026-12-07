@@ -82,10 +82,11 @@ POWERCONTEXT_HOME="$HOME/.powercontext-qwenpaw-1.4.1" powercontext server run
 
 默认本地地址为 `http://127.0.0.1:8000`。QwenPaw 不会自动安装或启动 PowerContext 服务。
 
-PowerContext v1.4.1 仅支持新数据库：其
+PowerContext v1.4.1 的
 [发布说明](https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.4.1)
-明确指出本次跳过了升级验收，不支持现有数据库升级。请使用独立的 `POWERCONTEXT_HOME`
-创建新数据库，不要让此版本连接现有服务的数据库。
+介绍了 Server 迁移框架，并要求已有数据库具备针对具体目标发行物的已验收升级路径。
+执行迁移流程前，请确认当前后端和配置在支持范围内。本集成仅验证了新建 SQLite 数据库，
+未验证已有数据库升级。上述快速开始使用独立的 `POWERCONTEXT_HOME` 创建新数据库。
 
 ### 2. 构建配置界面
 

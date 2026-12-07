@@ -94,11 +94,14 @@ POWERCONTEXT_HOME="$HOME/.powercontext-qwenpaw-1.4.1" powercontext server run
 The default local endpoint is `http://127.0.0.1:8000`. QwenPaw does not install
 or start the PowerContext server automatically.
 
-PowerContext v1.4.1 supports new databases only: its
+The PowerContext v1.4.1
 [release notes](https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.4.1)
-state that upgrade acceptance was skipped and existing-database upgrades are
-unsupported. Use a separate `POWERCONTEXT_HOME` for a new database; do not point
-this release at an existing server's database.
+describe the Server migration framework and require an accepted upgrade path
+for the exact target artifact when upgrading an existing database. Check that
+your backend and configuration are covered before following the migration
+procedure. This integration has been validated against a fresh SQLite database
+only; existing-database upgrades have not been validated here. The quick-start
+example uses a separate `POWERCONTEXT_HOME` to create a new database.
 
 ### 2. Build the configuration UI
 
