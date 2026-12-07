@@ -33,7 +33,7 @@ function references(path, text) {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const result = [];
 
-  function add(literal, ...binding) {
+  function add(literal, binding, typeOnly = false) {
     if (!literal || !ts.isStringLiteralLike(literal)) return;
     const specifier = literal.text;
     if (
@@ -48,6 +48,7 @@ function references(path, text) {
     );
     result.push({
       key: JSON.stringify([specifier, ...binding]),
+      typeOnly,
       specifier,
       location: `${path}:${line + 1}:${character + 1}`,
     });
@@ -55,28 +56,32 @@ function references(path, text) {
 
   function addBindings(literal, kind, bindings, typeOnly) {
     if (ts.isNamedImports(bindings) || ts.isNamedExports(bindings)) {
-      if (bindings.elements.length === 0) add(literal, kind, typeOnly);
+      if (bindings.elements.length === 0) add(literal, [kind], typeOnly);
       for (const element of bindings.elements) {
         add(
           literal,
-          kind,
+          [
+            kind,
+            (element.propertyName ?? element.name).text,
+            ...(kind === "export" ? [element.name.text] : []),
+          ],
           typeOnly || element.isTypeOnly,
-          (element.propertyName ?? element.name).text,
-          ...(kind === "export" ? [element.name.text] : []),
         );
       }
     } else if (ts.isNamespaceExport(bindings)) {
-      add(literal, "export namespace", typeOnly, bindings.name.text);
+      add(literal, ["export namespace", bindings.name.text], typeOnly);
     } else {
-      add(literal, kind, typeOnly, "*");
+      add(literal, [kind, "*"], typeOnly);
     }
   }
 
   function visit(node) {
     if (ts.isImportDeclaration(node)) {
       const { importClause: clause, moduleSpecifier: literal } = node;
-      if (!clause) add(literal, "side effect");
-      if (clause?.name) add(literal, "default", clause.isTypeOnly);
+      if (!clause) add(literal, ["side effect"]);
+      if (clause?.name) {
+        add(literal, ["default"], clause.isTypeOnly);
+      }
       if (clause?.namedBindings) {
         addBindings(literal, "import", clause.namedBindings, clause.isTypeOnly);
       }
@@ -89,24 +94,24 @@ function references(path, text) {
           node.isTypeOnly,
         );
       } else {
-        add(node.moduleSpecifier, "export all", node.isTypeOnly);
+        add(node.moduleSpecifier, ["export all"], node.isTypeOnly);
       }
     } else if (
       ts.isImportEqualsDeclaration(node) &&
       ts.isExternalModuleReference(node.moduleReference)
     ) {
-      add(node.moduleReference.expression, "import equals", node.isTypeOnly);
+      add(node.moduleReference.expression, ["import equals"], node.isTypeOnly);
     } else if (
       ts.isImportTypeNode(node) &&
       ts.isLiteralTypeNode(node.argument)
     ) {
-      add(node.argument.literal, "import type expression");
+      add(node.argument.literal, ["import type expression"], true);
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (callee.kind === ts.SyntaxKind.ImportKeyword) {
-        add(node.arguments[0], "dynamic import");
+        add(node.arguments[0], ["dynamic import"]);
       } else if (ts.isIdentifier(callee) && callee.text === "require") {
-        add(node.arguments[0], "require");
+        add(node.arguments[0], ["require"]);
       }
     }
     ts.forEachChild(node, visit);
@@ -160,10 +165,17 @@ function check(baseRef, targetRef) {
   for (const { status, from, to, oldBlob, newBlob } of changed) {
     // Compare bindings instead of diff lines so reformatting and renames do
     // not make an existing reference new, but additional bindings still do.
+    // Runtime references only match prior runtime references; a runtime
+    // import cannot be grandfathered by a prior type-only import.
     const existing = new Map();
     if (status !== "A" && isProductionSource(from)) {
-      for (const { key } of references(from, git("show", `${base}:${from}`))) {
-        existing.set(key, (existing.get(key) ?? 0) + 1);
+      for (const { key, typeOnly } of references(
+        from,
+        git("show", `${base}:${from}`),
+      )) {
+        const counts = existing.get(key) ?? { runtime: 0, typeOnly: 0 };
+        counts[typeOnly ? "typeOnly" : "runtime"] += 1;
+        existing.set(key, counts);
       }
     }
     const current = references(to, git("show", `${target}:${to}`));
@@ -173,9 +185,15 @@ function check(baseRef, targetRef) {
     }
 
     const added = [];
-    for (const ref of current) {
-      const remaining = existing.get(ref.key) ?? 0;
-      if (remaining > 0) existing.set(ref.key, remaining - 1);
+    for (const ref of current.filter((item) => !item.typeOnly)) {
+      const counts = existing.get(ref.key);
+      if (counts?.runtime > 0) counts.runtime -= 1;
+      else added.push(ref);
+    }
+    for (const ref of current.filter((item) => item.typeOnly)) {
+      const counts = existing.get(ref.key);
+      if (counts?.typeOnly > 0) counts.typeOnly -= 1;
+      else if (counts?.runtime > 0) counts.runtime -= 1;
       else added.push(ref);
     }
     if (added.length) additions.push({ status, newBlob, added });

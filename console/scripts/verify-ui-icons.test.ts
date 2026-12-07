@@ -88,6 +88,39 @@ describe("incremental Console UI icon gate", () => {
     expect(result.status).toBe(0);
   });
 
+  it.each([
+    ["declaration", 'import type { Icon } from "@ant-design/icons";'],
+    ["specifier", 'import { type Icon } from "@ant-design/icons";'],
+  ])("allows an existing %s import to become type-only", (_kind, typeOnly) => {
+    const path = "console/src/icons.ts";
+    write(path, 'import { Icon } from "@ant-design/icons";');
+    commit("Add an existing runtime icon import");
+
+    write(path, typeOnly);
+    commit("Make the existing icon import type-only");
+
+    const result = run("HEAD^1");
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
+  it.each([
+    ["declaration", 'import type { Icon } from "@ant-design/icons";'],
+    ["specifier", 'import { type Icon } from "@ant-design/icons";'],
+  ])("rejects a %s type-only import promoted to runtime", (_kind, typeOnly) => {
+    const path = "console/src/icons.ts";
+    write(path, typeOnly);
+    commit("Add an existing type-only icon import");
+
+    write(path, 'import { Icon } from "@ant-design/icons";');
+    commit("Promote the icon import to runtime");
+
+    const result = run("HEAD^1");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`${path}:1:`);
+    expect(result.stderr).toContain("New reference to @ant-design/icons");
+  });
+
   it("rejects new bindings and each supported prohibited package reference", () => {
     write(
       "console/src/plugins/host.ts",
