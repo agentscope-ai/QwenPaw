@@ -739,6 +739,11 @@ async def upload_plugin(
             force=force,
             **_interrupt_options(interrupt_tasks),
         )
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or damaged ZIP archive. Select a complete plugin ZIP.",
+        ) from exc
     except HTTPException:
         raise
     except (DependencyUpgradeRequired, SharedDependencyError) as exc:

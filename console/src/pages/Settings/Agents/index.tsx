@@ -62,6 +62,7 @@ export default function AgentsPage() {
       const config = await agentsApi.getAgent(agent.id);
       setEditingAgent(agent);
       const { mail, ...configRest } = config;
+      form.resetFields();
       form.setFieldsValue({
         ...configRest,
         mail_mode: mail
@@ -170,6 +171,13 @@ export default function AgentsPage() {
   const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
+      if (
+        values.backend !== "qwenpaw" &&
+        ["personal", "dedicated"].includes(form.getFieldValue("mail_mode"))
+      ) {
+        message.error(t("agent.backend.disableMailBeforeSwitch"));
+        return;
+      }
       const workspaceRaw = values.workspace_dir;
       const workspace_dir =
         typeof workspaceRaw === "string"

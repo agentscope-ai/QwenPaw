@@ -721,22 +721,6 @@ class DatabaseSession:
             self._catalog,
             dict(session_id=session_id, user_id=user_id, channel=channel),
         )
-        if self._backend_runtime is not None:
-            try:
-                await recover_codex_boundaries(
-                    self._catalog,
-                    dict(
-                        session_id=session_id,
-                        user_id=user_id,
-                        channel=channel,
-                    ),
-                    self._backend_runtime(),
-                )
-            except (OSError, ValueError, RuntimeError):
-                logger.warning(
-                    "Cannot recover Codex boundaries",
-                    exc_info=True,
-                )
         await run_sync_io(
             self._catalog.record_legacy_migration,
             session_id=session_id,
@@ -745,6 +729,17 @@ class DatabaseSession:
             complete=True,
         )
         return inserted
+
+    async def recover_codex_fork_boundary(self, *, identity, cwd):
+        """Recover unmatched legacy turns only on an explicit, verified fork."""
+        if self._backend_runtime is None:
+            return
+        runtime = self._backend_runtime()
+        binding = await runtime.resume_binding(
+            "codex", identity, cwd=cwd, verify_live=True
+        )
+        if binding is not None:
+            await recover_codex_boundaries(self._catalog, identity, runtime)
 
     def _import_legacy_provider_binding(
         self,

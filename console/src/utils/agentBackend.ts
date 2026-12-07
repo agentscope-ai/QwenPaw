@@ -23,7 +23,7 @@ export function supportsAgentAttachments(
 
 /** Read current declarations so plugin lifecycle changes update every control. */
 export function useBackendCapabilities(
-  agent?: AgentSummary,
+  agent?: Pick<AgentSummary, "backend" | "backend_capabilities">,
 ): Partial<HarnessCapabilities> | undefined {
   const catalog = useSyncExternalStore(
     harnessRegistry.subscribe,

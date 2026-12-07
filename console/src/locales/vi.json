@@ -1305,6 +1305,18 @@
     "runtimeRestartFailed": "Không thể khởi động lại môi trường"
   },
   "chat": {
+    "harnessUnavailableTitle": "Plugin {{harness}} hiện không khả dụng",
+    "harnessUnavailableDescription": "Hãy cài đặt hoặc bật plugin trong kho plugin, rồi quay lại cuộc trò chuyện này. Bản nháp và lịch sử của bạn đã được lưu.",
+    "harnessUpdateTitle": "Cập nhật plugin {{harness}} để tiếp tục",
+    "harnessUpdateDescription": "Cài tệp ZIP của phiên bản mới trong kho plugin rồi quay lại cuộc trò chuyện này. Bản nháp và lịch sử đã được lưu.",
+    "harnessOpenMarket": "Mở kho plugin",
+    "harnessReplacementTitle": "Tiếp tục trong luồng {{harness}} mới?",
+    "harnessReplacementDescription": "Chưa xác minh được luồng gốc. Bạn có thể kiểm tra tài khoản và dự án rồi thử lại. Nếu chọn luồng mới, tin nhắn tiếp theo sẽ kèm lịch sử công khai của cuộc trò chuyện trong {{project}}. Bản nháp và tham chiếu đến luồng gốc vẫn được lưu.",
+    "harnessReplacementAction": "Dùng lịch sử công khai",
+    "harnessReplacementReady": "Đã sẵn sàng. Gửi bản nháp để bắt đầu luồng mới.",
+    "harnessDeliveryUnknown": "Chưa xác nhận được kết quả của yêu cầu trước. Hệ thống đã dừng tự động thử lại. Hãy kiểm tra kết quả công cụ hoặc tệp dự án trước khi gửi lại.",
+    "harnessDeliveryNotSent": "Yêu cầu trước bị gián đoạn trước khi gửi. Bạn có thể tạo lại phản hồi cho tin nhắn đó.",
+    "harnessResumeUnverified": "Chưa xác minh được luồng {{harness}} ban đầu. Bản nháp đã được giữ lại. Hãy kiểm tra tài khoản Harness và dự án của cuộc trò chuyện.",
     "fork": "Tạo nhánh",
     "forkTitle": "Tạo nhánh từ lượt này?",
     "forkDescription": "Cuộc trò chuyện độc lập mới sẽ bao gồm lượt này và tất cả các lượt trước đó.",
@@ -1853,7 +1865,7 @@
       "column": "Backend",
       "eyebrow": "Kiến trúc tác nhân",
       "typeTitle": "Chọn cách tác nhân này hoạt động",
-      "typeDescription": "Loại tác nhân chi phối mọi cuộc trò chuyện trong Chat, Coding và Channel.",
+      "typeDescription": "Sau khi lưu, lựa chọn này áp dụng cho cuộc trò chuyện mới và những cuộc trò chuyện dùng mặc định của tác nhân này.",
       "nativeTitle": "Tác nhân QwenPaw gốc",
       "nativeBadge": "Gốc",
       "nativeDescription": "Sử dụng LLM, Skills, công cụ, bộ nhớ và runtime QwenPaw đã cấu hình.",
@@ -1885,7 +1897,10 @@
         "missing": "Chưa cài đặt",
         "disabled": "Đã tắt",
         "failed": "Kích hoạt thất bại"
-      }
+      },
+      "configureOnly": "Cấu hình",
+      "configureOnlyNamed": "Chỉ cấu hình {{name}}",
+      "inspecting": "Đang cấu hình {{name}}. Trò chuyện mặc định dùng {{current}}."
     },
     "create": "Tạo Agent",
     "createTitle": "Tạo Agent mới",
@@ -2574,7 +2589,8 @@
         "cancel": "Keep enabled"
       }
     },
-    "kindProtocol": "Giao thức"
+    "kindProtocol": "Giao thức",
+    "kindHarness": "Harness"
   },
   "codingMode": {
     "title": "Chế độ Lập trình",
@@ -4905,5 +4921,40 @@
   "authorBadges": {
     "official": "Chính thức Platform",
     "resourceMaintainer": "Người bảo trì tài nguyên"
+  },
+  "harnessSettings": {
+    "followingAgent": "Theo {{name}}",
+    "returnSettings": "Quay lại cài đặt Harness",
+    "continueSetup": "Tiếp tục thiết lập {{name}}",
+    "waitApproval": "Bạn có thể chuyển sau khi xử lý yêu cầu phê duyệt.",
+    "waitTurn": "Bạn có thể chuyển khi phản hồi kết thúc.",
+    "installZip": "Cài đặt từ ZIP",
+    "catalogEmpty": "Không có plugin Harness chính thức nào phù hợp. Bạn có thể cài đặt từ tệp ZIP trên máy.",
+    "unsavedProbe": "Kết quả kiểm tra cài đặt chưa lưu",
+    "draftChanged": "Bản nháp ban đầu đã thay đổi.",
+    "checkConnection": "Kiểm tra kết nối · {{name}}",
+    "nextTurn": "Tin nhắn tiếp theo sẽ do {{name}} xử lý",
+    "chatOnly": "Chỉ cuộc trò chuyện này",
+    "restore": "Khôi phục mặc định của tác nhân ({{name}})",
+    "chooseForChat": "Chọn Harness cho cuộc trò chuyện này, hiện tại là {{name}}",
+    "unavailableModel": "{{name}} không còn khả dụng.",
+    "emptyModels": "Harness này chưa cung cấp mô hình.",
+    "defaultHarness": "Harness mặc định",
+    "installedHarness": "Harness đã cài đặt",
+    "busy": "Harness đang kiểm tra kết nối hoặc chạy tác vụ. Các thay đổi vẫn còn trong biểu mẫu. Hãy lưu lại sau khi hoàn tất.",
+    "native": "Kết nối dịch vụ và chọn mô hình cho QwenPaw trong phần Mô hình.",
+    "binary": "Đường dẫn tệp thực thi {{name}}",
+    "binaryHelp": "Để trống để dùng tệp thực thi mặc định.",
+    "title": "Harness",
+    "scope": "Cấu hình môi trường chạy và tài khoản cho các harness như Codex và Claude Code trên thiết bị này. Mọi tác tử đều dùng chung các thiết lập này.",
+    "add": "Thêm plugin harness",
+    "override": "Thiết lập riêng cho tác tử này. Để trống để dùng mặc định của harness.",
+    "empty": "Chưa cài plugin harness nào. Bạn có thể thêm từ kho plugin.",
+    "connection": "Trạng thái kết nối",
+    "signedIn": "Đã đăng nhập",
+    "cliLogin": "Đã tìm thấy tệp thực thi. Đăng nhập bằng CLI trên thiết bị chạy QwenPaw.",
+    "missing": "Không tìm thấy tệp thực thi",
+    "check": "Kiểm tra lại",
+    "saved": "Đã lưu cài đặt thiết bị"
   }
 }

@@ -205,6 +205,16 @@ class ToolStream:
                 if key not in {"arguments"} and value is not None
             },
         )
+        if (
+            status == RunStatus.Completed
+            and "output_evidence" in payload
+            and not event.text
+        ):
+            if output:
+                # The terminal item omitted stdout; this item's deltas survived.
+                payload["output_evidence"] = "streamed"
+            elif payload["output_evidence"] == "unverified":
+                payload["output"] = None
         return DataContent(
             type=ContentType.DATA,
             data=payload,

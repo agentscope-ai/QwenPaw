@@ -254,7 +254,14 @@ export default function ModelSelector({
   // Focus search input when dropdown opens; clear query when closes
   useEffect(() => {
     if (open) {
-      setTimeout(() => searchInputRef.current?.focus(), 50);
+      const timer = window.setTimeout(() => {
+        const input = searchInputRef.current;
+        const dialog = input?.closest('[role="dialog"]');
+        // A harness switch can mount this search below the focused selector.
+        if (!dialog?.contains(document.activeElement))
+          input?.focus({ preventScroll: true });
+      }, 50);
+      return () => window.clearTimeout(timer);
     } else {
       setSearchQuery("");
     }

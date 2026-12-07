@@ -278,6 +278,7 @@ describe("PluginManagerPage", () => {
   it("selects the installed tab when no view param is present", () => {
     renderPage();
 
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
     expect(installedTab()).toHaveAttribute("aria-selected", "true");
     expect(
       screen.getByRole("tab", { name: "pluginManager.officialTitle" }),
@@ -458,6 +459,14 @@ describe("PluginManagerPage", () => {
 
     fireEvent.click(
       screen.getByRole("button", { name: "pluginManager.installBtn" }),
+    );
+    expect(env.openModal).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers local ZIP installation in the official Harness category", () => {
+    renderPage("/market?tab=plugins&view=official&category=harness");
+    fireEvent.click(
+      screen.getByRole("button", { name: "harnessSettings.installZip" }),
     );
     expect(env.openModal).toHaveBeenCalledTimes(1);
   });

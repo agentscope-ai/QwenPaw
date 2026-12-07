@@ -16,6 +16,9 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
+from agentscope.exception import ToolNotFoundError
+from agentscope.tool import Toolkit
+
 from .steer import current_steer, SteerMiddleware
 
 from .._session_request import is_ephemeral_request
@@ -106,6 +109,20 @@ def _bound_skill_loader_dirs(tools: Iterable[Any]) -> list[str]:
     return dirs
 
 
+class _DiscussionToolkit(Toolkit):
+    """Report the scope of an unavailable tool in a deferred-execution turn."""
+
+    async def check_tool_available(self, tool_name, activated_groups):
+        try:
+            return await super().check_tool_available(tool_name, activated_groups)
+        except ToolNotFoundError as exc:
+            raise ToolNotFoundError(
+                f"Tool '{tool_name}' is unavailable for this planning turn. "
+                "The user deferred execution. No operation was performed. "
+                "Check the current tool list when the user resumes."
+            ) from exc
+
+
 class AgentBuilder:
     """Compose an agent for each request.
 
@@ -143,8 +160,6 @@ class AgentBuilder:
         workspace tools.
 
         """
-        from agentscope.tool import Toolkit
-
         effective_skills = list(effective_skills or ())
         local_ws = self._get_local_workspace(ctx) if ctx else None
         if local_ws is not None:
@@ -181,7 +196,29 @@ class AgentBuilder:
 
         # Final pass: cover workspace + extras + memory in one filter.
         tools = self.apply_subagent_tool_whitelist(tools, request_context)
-        coding = agent_config.coding_mode.enabled
+        extras = getattr(ctx, "extras", {})
+        discussion = bool(extras.get("discussion_only"))
+        readonly = discussion or bool(extras.get("task_read_only"))
+        if readonly:
+            from ..agents.tools.file_io import read_file
+            from ..agents.tools.file_search import glob_search, grep_search
+
+            # Use the host's actual callables. A plugin of the same name
+            # cannot gain access to the read-only tool set.
+            allowed = (extras["chat_history_reader"],)
+            if not discussion:
+                allowed += (read_file, glob_search, grep_search)
+            tools = [
+                tool
+                for tool in tools
+                if any(
+                    getattr(tool, "_qp_tool_func", tool) is fn
+                    for fn in allowed
+                )
+            ]
+            if discussion:
+                return _DiscussionToolkit(tools=tools)
+        coding = agent_config.coding_mode.enabled and not readonly
         tools.sort(key=self._tool_name)
         make_toolkit = partial(Toolkit, tools=tools)
         if coding:
@@ -465,6 +502,37 @@ class AgentBuilder:
             request_context,
             governor,
         )
+        if (
+            getattr(ctx, "extras", {}).get("harness_public_history")
+            is not None
+        ):
+            from .._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
+            from ..app.chats.harness_history import (
+                HistoryReadArguments,
+                native_history_tool,
+            )
+
+            read = native_history_tool(
+                ctx.workspace.transcript_store,
+                ctx.session_id,
+                ctx.request.user_id or ctx.session_id,
+                ctx.request.channel,
+                active_attachment_turn=request_context.get(
+                    TRANSCRIPT_TURN_ID_CONTEXT_KEY
+                ),
+                discussion_only=bool(ctx.extras.get("discussion_only")),
+            )
+            ctx.extras["chat_history_reader"] = read
+            reader = self._wrap_tool(read, agent_id, request_context, governor)
+            reader.input_schema = HistoryReadArguments.model_json_schema()
+            if ctx.extras.get("discussion_only"):
+                reader.input_schema["properties"].pop("scope")
+                reader.description = (
+                    "Recall a previous public chat message by query or ref "
+                    "when needed to discuss the user's plan. Its ref "
+                    "identifies that message, even if it mentions a filename."
+                )
+            extra_tools.append(reader)
         (
             driver_tools,
             driver_prompt_hints,
@@ -555,6 +623,29 @@ class AgentBuilder:
         )
         if request_context.get("source") == "portability_adaptation":
             sys_prompt += _PORTABILITY_ADAPTATION_SYSTEM_RULES
+        if ctx.extras.get("discussion_only"):
+            sys_prompt += (
+                "\n\nThe user has deferred execution for this reply. Discuss "
+                "or confirm the plan using the conversation, then end the "
+                "reply. Describe the options as the user defined them. "
+                "This turn permits only public conversation recall. "
+                "When the user has already chosen an option and asked to "
+                "wait, acknowledge that choice. The later execution step "
+                "is the time to resolve file locations if needed."
+            )
+        if ctx.extras.get("resuming_read_plan"):
+            sys_prompt += (
+                "\n\nResume the user's selected read-only plan in this project. "
+                "Use project file tools for project files and the chat history "
+                "reader for uploads. Looking up an upload does not check the "
+                "project directory. Check available sources before asking for "
+                "paths. The earlier pause ended with this request. A tool "
+                "unavailable during planning can be available now; check "
+                "this turn's tool list. Use the file read status to determine "
+                "whether a read succeeded, and its contents for what the "
+                "file reports. Report an unmet condition only when the user "
+                "or the cited specification actually requires it."
+            )
 
         middlewares = self._build_middlewares(
             ctx,
@@ -583,6 +674,10 @@ class AgentBuilder:
             workspace_dir=workspace_dir,
             request_context=request_context,
             offloader=offloader,
+            harness_public_history=getattr(ctx, "extras", {}).get(
+                "harness_public_history"
+            ),
+            selected_read_plan=ctx.extras.get("selected_read_plan"),
             context_config=self._build_context_config(agent_config),
             context_manager=(
                 scroll.context_manager if scroll is not None else None
@@ -591,7 +686,9 @@ class AgentBuilder:
             governor=governor,
         )
 
-        if agent_config.coding_mode.enabled:
+        if agent_config.coding_mode.enabled and not (
+            ctx.extras.get("task_read_only") or ctx.extras.get("discussion_only")
+        ):
             code_tool = await toolkit.get_tool("run_code")
             code_tool.check_permission = (
                 agent._check_permission  # pylint: disable=protected-access

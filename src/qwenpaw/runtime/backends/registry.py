@@ -41,6 +41,32 @@ class _BackendRegistration:
     def assert_active(self):
         self._registry._validate(self)
 
+    @property
+    def device_fields(self):
+        return tuple(
+            field
+            for field in self.spec.config_fields
+            if field["name"] in self.spec.instance_settings_keys
+            and field.get("type") != "password"
+        )
+
+    def device_settings(self):
+        if not self.device_fields:
+            return {}
+        defaults = (self._context._instance.config or {}).get(
+            "harness_defaults", {}
+        )
+        values = (
+            defaults.get(self.spec.id) if isinstance(defaults, dict) else None
+        )
+        if not isinstance(values, dict):
+            return {}
+        return {
+            field["name"]: deepcopy(values[field["name"]])
+            for field in self.device_fields
+            if field["name"] in values
+        }
+
 
 class BackendRegistry:
     """Own each declaration by plugin generation and context identity."""

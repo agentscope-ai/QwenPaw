@@ -7,7 +7,6 @@ import {
   ExternalLink,
   LogOut,
   Network,
-  RefreshCw,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -32,6 +31,9 @@ export interface HarnessStatus {
 
 export interface HarnessText {
   hint: string;
+  checking: string;
+  cancel: string;
+  unconfirmed: string;
   account: string;
   binary: string;
   binaryHelp: string;
@@ -66,7 +68,7 @@ export interface SharedSettingsProps extends HarnessSettingsProps {
   backendId: string;
   providerName: string;
   text: HarnessText;
-  loginMode: "browser" | "external";
+  loginMode: "browser" | "external" | "cli";
   canDisconnect?: (status: HarnessStatus) => boolean;
 }
 
@@ -87,9 +89,12 @@ export function Settings({
     error,
     check,
     connect,
+    cancelLogin,
     disconnect,
     copyPath,
   } = useHarnessConnection({ value, open, backendId, text, loginMode });
+  const [showCliHelp, setShowCliHelp] = React.useState(false);
+  const helpId = React.useId();
   const binaryId = React.useId();
   const identity = status?.account?.email ?? status?.account?.username;
   const kind = status?.account?.type;
@@ -102,77 +107,7 @@ export function Settings({
   return (
     <div className={`harness-settings harness-${backendId}-settings`}>
       <style>{settingsCss}</style>
-      <p className="providerHint">{text.hint}</p>
-      <div className="binaryField">
-        <label className="binaryLabel" htmlFor={binaryId}>
-          {text.binary}
-        </label>
-        <Tooltip title={text.binaryHelp}>
-          <button
-            type="button"
-            className="helpIcon"
-            aria-label={text.binaryHelp}
-          >
-            <CircleHelp size={14} aria-hidden="true" focusable="false" />
-          </button>
-        </Tooltip>
-        <Input
-          id={binaryId}
-          value={String(value.binary ?? "")}
-          placeholder={text.binaryPlaceholder}
-          allowClear
-          onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-            onChange({ ...value, binary: event.target.value })
-          }
-          onBlur={(event: React.FocusEvent<HTMLInputElement>) =>
-            onChange({
-              ...value,
-              binary: event.target.value.trim() || undefined,
-            })
-          }
-          suffix={
-            <Button
-              type="text"
-              size="small"
-              aria-label={text.detect}
-              icon={
-                <RefreshCw size={14} aria-hidden="true" focusable="false" />
-              }
-              loading={checking}
-              onClick={() => void check()}
-            >
-              <span className="detectLabel">{text.detect}</span>
-            </Button>
-          }
-        />
-      </div>
-      {status?.runtime_path && (
-        <div className="binaryStatus detected">
-          <strong className="binaryStatusLabel">
-            <Check size={14} aria-hidden="true" focusable="false" />
-            {text.detected}
-          </strong>{" "}
-          <Tooltip title={status.runtime_path}>
-            <code className="binaryPath">{status.runtime_path}</code>
-          </Tooltip>{" "}
-          <Tooltip title={text.copy}>
-            <button
-              className="copyPathButton"
-              type="button"
-              aria-label={text.copy}
-              onClick={() => void copyPath(status.runtime_path!)}
-            >
-              <Copy size={13} aria-hidden="true" focusable="false" />
-            </button>
-          </Tooltip>
-        </div>
-      )}
-      {!checking && status && !status.installed && (
-        <p className="binaryStatus notDetected" role="status">
-          <CircleAlert size={14} aria-hidden="true" focusable="false" />
-          {text.notFound}
-        </p>
-      )}
+
       <div className="accountRow">
         <div className="accountState">
           <strong className="accountLabel">{text.account}</strong>
@@ -188,11 +123,36 @@ export function Settings({
             )}
             {status?.authenticated
               ? `${account}${identity ? ` · ${identity}` : ""}`
+              : checking
+              ? text.checking
+              : error || !status
+              ? text.unconfirmed
+              : !status.installed
+              ? text.notFound
               : text.notConnected}
           </span>
         </div>
         <div className="accountAction">
-          {!status?.authenticated && (
+          <Button
+            loading={checking}
+            disabled={connecting}
+            onClick={() => void check()}
+          >
+            {text.detect}
+          </Button>
+          {connecting && <Button onClick={cancelLogin}>{text.cancel}</Button>}
+          {loginMode === "cli" &&
+            status?.installed &&
+            !status.authenticated && (
+              <Button
+                aria-expanded={showCliHelp}
+                aria-controls={helpId}
+                onClick={() => setShowCliHelp(!showCliHelp)}
+              >
+                {text.connect}
+              </Button>
+            )}
+          {loginMode !== "cli" && !status?.authenticated && (
             <Button
               icon={
                 <ExternalLink size={14} aria-hidden="true" focusable="false" />
@@ -214,9 +174,80 @@ export function Settings({
           )}
         </div>
       </div>
-      {!status?.authenticated && status?.installed && (
+      {loginMode === "cli" && showCliHelp && (
+        <p className="authHint" id={helpId}>
+          {text.authHint}
+        </p>
+      )}
+      {loginMode !== "cli" && !status?.authenticated && status?.installed && (
         <p className="authHint">{text.authHint}</p>
       )}
+      <details
+        className="runtimeDetails"
+        open={(status && !status.installed) || error ? true : undefined}
+      >
+        <summary>{text.binary}</summary>
+        <div className="binaryField">
+          <label className="binaryLabel" htmlFor={binaryId}>
+            {text.binary}
+          </label>
+          <Tooltip title={text.binaryHelp}>
+            <button
+              type="button"
+              className="helpIcon"
+              aria-label={text.binaryHelp}
+            >
+              <CircleHelp size={14} aria-hidden="true" focusable="false" />
+            </button>
+          </Tooltip>
+          <Input
+            id={binaryId}
+            value={String(value.binary ?? "")}
+            placeholder={text.binaryPlaceholder}
+            allowClear
+            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+              onChange({ ...value, binary: event.target.value })
+            }
+            onBlur={(event: React.FocusEvent<HTMLInputElement>) =>
+              onChange({
+                ...value,
+                binary: event.target.value.trim() || undefined,
+              })
+            }
+          />
+        </div>
+        {status?.installed && (
+          <div className="binaryStatus detected">
+            <strong className="binaryStatusLabel">
+              <Check size={14} aria-hidden="true" focusable="false" />
+              {text.detected}
+            </strong>{" "}
+            {status.runtime_path && (
+              <>
+                <Tooltip title={status.runtime_path}>
+                  <code className="binaryPath">{status.runtime_path}</code>
+                </Tooltip>{" "}
+                <Tooltip title={text.copy}>
+                  <button
+                    className="copyPathButton"
+                    type="button"
+                    aria-label={text.copy}
+                    onClick={() => void copyPath(status.runtime_path!)}
+                  >
+                    <Copy size={13} aria-hidden="true" focusable="false" />
+                  </button>
+                </Tooltip>
+              </>
+            )}
+          </div>
+        )}
+        {!checking && status && !status.installed && (
+          <p className="binaryStatus notDetected" role="status">
+            <CircleAlert size={14} aria-hidden="true" focusable="false" />
+            {text.notFound}
+          </p>
+        )}
+      </details>
       {status?.authenticated && (
         <p className="chatSettingsHint">{text.chatSettingsHint}</p>
       )}

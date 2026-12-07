@@ -54,9 +54,11 @@ class Runtime:
         *,
         workspace: Any,
         app_services: Any,
+        project_harness_history: bool = False,
     ) -> None:
         self.workspace = workspace
         self.app_services = app_services
+        self.project_harness_history = project_harness_history
 
     async def run(self, request: Any) -> AsyncGenerator[Any, None]:
         """Stream one agent turn and release its Provider resources."""
@@ -95,6 +97,60 @@ class Runtime:
                 None  # pylint: disable=protected-access
             )
         ctx = self._build_context(request)
+        if self.project_harness_history:
+            from .._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
+            from ..app.chats.continuity import (
+                discussion_only_turn,
+                effective_read_only,
+            )
+            from ..app.chats.harness_history import is_continuation
+
+            identity = dict(
+                session_id=request.session_id,
+                user_id=request.user_id or request.session_id,
+                channel=request.channel,
+            )
+            # File transport hints and retrieved history are not user directives.
+            current = request.input[-1] if request.input else None
+            last_text = (
+                "\n".join(
+                    part.text for part in current.content
+                    if getattr(part, "type", None) == "text" and part.text
+                )
+                if current and (current.role or "user") == "user" else ""
+            )
+            ctx.extras["discussion_only"] = discussion_only_turn(last_text)
+            state = await asyncio.to_thread(
+                self.workspace.transcript_store.harness_resume_state,
+                harness="qwenpaw",
+                **identity,
+            )
+            ctx.extras["task_read_only"] = effective_read_only(
+                state.get("task_read_only", False), last_text
+            )
+            continuing = is_continuation(last_text)
+            if ctx.extras["task_read_only"] and not ctx.extras["discussion_only"]:
+                ctx.extras["selected_read_plan"] = state.get("selected_plan_ref")
+                ctx.extras["resuming_read_plan"] = continuing and bool(
+                    ctx.extras["selected_read_plan"]
+                )
+            ctx.extras["harness_public_history"] = await asyncio.to_thread(
+                self.workspace.transcript_store.public_handoff,
+                **identity,
+                budget=16 * 1024,
+                foreign_only=True,
+                native_messages=True,
+                continuing=continuing,
+                include_attachments=not ctx.extras["discussion_only"],
+                active_attachment_turn=(
+                    (getattr(request, "request_context", None) or {}).get(
+                        TRANSCRIPT_TURN_ID_CONTEXT_KEY
+                    )
+                    if request.channel == "console" and current
+                    and any(part.type == "file" for part in current.content or ())
+                    else None
+                ),
+            )
         hooks = self.workspace.plugins.hook_registry
 
         envelope = Envelope(session_id=ctx.session_id)
@@ -682,7 +738,13 @@ class Runtime:
             workspace_dir=workspace_dir,
             workspace=self.workspace,
             app_services=self.app_services,
-            input_msgs=_request_input_to_msgs(request.input),
+            input_msgs=_request_input_to_msgs(
+                request.input,
+                managed_console_files=(
+                    self.project_harness_history
+                    and request.channel == "console"
+                ),
+            ),
         )
 
     @staticmethod

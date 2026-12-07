@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, within } from "@testing-library/react";
+import { renderWithProviders as render } from "@/test/common_setup";
 import { useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   OfficialPluginCatalogEntry,
   PluginInfo,
 } from "@/api/modules/plugin";
-import { renderWithProviders as render } from "@/test/common_setup";
 import { OfficialPluginList } from "./OfficialPluginList";
 
 const hoisted = vi.hoisted(() => ({
@@ -76,56 +76,73 @@ describe("OfficialPluginList", () => {
     vi.restoreAllMocks();
   });
 
-  it("opens with the linked category selected and clears it from the URL when choosing All", () => {
+  it("opens the linked category and keeps the URL in sync when the user changes it", () => {
     hoisted.plugins.push(
-      makeEntry("1.0.0", {
-        id: "codex-1.0.0",
-        plugin_id: "qwenpaw-harness-codex",
-        name: "Codex Harness",
-        kind: "harness",
-      }),
       makeEntry("1.0.0"),
+      makeEntry("1.0.0", {
+        plugin_id: "codex",
+        name: "Codex",
+        kind: "Harness",
+      }),
     );
-    function LocationProbe() {
-      return (
-        <output data-testid="search-params">{useLocation().search}</output>
-      );
+    function CurrentSearch() {
+      return <output>{useLocation().search}</output>;
     }
     render(
       <>
         <OfficialPluginList onInstalled={vi.fn()} />
-        <LocationProbe />
+        <CurrentSearch />
       </>,
       {
         initialEntries: ["/market?tab=plugins&view=official&category=harness"],
       },
     );
-
     expect(
-      screen.getByRole("article", { name: "Codex Harness" }),
+      screen.getByRole("button", {
+        name: "pluginManager.kindHarness",
+        pressed: true,
+      }),
     ).toBeVisible();
+    expect(screen.getByRole("article", { name: "Codex" })).toBeVisible();
     expect(screen.queryByRole("article", { name: "Creator" })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "pluginManager.kindHarness" }),
-    ).toHaveAttribute("aria-pressed", "true");
-
     fireEvent.click(
       screen.getByRole("button", { name: "pluginManager.marketAll" }),
     );
-
-    expect(screen.getAllByRole("article")).toHaveLength(2);
-    expect(screen.getByTestId("search-params").textContent).toBe(
+    expect(screen.getByRole("status")).toHaveTextContent(
       "?tab=plugins&view=official",
     );
-
+    expect(screen.getByRole("status")).not.toHaveTextContent("category=");
+    expect(screen.getAllByRole("article")).toHaveLength(2);
     fireEvent.click(
       screen.getByRole("button", { name: "pluginManager.kindTool" }),
     );
-
-    expect(screen.queryByRole("article", { name: "Codex Harness" })).toBeNull();
-    expect(screen.getByTestId("search-params").textContent).toBe(
+    expect(screen.getByRole("status")).toHaveTextContent(
       "?tab=plugins&view=official&category=tool",
     );
+    expect(screen.queryByRole("article", { name: "Codex" })).toBeNull();
+  });
+
+  it("keeps a linked category selected when it has no published entries", () => {
+    hoisted.plugins.push(makeEntry("1.0.0"));
+    render(<OfficialPluginList onInstalled={vi.fn()} />, {
+      initialEntries: ["/market?tab=plugins&view=official&category=harness"],
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "pluginManager.kindHarness",
+        pressed: true,
+      }),
+    ).toBeVisible();
+    expect(screen.getByText("harnessSettings.catalogEmpty")).toBeVisible();
+    expect(screen.queryByRole("article")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("pluginManager.filterByName"), {
+      target: { value: "Codex" },
+    });
+    expect(screen.getByText("harnessSettings.catalogEmpty")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "pluginManager.marketAll" }),
+    );
+    expect(screen.getByText("pluginManager.noMatchingPlugins")).toBeVisible();
   });
 
   it("filters Harness plugins by the linked plugin ID and keeps search editable", () => {

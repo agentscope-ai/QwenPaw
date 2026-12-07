@@ -1,7 +1,7 @@
 {
   "id": "qwenpaw-harness-codex",
   "name": "Codex Harness",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Optional Codex app-server backend",
   "author": "QwenPaw Team",
   "type": "general",
@@ -13,7 +13,7 @@
     "min": "2.3.0b1"
   },
   "sdk": {
-    "version": "1.1.0",
+    "version": "1.3.0",
     "capabilities": [
       "harnesses"
     ]

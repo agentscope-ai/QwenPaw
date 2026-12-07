@@ -1,0 +1,173 @@
+import { request } from "@/api/request";
+import { chatApi } from "@/api/modules/chat";
+
+export interface HarnessPreferences {
+  model?: string | null;
+  reasoning_effort?: string | null;
+  approval_preset?: string | null;
+}
+
+export interface SessionBackendView {
+  backend_id: string | null;
+  effective_harness?: string;
+  delivery_notice?: "unknown" | "not_sent" | null;
+  settings: Record<string, HarnessPreferences>;
+}
+
+export type SessionBackendUpdate =
+  | {
+      backend_id: string | null;
+      settings?: HarnessPreferences;
+      preferences_only?: false;
+    }
+  | {
+      backend_id: string;
+      settings: HarnessPreferences;
+      preferences_only: true;
+    };
+
+export const defaultBackendView: SessionBackendView = {
+  backend_id: null,
+  settings: {},
+};
+const key = (agent: string, session: string) =>
+  JSON.stringify(["qwenpaw-session-backend", agent, session]);
+
+export function startBackendDraft(agent: string, backend?: string) {
+  if (backend) {
+    sessionStorage.setItem(
+      key(agent, "new"),
+      JSON.stringify({ backend_id: backend, settings: {} }),
+    );
+  } else {
+    sessionStorage.removeItem(key(agent, "new"));
+  }
+}
+
+export function pendingBackend(
+  agent: string,
+  session: string,
+): SessionBackendView | null {
+  const raw = sessionStorage.getItem(key(agent, session));
+  if (!raw) return null;
+  try {
+    const draft = JSON.parse(raw);
+    if (
+      draft &&
+      (typeof draft.backend_id === "string" || draft.backend_id === null) &&
+      draft.settings &&
+      typeof draft.settings === "object" &&
+      !Array.isArray(draft.settings)
+    )
+      return draft;
+  } catch {
+    // An interrupted or older draft can be discarded without changing the chat.
+  }
+  sessionStorage.removeItem(key(agent, session));
+  return null;
+}
+
+export function migratePendingBackend(agent: string, from: string, to: string) {
+  if (from === to) return;
+  const value = sessionStorage.getItem(key(agent, from));
+  if (value) {
+    sessionStorage.setItem(key(agent, to), value);
+    sessionStorage.removeItem(key(agent, from));
+  }
+}
+
+export function withPendingBackend(
+  body: Record<string, unknown>,
+  agent: string,
+  session: string,
+) {
+  const view = pendingBackend(agent, session);
+  if (!view) return body;
+  const context = (body.request_context ?? {}) as Record<string, unknown>;
+  const target = view.backend_id ?? context.expected_session_backend;
+  const settings =
+    typeof target === "string" ? view.settings[target] : undefined;
+  const draftSettings = Object.fromEntries(
+    Object.entries(view.settings).filter(
+      ([id, prefs]) => id !== target && Object.keys(prefs).length > 0,
+    ),
+  );
+  const hasActivePreferences = Object.keys(settings ?? {}).length > 0;
+  const hasOtherPreferences = Object.keys(draftSettings).length > 0;
+  if (!view.backend_id && !hasActivePreferences && !hasOtherPreferences)
+    return body;
+  return {
+    ...body,
+    request_context: {
+      ...context,
+      session_backend: {
+        backend_id: view.backend_id ?? (hasActivePreferences ? target : null),
+        settings,
+        ...(!view.backend_id &&
+          hasActivePreferences && { preferences_only: true }),
+        ...(hasOtherPreferences && { draft_settings: draftSettings }),
+      },
+    },
+  };
+}
+
+export async function loadBackend(
+  agent: string,
+  session: string,
+  chat?: string | null,
+) {
+  const draft = pendingBackend(agent, session);
+  if (!chat) return draft ?? defaultBackendView;
+  const saved = await chatApi.getChatHarness(chat, agent);
+  if (draft && saved.backend_id === draft.backend_id) {
+    const confirmed = Object.entries(draft.settings).every(([backend, prefs]) =>
+      Object.entries(prefs).every(
+        ([field, value]) =>
+          saved.settings[backend]?.[field as keyof HarnessPreferences] ===
+          value,
+      ),
+    );
+    if (confirmed) {
+      sessionStorage.removeItem(key(agent, session));
+      return saved;
+    }
+  }
+  // The first request can allocate the chat just before its selection is persisted.
+  return draft && !saved.backend_id ? draft : saved;
+}
+
+export async function saveBackend(
+  agent: string,
+  session: string,
+  chat: string | null | undefined,
+  current: SessionBackendView,
+  update: SessionBackendUpdate,
+) {
+  const { backend_id: backend, settings: changes } = update;
+  const settings = { ...current.settings };
+  if (backend && changes) {
+    const merged = { ...settings[backend], ...changes };
+    settings[backend] = Object.fromEntries(
+      Object.entries(merged).filter(([, value]) => value != null),
+    );
+  }
+  const next = {
+    ...current,
+    backend_id: update.preferences_only ? current.backend_id : backend,
+    settings,
+  };
+  if (!chat) {
+    sessionStorage.setItem(key(agent, session), JSON.stringify(next));
+    return next;
+  }
+  const result = await request<SessionBackendView>(
+    `/chats/${encodeURIComponent(chat)}/harness`,
+    {
+      method: "PUT",
+      headers: { "X-Agent-Id": agent },
+      body: JSON.stringify(update),
+    },
+  );
+  sessionStorage.removeItem(key(agent, session));
+  return result;
+}

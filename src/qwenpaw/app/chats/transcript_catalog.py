@@ -394,7 +394,11 @@ class TranscriptCatalog:
             )
             with staging as directory:
                 path = Path(directory) / target.name if directory else target
-                store = TranscriptStore(path, storage_id=storage_id)
+                store = TranscriptStore(
+                    path,
+                    storage_id=storage_id,
+                    attachment_workspace=self._workspace_dir,
+                )
                 try:
                     if not (
                         store.has_session(
@@ -488,6 +492,7 @@ class TranscriptCatalog:
                         TranscriptStore(
                             path,
                             storage_id=storage_id,
+                            attachment_workspace=self._workspace_dir,
                             create=False,
                         ),
                     )
@@ -597,6 +602,36 @@ class TranscriptCatalog:
             with self._condition:
                 handle.running_turns.add(str(kwargs["turn_id"]))
 
+    def delivery_status(self, *, turn_id: str, **identity: Any) -> str | None:
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.delivery_status(
+                session_id=identity["session_id"],
+                turn_id=turn_id,
+            )
+
+    def latest_delivery_notice(self, **identity: Any) -> str | None:
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.latest_delivery_notice(
+                session_id=identity["session_id"]
+            )
+
+    def record_delivery(
+        self, *, turn_id: str, phase: str, data: dict, **identity: Any
+    ) -> None:
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                raise ValueError("submission transcript missing")
+            handle.store.record_delivery(
+                session_id=identity["session_id"],
+                turn_id=turn_id,
+                phase=phase,
+                data=data,
+            )
+
     def read_provider_state(self, **identity: Any) -> dict[str, Any]:
         """Read native session and Turn bindings for one conversation."""
         with self._lease(create=False, **identity) as handle:
@@ -608,6 +643,95 @@ class TranscriptCatalog:
                 }
             return handle.store.read_provider_state(
                 session_id=identity["session_id"],
+            )
+
+    def harness_resume_state(self, *, harness: str, **identity: Any) -> dict:
+        """Look up a Harness thread only inside the caller's conversation."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return {
+                    "binding": None,
+                    "receipt": None,
+                    "diverged": False,
+                    "has_history": False,
+                }
+            return handle.store.harness_resume_state(
+                session_id=identity["session_id"],
+                harness=harness,
+            )
+
+    def legacy_harness(self, **identity):
+        with self._lease(create=False, **identity) as handle:
+            if handle:
+                return handle.store.legacy_harness(
+                    session_id=identity["session_id"]
+                )
+            return None
+
+    def authorize_harness_replacement(
+        self, *, harness, revision, cwd, **identity
+    ):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                raise ValueError("Conversation history is unavailable.")
+            handle.store.authorize_harness_replacement(
+                session_id=identity["session_id"],
+                harness=harness,
+                revision=revision,
+                cwd=cwd,
+            )
+
+    def public_handoff(
+        self,
+        *,
+        budget,
+        after_turn=0,
+        foreign_only=False,
+        continuing=False,
+        standing_only=False,
+        native_messages=False,
+        include_attachments=True,
+        active_attachment_turn=None,
+        **identity,
+    ):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                if foreign_only or standing_only:
+                    return [] if native_messages else ""
+                raise ValueError("Conversation history is unavailable.")
+            return handle.store.public_handoff(
+                session_id=identity["session_id"],
+                budget=budget,
+                after_turn=after_turn,
+                foreign_only=foreign_only,
+                standing_only=standing_only,
+                continuing=continuing,
+                native_messages=native_messages,
+                active_attachment_turn=active_attachment_turn,
+                attachment_workspace=self._workspace_dir
+                if include_attachments and identity["channel"] == "console"
+                else None,
+            )
+
+    def read_public_history(
+        self, *, session_id, user_id, channel, include_attachments=True, **arguments
+    ):
+        with self._lease(
+            create=False,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        ) as handle:
+            if handle is None:
+                from .harness_history import HISTORY_REFERENCE_UNAVAILABLE
+
+                raise ValueError(HISTORY_REFERENCE_UNAVAILABLE)
+            return handle.store.read_public_history(
+                session_id=session_id,
+                attachment_workspace=self._workspace_dir
+                if channel == "console" and include_attachments
+                else None,
+                **arguments,
             )
 
     def read_legacy_turn_blocks(self, **identity: Any) -> dict:
@@ -1346,6 +1470,12 @@ class TranscriptCatalog:
             if snapshot is not None:
                 result.append((session_id, channel, snapshot.state))
         return result
+
+    def regeneration_input(self, *, turn_id, **identity):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.regeneration_input(turn_id=turn_id, **identity)
 
     def find_turn_for_message(self, **kwargs: Any) -> str | None:
         session_id = str(kwargs["session_id"])

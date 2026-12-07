@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from pathlib import Path
@@ -49,6 +50,7 @@ class HarnessAttachmentKind(str, Enum):
 class HarnessEventKind(str, Enum):
     SESSION_BOUND = "session_bound"
     TURN_BOUNDARY = "turn_boundary"
+    INPUT_ACCEPTED = "input_accepted"
     TEXT_DELTA = "text_delta"
     REASONING_DELTA = "reasoning_delta"
     TOOL_STARTED = "tool_started"
@@ -81,6 +83,28 @@ class HarnessEvent:
     item_id: str = ""
     tool_name: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+
+
+def public_harness_refusal(value: Any) -> dict[str, str] | None:
+    """Build the live and stored error from public fields, never raw provider prose."""
+    if (
+        not isinstance(value, dict)
+        or value.get("code") != "harness_provider_refusal"
+    ):
+        return None
+    result = {"code": "harness_provider_refusal"}
+    message = "The provider received this request and declined to complete it."
+    if value.get("reason") == "reasoning_extraction":
+        result["reason"] = "reasoning_extraction"
+        message += " (reasoning_extraction)"
+    request_id = value.get("request_id")
+    if isinstance(request_id, str) and re.fullmatch(
+        r"req_[A-Za-z0-9]{1,96}", request_id
+    ):
+        result["request_id"] = request_id
+        message += f" Request ID: {request_id}"
+    result["message"] = message
+    return result
 
 
 @dataclass(frozen=True)
@@ -132,6 +156,7 @@ class HarnessCapabilities:
     external_history: bool = False
     commands: tuple[HarnessCommand, ...] = ()
     approval_presets: tuple[HarnessApprovalPreset, ...] = ()
+    session_handoff: bool = False
 
     def __post_init__(self):
         for attribute in fields(self):
@@ -197,6 +222,8 @@ class HarnessStatus:
     runtime_source: str | None = None
     error: str | None = None
     available: bool = False
+    # Set when the runtime needs an account even if login happens in its CLI.
+    requires_authentication: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -370,6 +397,10 @@ class HarnessCallContext:
         Callable[..., Awaitable[HarnessApprovalDecision]] | None
     ) = field(default=None, repr=False, compare=False)
 
+    # Slash commands can act on the same host-owned native thread as ordinary turns.
+    managed_session: bool = False
+    thread_binding: HarnessThreadBinding | None = None
+
     async def request_approval(
         self,
         summary: HarnessApprovalSummary,
@@ -389,6 +420,67 @@ class HarnessCallContext:
 class HarnessRunRequest:
     prompt: str
     attachments: tuple[HarnessAttachment, ...] = ()
+    delivery_id: str = ""
+
+
+@dataclass(frozen=True)
+class HarnessThreadBinding:
+    """Last native thread registered for this chat, backend and working directory."""
+
+    namespace: str
+    thread_id: str
+    receipt: str | None = None
+
+
+@dataclass(frozen=True)
+class HarnessPreparedTurn:
+    """An open submission handle and the native facts the adapter can verify."""
+
+    namespace: str
+    thread_id: str
+    handle: Any = field(repr=False, compare=False)
+    verified_receipt: str | None = None
+    max_handoff_bytes: int | None = None
+    verified_complete: bool = False
+
+    def __post_init__(self):
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in (self.namespace, self.thread_id)
+        ):
+            raise SDKError(
+                "A prepared turn requires a native namespace and thread ID"
+            )
+        if self.max_handoff_bytes is not None and self.max_handoff_bytes < 0:
+            raise SDKError("Invalid target handoff budget")
+
+
+class HarnessSwitchingBackend(Protocol):
+    """Optional SDK contract for plugins advertising session_handoff."""
+
+    async def verify_thread(
+        self,
+        context: HarnessCallContext,
+        *,
+        binding: HarnessThreadBinding,
+    ) -> None:
+        """Read the current account and branch without opening or writing a turn."""
+        ...
+
+    def prepare_turn(
+        self,
+        context: HarnessCallContext,
+        binding: HarnessThreadBinding | None,
+    ) -> AbstractAsyncContextManager[HarnessPreparedTurn]:
+        ...
+
+    def run_prepared(
+        self,
+        context: HarnessCallContext,
+        prepared: HarnessPreparedTurn,
+        request: HarnessRunRequest,
+    ) -> AsyncIterator[HarnessEvent]:
+        ...
 
 
 class HarnessBackend(Protocol):
@@ -553,6 +645,9 @@ __all__ = [
     "HarnessSkillDefinition",
     "HarnessMCPServerDefinition",
     "HarnessBackend",
+    "HarnessThreadBinding",
+    "HarnessPreparedTurn",
+    "HarnessSwitchingBackend",
     "HarnessArchiveBackend",
     "HarnessOperationNotSupportedError",
     "MCPTransport",

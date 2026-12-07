@@ -33,6 +33,7 @@ class Plugin:
                     tool_stream=True,
                     session_resume=True,
                     fork_mode="turn",
+                    session_handoff=True,
                     attachments=True,
                     qwenpaw_skills_projection=True,
                     qwenpaw_mcp_projection=True,

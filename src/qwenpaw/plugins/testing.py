@@ -285,6 +285,7 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
         self._http_app.state.multi_agent_manager = self._workspace_manager
         self._http_app.state.app_services = self._app_services
         self._http_app.state.plugin_registry = self._loader.registry
+        self._http_app.state.plugin_loader = self._loader
         self._loader.registry.set_plugin_http_app(self._http_app)
         return self
 

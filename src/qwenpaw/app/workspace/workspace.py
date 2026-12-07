@@ -60,7 +60,11 @@ from ..chats.transcript_recorder import (
 from ..chats.utils import session_state_to_messages
 from ..crons.manager import CronManager
 from ..crons.repo.json_repo import JsonJobRepository
-from ...config.config import load_agent_config, load_agent_config_async
+from ...config.config import (
+    agent_backend_settings,
+    load_agent_config,
+    load_agent_config_async,
+)
 from ...utils.logging import sanitize_log_value
 from ...plugins._events import observe_stream as _sdk_observe_stream
 
@@ -496,6 +500,36 @@ class Workspace:  # pylint: disable=too-many-public-methods
             finally:
                 await stream.aclose()
 
+    async def chat_harness(self, config, chat):
+        """Resolve explicit selection, legacy ownership, then the agent default."""
+        from ...runtime.backends.session import resolve_chat_harness
+
+        return await resolve_chat_harness(
+            config.backend, chat, self.transcript_store
+        )
+
+    async def harness_project(self, config, chat):
+        """Resolve the same primary project for submission and native forks."""
+        from ...services.project_directory import (
+            agent_project_dirs_from_config,
+            resolve_effective_project_dirs,
+            session_project_dirs_raw_from_meta,
+        )
+
+        dirs = await run_sync_io(
+            resolve_effective_project_dirs,
+            self.workspace_dir,
+            agent_project_dirs=agent_project_dirs_from_config(config),
+            session_project_dirs=session_project_dirs_raw_from_meta(
+                chat.meta if chat else None
+            ),
+        )
+        if not dirs.primary.exists:
+            raise ValueError(
+                f"Project directory unavailable: {dirs.primary_path}"
+            )
+        return dirs.primary_path
+
     async def _stream_query(
         self,
         request: Any,
@@ -505,31 +539,70 @@ class Workspace:  # pylint: disable=too-many-public-methods
         Drop-in replacement for the old ``Runner.stream_query()``.
         """
         config = await load_agent_config_async(self.agent_id)
-        backend = config.backend
+        context = dict(getattr(request, "request_context", None) or {})
+        persistent_console = (
+            request.channel == "console" and not is_ephemeral_request(request)
+        )
+        chat = None
+        if persistent_console and self.chat_manager:
+            chat_id = await self.chat_manager.get_chat_id_by_session(
+                request.session_id,
+                request.channel,
+                request.user_id or request.session_id,
+            )
+            if chat_id:
+                chat = await self.chat_manager.get_chat(chat_id)
+        backend = await self.chat_harness(config, chat)
+        expected = context.get("expected_session_backend")
+        if persistent_console and expected is not None and expected != backend:
+            raise ValueError(
+                "The chat Harness changed. Review the selection before sending."
+            )
         if backend != "qwenpaw":
-            request_context = dict(
-                getattr(request, "request_context", None) or {},
-            )
-            if request_context.get("source") == "portability_adaptation":
+            if context.get("source") == "portability_adaptation":
                 raise PermissionError(
-                    "PawPort compatibility workers require the qwenpaw "
-                    "backend",
+                    "PawPort compatibility workers require the qwenpaw backend"
                 )
-            settings = dict(getattr(config, "backend_settings", {}))
-            backend_controls = request_context.pop(
-                "backend_controls",
-                {},
+            settings = agent_backend_settings(config, backend)
+            saved = (
+                (
+                    (chat.meta.get("runtime_context") or {}).get(
+                        "harness_settings"
+                    )
+                    or {}
+                ).get(backend, {})
+                if chat
+                else {}
             )
-            if isinstance(backend_controls, dict):
-                settings.update(backend_controls)
+            for key in ("model", "reasoning_effort"):
+                if saved.get(key):
+                    settings[key] = saved[key]
+            controls = context.get("backend_controls") or saved.get(
+                "approval_preset"
+            )
+            if controls:
+                settings.update(
+                    self.backend_runtime.approval_preset_settings(
+                        backend, controls
+                    )
+                )
+            cwd = (
+                await self.harness_project(config, chat)
+                if persistent_console
+                else self.workspace_dir
+            )
             stream = self.backend_runtime.stream(
                 backend,
                 request,
                 settings,
-                cwd=self.workspace_dir,
+                cwd=cwd,
             )
         else:
-            rt = Runtime(workspace=self, app_services=self._app_services)
+            rt = Runtime(
+                workspace=self,
+                app_services=self._app_services,
+                project_harness_history=bool(chat and self.transcript_store),
+            )
             stream = rt.run(request)
         transcript_store = (
             None if is_ephemeral_request(request) else self.transcript_store
@@ -582,10 +655,15 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     exc_info=True,
                 )
                 raise
+            if backend != "qwenpaw":
+                await self.backend_runtime.resume_binding(
+                    backend, identity, cwd=cwd
+                )
         recorder = TranscriptRecorder(
             store=transcript_store,
             request=request,
             legacy_messages=legacy_messages,
+            harness=backend,
         )
         del legacy_messages
         control = None
@@ -691,6 +769,15 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 control.scope = f"{self.agent_id}:{identity_key}"
                 self.steer_runs[identity_key] = control
                 token = current_steer.set(control)
+                await run_sync_io(
+                    transcript_store.record_delivery,
+                    session_id=recorder._session_id,
+                    user_id=recorder._user_id,
+                    channel=request_channel,
+                    turn_id=recorder.turn_id,
+                    phase="dispatch",
+                    data={"harness": backend},
+                )
             async for item in stream:
                 terminal = isinstance(item, AgentResponse) and item.status in (
                     RunStatus.Completed,

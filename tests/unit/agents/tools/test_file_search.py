@@ -17,6 +17,7 @@ from qwenpaw.agents.tools.file_search import (
     _MAX_MATCHES,
     _MAX_OUTPUT_CHARS,
     _walk_and_grep,
+    glob_search,
 )
 
 # ---------------------------------------------------------------------------
@@ -29,6 +30,25 @@ def temp_dir():
     """Create a temporary directory that is cleaned up after the test."""
     with tempfile.TemporaryDirectory() as td:
         yield Path(td)
+
+
+@pytest.mark.asyncio
+async def test_glob_alternatives_are_not_evidence_of_missing_files(
+    temp_dir, monkeypatch,
+):
+    from qwenpaw.agents.tools import file_search
+
+    monkeypatch.setattr(file_search, "get_tool_base_dir", lambda: temp_dir)
+    for name in ("first.ini", "second.txt"):
+        (temp_dir / name).touch()
+    pattern = "{first.ini,second.txt}"
+    unmatched = await glob_search(pattern)
+    assert "Search for each filename separately" in unmatched.content[0].text
+    matched = await glob_search("first.ini")
+    assert matched.content[0].text == "first.ini"
+    (temp_dir / pattern).touch()
+    literal = await glob_search(pattern)
+    assert literal.content[0].text == pattern
 
 
 class FakeCancel:

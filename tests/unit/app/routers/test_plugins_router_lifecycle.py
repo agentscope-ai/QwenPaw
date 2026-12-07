@@ -1355,6 +1355,14 @@ class TestUploadPluginRoute:
         assert response.status_code == 400
         assert ".zip" in response.json()["detail"]
 
+    def test_damaged_zip_is_400(self):
+        response = _client(_loader_stub([])).post(
+            "/api/plugins/upload",
+            files={"file": ("plug.zip", b"incomplete archive")},
+        )
+        assert response.status_code == 400
+        assert "damaged ZIP" in response.json()["detail"]
+
     async def test_empty_filename_is_rejected(self):
         """Probed at the handler: the multipart layer answers 422 for an
         empty filename before ``upload_plugin`` ever runs."""

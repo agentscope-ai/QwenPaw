@@ -32,6 +32,7 @@ export interface PluginInfo {
   /** Whether the plugin is currently loaded in memory. */
   loaded: boolean;
   status?: string;
+  diagnostics?: string[];
   /** Primary capability type declared in plugin.json. */
   plugin_type: PluginType;
   /** Frontend JS entry-point path (if any). */

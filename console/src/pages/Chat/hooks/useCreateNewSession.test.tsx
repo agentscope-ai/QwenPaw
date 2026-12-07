@@ -94,7 +94,7 @@ describe("useCreateNewSession", () => {
       await result.current();
     });
     expect(modelViewUrl(agent, { sessionId: "new" })).toBe(
-      "/chats/thinking-default",
+      "/chats/thinking-default?harness=qwenpaw",
     );
     expect(withPendingModel({}, agent, "new")).toEqual({});
     expect(withPendingThinking({}, agent, "new")).toEqual({});

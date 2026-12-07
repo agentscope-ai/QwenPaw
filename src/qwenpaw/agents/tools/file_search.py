@@ -1137,7 +1137,8 @@ async def glob_search(
 
     Args:
         pattern (`str`):
-            Glob pattern to match.
+            One path pattern. Braces are literal. To look for several
+            specific filenames, search for each one separately.
         path (`str`, optional):
             Root directory to search from.  Defaults to the project
             directory.
@@ -1175,6 +1176,12 @@ async def glob_search(
         )
 
     if not results:
+        if re.search(r"\{[^{}]*,[^{}]*\}", pattern):
+            return _make_response(
+                f"No match for the literal pattern {pattern!r}. "
+                "Brace alternatives were not expanded. Search for each "
+                "filename separately to check whether it exists.",
+            )
         return _make_response(f"No files matched pattern: {pattern}")
 
     text = "\n".join(results)

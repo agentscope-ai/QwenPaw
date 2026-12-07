@@ -319,6 +319,10 @@ class QwenPawAgent(Agent):
     # middleware says it emits them. ``_reasoning`` then merges them live
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
+    _harness_public_history: list[tuple[str, str]] | None = None
+    _harness_prior_ids: frozenset[str] = frozenset()
+    _selected_read_plan: list[str] | None = None
+    _resume_user_id: str | None = None
 
     def __init__(
         self,
@@ -337,6 +341,8 @@ class QwenPawAgent(Agent):
         context_manager: ContextManager | None = None,
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
+        harness_public_history: list[tuple[str, str]] | None = None,
+        selected_read_plan: list[str] | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -346,6 +352,8 @@ class QwenPawAgent(Agent):
         """
         self._agent_config = agent_config
         self._request_context = dict(request_context or {})
+        self._harness_public_history = harness_public_history
+        self._selected_read_plan = selected_read_plan
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
         if any(
@@ -625,6 +633,12 @@ class QwenPawAgent(Agent):
         answer ``400 MissingParameter: input.content.text``.  Sessions
         poisoned before the save-time guard existed heal here.
         """
+        if getattr(self, "_harness_public_history", None) is not None:
+            self.state.context = [
+                msg
+                for msg in self.state.context
+                if not (msg.metadata or {}).get("third_party_backend")
+            ]
         try:
             from .utils.tool_message_utils import _sanitize_tool_messages
 
@@ -1346,10 +1360,69 @@ class QwenPawAgent(Agent):
             return False
         return bool(_MODALITY_ONLY_LIMIT_RE.search(text))
 
+    async def _handle_incoming_messages(
+        self, msgs: Msg | list[Msg] | None
+    ) -> None:
+        if (self._selected_read_plan or self._resume_user_id) and msgs:
+            current = msgs[-1] if isinstance(msgs, list) else msgs
+            if self._resume_user_id:
+                self._selected_read_plan = (
+                    None  # A later input supersedes the resume.
+                )
+                self._resume_user_id = None
+            elif current.role == "user":
+                self._resume_user_id = current.id
+        if self._harness_public_history:
+            self._harness_prior_ids = frozenset(m.id for m in self.state.context)
+        await super()._handle_incoming_messages(msgs)
+
     async def _prepare_model_input(self) -> dict[str, Any]:
         """Freeze local images before they enter a provider request."""
         await freeze_local_images_async(self.state.context)
         prepared = await super()._prepare_model_input()
+        if self._harness_public_history:
+            # Wire-only quotations. The canonical transcript owns these
+            # records; do not append synthetic turns to AgentState.
+            # Corrections from other Harnesses happened after the retained
+            # local turns. Keep the quotation before the current input, even
+            # when a later tool iteration appends more user-role messages.
+            messages = prepared["messages"]
+            # Middle eviction can retain older messages after a summary
+            # while archiving the current input. Keep both in order.
+            boundary = max(
+                (
+                    i + 1
+                    for i, msg in enumerate(messages)
+                    if msg.id in self._harness_prior_ids
+                ),
+                default=len(messages) - len(self.state.context),
+            )
+            quotes = [
+                Msg(
+                    name="history",
+                    role=role,
+                    content=[TextBlock(type="text", text=text)],
+                )
+                for role, text in self._harness_public_history
+            ]
+            if (
+                quotes[-1].role == "user"
+                and boundary < len(messages)
+                and messages[boundary].role == "user"
+            ):
+                # The provider normalizer coalesces adjacent user messages
+                # under the first sender. Keep the real request's identity.
+                current = messages[boundary]
+                messages[boundary] = current.model_copy(
+                    update={
+                        "content": [*quotes.pop().content, *current.content],
+                    }
+                )
+            messages[boundary:boundary] = quotes
+        if self._resume_user_id:
+            from .continuation_reads import include_file_read_status
+
+            include_file_read_status(prepared["messages"], self._resume_user_id)
         set_conversation_context_tokens(None)
         try:
             stats = await estimate_context_tokens(
@@ -1430,7 +1503,6 @@ class QwenPawAgent(Agent):
         delegate to the context manager. Rebuild and retry only when recovery
         changed the model input. Invocation and streaming share the budget.
         """
-        self._index_tool_schemas(tools)
         # Retry history is per call: a later call in the same turn may carry
         # different content and deserves its own attempt. Only the recovery
         # steps inside this call share it.
@@ -1453,11 +1525,14 @@ class QwenPawAgent(Agent):
                 retry=call,
             )
 
-        async def call(**kwargs: Any) -> Any:
+        async def call(*, messages, tools, tool_choice) -> Any:
+            self._index_tool_schemas(tools)
             return await call_with_overflow_recovery(
                 call_model,
                 recover,
-                **kwargs,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
             )
 
         result = await call(
@@ -2132,19 +2207,13 @@ class QwenPawAgent(Agent):
             continuation_metadata = stop_result.continuation_metadata or {
                 QWENPAW_MESSAGE_TAG_KEY: (LOOP_CONTINUATION_MESSAGE_TAG),
             }
-            self.state.context.append(
-                Msg(
-                    name="user",
-                    role="user",
-                    content=[
-                        TextBlock(
-                            type="text",
-                            text=continuation,
-                        ),
-                    ],
-                    metadata=continuation_metadata,
-                ),
+            hint = Msg(
+                name="user",
+                role="user",
+                content=[TextBlock(text=continuation)],
+                metadata=continuation_metadata,
             )
+            self.state.context.append(hint)
             return  # outer loop continues
 
         outgoing_msg = stop_result.final_message or final_msg
@@ -2606,13 +2675,49 @@ class QwenPawAgent(Agent):
         """Run registered stop handlers every iteration."""
         from ..loop.gates.runner import run_stop_handlers
 
-        handlers = self._get_stop_handlers()
         return await run_stop_handlers(
-            handlers,
+            self._get_stop_handlers(),
             agent=self,
             final_msg=final_msg,
             iteration=self.state.cur_iter,
+            check_natural_completion=(
+                (lambda: self._check_continuation_reads(final_msg))
+                if (
+                    self._selected_read_plan
+                    and self._resume_user_id
+                    and final_msg is not None
+                )
+                else None
+            ),
         )
+
+    def _check_continuation_reads(self, final_msg):
+        from .continuation_reads import scoped_search_reminder
+
+        completion = (final_msg.metadata or {}).get(COMPLETION_METADATA_KEY) or {}
+        if completion.get("finish_reason") not in (None, "stop", "end_turn"):
+            # A provider limit or refusal is a terminal outcome, not a
+            # proposed answer to reconcile against the read-only plan.
+            return None
+        reminder = scoped_search_reminder(
+            self.state.context,
+            self._resume_user_id,
+            final_msg,
+        )
+        if reminder:
+            ref = self._selected_read_plan
+            # The correction is spent; still label this turn's read receipts.
+            self._selected_read_plan = None
+            return StopHandlerResult(
+                action=StopAction.INTERRUPT_AND_CONTINUE,
+                reason="Check project read receipts for the selected plan",
+                continuation_message=reminder,
+                continuation_metadata={
+                    QWENPAW_MESSAGE_TAG_KEY: LOOP_CONTINUATION_MESSAGE_TAG,
+                    "selected_plan_ref": ref,
+                },
+            )
+        return None
 
     # pylint: disable=too-many-nested-blocks
     def _strip_media_blocks_from_memory(self) -> int:
