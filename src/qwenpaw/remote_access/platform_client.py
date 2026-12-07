@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .identity import RelayKeyPair
-from .proxy import http_proxy
+from .proxy import proxy_for_url
 
 PLATFORM_OAUTH_CLIENT_ID = "qwenpaw-console"
 RELAY_PROTOCOL_VERSION = 1
@@ -326,7 +326,7 @@ class PlatformRelayClient:
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(
             transport=httpx.AsyncHTTPTransport(
-                proxy=http_proxy(self.base_url),
+                proxy=proxy_for_url(self.base_url),
             ),
             timeout=httpx.Timeout(15.0),
             follow_redirects=False,

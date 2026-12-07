@@ -5,9 +5,15 @@ from __future__ import annotations
 
 from ipaddress import IPv6Address
 from urllib.parse import SplitResult, urlsplit
-from urllib.request import getproxies
+from urllib.request import getproxies, proxy_bypass
 
-from ..utils.http import is_loopback_url
+from ..utils.http import is_loopback_host
+
+# Preserve websockets' discovery order before falling back to ALL_PROXY.
+_WS_PROXY_PRIORITY: dict[str, tuple[str, ...]] = {
+    "wss": ("wss", "socks", "https", "all"),
+    "ws": ("ws", "socks", "https", "http", "all"),
+}
 
 
 def _bypasses(origin: SplitResult, rules: str) -> bool:
@@ -15,6 +21,10 @@ def _bypasses(origin: SplitResult, rules: str) -> bool:
     port = origin.port
     if port is None:
         port = 443 if origin.scheme in {"https", "wss"} else 80
+    if origin.scheme in _WS_PROXY_PRIORITY and (
+        is_loopback_host(host) or proxy_bypass(f"{host}:{port}")
+    ):
+        return True
     for entry in rules.split(","):
         entry = entry.strip()
         if not entry:
@@ -49,21 +59,23 @@ def _bypasses(origin: SplitResult, rules: str) -> bool:
     return False
 
 
-def http_proxy(url: str) -> str | None:
-    """Select the proxy for this origin, keeping the process env intact."""
+def proxy_for_url(url: str) -> str | None:
+    """Resolve a Platform or Relay proxy without changing the environment."""
     origin = urlsplit(url)
     proxies = getproxies()
     if _bypasses(origin, proxies.get("no", "")):
         return None
-    proxy = proxies.get(origin.scheme) or proxies.get("all")
-    return f"http://{proxy}" if proxy and "://" not in proxy else proxy
 
-
-def websocket_proxy(url: str) -> bool | None:
-    """Keep local and bypassed targets direct, then use WS proxy discovery."""
-    rules = getproxies().get("no", "")
-    return (
-        None
-        if is_loopback_url(url) or _bypasses(urlsplit(url), rules)
-        else True
-    )
+    schemes = _WS_PROXY_PRIORITY.get(origin.scheme, (origin.scheme, "all"))
+    for scheme in schemes:
+        proxy = proxies.get(scheme)
+        if not proxy:
+            continue
+        # urllib may report a system SOCKS proxy as an HTTP URL.
+        if scheme == "socks":
+            proxy = proxy.removeprefix("http://")
+        if "://" in proxy:
+            return proxy
+        protocol = "socks5h" if scheme == "socks" else "http"
+        return f"{protocol}://{proxy}"
+    return None

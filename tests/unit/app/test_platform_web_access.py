@@ -17,6 +17,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from websockets.asyncio.server import serve
+from websockets.exceptions import InvalidProxyStatus
 
 from qwenpaw.app import auth
 from qwenpaw.app.routers.console_frontend import (
@@ -26,6 +27,7 @@ from qwenpaw.app.routers.remote_access import router as platform_router
 from qwenpaw.hub import platform_access
 from qwenpaw.hub.models import RuntimeState
 from qwenpaw.hub.platform_access import HubPlatformConnections
+from qwenpaw.remote_access.identity import RelayKeyPair
 from qwenpaw.remote_access.operation_dispatcher import RelayLocalApi
 from qwenpaw.remote_access.platform_client import (
     EnrollmentToken,
@@ -35,8 +37,11 @@ from qwenpaw.remote_access.platform_client import (
     RegisteredNode,
     RelayPlatformError,
 )
-from qwenpaw.remote_access.node_transport import RelayNodeTransport
-from qwenpaw.remote_access.proxy import http_proxy, websocket_proxy
+from qwenpaw.remote_access.node_transport import (
+    RelayNodeTransport,
+    RelayOperationDispatcher,
+)
+from qwenpaw.remote_access.proxy import proxy_for_url
 from qwenpaw.remote_access.protocol import (
     RelayFrame,
     RelayFrameType,
@@ -77,26 +82,65 @@ async def test_control_plane_preserves_error_status(status, body, code):
     assert error.value.code == code
 
 
-def test_remote_proxy_selection_keeps_environment_and_ws_discovery(
-    monkeypatch,
-):
+@pytest.fixture
+def proxy_env(monkeypatch):
+    for key in list(os.environ):
+        if key.lower().endswith("_proxy"):
+            monkeypatch.delenv(key)
+    return monkeypatch
+
+
+def test_remote_proxy_selection_keeps_environment_and_ws_discovery(proxy_env):
     rules = "[::1],[2001:db8::2]:443,.internal.test,https://*.cdn.test"
-    monkeypatch.setenv("no_proxy", rules)
-    monkeypatch.setenv("https_proxy", "proxy.example:8181")
-    monkeypatch.setenv("all_proxy", "http://fallback.example")
-    monkeypatch.delenv("http_proxy", raising=False)
-    monkeypatch.delenv("HTTP_PROXY", raising=False)
-    assert http_proxy("https://[::1]:8088") is None
-    assert http_proxy("https://[2001:db8::2]") is None
-    assert (
-        http_proxy("https://[2001:db8::2]:8443") == "http://proxy.example:8181"
-    )
-    assert http_proxy("https://sub.internal.test") is None
-    assert http_proxy("https://sub.cdn.test") is None
-    assert http_proxy("http://external.test") == "http://fallback.example"
-    assert websocket_proxy("wss://[2001:db8::2]:443") is None
-    assert websocket_proxy("wss://[2001:db8::2]:8443") is True
+    proxy_env.setenv("no_proxy", rules)
+    proxy_env.setenv("https_proxy", "proxy.example:8181")
+    proxy_env.setenv("all_proxy", "http://fallback.example")
+    assert proxy_for_url("https://[::1]:8088") is None
+    assert proxy_for_url("https://[2001:db8::2]") is None
+    expected = "http://proxy.example:8181"
+    assert proxy_for_url("https://[2001:db8::2]:8443") == expected
+    assert proxy_for_url("https://sub.internal.test") is None
+    assert proxy_for_url("https://sub.cdn.test") is None
+    assert proxy_for_url("http://external.test") == "http://fallback.example"
+    assert proxy_for_url("wss://[2001:db8::2]:443") is None
+    assert proxy_for_url("wss://[2001:db8::2]:8443") == expected
     assert os.environ["no_proxy"] == rules
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["ALL_PROXY", "HTTPS_PROXY", "WSS_PROXY"])
+async def test_relay_wss_connects_through_selected_proxy(proxy_env, setting):
+    requests = []
+
+    async def reject_tunnel(reader, writer):
+        request = await reader.readuntil(b"\r\n\r\n")
+        requests.append(request.splitlines()[0])
+        writer.write(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(reject_tunnel, "127.0.0.1", 0)
+    async with server:
+        port = server.sockets[0].getsockname()[1]
+        if setting == "WSS_PROXY":
+            proxy_env.setenv("HTTPS_PROXY", "http://unused.invalid")
+        proxy = f"127.0.0.1:{port}"
+        if setting != "HTTPS_PROXY":
+            proxy = f"http://{proxy}"
+        proxy_env.setenv(setting, proxy)
+        transport = RelayNodeTransport(RelayOperationDispatcher({}))
+        async with asyncio.timeout(5):
+            with pytest.raises(InvalidProxyStatus) as error:
+                await transport.run(
+                    websocket_url="wss://relay.invalid/ws",
+                    ticket="ticket",
+                    dpop_nonce="nonce",
+                    key_pair=RelayKeyPair.generate(),
+                    node_id="node",
+                )
+        assert error.value.response.status_code == 503
+        assert requests == [b"CONNECT relay.invalid:443 HTTP/1.1"]
 
 
 @pytest.mark.asyncio
@@ -694,6 +738,53 @@ async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
         finally:
             close_socket.set()
             await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_immediately_after_manual_retry(
+    tmp_path,
+    monkeypatch,
+):
+    connection = PlatformRuntimeConnection(tmp_path, "http://localhost")
+    store = connection.store
+    state = store.create(
+        platform_url="https://platform.test",
+        qwenpaw_id="local",
+        name="Office",
+    )
+    node = RegisteredNode("node", "secret", "nonce", 1)
+    store.save(replace(state, registered_node=node))
+
+    async def offline(*_args):
+        raise RelayPlatformError("offline", "Unavailable", status_code=503)
+
+    monkeypatch.setattr(
+        PlatformRelayClient,
+        "create_node_connect_ticket",
+        offline,
+    )
+    supervisor = connection.supervisor
+    backoff = asyncio.Event()
+
+    def enter_backoff(_delay):
+        backoff.set()
+        return 3600
+
+    monkeypatch.setattr(supervisor, "_jitter", enter_backoff)
+    await connection.start()
+    task = supervisor._task
+    try:
+        async with asyncio.timeout(5):
+            await backoff.wait()
+            supervisor.retry_now()
+            await connection.disconnect()
+        assert not store.path.exists()
+        assert task.cancelled()
+        assert supervisor.status == "stopped"
+    finally:
+        if not task.done():
+            task.cancel()
+        await connection.close()
 
 
 @pytest.mark.asyncio

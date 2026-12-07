@@ -141,8 +141,9 @@ class RelayNodeSupervisor:
 
     async def _wait_for_retry(self, delay: float) -> None:
         try:
-            await asyncio.wait_for(self._retry.wait(), timeout=delay)
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(delay):
+                await self._retry.wait()
+        except TimeoutError:
             pass
         finally:
             self._retry.clear()
