@@ -73,10 +73,6 @@ _MEDIA_PART_TYPES = {
     ContentType.VIDEO,
     ContentType.AUDIO,
     ContentType.FILE,
-    f"image",
-    f"video",
-    f"audio",
-    f"file",
 }
 
 if TYPE_CHECKING:
@@ -737,12 +733,8 @@ class BaseChannel(ABC):
                 return True
             field = (
                 f"text"
-                if ptype in (ContentType.TEXT, f"text")
-                else (
-                    f"refusal"
-                    if ptype in (ContentType.REFUSAL, f"refusal")
-                    else None
-                )
+                if ptype == ContentType.TEXT
+                else (f"refusal" if ptype == ContentType.REFUSAL else None)
             )
             if field:
                 val = part.get(field) if is_dict else getattr(part, field, f"")
@@ -803,18 +795,17 @@ class BaseChannel(ABC):
         active = self._active_delivery_hook() if has_content else None
         if active is None:
             return
-        self._mark_reply_delivered(
-            request or active[0],
-            send_meta or active[1],
-        )
-        self._mark_reply_delivered(active[0], active[1])
+        target_req = request if request is not None else active[0]
+        target_meta = send_meta if isinstance(send_meta, dict) else active[1]
+        self._mark_reply_delivered(target_req, target_meta)
+        if target_req is not active[0] or target_meta is not active[1]:
+            self._mark_reply_delivered(active[0], active[1])
 
     @contextmanager
     def _delivery_hook_context(
         self,
         request: Any,
         send_meta: Dict[str, Any],
-        stage: str,
     ):
         """Context active only while awaiting one automatic reply hook."""
         token = _ACTIVE_DELIVERY_HOOK.set((self, request, send_meta))
@@ -877,7 +868,7 @@ class BaseChannel(ABC):
     ) -> Any:
         """Await one channel delivery hook while isolating delivery errors."""
         try:
-            with self._delivery_hook_context(request, send_meta, stage):
+            with self._delivery_hook_context(request, send_meta):
                 return await awaitable
         except Exception as exc:
             self._handle_delivery_error(request, send_meta, stage, exc)
@@ -2164,11 +2155,7 @@ class BaseChannel(ABC):
             else None
         )
         try:
-            with self._delivery_hook_context(
-                request,
-                send_meta,
-                f"streaming_delta",
-            ):
+            with self._delivery_hook_context(request, send_meta):
                 await self.on_streaming_delta(
                     request,
                     to_handle,
