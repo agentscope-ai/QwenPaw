@@ -4,6 +4,7 @@ import { useCodingModeStore } from "./codingModeStore";
 import { useProjectDirectoryStore } from "./projectDirectoryStore";
 import { codingModeApi } from "../api/modules/codingMode";
 import { projectDirectoryApi } from "../api/modules/projectDirectory";
+import { isRemoteAgentKey } from "../features/remote-agents/agentKey";
 
 /**
  * Pull Coding tools and Agent project directory state independently.
@@ -20,7 +21,9 @@ export function useSyncCodingMode(): void {
   const setProjectDir = useProjectDirectoryStore((s) => s.setProjectDir);
 
   useEffect(() => {
-    if (!selectedAgent) return;
+    // Coding tools and project directories of a remote agent are managed on
+    // its own service.
+    if (!selectedAgent || isRemoteAgentKey(selectedAgent)) return;
     let cancelled = false;
     const startRevision =
       useCodingModeStore.getState().codingModeRevisionByAgent[selectedAgent] ??

@@ -2,6 +2,13 @@ import { getApiUrl, clearAuthToken } from "./config";
 import { buildAuthHeaders } from "./authHeaders";
 import { getLoginHref, isLoginPath } from "../utils/navigationMode";
 import { isPlatformWebApp } from "../features/platform-web/client";
+import {
+  isRemoteRoute,
+  noteRemoteResponse,
+  parseRemoteAgentKey,
+  remoteChatBody,
+  remoteProxyPath,
+} from "../features/remote-agents/agentKey";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -69,6 +76,51 @@ function buildHeaders(method?: string, extra?: HeadersInit): Headers {
   return headers;
 }
 
+/**
+ * Bind one call to the service that owns its agent. For a remote agent key,
+ * supported operations go through this backend's forwarding entry with the
+ * remote agent's original ID; everything else stays on the local backend.
+ */
+export function resolveApiRequest<B>(
+  path: string,
+  method: string,
+  headers: Headers,
+  body?: B,
+): { url: string; body: B | undefined; serviceId?: string } {
+  const remote = parseRemoteAgentKey(headers.get("X-Agent-Id"));
+  if (remote && isRemoteRoute(method, path)) {
+    headers.set("X-Agent-Id", remote.agentId);
+    return {
+      url: getApiUrl(remoteProxyPath(remote.serviceId, path)),
+      body: remoteChatBody(path, body, remote.agentId),
+      serviceId: remote.serviceId,
+    };
+  }
+  return { url: getApiUrl(path), body };
+}
+
+/** fetch() for API paths that need a raw Response, e.g. streaming chat. */
+export function apiFetch(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const method = init.method || "GET";
+  const headers = new Headers(init.headers);
+  for (const [key, value] of Object.entries(buildAuthHeaders())) {
+    if (!headers.has(key)) headers.set(key, value);
+  }
+  const { url, body, serviceId } = resolveApiRequest(
+    path,
+    method,
+    headers,
+    init.body,
+  );
+  return fetch(url, { ...init, headers, body }).then((response) => {
+    noteRemoteResponse(serviceId, response);
+    return response;
+  });
+}
+
 export interface RequestOptions extends RequestInit {
   /** Request timeout in milliseconds. Defaults to 30000 (30 seconds). */
   timeout?: number;
@@ -109,9 +161,14 @@ export async function request<T = unknown>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const url = getApiUrl(path);
   const method = options.method || "GET";
   const headers = buildHeaders(method, options.headers);
+  const { url, body, serviceId } = resolveApiRequest(
+    path,
+    method,
+    headers,
+    options.body,
+  );
   const {
     timeout = DEFAULT_TIMEOUT_MS,
     retries = DEFAULT_RETRIES,
@@ -153,9 +210,11 @@ export async function request<T = unknown>(
     try {
       const response = await fetch(url, {
         ...fetchOptions,
+        ...(body === undefined ? {} : { body }),
         headers,
         signal: controller.signal,
       });
+      noteRemoteResponse(serviceId, response);
 
       if (!response.ok) {
         if (response.status === 401) {

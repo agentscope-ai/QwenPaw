@@ -1,6 +1,11 @@
-import { request } from "../request";
+import { apiFetch, request } from "../request";
 import { getApiUrl, getApiToken } from "../config";
-import { buildAuthHeaders } from "../authHeaders";
+import { getStoredSelectedAgent } from "../authHeaders";
+import {
+  parseRemoteAgentKey,
+  remoteAgentKey,
+  remoteProxyPath,
+} from "../../features/remote-agents/agentKey";
 import type {
   ChatSpec,
   ChatHistory,
@@ -28,25 +33,36 @@ export interface ChatStatusResponse {
 const FILES_PREVIEW = "/files/preview";
 
 export const chatApi = {
-  resolveChat: (
+  resolveChat: async (
     chatId: string,
     options?: { currentAgentId?: string; signal?: AbortSignal },
   ) => {
+    // A remote service resolves among its own agents and answers with their
+    // original IDs; map them back so a remote chat never selects a local
+    // agent that happens to share the ID.
+    const owner = options?.currentAgentId ?? getStoredSelectedAgent();
+    const remote = parseRemoteAgentKey(owner);
     const params = new URLSearchParams({ chat_id: chatId });
-    if (options?.currentAgentId)
-      params.set("current_agent_id", options.currentAgentId);
-    return request<ChatResolution>(`/chats/resolve?${params}`, {
+    const currentAgentId = remote ? remote.agentId : options?.currentAgentId;
+    if (currentAgentId) params.set("current_agent_id", currentAgentId);
+    const result = await request<ChatResolution>(`/chats/resolve?${params}`, {
       signal: options?.signal,
+      headers: owner ? { "X-Agent-Id": owner } : undefined,
     });
+    return remote
+      ? {
+          ...result,
+          agent_id: remoteAgentKey(remote.serviceId, result.agent_id),
+        }
+      : result;
   },
 
   /** Upload a file for chat attachment. Returns URL path for content. */
   uploadFile: async (file: File): Promise<ChatUploadResponse> => {
     const formData = new FormData();
     formData.append("file", file);
-    const response = await fetch(getApiUrl("/console/upload"), {
+    const response = await apiFetch("/console/upload", {
       method: "POST",
-      headers: buildAuthHeaders(),
       body: formData,
     });
     if (!response.ok) {
@@ -65,7 +81,11 @@ export const chatApi = {
     if (filename.startsWith("http://") || filename.startsWith("https://"))
       return filename;
     const cleaned = filename.replace(/^\/+/, "");
-    const path = `${FILES_PREVIEW}/${cleaned}`;
+    // Files belong to the service of the agent being viewed.
+    const remote = parseRemoteAgentKey(getStoredSelectedAgent());
+    const path = remote
+      ? remoteProxyPath(remote.serviceId, `${FILES_PREVIEW}/${cleaned}`)
+      : `${FILES_PREVIEW}/${cleaned}`;
     const url = getApiUrl(path);
 
     const token = getApiToken();

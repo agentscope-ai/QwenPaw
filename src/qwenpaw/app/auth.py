@@ -28,14 +28,14 @@ import re
 import secrets
 import time
 from typing import Optional
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from fastapi import Request, Response
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from ..constant import SECRET_DIR, EnvVarLoader
+from ..constant import CORS_ORIGINS, SECRET_DIR, EnvVarLoader
 from ..plugins.browser_access import (
     PAWAPP_SCOPE_HEADER,
     browser_read_allowed,
@@ -783,6 +783,31 @@ def is_trusted_proxy(request: HTTPConnection) -> bool:
     return bool(
         networks and _ip_in_networks(_normalize_ip(peer) or peer, networks),
     )
+
+
+def is_cross_site_request(request: HTTPConnection) -> bool:
+    """Return whether a browser Origin differs from this API's origin.
+
+    Configured CORS origins (desktop WebView) are trusted. Local Vite and
+    the local runtime use different ports, so two literal loopback hosts
+    over HTTP also count as the same site; arbitrary DNS names do not.
+    """
+    origin = request.headers.get("origin")
+    configured_origins = {value.strip() for value in CORS_ORIGINS.split(",")}
+    if not origin or origin in configured_origins:
+        return False
+    parsed = urlsplit(origin)
+    loopback = {"localhost", "127.0.0.1", "::1"}
+    local_console = (
+        parsed.scheme == "http"
+        and request.url.scheme == "http"
+        and parsed.hostname in loopback
+        and request.url.hostname in loopback
+    )
+    return (
+        parsed.scheme != request.url.scheme
+        or parsed.netloc != request.url.netloc
+    ) and not local_console
 
 
 class TrustedProxySchemeMiddleware:

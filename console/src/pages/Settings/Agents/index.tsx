@@ -1,8 +1,8 @@
 import { AgentGallery } from "./components/AgentGallery";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Button, Form } from "antd";
 import { useAppMessage } from "../../../hooks/useAppMessage";
-import { Plus as PlusOutlined } from "lucide-react";
+import { Globe, Plus as PlusOutlined } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { agentsApi } from "../../../api/modules/agents";
 import type { AgentSummary, CopyAgentRequest } from "../../../api/types/agents";
@@ -13,6 +13,13 @@ import { MAIL_DOMAIN_WHITELIST } from "./components/mailDomains";
 import { PageHeader } from "@/components/PageHeader";
 import { MCPFeatureStatus } from "@/components/MCPFeatureStatus";
 import { reorderAgents } from "./reorder";
+import { isRemoteAgentKey } from "../../../features/remote-agents/agentKey";
+import { RemoteAgentConnectModal } from "./components/RemoteAgentConnectModal";
+import { remoteErrorText } from "../../../features/remote-agents/remoteErrors";
+import {
+  remoteAgentsApi,
+  type RemoteAgentsCapability,
+} from "../../../api/modules/remoteAgents";
 import styles from "./index.module.less";
 
 export default function AgentsPage() {
@@ -41,6 +48,60 @@ export default function AgentsPage() {
   const [form] = Form.useForm();
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
   const { message } = useAppMessage();
+  const [remoteCapability, setRemoteCapability] =
+    useState<RemoteAgentsCapability | null>(null);
+  const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const [remotePrefill, setRemotePrefill] = useState<{
+    host: string;
+    port: number;
+  } | null>(null);
+
+  useEffect(() => {
+    // The backend decides whether this caller may use its SSH identity.
+    remoteAgentsApi
+      .capability()
+      .then(setRemoteCapability)
+      .catch(() => setRemoteCapability(null));
+  }, []);
+
+  const handleRemoveRemote = async (agent: AgentSummary) => {
+    if (!agent.remote) return;
+    try {
+      await remoteAgentsApi.removeAgent(
+        agent.remote.service_id,
+        agent.remote.agent_id,
+      );
+      if (selectedAgent === agent.id) setSelectedAgent("default");
+      message.success(t("remoteAgents.removed"));
+    } catch (error) {
+      message.error(remoteErrorText(error, t));
+    } finally {
+      await loadAgents();
+    }
+  };
+
+  const handleReconnectRemote = async (agent: AgentSummary) => {
+    if (!agent.remote) return;
+    try {
+      const service = await remoteAgentsApi.reconnect(agent.remote.service_id);
+      if (service.state === "login_required") {
+        // Sign in again through the same dialog, scoped to this service.
+        setRemotePrefill({ host: service.host, port: service.port });
+        setRemoteModalOpen(true);
+      } else if (service.state !== "ready") {
+        message.warning(
+          remoteErrorText(
+            { code: service.error_code, message: service.error_message },
+            t,
+          ),
+        );
+      }
+    } catch (error) {
+      message.error(remoteErrorText(error, t));
+    } finally {
+      await loadAgents();
+    }
+  };
 
   const handleCreate = () => {
     setEditingAgent(null);
@@ -304,7 +365,10 @@ export default function AgentsPage() {
         const order = orderQueue.current;
         orderQueue.current = null;
         try {
-          await agentsApi.reorderAgents(order);
+          // Remote entries are not part of this service's agent order.
+          await agentsApi.reorderAgents(
+            order.filter((id) => !isRemoteAgentKey(id)),
+          );
           confirmed = order;
         } catch (error) {
           console.error("Failed to reorder agents:", error);
@@ -339,6 +403,17 @@ export default function AgentsPage() {
         current={t("agent.agents")}
         extra={
           <div className={styles.headerRight}>
+            {remoteCapability?.available && (
+              <Button
+                icon={<Globe size="1em" />}
+                onClick={() => {
+                  setRemotePrefill(null);
+                  setRemoteModalOpen(true);
+                }}
+              >
+                {t("remoteAgents.connect")}
+              </Button>
+            )}
             <Button
               type="primary"
               icon={<PlusOutlined size="1em" />}
@@ -361,6 +436,8 @@ export default function AgentsPage() {
           onToggle={handleToggle}
           onPin={handlePin}
           onReorder={handleReorder}
+          onRemoveRemote={(agent) => void handleRemoveRemote(agent)}
+          onReconnectRemote={(agent) => void handleReconnectRemote(agent)}
         />
       </div>
 
@@ -372,6 +449,18 @@ export default function AgentsPage() {
         onSelectedSkillsChange={setSelectedSkills}
         onSave={handleSubmit}
         onCancel={() => setModalVisible(false)}
+      />
+
+      <RemoteAgentConnectModal
+        open={remoteModalOpen}
+        capability={remoteCapability}
+        prefill={remotePrefill}
+        agents={agents}
+        onClose={() => setRemoteModalOpen(false)}
+        onAdded={async () => {
+          message.success(t("remoteAgents.added"));
+          await loadAgents();
+        }}
       />
 
       <CopyAgentModal

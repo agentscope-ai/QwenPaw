@@ -2,6 +2,17 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { AgentSummary } from "../api/types/agents";
 import { agentsApi } from "../api/modules/agents";
+import {
+  remoteAgentsApi,
+  type RemoteAgentsState,
+} from "../api/modules/remoteAgents";
+import {
+  isRemoteAgentKey,
+  REMOTE_SERVICE_ERROR_EVENT,
+  remoteAgentKey,
+  type RemoteServiceErrorDetail,
+} from "../features/remote-agents/agentKey";
+import { isPlatformWebApp } from "../features/platform-web/client";
 import { menuRegistry } from "../plugins/registry/store";
 
 /**
@@ -21,11 +32,117 @@ const isLocalTimestamp = (id: string): boolean => /^\d+-[a-z0-9]+$/.test(id);
 
 let agentRefreshPromise: Promise<void> | null = null;
 
+/**
+ * Console controls whose data lives on this service (workspace files, local
+ * skills/tools/MCP). A remote agent keeps them on its own console.
+ */
+const LOCAL_ONLY_CAPABILITIES = {
+  workspace_ui: false,
+  native_skills_ui: false,
+  native_tools_ui: false,
+  native_mcp_ui: false,
+} as const;
+
+/** Remote entries saved by this service, shown beside local agents. */
+export function remoteAgentSummaries(state: RemoteAgentsState): AgentSummary[] {
+  const services = new Map(state.services.map((s) => [s.id, s]));
+  return state.agents.flatMap((entry) => {
+    const service = services.get(entry.service_id);
+    if (!service) return [];
+    return [
+      {
+        id: remoteAgentKey(entry.service_id, entry.agent_id),
+        name: entry.name,
+        description: entry.description ?? "",
+        workspace_dir: "",
+        enabled: entry.enabled ?? true,
+        startup_status:
+          service.state === "ready"
+            ? "running"
+            : service.state === "idle"
+            ? "pending"
+            : "failed",
+        // The backend the remote reports (e.g. Codex), not this service's.
+        backend: entry.backend || "qwenpaw",
+        backend_status: entry.backend_status,
+        backend_capabilities: {
+          ...entry.backend_capabilities,
+          ...LOCAL_ONLY_CAPABILITIES,
+        },
+        backend_model: entry.backend_model ?? null,
+        backend_reasoning_effort: entry.backend_reasoning_effort ?? null,
+        available_in_chat: true,
+        remote: {
+          service_id: service.id,
+          agent_id: entry.agent_id,
+          host: service.host,
+          port: service.port,
+          state: service.state,
+          error_code: service.error_code,
+          error_message: service.error_message,
+        },
+      },
+    ];
+  });
+}
+
+/** Service state implied by a failure code from the forwarding entry. */
+function remoteStateFor(code: string): string {
+  if (code === "remote_login_required") return "login_required";
+  if (code === "ssh_disconnected") return "disconnected";
+  return "error";
+}
+
+/** Mark one service's entries blocked after a failed forwarded call. */
+export function applyRemoteServiceError(
+  agents: AgentSummary[],
+  detail: RemoteServiceErrorDetail,
+): AgentSummary[] {
+  if (detail.code === "remote_operation_not_supported") return agents;
+  if (detail.code === "unknown_remote_agent") return agents;
+  const state = remoteStateFor(detail.code);
+  let changed = false;
+  const next = agents.map((agent) => {
+    const remote = agent.remote;
+    if (!remote || remote.service_id !== detail.serviceId) return agent;
+    if (remote.state === state && remote.error_code === detail.code)
+      return agent;
+    changed = true;
+    return {
+      ...agent,
+      startup_status: "failed" as const,
+      remote: {
+        ...remote,
+        state,
+        error_code: detail.code,
+        error_message: detail.message,
+      },
+    };
+  });
+  return changed ? next : agents;
+}
+
+async function loadRemoteAgents(): Promise<AgentSummary[]> {
+  if (isPlatformWebApp) return [];
+  try {
+    return remoteAgentSummaries(await remoteAgentsApi.state());
+  } catch {
+    // Unavailable to this caller (hosted runtime, network visitor, or an
+    // older backend): the local list stays as before.
+    return [];
+  }
+}
+
 interface AgentStore {
   selectedAgent: string;
   agents: AgentSummary[];
   /** Per-agent last active chat ID for restoring on agent switch */
   lastChatIdByAgent: Record<string, string>;
+  /**
+   * The most recent local agent. Chat links without an owner are local, so
+   * they resolve here even while a remote agent is selected.
+   */
+  lastLocalAgent: string;
   setSelectedAgent: (agentId: string) => void;
   setAgents: (agents: AgentSummary[]) => void;
   refreshAgents: () => Promise<void>;
@@ -84,9 +201,16 @@ export const useAgentStore = create<AgentStore>()(
       selectedAgent: getInitialSelectedAgent(),
       agents: [],
       lastChatIdByAgent: {},
+      lastLocalAgent: isRemoteAgentKey(getInitialSelectedAgent())
+        ? "default"
+        : getInitialSelectedAgent(),
 
       setSelectedAgent: (agentId) => {
-        set({ selectedAgent: agentId });
+        set(
+          isRemoteAgentKey(agentId)
+            ? { selectedAgent: agentId }
+            : { selectedAgent: agentId, lastLocalAgent: agentId },
+        );
         menuRegistry.refresh();
         // Persist to localStorage so new tabs inherit this choice
         try {
@@ -103,8 +227,11 @@ export const useAgentStore = create<AgentStore>()(
           return agentRefreshPromise;
         }
 
-        agentRefreshPromise = agentsApi.listAgents().then((response) => {
-          set({ agents: response.agents });
+        agentRefreshPromise = Promise.all([
+          agentsApi.listAgents(),
+          loadRemoteAgents(),
+        ]).then(([response, remote]) => {
+          set({ agents: [...response.agents, ...remote] });
         });
         try {
           await agentRefreshPromise;
@@ -210,3 +337,13 @@ export const useAgentStore = create<AgentStore>()(
     },
   ),
 );
+
+if (typeof window !== "undefined") {
+  window.addEventListener(REMOTE_SERVICE_ERROR_EVENT, (event) => {
+    const detail = (event as CustomEvent<RemoteServiceErrorDetail>).detail;
+    if (!detail) return;
+    const { agents } = useAgentStore.getState();
+    const next = applyRemoteServiceError(agents, detail);
+    if (next !== agents) useAgentStore.setState({ agents: next });
+  });
+}

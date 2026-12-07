@@ -4683,7 +4683,9 @@
       "emptyInput": "Enter text or add an attachment.",
       "unavailable": "Cannot steer this run: {{reason}}",
       "failed": "Correction was not applied",
-      "reason": { "cancelled": "Task stopped" },
+      "reason": {
+        "cancelled": "Task stopped"
+      },
       "user": "User correction",
       "submitting": "Submitting",
       "accepted": "Received, waiting for next step",
@@ -6756,5 +6758,55 @@
   "authorBadges": {
     "official": "Platform Official",
     "resourceMaintainer": "Resource Maintainer"
+  },
+  "remoteAgents": {
+    "connect": "Connect remote agents",
+    "connectTitle": "Connect remote agents over SSH",
+    "origin": "SSH starts from {{host}} as {{user}}, the account running this QwenPaw service, using its SSH config, keys and known hosts.",
+    "host": "SSH host",
+    "hostPlaceholder": "Host alias or user@host",
+    "port": "Remote QwenPaw port (on the remote loopback)",
+    "connectAction": "Connect",
+    "loginHint": "This remote QwenPaw requires sign-in. The login is kept for this service only.",
+    "username": "Username",
+    "password": "Password",
+    "login": "Sign in",
+    "chooseAgents": "Choose the agents to add. Others stay on the remote.",
+    "alreadyAdded": "Added",
+    "addSelected": "Add selected",
+    "added": "Remote agents added",
+    "noAgents": "No agents available on this service",
+    "remove": "Remove connection",
+    "removeConfirm": "Remove this remote agent from this QwenPaw?",
+    "removeConfirmDesc": "Only this connection is removed. The agent, its chats and files stay on the remote QwenPaw.",
+    "removed": "Remote connection removed",
+    "reconnect": "Reconnect",
+    "blocked": "Remote QwenPaw on {{host}}:{{port}} is unavailable. Local agents keep working.",
+    "signInFromManagement": "Sign in from Agent management",
+    "remoteBadge": "Remote · {{host}}",
+    "remoteId": "Remote ID",
+    "service": "Service",
+    "state": {
+      "idle": "Not connected yet",
+      "ready": "Connected",
+      "login_required": "Sign-in required",
+      "disconnected": "SSH disconnected",
+      "error": "Unavailable"
+    },
+    "errors": {
+      "ssh_host_key": "Host key verification failed. Connect once with ssh from this service account to trust the host.",
+      "ssh_auth": "SSH login was refused. Use a key or SSH agent that works without a password prompt.",
+      "ssh_resolve": "SSH host could not be resolved.",
+      "ssh_unreachable": "SSH server is unreachable.",
+      "ssh_timeout": "SSH did not open the tunnel in time.",
+      "ssh_missing": "OpenSSH client is not installed on the service host.",
+      "ssh_disconnected": "SSH connection closed. Reconnect to continue.",
+      "remote_service_unreachable": "SSH works, but no QwenPaw answers on that remote port. Check that the service is running and the port is right.",
+      "remote_login_required": "Sign in to the remote QwenPaw.",
+      "remote_login_failed": "Remote sign-in failed.",
+      "remote_incompatible": "The remote QwenPaw does not support remote agents; update it.",
+      "remote_operation_not_supported": "Manage this on the remote QwenPaw's own console."
+    },
+    "unavailable": "Remote agents are only available to the owner of this QwenPaw service."
   }
 }

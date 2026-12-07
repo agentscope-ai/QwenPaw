@@ -30,7 +30,10 @@ export function useBackendCapabilities(
     harnessRegistry.getSnapshot,
     harnessRegistry.getSnapshot,
   );
-  if (!agent || agent.backend === "qwenpaw") return agent?.backend_capabilities;
+  // A remote agent's backend runs on its own service: use what that service
+  // reported, not this service's harness plugins.
+  if (!agent || agent.backend === "qwenpaw" || agent.remote)
+    return agent?.backend_capabilities;
   const descriptor = catalog.find((row) => row.id === agent.backend);
   return descriptor?.status === "available"
     ? (descriptor.capabilities as Partial<HarnessCapabilities>)

@@ -4,7 +4,6 @@
 import asyncio
 import os
 from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -14,11 +13,11 @@ from ..agent_context import get_agent_for_request, get_project_dir_for_request
 from ..auth import (
     has_registered_users,
     is_auth_enabled,
+    is_cross_site_request,
     runtime_token_matches,
     verify_token,
 )
 from ...services.terminal import TerminalManager, terminal_unavailable_reason
-from ...constant import CORS_ORIGINS
 
 
 @asynccontextmanager
@@ -53,7 +52,6 @@ async def context(request: Request, group: UUID):
             403,
             "Terminal requires QWENPAW_AUTH_ENABLED=true",
         )
-    origin = request.headers.get("origin")
     runtime_token = os.environ.get("QWENPAW_RUNTIME_INTERNAL_TOKEN", "")
     trusted_runtime = runtime_token_matches(
         runtime_token,
@@ -74,23 +72,8 @@ async def context(request: Request, group: UUID):
             user = await asyncio.to_thread(verify_bearer_user, token)
         if not user:
             raise HTTPException(401, "Terminal requires authentication")
-    configured_origins = {value.strip() for value in CORS_ORIGINS.split(",")}
-    if origin and not trusted_runtime and origin not in configured_origins:
-        parsed = urlsplit(origin)
-        # Local Vite and the local runtime use different ports. Both ends
-        # must be literal loopback hosts; arbitrary DNS names do not qualify.
-        loopback = {"localhost", "127.0.0.1", "::1"}
-        local_console = (
-            parsed.scheme == "http"
-            and request.url.scheme == "http"
-            and parsed.hostname in loopback
-            and request.url.hostname in loopback
-        )
-        if (
-            parsed.scheme != request.url.scheme
-            or parsed.netloc != request.url.netloc
-        ) and not local_console:
-            raise HTTPException(403, "Cross-site terminal request rejected")
+    if not trusted_runtime and is_cross_site_request(request):
+        raise HTTPException(403, "Cross-site terminal request rejected")
     if await asyncio.to_thread(terminal_unavailable_reason):
         raise HTTPException(
             503,

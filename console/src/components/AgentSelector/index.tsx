@@ -175,7 +175,8 @@ export default function AgentSelector({
 
   const handlePinAgent = useCallback(
     async (agent: AgentSummary) => {
-      if (agent.id === "default" || pinningAgentId !== null) return;
+      if (agent.id === "default" || agent.remote || pinningAgentId !== null)
+        return;
       const nextPinned = !agent.pinned;
       setPinningAgentId(agent.id);
       setAgents(
@@ -317,9 +318,13 @@ export default function AgentSelector({
             </div>
           )}
         </div>
-        {agent.id !== "default" && renderToggleButton(agent, !agent.enabled)}
+        {agent.id !== "default" &&
+          !agent.remote &&
+          renderToggleButton(agent, !agent.enabled)}
       </div>
-      <div className={styles.agentOptionId}>{`ID: ${agent.id}`}</div>
+      <div className={styles.agentOptionId}>{`ID: ${
+        agent.remote?.agent_id ?? agent.id
+      }`}</div>
     </div>
   );
 

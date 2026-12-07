@@ -5,6 +5,7 @@ import { Check, ChevronDown, Pencil, X, Clock3 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useCodingMode } from "../../../../stores/codingModeStore";
 import type { ExtendedSession } from "../../../../stores/sessionListStore";
+import { useAgentStore } from "../../../../stores/agentStore";
 import { buildChatPath } from "../../../../utils/sessionRoute";
 import sessionApi from "../../sessionApi";
 import styles from "./index.module.less";
@@ -54,9 +55,13 @@ const ChatHeaderTitle: React.FC<{ actions?: React.ReactNode }> = ({
   const [open, setOpen] = useState(false);
 
   const handleSessionClick = (sessionId: string) => {
-    navigate(buildChatPath(sessionApi.getEffectiveSessionId(sessionId)), {
-      replace: true,
-    });
+    navigate(
+      buildChatPath(
+        sessionApi.getEffectiveSessionId(sessionId),
+        useAgentStore.getState().selectedAgent,
+      ),
+      { replace: true },
+    );
     setOpen(false);
   };
 

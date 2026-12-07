@@ -2,13 +2,17 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { chatApi, sessionApi } from "./chat";
 
 // chat.ts uses both fetch (uploadFile) and the request wrapper (others) — mock both
-vi.mock("../request", () => ({ request: vi.fn() }));
+vi.mock("../request", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../request")>()),
+  request: vi.fn(),
+}));
 vi.mock("../config", () => ({
   getApiUrl: (path: string) => `/api${path}`,
   getApiToken: vi.fn(() => ""),
 }));
 vi.mock("../authHeaders", () => ({
   buildAuthHeaders: vi.fn(() => ({})),
+  getStoredSelectedAgent: vi.fn(() => null),
 }));
 
 import { request } from "../request";
@@ -23,8 +27,27 @@ it("resolves a deep link with an explicit alias scope and abort signal", async (
 
   expect(request).toHaveBeenCalledWith(
     "/chats/resolve?chat_id=chat%2Fid&current_agent_id=agent+a",
-    { signal: controller.signal },
+    { signal: controller.signal, headers: { "X-Agent-Id": "agent a" } },
   );
+});
+
+it("resolves a remote chat on its service and keeps the remote identity", async () => {
+  vi.mocked(request).mockResolvedValueOnce({
+    agent_id: "default",
+    chat: { id: "c1" },
+  });
+  const result = await chatApi.resolveChat("c1", {
+    currentAgentId: "remote:devbox-8088:default",
+  });
+  expect(request).toHaveBeenCalledWith(
+    "/chats/resolve?chat_id=c1&current_agent_id=default",
+    {
+      signal: undefined,
+      headers: { "X-Agent-Id": "remote:devbox-8088:default" },
+    },
+  );
+  // Never the local agent that shares the ID.
+  expect(result.agent_id).toBe("remote:devbox-8088:default");
 });
 
 // ---------------------------------------------------------------------------

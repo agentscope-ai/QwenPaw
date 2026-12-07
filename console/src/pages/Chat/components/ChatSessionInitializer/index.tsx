@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useChatAnywhereSessionsState } from "@agentscope-ai/chat";
 import sessionApi from "../../sessionApi";
+import { useAgentStore } from "../../../../stores/agentStore";
 import { buildChatPath } from "../../../../utils/sessionRoute";
 import {
   useSessionListStore,
@@ -74,7 +75,10 @@ const ChatSessionInitializer: React.FC = () => {
               sessionId,
               realId,
             );
-            const targetUrl = buildChatPath(effectiveId);
+            const targetUrl = buildChatPath(
+              effectiveId,
+              useAgentStore.getState().selectedAgent,
+            );
             sessionApi.trackNavigatedSession(effectiveId);
             sessionApi.preferredChatId = effectiveId;
             navigate(targetUrl, { replace: true });
@@ -83,7 +87,10 @@ const ChatSessionInitializer: React.FC = () => {
             if (err?.name === "AbortError") return;
             if (controller.signal.aborted) return;
             navigate(
-              buildChatPath(sessionApi.getEffectiveSessionId(sessionId)),
+              buildChatPath(
+                sessionApi.getEffectiveSessionId(sessionId),
+                useAgentStore.getState().selectedAgent,
+              ),
               {
                 replace: true,
               },

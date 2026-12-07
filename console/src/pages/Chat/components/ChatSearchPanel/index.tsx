@@ -9,6 +9,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { chatApi } from "../../../../api/modules/chat";
+import { useAgentStore } from "../../../../stores/agentStore";
 import { buildChatPath } from "../../../../utils/sessionRoute";
 import styles from "./index.module.less";
 
@@ -242,7 +243,9 @@ const ChatSearchPanel: React.FC<ChatSearchPanelProps> = ({ open, onClose }) => {
     (result: SearchResult) => {
       // Search results already carry the backend Chat UUID. Keep route and
       // controlled SDK selection on that identity, even for a local alias.
-      navigate(buildChatPath(result.chatId));
+      navigate(
+        buildChatPath(result.chatId, useAgentStore.getState().selectedAgent),
+      );
       onClose();
     },
     [navigate, onClose],

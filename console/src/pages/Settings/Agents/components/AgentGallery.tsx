@@ -33,6 +33,7 @@ import { SharedModal } from "@/components/interaction/SharedModal";
 import { AgentStatusIndicator } from "@/components/AgentStatusIndicator";
 import { resolveAgentStatus } from "@/components/AgentStatusIndicator/status";
 import { getAgentDisplayName } from "@/utils/agentDisplayName";
+import { RemoteAgentTile } from "./RemoteAgentTile";
 import type { AgentSummary } from "@/api/types/agents";
 import styles from "./AgentGallery.module.less";
 
@@ -45,9 +46,12 @@ interface AgentGalleryProps {
   onDelete: (agentId: string) => void;
   onToggle: (agentId: string, currentEnabled: boolean) => void;
   onPin: (agentId: string, currentPinned: boolean) => void;
+  onRemoveRemote?: (agent: AgentSummary) => void;
+  onReconnectRemote?: (agent: AgentSummary) => void;
   onReorder: (activeId: string, overId: string) => void;
 }
 
+const noop = () => {};
 const autoScrollOptions = { interval: 16 };
 const pointerSensorOptions = { activationConstraint: { distance: 6 } };
 const keyboardSensorOptions = { coordinateGetter: sortableKeyboardCoordinates };
@@ -228,6 +232,8 @@ export function AgentGallery(props: AgentGalleryProps) {
     onToggle,
     onPin,
     onReorder,
+    onRemoveRemote,
+    onReconnectRemote,
   } = props;
   // Keep row content memoized when the parent updates the local order.
   const editAgent = useMemoizedFn(onEdit);
@@ -260,22 +266,31 @@ export function AgentGallery(props: AgentGalleryProps) {
           }}
         >
           <SortableContext
-            items={agents.map((item) => item.id)}
+            items={agents.filter((item) => !item.remote).map((item) => item.id)}
             strategy={verticalListSortingStrategy}
           >
             <div className={styles.grid}>
-              {agents.map((item) => (
-                <AgentTile
-                  key={item.id}
-                  agent={item}
-                  disabled={loading}
-                  onOpen={setSelected}
-                  onPin={pinAgent}
-                  onEdit={editAgent}
-                  onCopy={copyAgent}
-                  onToggle={toggleAgent}
-                />
-              ))}
+              {agents.map((item) =>
+                item.remote ? (
+                  <RemoteAgentTile
+                    key={item.id}
+                    agent={item}
+                    onRemove={onRemoveRemote ?? noop}
+                    onReconnect={onReconnectRemote ?? noop}
+                  />
+                ) : (
+                  <AgentTile
+                    key={item.id}
+                    agent={item}
+                    disabled={loading}
+                    onOpen={setSelected}
+                    onPin={pinAgent}
+                    onEdit={editAgent}
+                    onCopy={copyAgent}
+                    onToggle={toggleAgent}
+                  />
+                ),
+              )}
             </div>
           </SortableContext>
         </DndContext>

@@ -30,6 +30,19 @@ export interface AgentSummary {
   managed_by_app?: string | null;
   /** False for app-owned profiles that must not appear in normal Chat. */
   available_in_chat?: boolean;
+  /** Set for an agent on another QwenPaw reached over SSH. */
+  remote?: RemoteAgentSource;
+}
+
+export interface RemoteAgentSource {
+  service_id: string;
+  /** The agent's original ID on the remote service. */
+  agent_id: string;
+  host: string;
+  port: number;
+  state: string;
+  error_code?: string;
+  error_message?: string;
 }
 
 export type AgentBackend = string;

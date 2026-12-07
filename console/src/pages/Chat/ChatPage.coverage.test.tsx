@@ -2713,7 +2713,7 @@ describe("ChatPage coverage", () => {
       user_id: "source-user",
       channel: "console",
     });
-    expect(post?.[1]?.headers).toMatchObject({ "X-Agent-Id": "default" });
+    expect(new Headers(post?.[1]?.headers).get("X-Agent-Id")).toBe("default");
   });
 
   it("issue 7559: persists the follow-up while backend cleanup is running and sends it once idle", async () => {

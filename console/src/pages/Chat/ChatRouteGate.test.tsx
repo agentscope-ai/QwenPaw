@@ -8,6 +8,7 @@ import {
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatHistory, ChatSpec } from "../../api/types";
+import type { AgentSummary } from "../../api/types/agents";
 import { chatApi } from "../../api/modules/chat";
 import { ApiError } from "../../api/request";
 import { useAgentStore } from "../../stores/agentStore";
@@ -189,6 +190,76 @@ describe("ChatRouteGate", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "chat.routeNotFound",
     );
+    expect(screen.queryByText("chat.sessionLoadFailed")).toBeNull();
+  });
+
+  it("keeps a link without an owner local while a remote agent is selected", async () => {
+    useAgentStore.setState({
+      selectedAgent: "remote:devbox-8088:a",
+      lastLocalAgent: "a",
+    });
+    const resolve = vi
+      .spyOn(chatApi, "resolveChat")
+      .mockResolvedValue({ agent_id: "a", chat: chat() });
+
+    mount(`/chat/${TARGET}`);
+
+    expect(await screen.findByText("Chat page")).toBeVisible();
+    // Same agent ID and chat ID exist remotely; the old link stays local.
+    expect(resolve).toHaveBeenCalledWith(TARGET, {
+      currentAgentId: "a",
+      signal: expect.any(AbortSignal),
+    });
+    expect(useAgentStore.getState().selectedAgent).toBe("a");
+  });
+
+  it("opens a remote chat link on its service whatever is selected", async () => {
+    const owner = "remote:devbox-8088:a";
+    const resolve = vi
+      .spyOn(chatApi, "resolveChat")
+      .mockResolvedValue({ agent_id: owner, chat: chat() });
+
+    mount(`/chat/${TARGET}?agent=${encodeURIComponent(owner)}`);
+
+    expect(await screen.findByText("Chat page")).toBeVisible();
+    expect(resolve).toHaveBeenCalledWith(TARGET, {
+      currentAgentId: owner,
+      signal: expect.any(AbortSignal),
+    });
+    expect(useAgentStore.getState().selectedAgent).toBe(owner);
+  });
+
+  it("says why a remote service is unreachable", async () => {
+    const owner = "remote:devbox-8088:a";
+    useAgentStore.setState({
+      selectedAgent: owner,
+      agents: [
+        {
+          id: owner,
+          name: "A",
+          remote: {
+            service_id: "devbox-8088",
+            agent_id: "a",
+            host: "devbox",
+            port: 8088,
+            state: "ready",
+          },
+        } as AgentSummary,
+      ],
+    });
+    vi.spyOn(chatApi, "resolveChat").mockRejectedValue(
+      new ApiError(
+        502,
+        'closed - {"detail":"closed","code":"ssh_disconnected"}',
+      ),
+    );
+
+    mount(`/chat/${TARGET}?agent=${encodeURIComponent(owner)}`);
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("remoteAgents.blocked");
+    expect(notice).toHaveTextContent(/ssh_disconnected|SSH connection closed/);
+    expect(notice).not.toHaveTextContent("[object Object]");
     expect(screen.queryByText("chat.sessionLoadFailed")).toBeNull();
   });
 });

@@ -38,7 +38,7 @@ def proxy_app(monkeypatch, proxy_config):
     )
     monkeypatch.setattr(terminal, "is_auth_enabled", lambda: True)
     monkeypatch.setattr(terminal, "terminal_unavailable_reason", lambda: None)
-    monkeypatch.setattr(terminal, "CORS_ORIGINS", "")
+    monkeypatch.setattr(auth, "CORS_ORIGINS", "")
     monkeypatch.setattr(
         terminal,
         "get_agent_for_request",

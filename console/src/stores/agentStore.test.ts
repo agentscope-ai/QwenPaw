@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { useAgentStore } from "./agentStore";
+import {
+  applyRemoteServiceError,
+  remoteAgentSummaries,
+  useAgentStore,
+} from "./agentStore";
 import type { AgentSummary } from "@/api/types/agents";
 
 const mocks = vi.hoisted(() => ({
@@ -200,5 +204,72 @@ describe("agentStore", () => {
     useAgentStore.getState().setLastChatId("agent-1", "1785114733908-0l0jmai");
     expect(useAgentStore.getState().getLastChatId("agent-1")).toBeUndefined();
     expect(useAgentStore.getState().getLastChatId("agent-2")).toBeUndefined();
+  });
+});
+
+describe("remote agents", () => {
+  const state = {
+    services: [
+      {
+        id: "devbox-8088",
+        host: "devbox",
+        port: 8088,
+        state: "ready" as const,
+      },
+    ],
+    agents: [
+      {
+        service_id: "devbox-8088",
+        agent_id: "coder",
+        name: "Coder",
+        enabled: false,
+        backend: "codex",
+        backend_capabilities: { attachments: true, workspace_ui: true },
+        backend_model: "gpt-x",
+      },
+      { service_id: "devbox-8088", agent_id: "default", name: "Default" },
+    ],
+  };
+
+  it("keeps the backend the remote reported", () => {
+    const [coder, plain] = remoteAgentSummaries(state);
+    expect(coder.id).toBe("remote:devbox-8088:coder");
+    expect(coder.backend).toBe("codex");
+    expect(coder.enabled).toBe(false);
+    expect(plain.enabled).toBe(true);
+    expect(coder.backend_model).toBe("gpt-x");
+    expect(coder.backend_capabilities?.attachments).toBe(true);
+    // Files, terminal and native tool pages read this service: hidden.
+    expect(coder.backend_capabilities?.workspace_ui).toBe(false);
+    expect(coder.remote?.agent_id).toBe("coder");
+    // Older entries without metadata are QwenPaw agents.
+    expect(plain.backend).toBe("qwenpaw");
+  });
+
+  it("remembers the last local agent for links without an owner", () => {
+    useAgentStore.getState().setSelectedAgent("qa");
+    useAgentStore.getState().setSelectedAgent("remote:devbox-8088:coder");
+    expect(useAgentStore.getState().lastLocalAgent).toBe("qa");
+  });
+
+  it("marks only the failing service blocked", () => {
+    const agents = [
+      ...remoteAgentSummaries(state),
+      { id: "default", name: "Local" } as AgentSummary,
+    ];
+    const next = applyRemoteServiceError(agents, {
+      serviceId: "devbox-8088",
+      code: "remote_login_required",
+    });
+    expect(next[0].remote?.state).toBe("login_required");
+    expect(next[0].startup_status).toBe("failed");
+    expect(next[2]).toBe(agents[2]);
+    // Unsupported operations do not mean the service is down.
+    expect(
+      applyRemoteServiceError(agents, {
+        serviceId: "devbox-8088",
+        code: "remote_operation_not_supported",
+      }),
+    ).toBe(agents);
   });
 });

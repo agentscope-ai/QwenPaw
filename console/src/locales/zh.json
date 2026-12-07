@@ -4508,7 +4508,9 @@
       "emptyInput": "请输入文字或添加附件。",
       "unavailable": "暂时无法修正当前任务：{{reason}}",
       "failed": "修正未能应用",
-      "reason": { "cancelled": "任务已停止" },
+      "reason": {
+        "cancelled": "任务已停止"
+      },
       "user": "用户修正",
       "submitting": "正在提交",
       "accepted": "已接收，等待下一步",
@@ -6771,5 +6773,55 @@
   "authorBadges": {
     "official": "平台官方",
     "resourceMaintainer": "资源维护者"
+  },
+  "remoteAgents": {
+    "connect": "连接远程智能体",
+    "connectTitle": "通过 SSH 连接远程智能体",
+    "origin": "SSH 将从 {{host}} 发起，使用运行本 QwenPaw 服务的账户 {{user}} 及其 SSH 配置、密钥和已知主机。",
+    "host": "SSH 主机",
+    "hostPlaceholder": "主机别名或 user@host",
+    "port": "远端 QwenPaw 端口（远端回环地址）",
+    "connectAction": "连接",
+    "loginHint": "该远端 QwenPaw 需要登录。登录凭据仅用于这台服务。",
+    "username": "用户名",
+    "password": "密码",
+    "login": "登录",
+    "chooseAgents": "勾选要添加的智能体，其余继续留在远端。",
+    "alreadyAdded": "已添加",
+    "addSelected": "添加所选",
+    "added": "已添加远程智能体",
+    "noAgents": "该服务上没有可用的智能体",
+    "remove": "移除连接",
+    "removeConfirm": "从当前 QwenPaw 移除该远程智能体？",
+    "removeConfirmDesc": "仅移除此连接，远端智能体、会话和文件继续保留。",
+    "removed": "已移除远程连接",
+    "reconnect": "重连",
+    "blocked": "{{host}}:{{port}} 上的远端 QwenPaw 暂不可用，本地智能体不受影响。",
+    "signInFromManagement": "到智能体管理中登录",
+    "remoteBadge": "远程 · {{host}}",
+    "remoteId": "远端 ID",
+    "service": "服务",
+    "state": {
+      "idle": "尚未连接",
+      "ready": "已连接",
+      "login_required": "需要登录",
+      "disconnected": "SSH 已断开",
+      "error": "不可用"
+    },
+    "errors": {
+      "ssh_host_key": "主机密钥验证失败。请先用运行本服务的账户执行一次 ssh 并信任该主机。",
+      "ssh_auth": "SSH 登录被拒绝。请使用无需输入密码的密钥或 SSH agent。",
+      "ssh_resolve": "无法解析 SSH 主机。",
+      "ssh_unreachable": "无法连接 SSH 服务器。",
+      "ssh_timeout": "SSH 未能及时建立隧道。",
+      "ssh_missing": "服务主机上未安装 OpenSSH 客户端。",
+      "ssh_disconnected": "SSH 连接已断开，请重连后继续。",
+      "remote_service_unreachable": "SSH 已连通，但远端该端口没有 QwenPaw 响应。请检查服务是否运行以及端口是否正确。",
+      "remote_login_required": "请登录远端 QwenPaw。",
+      "remote_login_failed": "远端登录失败。",
+      "remote_incompatible": "远端 QwenPaw 不支持远程智能体，请升级。",
+      "remote_operation_not_supported": "请在远端 QwenPaw 自己的控制台中管理此项。"
+    },
+    "unavailable": "远程智能体仅对本 QwenPaw 服务的所有者开放。"
   }
 }

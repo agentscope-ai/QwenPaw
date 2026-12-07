@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { ApiError, request } from "./request";
+import { ApiError, apiFetch, request } from "./request";
 
 // mock config so URL is predictable and token is empty by default
 vi.mock("./config", () => ({
@@ -496,5 +496,60 @@ describe("request", () => {
     expect((error as Error).message).toBe(
       "Request failed: 429 Too Many Requests",
     );
+  });
+});
+
+describe("remote agent routing", () => {
+  beforeEach(() => {
+    vi.mocked(buildAuthHeaders).mockReturnValue({
+      "X-Agent-Id": "remote:devbox-8088:default",
+    });
+    mockFetch(200, { ok: true });
+  });
+
+  afterEach(() => {
+    vi.mocked(buildAuthHeaders).mockReturnValue({});
+  });
+
+  it("sends a remote chat call through the forwarding entry", async () => {
+    await request("/chats/c1", { method: "GET" });
+    const [url, init] = vi.mocked(global.fetch).mock.calls[0];
+    expect(url).toBe("/api/remote-agents/services/devbox-8088/proxy/chats/c1");
+    expect((init!.headers as Headers).get("X-Agent-Id")).toBe("default");
+  });
+
+  it("binds an explicit agent header over the selected agent", async () => {
+    await apiFetch("/console/chat/stop?chat_id=c1", {
+      method: "POST",
+      headers: { "X-Agent-Id": "default" },
+    });
+    const [url, init] = vi.mocked(global.fetch).mock.calls[0];
+    expect(url).toBe("/api/console/chat/stop?chat_id=c1");
+    expect((init!.headers as Headers).get("X-Agent-Id")).toBe("default");
+  });
+
+  it("names the remote agent's original id in a chat turn", async () => {
+    await apiFetch("/console/chat", {
+      method: "POST",
+      body: JSON.stringify({
+        request_context: {
+          agent_id: "remote:devbox-8088:default",
+          session_project_dir: "/home/me/project",
+        },
+      }),
+    });
+    const [url, init] = vi.mocked(global.fetch).mock.calls[0];
+    expect(url).toBe(
+      "/api/remote-agents/services/devbox-8088/proxy/console/chat",
+    );
+    expect(JSON.parse(init!.body as string)).toEqual({
+      request_context: { agent_id: "default" },
+    });
+  });
+
+  it("keeps local settings on the local backend", async () => {
+    await request("/config/theme");
+    const [url] = vi.mocked(global.fetch).mock.calls[0];
+    expect(url).toBe("/api/config/theme");
   });
 });

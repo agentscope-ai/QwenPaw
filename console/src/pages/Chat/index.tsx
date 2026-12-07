@@ -88,10 +88,11 @@ import {
 } from "../../utils/clientMessageId";
 import defaultConfig, { getDefaultConfig } from "./OptionsPanel/defaultConfig";
 import { chatApi } from "../../api/modules/chat";
-import { ApiError } from "../../api/request";
+import { isRemoteAgentKey } from "../../features/remote-agents/agentKey";
+import { RemoteAgentNotice } from "../../features/remote-agents/RemoteAgentNotice";
+import { ApiError, apiFetch } from "../../api/request";
 import { agentApi } from "../../api/modules/agent";
 import { skillApi } from "../../api/modules/skill";
-import { getApiUrl } from "../../api/config";
 import { buildAuthHeaders } from "../../api/authHeaders";
 import { providerApi } from "../../api/modules/provider";
 import type { SkillSpec } from "../../api/types";
@@ -310,6 +311,8 @@ import {
 import {
   CHAT_BASE_PATH,
   buildChatPath,
+  chatAgentSearch,
+  chatRouteOwner,
   getSessionIdFromPath,
 } from "../../utils/sessionRoute";
 import { useUploadLimitStore } from "../../stores/uploadLimitStore";
@@ -615,7 +618,7 @@ async function startBackgroundQueue(
           );
           // Do not abort the POST: receipt may still be unknown when the
           // foreground takes over. Only the local wait belongs to this scope.
-          const response = fetch(getApiUrl("/console/chat"), {
+          const response = apiFetch("/console/chat", {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -1175,10 +1178,6 @@ export default function ChatPage() {
     () => new URLSearchParams(location.search).get("approval"),
     [location.search],
   );
-  const routeAgentId = useMemo(
-    () => new URLSearchParams(location.search).get("agent")?.trim(),
-    [location.search],
-  );
   const prevSelectedAgentRef = useRef(selectedAgent);
   const [agentTransitionTarget, setAgentTransitionTarget] = useState<{
     agentId: string;
@@ -1187,10 +1186,13 @@ export default function ChatPage() {
   const isAgentTransition =
     prevSelectedAgentRef.current !== selectedAgent ||
     agentTransitionTarget !== null;
+  const lastLocalAgent = useAgentStore((state) => state.lastLocalAgent);
   const routeResolution = useChatRouteResolution(
     isAgentTransition ? undefined : routeChatId,
     selectedAgent,
-    routeAgentId || selectedAgent,
+    // A link that does not name its agent is an existing local link: it
+    // stays local even while a remote agent is selected.
+    chatRouteOwner(location.search, selectedAgent, lastLocalAgent),
   );
   const { agentSwitchTarget, retry: retryRouteResolution } = routeResolution;
   const isSessionTransition = isAgentTransition || routeResolution.blocked;
@@ -1407,6 +1409,19 @@ export default function ChatPage() {
   const selectedAgentBackend = selectedAgentInfo?.backend ?? "qwenpaw";
   const backendCapabilities = useBackendCapabilities(selectedAgentInfo);
   const usesQwenPawBackend = requiresQwenPawModel(selectedAgentBackend);
+  // A remote agent's models, loop modes, project directories, approval
+  // defaults, skills, files and terminal live on its own service; these
+  // controls read and write this service, so they stay hidden for it.
+  const isRemoteAgent =
+    Boolean(selectedAgentInfo?.remote) || isRemoteAgentKey(selectedAgent);
+  const usesLocalQwenPawControls = usesQwenPawBackend && !isRemoteAgent;
+  // While its service is unreachable or needs sign-in, stop background sync
+  // against it; the notice offers reconnecting, which resumes it.
+  const remoteServiceBlocked = [
+    "login_required",
+    "disconnected",
+    "error",
+  ].includes(selectedAgentInfo?.remote?.state ?? "");
   // An Advisor conversation runs two models, so its pill shows the pair.
   const advisorConversation = useIsAdvisorConversation();
   useAdvisorDecisionAvailability({
@@ -1483,16 +1498,19 @@ export default function ChatPage() {
   const captureRequestContext = useCallback(
     (context?: Record<string, unknown>) => ({
       ...context,
-      ...(usesQwenPawBackend
+      // A remote turn keeps the remote agent's own approval setting.
+      ...(usesLocalQwenPawControls
         ? {
             approval_level:
               sessionApprovalLevelRef.current ?? runningConfigApprovalLevel,
           }
+        : usesQwenPawBackend
+        ? {}
         : Object.keys(backendControlsRef.current).length > 0
         ? { backend_controls: { ...backendControlsRef.current } }
         : {}),
     }),
-    [usesQwenPawBackend, runningConfigApprovalLevel],
+    [usesQwenPawBackend, usesLocalQwenPawControls, runningConfigApprovalLevel],
   );
 
   // Track pending attachments for queue support
@@ -1798,7 +1816,9 @@ export default function ChatPage() {
   }, [chatId, queueKey, sdkSessionAdapter, isSessionTransition]);
 
   const syncLoopModeStatus = useCallback(() => {
-    if (isSessionTransition) return Promise.resolve();
+    // Loop modes are this service's; a remote agent's Chat has none here.
+    if (isSessionTransition || isRemoteAgentKey(selectedAgent))
+      return Promise.resolve();
     const sessionReference =
       chatId ?? (queueSessionId !== "new" ? queueSessionId : undefined);
     const verifiedChatId = resolveBackendChatId(sessionReference);
@@ -1809,11 +1829,15 @@ export default function ChatPage() {
       chatId: verifiedChatId,
       sessionId: backendSessionId,
     });
-  }, [queueSessionId, chatId, isSessionTransition]);
+  }, [queueSessionId, chatId, isSessionTransition, selectedAgent]);
 
   useEffect(() => {
     const controller = new AbortController();
     useLoopStore.getState().resetSessionMode();
+    if (isRemoteAgentKey(selectedAgent)) {
+      useLoopStore.getState().setAvailableModes([]);
+      return () => controller.abort();
+    }
     void fetchAvailableLoopModes(controller.signal);
     const verifiedChatId = resolveBackendChatId(chatId);
     if (verifiedChatId && !isSessionTransition) {
@@ -1847,7 +1871,13 @@ export default function ChatPage() {
     // Invalidate immediately so A→B never briefly filters/shows A's tasks.
     setBgBackendSessionId("");
 
-    if (!queueSessionId || queueSessionId === "new" || !backendChatId) {
+    if (
+      !queueSessionId ||
+      queueSessionId === "new" ||
+      !backendChatId ||
+      // Offloaded tool calls of a remote agent stay on its service.
+      isRemoteAgentKey(selectedAgent)
+    ) {
       stopBackgroundWatchersNotInSession("");
       return;
     }
@@ -1881,7 +1911,7 @@ export default function ChatPage() {
       // Drop stale binding as soon as queueSessionId changes / unmounts.
       setBgBackendSessionId("");
     };
-  }, [backendChatId, queueSessionId, queueKey]);
+  }, [backendChatId, queueSessionId, queueKey, selectedAgent]);
 
   const scheduleNextSend = useCallback(() => {
     if (!MESSAGE_QUEUE_ENABLED) return;
@@ -2063,7 +2093,7 @@ export default function ChatPage() {
   );
 
   useEffect(() => {
-    if (!usesQwenPawBackend) {
+    if (!usesLocalQwenPawControls) {
       setChatSkills([]);
       return;
     }
@@ -2085,7 +2115,7 @@ export default function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedAgent, usesQwenPawBackend]);
+  }, [selectedAgent, usesLocalQwenPawControls]);
 
   const isChatActiveRef = useRef(false);
   const isChatActivePage =
@@ -2142,6 +2172,7 @@ export default function ChatPage() {
   useEffect(() => {
     if (
       !usesQwenPawBackend ||
+      remoteServiceBlocked ||
       !backendChatId ||
       queueSessionId === "new" ||
       isSessionTransition
@@ -2302,6 +2333,7 @@ export default function ChatPage() {
     isSessionTransition,
     queueSessionId,
     queueVisit,
+    remoteServiceBlocked,
     selectedAgent,
     usesQwenPawBackend,
   ]);
@@ -2522,7 +2554,8 @@ export default function ChatPage() {
     location.pathname,
     isChatActive,
     selectedAgent,
-    usesQwenPawBackend,
+    // A remote agent's model is not this service's to look up.
+    usesLocalQwenPawControls,
     queueSessionId,
     backendChatId,
   );
@@ -3228,7 +3261,7 @@ export default function ChatPage() {
   selectedBackendRef.current = selectedAgentBackend;
   useEffect(() => {
     const buildCurrentSessionPath = (sessionId: string) =>
-      buildChatPath(sessionId);
+      buildChatPath(sessionId, selectedAgentRef.current);
 
     const buildCurrentBasePath = () => CHAT_BASE_PATH;
 
@@ -3407,8 +3440,11 @@ export default function ChatPage() {
         );
         navigateRef.current(
           {
-            pathname: buildCurrentSessionPath(resolvedTarget),
-            search: locationRef.current.search,
+            pathname: buildChatPath(resolvedTarget),
+            search: chatAgentSearch(
+              locationRef.current.search,
+              selectedAgentRef.current,
+            ),
           },
           { replace: true },
         );
@@ -3510,11 +3546,12 @@ export default function ChatPage() {
       sessionApi.lastActiveChatId = targetChatId ?? null;
       navigateRef.current(
         targetChatId
-          ? `${buildChatPath(targetChatId)}${
+          ? `${buildChatPath(targetChatId)}${chatAgentSearch(
               approvalRequestId
                 ? `?approval=${encodeURIComponent(approvalRequestId)}`
-                : ""
-            }`
+                : "",
+              selectedAgent,
+            )}`
           : CHAT_BASE_PATH,
         { replace: true },
       );
@@ -3646,7 +3683,7 @@ export default function ChatPage() {
             sessionApi.preferredChatId = forked.id;
             sessionApi.lastActiveChatId = forked.id;
             setLastChatId(selectedAgent, forked.id);
-            navigate(buildChatPath(forked.id));
+            navigate(buildChatPath(forked.id, selectedAgentRef.current));
             message.success(t("chat.forkCreated"));
             void sessionApi
               .getSessionList()
@@ -3923,8 +3960,11 @@ export default function ChatPage() {
         requestSnapshot.agentId,
         clientMessageId,
         extLists[ChatList.requestPayloadTransforms],
-        usesQwenPawBackend
+        usesLocalQwenPawControls
           ? { approval_level: approvalAtSubmission }
+          : usesQwenPawBackend
+          ? // The remote agent applies its own approval setting.
+            {}
           : { backend_controls: controlsAtSubmission },
       );
       let projectSessionId: string | null = null;
@@ -3945,7 +3985,7 @@ export default function ChatPage() {
       headlineStreamFilterRef.current = createHeadlineFilterState();
 
       assertCurrentSubmission();
-      const response = await fetch(getApiUrl("/console/chat"), {
+      const response = await apiFetch("/console/chat", {
         method: "POST",
         headers,
         body: JSON.stringify(requestBody),
@@ -4001,6 +4041,7 @@ export default function ChatPage() {
       );
     },
     [
+      usesLocalQwenPawControls,
       extLists,
       selectedAgent,
       runningConfigApprovalLevel,
@@ -4019,7 +4060,7 @@ export default function ChatPage() {
       const { file, onSuccess, onError, onProgress } = options;
       try {
         // Warn when model has no multimodal support
-        if (usesQwenPawBackend && !multimodalCaps.supportsMultimodal) {
+        if (usesLocalQwenPawControls && !multimodalCaps.supportsMultimodal) {
           message.warning(t("chat.attachments.multimodalWarning"));
         } else if (
           multimodalCaps.supportsImage &&
@@ -4061,7 +4102,7 @@ export default function ChatPage() {
         onError?.(e instanceof Error ? e : new Error(String(e)));
       }
     },
-    [multimodalCaps, t, usesQwenPawBackend],
+    [multimodalCaps, t, usesLocalQwenPawControls],
   );
 
   const chatMessagesAreaRef = useRef<HTMLDivElement>(null);
@@ -4775,7 +4816,7 @@ export default function ChatPage() {
     // Loop/plugin modes (goal, mission, OMP, custom) share GET /loops with
     // LoopModeSelector; include them in the slash menu when the QwenPaw
     // backend is active. Empty slash_command (default mode) is skipped.
-    const loopSuggestions: CommandSuggestion[] = usesQwenPawBackend
+    const loopSuggestions: CommandSuggestion[] = usesLocalQwenPawControls
       ? buildLoopSlashSuggestions(
           loopAvailableModes,
           reservedCommands,
@@ -5081,7 +5122,9 @@ export default function ChatPage() {
         return resolved.map((s) => ({ label: s.label, value: s.value }));
       },
     );
-    const activePluginSuggestions = usesQwenPawBackend ? pluginSuggestions : [];
+    const activePluginSuggestions = usesLocalQwenPawControls
+      ? pluginSuggestions
+      : [];
 
     const wrapActionSpec = (
       pluginId: string,
@@ -5273,11 +5316,15 @@ export default function ChatPage() {
               actions={
                 <>
                   <ChatActionGroup
-                    onToggleTerminal={toggleTerminal}
+                    onToggleTerminal={
+                      isRemoteAgent ? undefined : toggleTerminal
+                    }
                     terminalEnabled={terminalEnabled}
                     terminalDisabledReason={terminalDisabledReason}
                     terminalOpen={terminalOpen}
-                    onToggleWorkspace={toggleFilesWorkspace}
+                    onToggleWorkspace={
+                      isRemoteAgent ? undefined : toggleFilesWorkspace
+                    }
                     workspaceOpen={filesWorkspaceOpen}
                   />
                   {pluginRightHeader}
@@ -5356,7 +5403,7 @@ export default function ChatPage() {
                 onTranscription={handleWhisperTranscription}
               />
             ) : null}
-            {usesQwenPawBackend && (
+            {usesLocalQwenPawControls && (
               <ComposerResponsiveItem id="loop">
                 <LoopModeSelector
                   compact={false}
@@ -5365,7 +5412,7 @@ export default function ChatPage() {
                 />
               </ComposerResponsiveItem>
             )}
-            {usesQwenPawBackend && !isSessionTransition ? (
+            {usesLocalQwenPawControls && !isSessionTransition ? (
               <ComposerResponsiveItem id="model">
                 {advisorConversation ? (
                   <AdvisorModelsPill compact={false} />
@@ -5417,7 +5464,7 @@ export default function ChatPage() {
                   />
                 </span>
               )}
-              {usesQwenPawBackend && !isSessionTransition && (
+              {usesLocalQwenPawControls && !isSessionTransition && (
                 <ComposerResponsiveItem id="project-directory">
                   <SessionProjectDirectory
                     scope={sessionScope}
@@ -5426,7 +5473,7 @@ export default function ChatPage() {
                   />
                 </ComposerResponsiveItem>
               )}
-              {usesQwenPawBackend ? (
+              {usesLocalQwenPawControls ? (
                 <ComposerResponsiveItem id="approval">
                   <ApprovalLevelToggle
                     sessionId={queueKey}
@@ -5749,20 +5796,17 @@ export default function ChatPage() {
           headlineStreamFilterRef.current = createHeadlineFilterState();
           let response: Response;
           try {
-            response = await fetch(
-              getApiUrl("/console/chat?materialized_replay=1"),
-              {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                  reconnect: true,
-                  session_id: snapshot.sessionId,
-                  user_id: snapshot.userId,
-                  channel: snapshot.channel,
-                }),
-                signal: data.signal,
-              },
-            );
+            response = await apiFetch("/console/chat?materialized_replay=1", {
+              method: "POST",
+              headers,
+              body: JSON.stringify({
+                reconnect: true,
+                session_id: snapshot.sessionId,
+                user_id: snapshot.userId,
+                channel: snapshot.channel,
+              }),
+              signal: data.signal,
+            });
           } catch (error) {
             if (activeRunSyncRef.current.key === syncKey) {
               activeRunSyncRef.current.resumeAttempted = false;
@@ -5893,6 +5937,8 @@ export default function ChatPage() {
       },
     } as unknown as IAgentScopeRuntimeWebUIOptions;
   }, [
+    isRemoteAgent,
+    usesLocalQwenPawControls,
     customFetch,
     cancelPendingHistoryInteraction,
     navigateToHistoryUserMessage,
@@ -5979,7 +6025,12 @@ export default function ChatPage() {
     <TerminalDock
       scope={sessionScope}
       isDark={isDark}
-      open={!isSessionTransition && terminalEnabled && terminalOpen}
+      open={
+        !isSessionTransition &&
+        !isRemoteAgent &&
+        terminalEnabled &&
+        terminalOpen
+      }
       setOpen={setTerminalOpen}
     >
       <div
@@ -6067,8 +6118,18 @@ export default function ChatPage() {
             />
           </div>
 
+          {isRemoteAgent && (
+            <div className={styles.remoteAgentNotice}>
+              <RemoteAgentNotice
+                agent={selectedAgentInfo}
+                error={routeResolution.error}
+                onRecovered={retrySession}
+              />
+            </div>
+          )}
+
           {/* Rate-limit guidance banner */}
-          {usesQwenPawBackend && rateLimitAlternatives.length > 0 && (
+          {usesLocalQwenPawControls && rateLimitAlternatives.length > 0 && (
             <div className={styles.rateLimitBanner}>
               <span className={styles.rateLimitText}>
                 {t("chat.rateLimitMessage")}
@@ -6200,7 +6261,7 @@ export default function ChatPage() {
           />
 
           <Modal
-            open={usesQwenPawBackend && showModelPrompt}
+            open={usesLocalQwenPawControls && showModelPrompt}
             closable={false}
             footer={null}
             width={480}
@@ -6259,7 +6320,9 @@ export default function ChatPage() {
         </div>
         {/* End of main chat area */}
         <AnimatePresence initial={false} mode="popLayout">
-          {!isSessionTransition && filesDrawerState.kind !== "closed" ? (
+          {!isSessionTransition &&
+          !isRemoteAgent &&
+          filesDrawerState.kind !== "closed" ? (
             <FilesDrawer
               key="session-files-drawer"
               state={filesDrawerState}

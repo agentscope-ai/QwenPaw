@@ -234,6 +234,9 @@ export default function Sidebar({
   const { selectedAgent, agents, setSelectedAgent, refreshAgents } =
     useAgentStore();
   const currentAgent = agents.find((agent) => agent.id === selectedAgent);
+  // Session links name a remote agent's service; read it at click time.
+  const selectedAgentRef = useRef(selectedAgent);
+  selectedAgentRef.current = selectedAgent;
   const availableAgents = useMemo(
     () =>
       agents.filter((agent) => agent.enabled && isAgentAvailableInChat(agent)),
@@ -594,7 +597,7 @@ export default function Sidebar({
         sessionApi.isActiveOwner(intent.owner);
       const navigateToTarget = (id: string) => {
         sessionSwitch.handoff(intent.requestId, id);
-        navigate(buildChatPath(id));
+        navigate(buildChatPath(id, selectedAgentRef.current));
       };
       void sessionApi
         .preloadSession(sessionId, controller.signal)

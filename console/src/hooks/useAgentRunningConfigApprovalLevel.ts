@@ -1,3 +1,4 @@
+import { isRemoteAgentKey } from "../features/remote-agents/agentKey";
 import { useEffect, useState } from "react";
 import { agentApi } from "../api/modules/agent";
 import { useAgentStore } from "../stores/agentStore";
@@ -13,6 +14,9 @@ export function useAgentRunningConfigApprovalLevel(): ToolExecutionLevel {
   const [level, setLevel] = useState<ToolExecutionLevel>("AUTO");
 
   useEffect(() => {
+    // A remote agent's running config lives on its service; never read this
+    // service's in its place.
+    if (isRemoteAgentKey(selectedAgent)) return;
     let cancelled = false;
     (async () => {
       try {

@@ -4,9 +4,11 @@ import { useLocation } from "react-router-dom";
 import { chatApi } from "../../api/modules/chat";
 import { ApiError } from "../../api/request";
 import { useAgentStore } from "../../stores/agentStore";
-import { getSessionIdFromPath } from "../../utils/sessionRoute";
+import { chatRouteOwner, getSessionIdFromPath } from "../../utils/sessionRoute";
 import { lazyWithRetry } from "../../utils/lazyWithRetry";
 import { prefetchChatHistory } from "./chatRoutePrefetch";
+import { RemoteAgentNotice } from "../../features/remote-agents/RemoteAgentNotice";
+import { isRemoteAgentKey } from "../../features/remote-agents/agentKey";
 import styles from "./ChatRouteGate.module.less";
 
 const loadChatPage = () => import("./index");
@@ -23,7 +25,14 @@ export default function ChatRouteGate() {
     needsResolution ? "resolving" : "ready",
   );
   const [attempt, setAttempt] = useState(0);
+  const [failure, setFailure] = useState<unknown>(null);
   const activated = useRef(!needsResolution);
+  const routeOwner = useAgentStore((store) =>
+    chatRouteOwner(location.search, store.selectedAgent, store.lastLocalAgent),
+  );
+  const routeOwnerAgent = useAgentStore((store) =>
+    store.agents.find((agent) => agent.id === routeOwner),
+  );
 
   useEffect(() => {
     if (activated.current) return;
@@ -37,17 +46,21 @@ export default function ChatRouteGate() {
     const resolveRoute = async () => {
       setState("resolving");
       try {
-        const currentAgentId = useAgentStore.getState().selectedAgent;
+        const { selectedAgent, lastLocalAgent } = useAgentStore.getState();
         const { agent_id: agentId, chat } = await chatApi.resolveChat(
           reference,
           {
-            currentAgentId,
+            currentAgentId: chatRouteOwner(
+              location.search,
+              selectedAgent,
+              lastLocalAgent,
+            ),
             signal: controller.signal,
           },
         );
         if (controller.signal.aborted) return;
 
-        if (agentId !== currentAgentId) {
+        if (agentId !== selectedAgent) {
           useAgentStore.getState().setSelectedAgent(agentId);
         }
         const historyPromise = prefetchChatHistory(
@@ -83,6 +96,7 @@ export default function ChatRouteGate() {
         ) {
           return;
         }
+        setFailure(error);
         setState(
           error instanceof ApiError && error.status === 404
             ? "not-found"
@@ -94,6 +108,32 @@ export default function ChatRouteGate() {
     void resolveRoute();
     return () => controller.abort();
   }, [attempt, reference, needsResolution]);
+
+  if (
+    (state === "error" || state === "not-found") &&
+    isRemoteAgentKey(routeOwner) &&
+    routeOwnerAgent?.remote
+  ) {
+    // Say why the remote service is unreachable rather than "not found".
+    return (
+      <div className={styles.gate}>
+        <div className={styles.error}>
+          <RemoteAgentNotice
+            agent={routeOwnerAgent}
+            error={failure}
+            onRecovered={() => setAttempt((value) => value + 1)}
+          />
+          <button
+            className={styles.retry}
+            type="button"
+            onClick={() => setAttempt((value) => value + 1)}
+          >
+            {t("common.retry")}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (state === "error" || state === "not-found") {
     return (

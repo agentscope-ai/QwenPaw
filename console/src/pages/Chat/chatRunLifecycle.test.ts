@@ -176,7 +176,7 @@ function backgroundWorkerFixture(queueEnabled = true) {
     sessionApi,
     i18n: { t: (value: string) => value },
     buildAuthHeaders: () => ({}),
-    getApiUrl: (path: string) => `/api${path}`,
+    apiFetch: (path: string, init?: RequestInit) => fetch(`/api${path}`, init),
     buildAttachmentContentItems: () => [],
     applyChatPayloadTransforms: (payload: unknown) => payload,
     withPendingSessionSettings: (requestBody: unknown) => ({ requestBody }),
