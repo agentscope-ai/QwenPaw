@@ -88,6 +88,11 @@ class StopHandler:
         BYPASS / None -> gate idle, skip.
         No gates or all BYPASS -> TERMINATE.
         """
+        if not self._gates:
+            return StopHandlerResult(
+                action=StopAction.TERMINATE,
+            )
+
         continue_result: StopHandlerResult | None = None
         continue_gate: StopGate | None = None
 
@@ -119,7 +124,6 @@ class StopHandler:
         if continue_result is None or continue_gate is None:
             return StopHandlerResult(
                 action=StopAction.TERMINATE,
-                natural_completion=True,
             )
 
         # Finish any I/O before resetting peer budgets for the next sub-turn.

@@ -284,11 +284,13 @@ class BackendExecution:
                     matches = []
                     cursor = None
                     while len(matches) < len(request.attachments):
-                        page = await read(scope="attachments", cursor=cursor)
+                        page = await read(
+                            scope="attachments", cursor=cursor, internal_ids=True
+                        )
                         current = [
                             item
                             for item in page["matches"]
-                            if item["ref"][0] == turn_id
+                            if item["turn_id"] == turn_id
                         ]
                         matches.extend(current)
                         cursor = page["next_cursor"]
@@ -347,18 +349,23 @@ class BackendExecution:
                     )
                 origin = {"replacement_origin": replacement}
             history = ""
-            if self._store is not None:
-                from ...app.chats.harness_history import is_continuation
-
+            # A thread that already covers the latest turn gets the user's
+            # text as written. History is sent only to close a gap.
+            if self._store is not None and (
+                replacement or after_turn is not None
+            ):
                 budget = 16 * 1024
                 if prepared.max_handoff_bytes is not None:
                     budget = min(budget, prepared.max_handoff_bytes)
                 history = await run_sync_io(
                     self._store.public_handoff,
                     budget=budget,
-                    after_turn=0 if replacement else (after_turn or 0),
-                    standing_only=not replacement and after_turn is None,
-                    continuing=is_continuation(request.prompt),
+                    after_turn=0 if replacement else after_turn,
+                    recall_tool="recall_history"
+                    if self._entry(
+                        harness
+                    ).spec.capabilities.qwenpaw_mcp_projection
+                    else None,
                     session_id=context.session_id,
                     user_id=context.user_id,
                     channel=context.channel,
@@ -968,33 +975,6 @@ class BackendExecution:
                             cwd=context.cwd,
                             state=state,
                         )
-                        if not command:
-                            from ...app.chats.continuity import (
-                                effective_read_only,
-                            )
-
-                            if effective_read_only(
-                                state.get("task_read_only", False), prompt
-                            ):
-                                presets = (
-                                    entry.spec.capabilities.approval_presets
-                                )
-                                preset = next(
-                                    (
-                                        p
-                                        for p in presets
-                                        if p.id == "read-only"
-                                    ),
-                                    None,
-                                )
-                                if preset:
-                                    tight = {
-                                        **context.settings,
-                                        **preset.settings,
-                                    }
-                                    if "approval_policy" in preset.settings:
-                                        tight["approval_policy"] = "never"
-                                    context = replace(context, settings=tight)
                         if state.get("needs_handoff"):
                             after_turn = state["covered"]
                         replacement = state.get("replacement")

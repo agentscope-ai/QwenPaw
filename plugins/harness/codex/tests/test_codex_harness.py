@@ -87,7 +87,7 @@ def test_command_receipts_remain_distinct_through_public_history():
         ("missing", {}, None, "unverified"),
     ):
         _, message = tools.complete(item(key, "item/completed", **fields))
-        public = _public_value(message.content[0].model_dump_json())["tool"]
+        public = _public_value(message.content[0].model_dump_json(), "tool")["tool"]
         assert (
             public["call_id"],
             public["output"],

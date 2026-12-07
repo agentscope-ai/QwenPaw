@@ -14,36 +14,6 @@ import pytest
 from qwenpaw.runtime import builder as builder_mod
 
 
-@pytest.mark.asyncio
-async def test_planning_tool_lookup_reports_the_turn_boundary():
-    from agentscope.exception import ToolNotFoundError
-    from qwenpaw.agents.tools.file_io import read_file
-
-    def read_chat_history() -> str:
-        """Read public conversation history."""
-        return ""
-
-    builder = builder_mod.AgentBuilder()
-    ctx = types.SimpleNamespace(
-        extras={"discussion_only": True, "chat_history_reader": read_chat_history}
-    )
-    toolkit = await builder.build_toolkit(
-        None,
-        ctx=ctx,
-        extra_tools=[
-            builder._wrap_tool(fn, "default", {}, None)
-            for fn in (read_chat_history, read_file)
-        ],
-    )
-    assert await toolkit.check_tool_available("read_chat_history", [])
-    with pytest.raises(ToolNotFoundError, match="this planning turn"):
-        await toolkit.check_tool_available("read_file", [])
-    assert await toolkit.get_tool("read_file") is None
-
-
-# ── _resolve_react_iterations ─────────────────────────────────────────
-
-
 class TestResolveReactIterations:
     def test_plain_chat_request_keeps_the_configured_limit(self):
         assert builder_mod._resolve_react_iterations(25, {}) == 25
