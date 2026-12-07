@@ -235,7 +235,9 @@ def test_long_user_message_keeps_both_ends_and_stays_readable(catalog):
     packet = catalog.public_handoff(**CHAT, budget=2048, after_turn=1)
     header, records, _ = parse(packet)
     assert not records and "0 records included · 1 omitted (newest first: #2.0.0)" in header
-    assert header.startswith("[QwenPaw chat history · context only]\nOther assistants worked")
+    assert header.startswith(
+        "[QwenPaw chat history · context only]\nTurns of this chat since your last turn follow."
+    )
     page = catalog.read_public_history(
         **CHAT, ref="#2.0.0", offset=len(larger) - len(end)
     )
@@ -268,17 +270,21 @@ def test_tool_result_carries_its_call_and_status(catalog):
     _, records, _ = parse(packet)
     by_ref = {ref: (labels, text) for ref, labels, text in records}
     assert by_ref["#1.2.0"] == (
-        ["tool", "claude-code", "Read", "ok"],
+        ["tool", "Read", "ok"],
         'args: {"file_path":"notes"}\noutput:\ndone',
     )
     assert by_ref["#1.3.0"] == (
-        ["tool", "claude-code", "Read", "error"],
+        ["tool", "Read", "error"],
         "output:\nno such file",
     )
     assert by_ref["#1.4.0"][0][-1] == "ok" and "hidden-field" not in packet
     # The answered call is part of its result. Unanswered calls stand alone.
     assert "#1.0.0" not in by_ref
-    assert by_ref["#1.1.134"][0] == ["tool call", "claude-code", "Other"]
+    assert by_ref["#1.1.134"][0] == ["tool call", "Other"]
+    # The note and the provenance lines say what a record is, not which
+    # assistant wrote it. Naming them made one provider refuse the turn.
+    for name in ("claude-code", "codex", "qwenpaw", "assistants"):
+        assert name not in packet.lower().replace("[qwenpaw chat history", "")
     page = catalog.read_public_history(**CHAT, ref="#1.3.0")
     assert page["text"] == "no such file" and page["is_error"] is True
     assert "is_error" not in catalog.read_public_history(**CHAT, ref="#1.4.0")
@@ -337,7 +343,7 @@ def test_built_in_agent_gets_history_under_the_original_roles(catalog, tmp_path)
     assert [role for role, _ in parts] == ["user", "assistant", "user"]
     assert "\n\n".join(text for _, text in parts) == packet
     assert parts[0][1].startswith(
-        "[QwenPaw chat history · context only]\nOther assistants handled some"
+        "[QwenPaw chat history · context only]\nEarlier turns of this chat follow."
     )
     assert 'read_chat_history(ref="#turn.message.block")' in parts[0][1]
     assert "方案一运行部署" in parts[1][1] and "用第二个方案。" in parts[2][1]
