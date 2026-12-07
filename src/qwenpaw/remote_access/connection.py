@@ -14,6 +14,7 @@ import httpx
 from websockets.exceptions import (
     ConnectionClosed,
     InvalidProxy,
+    InvalidProxyStatus,
     InvalidStatus,
     ProxyError,
 )
@@ -31,6 +32,28 @@ class TransportError:
 
     reason: str
     occurred_at: float
+
+    @classmethod
+    def from_exception(cls, exc: Exception) -> TransportError:
+        if isinstance(exc, RelayPlatformError):
+            if exc.status_code in {401, 403, 404}:
+                reason = "authorization"
+            elif isinstance(exc.__cause__, httpx.RequestError):
+                reason = "network"
+            else:
+                reason = "service"
+        elif isinstance(exc, ConnectionClosed):
+            reason = "closed"
+        elif isinstance(
+            exc,
+            (OSError, InvalidProxy, ProxyError, httpx.InvalidURL),
+        ):
+            reason = "network"
+        elif isinstance(exc, InvalidStatus):
+            reason = "service"
+        else:
+            reason = "unknown"
+        return cls(reason, time.time())
 
 
 class RelayNodeConnectionService:
@@ -97,7 +120,6 @@ class RelayNodeSupervisor:
         self._jitter = jitter or _reconnect_jitter
         self._task: asyncio.Task[None] | None = None
         self._status = "stopped"
-        self._last_error: str | None = None
         self._failure: TransportError | None = None
 
     @property
@@ -106,11 +128,6 @@ class RelayNodeSupervisor:
         if self._connection.connected:
             return "online"
         return self._status
-
-    @property
-    def last_error(self) -> str | None:
-        """Return the diagnostic error code for the current attempt."""
-        return self._last_error
 
     @property
     def transport_error(self) -> TransportError | None:
@@ -129,27 +146,6 @@ class RelayNodeSupervisor:
             pass
         finally:
             self._retry.clear()
-
-    def _record_error(self, exc: Exception) -> None:
-        if isinstance(exc, RelayPlatformError):
-            if exc.status_code in {401, 403, 404}:
-                reason = "authorization"
-            elif isinstance(exc.__cause__, httpx.RequestError):
-                reason = "network"
-            else:
-                reason = "service"
-        elif isinstance(exc, ConnectionClosed):
-            reason = "closed"
-        elif isinstance(
-            exc,
-            (OSError, InvalidProxy, ProxyError, httpx.InvalidURL),
-        ):
-            reason = "network"
-        elif isinstance(exc, InvalidStatus):
-            reason = "service"
-        else:
-            reason = "unknown"
-        self._failure = TransportError(reason, time.time())
 
     def start(self) -> None:
         """Start one background reconnect loop if it is not running."""
@@ -174,56 +170,37 @@ class RelayNodeSupervisor:
             attempt_started = asyncio.get_running_loop().time()
             try:
                 self._status = "connecting"
-                self._last_error = None
                 await self._connection.connect_once()
                 self._failure = None
                 self._status = "reconnecting"
                 delay = 1.0
-            except RelayPlatformError as exc:
-                self._record_error(exc)
-                self._last_error = exc.code
-                if exc.status_code in {401, 403, 404}:
-                    # 凭证失效时不永久停止：用户重新绑定后应能自动恢复，
-                    # 以约 30 秒的低频继续重试，避免必须重启进程才能连回。
+            except Exception as exc:  # noqa: BLE001 - background boundary
+                self._failure = TransportError.from_exception(exc)
+                if self._failure.reason == "authorization":
                     self._status = "authorization_required"
-                    delay = max(delay, 30.0)
+                    delay = 30.0
                 else:
                     self._status = "reconnecting"
-            except Exception as exc:  # noqa: BLE001 - background boundary
-                if self._connection.connected_at >= attempt_started:
-                    delay = 1.0
-                self._status = "reconnecting"
-                self._record_error(exc)
-                self._last_error = type(exc).__name__
-                close_code = (
-                    exc.rcvd.code
-                    if isinstance(exc, ConnectionClosed) and exc.rcvd
-                    else None
-                )
-                status_code = _http_status(exc)
-                logger.warning(
-                    "Relay connection failed: %s, status=%s, close_code=%s",
-                    self._last_error,
-                    status_code,
-                    close_code,
-                )
+                    if self._connection.connected_at >= attempt_started:
+                        delay = 1.0
+                if not isinstance(exc, RelayPlatformError):
+                    response = (
+                        exc.response
+                        if isinstance(exc, (InvalidStatus, InvalidProxyStatus))
+                        else None
+                    )
+                    close = (
+                        exc.rcvd if isinstance(exc, ConnectionClosed) else None
+                    )
+                    logger.warning(
+                        "Relay connection failed: %s, status=%s, close_code=%s",
+                        type(exc).__name__,
+                        response.status_code if response else None,
+                        close.code if close else None,
+                    )
             await self._wait_for_retry(self._jitter(delay))
             delay = min(delay * 2, 30.0)
 
 
 def _reconnect_jitter(delay: float) -> float:
     return random.uniform(delay * 0.8, delay * 1.2)
-
-
-def _http_status(exc: BaseException) -> int | None:
-    """Extract handshake HTTP status without logging bodies or credentials."""
-    response = getattr(exc, "response", None)
-    if response is not None:
-        status = getattr(response, "status_code", None)
-        if isinstance(status, int):
-            return status
-        status = getattr(response, "status", None)
-        if isinstance(status, int):
-            return status
-    status = getattr(exc, "status_code", None)
-    return status if isinstance(status, int) else None

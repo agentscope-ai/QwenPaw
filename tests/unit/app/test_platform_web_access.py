@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import threading
 import time
 from dataclasses import replace
@@ -35,6 +36,7 @@ from qwenpaw.remote_access.platform_client import (
     RelayPlatformError,
 )
 from qwenpaw.remote_access.node_transport import RelayNodeTransport
+from qwenpaw.remote_access.proxy import http_proxy, websocket_proxy
 from qwenpaw.remote_access.protocol import (
     RelayFrame,
     RelayFrameType,
@@ -49,6 +51,92 @@ from qwenpaw.security import secret_store
 def isolated_key(monkeypatch):
     monkeypatch.setattr(secret_store, "_cached_master_key", b"k" * 32)
     monkeypatch.setattr(secret_store, "_cached_fernet", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    [
+        (401, b"", "platform_error"),
+        (403, b"<html>Forbidden</html>", "platform_error"),
+        (404, b"[]", "platform_error"),
+        (503, b'{"error":{"code":"busy"}}', "busy"),
+        (200, b"not JSON", "invalid_response"),
+    ],
+)
+async def test_control_plane_preserves_error_status(status, body, code):
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(status, content=body),
+        ),
+    ) as http:
+        client = PlatformRelayClient("https://platform.test", client=http)
+        with pytest.raises(RelayPlatformError) as error:
+            await client.account_request("GET", "/test", "token")
+    assert error.value.status_code == (502 if status == 200 else status)
+    assert error.value.code == code
+
+
+def test_remote_proxy_selection_keeps_environment_and_ws_discovery(
+    monkeypatch,
+):
+    rules = "[::1],[2001:db8::2]:443,.internal.test,https://*.cdn.test"
+    monkeypatch.setenv("no_proxy", rules)
+    monkeypatch.setenv("https_proxy", "proxy.example:8181")
+    monkeypatch.setenv("all_proxy", "http://fallback.example")
+    monkeypatch.delenv("http_proxy", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    assert http_proxy("https://[::1]:8088") is None
+    assert http_proxy("https://[2001:db8::2]") is None
+    assert (
+        http_proxy("https://[2001:db8::2]:8443") == "http://proxy.example:8181"
+    )
+    assert http_proxy("https://sub.internal.test") is None
+    assert http_proxy("https://sub.cdn.test") is None
+    assert http_proxy("http://external.test") == "http://fallback.example"
+    assert websocket_proxy("wss://[2001:db8::2]:443") is None
+    assert websocket_proxy("wss://[2001:db8::2]:8443") is True
+    assert os.environ["no_proxy"] == rules
+
+
+@pytest.mark.asyncio
+async def test_platform_proxy_respects_ipv6_port(monkeypatch):
+    async def respond(reader, writer):
+        request = await reader.readuntil(b"\r\n\r\n")
+        routed = request.startswith(b"GET http://")
+        body = (
+            b'{"data":{"proxy":true}}'
+            if routed
+            else (b'{"data":{"proxy":false}}')
+        )
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body,
+        )
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    try:
+        direct = await asyncio.start_server(respond, "::1", 0)
+    except OSError:
+        pytest.skip("IPv6 loopback is unavailable")
+    async with (
+        direct,
+        await asyncio.start_server(
+            respond,
+            "127.0.0.1",
+            0,
+        ) as proxy,
+    ):
+        port = direct.sockets[0].getsockname()[1]
+        proxy_port = proxy.sockets[0].getsockname()[1]
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
+        monkeypatch.setenv("no_proxy", f".internal.test,[::1]:{port}")
+        for target, routed in [(port, False), (1 if port != 1 else 2, True)]:
+            client = PlatformRelayClient(f"http://[::1]:{target}")
+            assert await client.account_request("GET", "/test", "token") == {
+                "proxy": routed,
+            }
 
 
 @pytest.mark.asyncio
@@ -515,6 +603,8 @@ async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
     store.save(replace(state, registered_node=node))
     attempts = []
     close_socket = asyncio.Event()
+    auth_retries = asyncio.Event()
+    auth_delays = []
 
     async def relay(socket):
         await socket.recv()
@@ -531,7 +621,9 @@ async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
                 "proof",
                 "rotated",
             )
-        status = 503 if len(attempts) == 1 else 401
+        status = (
+            503 if len(attempts) == 1 else (401, 403, 404)[len(attempts) - 3]
+        )
         raise RelayPlatformError(
             "private detail",
             "secret",
@@ -543,7 +635,16 @@ async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
         "create_node_connect_ticket",
         ticket,
     )
-    monkeypatch.setattr(connection.supervisor, "_jitter", lambda _: 3600)
+
+    def jitter(delay):
+        if connection.supervisor.status == "authorization_required":
+            auth_delays.append(delay)
+            if len(auth_delays) < 3:
+                return 0
+            auth_retries.set()
+        return 3600
+
+    monkeypatch.setattr(connection.supervisor, "_jitter", jitter)
     app = FastAPI()
     app.state.platform_connection = connection
     app.include_router(platform_router)
@@ -582,11 +683,13 @@ async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
             closed = await wait_for_status("reconnecting")
             assert closed["transport_error"] is None
             assert (await client.post(path + "/reconnect")).status_code == 204
+            await asyncio.wait_for(auth_retries.wait(), timeout=5)
             second = await wait_for_status("authorization_required")
             assert second["transport_error"]["reason"] == "authorization"
             assert second["node_id"] == first["node_id"] == node.node_id
             rotated = replace(node, dpop_nonce="rotated")
-            assert attempts == [node, node, rotated]
+            assert auth_delays == [30, 30, 30]
+            assert attempts == [node, node, rotated, rotated, rotated]
             assert store.load().registered_node == rotated
         finally:
             close_socket.set()
