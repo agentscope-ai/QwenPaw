@@ -98,6 +98,17 @@
     "useSourceVersion": "Dùng phiên bản nguồn"
   },
   "platformAccess": {
+    "reconnect": "Kết nối lại ngay",
+    "connecting": "Đang kết nối",
+    "reconnecting": "Đang kết nối lại",
+    "authorization_required": "Cần cấp quyền",
+    "errors": {
+      "authorization": "Nền tảng đã từ chối thông tin xác thực của nút. Hãy kiểm tra liên kết trong tài khoản.",
+      "network": "Hãy kiểm tra mạng và cấu hình proxy.",
+      "closed": "Kết nối Relay đã đóng.",
+      "service": "Nền tảng không thể hoàn tất yêu cầu kết nối.",
+      "unknown": "Kết nối Relay thất bại."
+    },
     "account": "Tài khoản Platform",
     "bind": "Kết nối với Platform",
     "signIn": "Đăng nhập vào Platform",
