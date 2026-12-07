@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
 
+from ..utils.http import is_loopback_url
 from .identity import RelayKeyPair
 from .run_state import RelayRuns
 from .protocol import (
@@ -128,7 +129,7 @@ class RelayNodeTransport:
             },
             compression=None,
             max_size=self._max_request_bytes + 64 * 1024,
-            proxy=None,
+            proxy=None if is_loopback_url(websocket_url) else True,
         ) as socket:
             await self._report_runs(socket, node_id)
             self.connected = True

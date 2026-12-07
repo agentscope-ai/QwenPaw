@@ -109,6 +109,17 @@
     "update": "更新"
   },
   "platformAccess": {
+    "reconnect": "立即重连",
+    "connecting": "连接中",
+    "reconnecting": "正在重连",
+    "authorization_required": "需要授权",
+    "errors": {
+      "authorization": "平台拒绝了节点凭证，请在平台账号中检查此节点的绑定。",
+      "network": "连接失败，请检查网络和代理设置。",
+      "closed": "Relay 连接已关闭。",
+      "service": "平台暂时无法完成连接请求。",
+      "unknown": "Relay 连接失败。"
+    },
     "account": "Platform 账号",
     "bind": "绑定 Platform",
     "signIn": "登录 Platform",
