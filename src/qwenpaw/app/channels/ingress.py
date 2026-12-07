@@ -43,6 +43,9 @@ _WS_HEADERS = {
     b"sec-websocket-protocol",
     b"sec-websocket-extensions",
 }
+# The public HTTP server supplies these on responses, including handshakes.
+_HOST_RESPONSE_HEADERS = {b"server", b"date"}
+_WS_RESPONSE_HEADERS = _WS_HEADERS | _HOST_RESPONSE_HEADERS
 
 
 @dataclass(frozen=True)
@@ -105,16 +108,15 @@ class _Forward:
     close_reason: str = "Channel ingress closed"
 
 
-def _headers(raw, *, websocket=False):
+def _headers(raw, extra_excluded=()):
     nominated = {
         token.strip().lower()
         for key, value in raw
         if key.lower() == b"connection"
         for token in value.split(b",")
     }
-    excluded = (
-        _HOP | _INTERNAL | nominated | (_WS_HEADERS if websocket else set())
-    )
+    excluded = _HOP | _INTERNAL | nominated
+    excluded.update(extra_excluded)
     return [(key, value) for key, value in raw if key.lower() not in excluded]
 
 
@@ -552,12 +554,12 @@ class ChannelIngressService:
             return canonical + self._raw_target(request)
         return scheme + "://" + host + self._raw_target(request)
 
-    def _request_headers(self, request, forward, *, websocket=False):
+    def _request_headers(self, request, forward, extra_excluded=()):
         headers = CIMultiDict(
             (key.decode("latin1"), value.decode("latin1"))
             for key, value in _headers(
                 request.scope["headers"],
-                websocket=websocket,
+                extra_excluded,
             )
         )
         headers["X-Qwenpaw-Ingress-Token"] = forward.binding.wire.bridge_token
@@ -671,7 +673,10 @@ class ChannelIngressService:
                     {
                         "type": "http.response.start",
                         "status": response.status,
-                        "headers": _headers(response.raw_headers),
+                        "headers": _headers(
+                            response.raw_headers,
+                            _HOST_RESPONSE_HEADERS,
+                        ),
                     },
                 )
                 started = True
@@ -733,7 +738,7 @@ class ChannelIngressService:
                     headers=self._request_headers(
                         websocket,
                         forward,
-                        websocket=True,
+                        _WS_HEADERS,
                     ),
                     protocols=websocket.scope.get("subprotocols", ()),
                     # aiohttp rejects projected_size >= max_msg_size. This
@@ -747,7 +752,10 @@ class ChannelIngressService:
             if not self._current(forward.binding, forward.reference):
                 raise _Unavailable()
             forward.websocket = websocket
-            headers = _headers(upstream._response.raw_headers, websocket=True)
+            headers = _headers(
+                upstream._response.raw_headers,
+                _WS_RESPONSE_HEADERS,
+            )
             await websocket.accept(
                 subprotocol=upstream.protocol,
                 headers=headers,
@@ -791,7 +799,7 @@ class ChannelIngressService:
                                 for key, value in error.headers.items()
                                 if key.lower() != "content-length"
                             ],
-                            websocket=True,
+                            _WS_RESPONSE_HEADERS,
                         ) + [(b"content-length", b"0")]
                     await websocket.send_denial_response(response)
                 else:
