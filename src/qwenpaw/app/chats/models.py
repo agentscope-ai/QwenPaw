@@ -20,7 +20,25 @@ from pydantic import (
 from qwenpaw.schemas import Message
 
 from ..._session_request import session_storage_identity
+
 from ..channels.schema import DEFAULT_CHANNEL
+
+
+def _ensure_aware_utc(value: datetime | None) -> datetime | None:
+    """Normalize a legacy naive datetime to UTC-aware.
+
+    Older releases could persist ``updated_at`` / ``created_at`` without a
+    timezone offset in ``chats.json``.  Comparing those records with
+    offset-aware datetimes raises ``TypeError``.
+
+    This helper is used at read time so every ``ChatSpec`` field is always
+    offset-aware, regardless of when it was first written.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 class SessionSource(str, Enum):
@@ -205,6 +223,23 @@ class ChatSpec(BaseModel):
         if isinstance(value, str):
             return value[:CHAT_NAME_MAX_LENGTH]
         return value
+
+    @field_validator("created_at", "updated_at", mode="after")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime) -> datetime:
+        """Normalize legacy naive datetimes to UTC-aware at read time."""
+        result = _ensure_aware_utc(value)
+        assert isinstance(result, datetime)
+        return result
+
+    @field_validator("last_finished_at", "archived_at", mode="after")
+    @classmethod
+    def normalize_optional_timestamp(
+        cls,
+        value: datetime | None,
+    ) -> datetime | None:
+        """Normalize legacy naive datetimes to UTC-aware at read time."""
+        return _ensure_aware_utc(value)
 
     @computed_field  # type: ignore[misc]
     @property
