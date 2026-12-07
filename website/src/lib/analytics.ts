@@ -13,8 +13,9 @@ declare global {
  * DEV skip temporarily disabled for local collect verification.
  */
 export function loadGoogleAnalytics(id: string) {
-  if (window.gtag || import.meta.env.DEV) {
-    if (import.meta.env.DEV) {
+  const isDev = process.env.NODE_ENV !== "production";
+  if (window.gtag || isDev) {
+    if (isDev) {
       console.log("[GA] Skipped in development environment");
     }
     return;

@@ -8,7 +8,12 @@ import {
 } from "react";
 import { i18n, LANG_KEY, type Lang } from "@/i18n";
 
-function getInitialLang(): Lang {
+/**
+ * Read the visitor's preferred language from `?lang=` or localStorage.
+ * Only ever called inside an effect (client), never during render, so static
+ * export can prerender a deterministic English first paint.
+ */
+function readStoredLang(): Lang {
   const params = new URLSearchParams(window.location.search);
   const urlLang = params.get("lang");
   if (urlLang === "en" || urlLang === "zh") {
@@ -29,7 +34,13 @@ const SiteLanguageContext = createContext<SiteLanguageContextValue | null>(
 );
 
 export function SiteLanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLang] = useState<Lang>(getInitialLang);
+  // Prerendered as English (canonical). The real language is resolved after
+  // mount so `window`/`localStorage` are never touched during SSG.
+  const [lang, setLang] = useState<Lang>("en");
+
+  useEffect(() => {
+    setLang(readStoredLang());
+  }, []);
 
   useEffect(() => {
     void i18n.changeLanguage(lang);
