@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from aiohttp import web
+from aiohttp.test_utils import TestServer as LocalServer
 from agentscope.model import OpenAIChatModel
 from agentscope.message import UserMsg
 import httpx
@@ -32,6 +35,47 @@ def _make_provider(is_custom: bool = False) -> OpenAIProvider:
         is_custom=is_custom,
         chat_model="OpenAIChatModel",
     )
+
+
+@pytest.mark.parametrize("ipv6_rule", ["[::1]", "[::1]:8008"])
+async def test_chat_with_bracketed_ipv6_no_proxy(monkeypatch, ipv6_rule):
+    rules = f"127.0.0.1,{ipv6_rule}"
+    monkeypatch.setenv("no_proxy", rules)
+    requests = []
+
+    async def respond(request):
+        body = await request.json()
+        requests.append(body["messages"][-1]["content"])
+        return web.json_response(
+            {
+                "id": "chatcmpl-local",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "local",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "pong"},
+                        "finish_reason": "stop",
+                    },
+                ],
+            },
+        )
+
+    app = web.Application()
+    app.router.add_post("/v1/chat/completions", respond)
+    async with LocalServer(app) as server:
+        provider = _make_provider()
+        provider.base_url = str(server.make_url("/v1"))
+        model = provider.get_chat_model_instance("local")
+        model.stream = False
+        try:
+            answer = await model([UserMsg(name="user", content="check")])
+            assert answer.content[0].text == "pong"
+        finally:
+            await model.client.close()
+    assert requests == [[{"type": "text", "text": "check"}]]
+    assert os.environ["no_proxy"] == rules
 
 
 @pytest.mark.parametrize(
