@@ -1326,8 +1326,14 @@ async def submit_video_task(
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
             "X-DashScope-Async": "enable",
-            "X-DashScope-OssResourceResolve": "enable",
         }
+        if not model_config.is_agentscope_gateway(
+            protocol=model_config.get_video_protocol(),
+            base_url=model_config.get_video_base_url(),
+        ):
+            # References are public HTTPS URLs on the proxy transport, so the
+            # oss:// resolve header has nothing to resolve there.
+            submit_headers["X-DashScope-OssResourceResolve"] = "enable"
         default_resolution = resolution.upper() if resolution else "720P"
         active_resolution = (
             happyhorse_resolution or wan3_resolution or default_resolution

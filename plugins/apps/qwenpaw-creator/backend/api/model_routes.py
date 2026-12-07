@@ -1660,6 +1660,22 @@ def _token_plan_models_probe(
     return url, headers, {"_get_probe": True}
 
 
+def _gateway_models_probe(
+    body: ModelConnectionTestRequest,
+    headers: dict[str, str],
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """AgentScope proxy probe: ``GET {origin}/v1/models`` (zero cost).
+
+    The upload-policy probe used for Bailian answers ``401 InvalidApiKey``
+    for a proxy key, so it would report a working image/video configuration
+    as broken. The model list validates the credential without submitting a
+    billable task.
+    """
+    parsed = urlparse(body.base_url)
+    url = f"{parsed.scheme}://{parsed.netloc}/v1/models"
+    return url, headers, {"_get_probe": True}
+
+
 def _tts_probe_needs_websocket(body: ModelConnectionTestRequest) -> bool:
     """True when only a real synthesis can probe this TTS config.
 
@@ -2886,6 +2902,11 @@ def _probe_payload(
             },
         )
     if body.type == "image":
+        if model_config.is_agentscope_gateway(
+            protocol=body.protocol,
+            base_url=body.base_url,
+        ):
+            return _gateway_models_probe(body, headers)
         if "token plan" in body.protocol.casefold():
             return _token_plan_models_probe(body, headers)
         if "dashscope" in body.protocol.casefold() or "百炼" in body.protocol:
@@ -2911,6 +2932,15 @@ def _probe_payload(
                 "VIDEO_MODEL_CAPABILITY_UNKNOWN: 精确模型 ID 与协议组合" + "未收录，已停止连接探测"
             )
             raise ValueError(unknown_capability_error)
+        if model_config.is_agentscope_gateway(
+            protocol=body.protocol,
+            base_url=body.base_url,
+        ):
+            # The Bailian fall-through below probes the temporary-upload
+            # policy API, which answers ``401 InvalidApiKey`` for a proxy
+            # key - every video connection test would fail against an
+            # endpoint that has nothing to do with video generation.
+            return _gateway_models_probe(body, headers)
         if video_backend == "veo":
             headers.pop("Authorization", None)
             headers["x-goog-api-key"] = body.api_key
