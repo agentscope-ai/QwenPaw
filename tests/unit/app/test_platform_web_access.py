@@ -498,6 +498,74 @@ async def test_hub_bindings_are_scoped_to_local_user_and_runtime_owner(
 
 
 @pytest.mark.asyncio
+async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
+    tmp_path,
+    monkeypatch,
+):
+    connection = PlatformRuntimeConnection(tmp_path, "http://localhost")
+    store = connection.store
+    state = store.create(
+        platform_url="https://platform.test",
+        qwenpaw_id="local",
+        name="Office",
+    )
+    node = RegisteredNode("node", "secret", "nonce", 1)
+    store.save(replace(state, registered_node=node))
+    attempts = []
+
+    async def ticket(_client, registered, _key):
+        attempts.append(registered)
+        status = 503 if len(attempts) == 1 else 401
+        raise RelayPlatformError(
+            "private detail",
+            "secret",
+            status_code=status,
+        )
+
+    monkeypatch.setattr(
+        PlatformRelayClient,
+        "create_node_connect_ticket",
+        ticket,
+    )
+    monkeypatch.setattr(connection.supervisor, "_jitter", lambda _: 3600)
+    app = FastAPI()
+    app.state.platform_connection = connection
+    app.include_router(platform_router)
+    path = "/remote-access/platform"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://localhost",
+    ) as client:
+        await connection.start()
+        try:
+
+            async def wait_for_status(expected):
+                async with asyncio.timeout(5):
+                    while True:
+                        data = (await client.get(path)).json()
+                        if data["transport_status"] == expected:
+                            return data
+                        await asyncio.sleep(0)
+
+            first = await wait_for_status("reconnecting")
+            assert first["last_error"] == "service"
+            assert first["last_error_at"] is not None
+            cross_origin = await client.post(
+                path + "/reconnect",
+                headers={"Origin": "https://other.test"},
+            )
+            assert cross_origin.status_code == 403
+            assert (await client.post(path + "/reconnect")).status_code == 204
+            second = await wait_for_status("authorization_required")
+            assert second["last_error"] == "authorization"
+            assert second["node_id"] == first["node_id"] == node.node_id
+            assert attempts == [node, node]
+            assert store.load().registered_node == node
+        finally:
+            await connection.close()
+
+
+@pytest.mark.asyncio
 async def test_relay_shutdown_waits_for_nonce_write_before_disconnect(
     tmp_path,
     monkeypatch,

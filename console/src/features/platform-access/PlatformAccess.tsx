@@ -149,12 +149,16 @@ function PlatformAccessDialog() {
     };
   }, [panel, ready, generate, refresh]);
   useEffect(() => {
-    if (!panel || connection?.status !== "authorization_pending") return;
-    const timer = window.setInterval(() => {
-      void refresh().catch(() => {});
-    }, 2000);
+    const pending = connection?.status === "authorization_pending";
+    if (!panel || (!pending && !connection?.node_id)) return;
+    const timer = window.setInterval(
+      () => {
+        void refresh().catch(() => {});
+      },
+      pending ? 2000 : 5000,
+    );
     return () => window.clearInterval(timer);
-  }, [panel, connection?.status, refresh]);
+  }, [panel, connection?.status, connection?.node_id, refresh]);
   useEffect(() => {
     if (!ticket || panel !== "mobile") return;
     let active = true;
@@ -259,9 +263,28 @@ function PlatformAccessDialog() {
           </Tooltip>
         )}
         {error && <Alert type="error" message={error} />}
-        {(recoveryRequired ||
-          connection?.transport_status === "authorization_required") && (
+        {recoveryRequired && (
           <Alert type="warning" message={t("platformAccess.bindingExpired")} />
+        )}
+        {connection?.node_id &&
+          connection.transport_status !== "online" &&
+          connection.last_error &&
+          connection.last_error_at && (
+            <Alert
+              type="warning"
+              message={t(`platformAccess.errors.${connection.last_error}`)}
+              description={new Date(
+                connection.last_error_at * 1000,
+              ).toLocaleString()}
+            />
+          )}
+        {connection?.transport_status === "reconnecting" && (
+          <Button
+            loading={busy}
+            onClick={() => action(platformAccessApi.reconnect)}
+          >
+            {t("platformAccess.reconnect")}
+          </Button>
         )}
         {panel === "account" || !ready ? (
           <>
@@ -282,9 +305,11 @@ function PlatformAccessDialog() {
                 <span>{t("platformAccess.connection")}</span>
                 <strong>
                   {t(
-                    connection.transport_status === "online"
-                      ? "platformAccess.online"
-                      : "platformAccess.offline",
+                    `platformAccess.${
+                      connection.transport_status === "stopped"
+                        ? "offline"
+                        : connection.transport_status
+                    }`,
                   )}
                 </strong>
               </div>

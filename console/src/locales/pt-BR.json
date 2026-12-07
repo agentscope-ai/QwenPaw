@@ -98,6 +98,17 @@
     "useSourceVersion": "Usar versão de origem"
   },
   "platformAccess": {
+    "reconnect": "Reconectar agora",
+    "connecting": "Conectando",
+    "reconnecting": "Reconectando",
+    "authorization_required": "Autorização necessária",
+    "errors": {
+      "authorization": "A plataforma recusou as credenciais do nó. Verifique o vínculo na sua conta.",
+      "network": "Verifique a rede e as configurações de proxy.",
+      "closed": "A conexão com o relay foi encerrada.",
+      "service": "A plataforma não conseguiu concluir o pedido de conexão.",
+      "unknown": "Falha na conexão com o relay."
+    },
     "account": "Conta da Platform",
     "bind": "Conectar à Platform",
     "signIn": "Entrar na Platform",

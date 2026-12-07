@@ -110,6 +110,17 @@
     "update": "Update"
   },
   "platformAccess": {
+    "reconnect": "Reconnect now",
+    "connecting": "Connecting",
+    "reconnecting": "Reconnecting",
+    "authorization_required": "Authorization required",
+    "errors": {
+      "authorization": "Platform rejected the node credentials. Check the binding in your Platform account.",
+      "network": "Connection failed. Check the network and proxy settings.",
+      "closed": "The Relay connection closed.",
+      "service": "Platform could not complete the connection request.",
+      "unknown": "The Relay connection failed."
+    },
     "account": "Platform account",
     "bind": "Connect Platform",
     "signIn": "Sign in to Platform",
