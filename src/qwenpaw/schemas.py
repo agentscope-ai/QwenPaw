@@ -24,7 +24,8 @@ from pydantic import (
 from ._control_state import ControlCommandState
 
 if TYPE_CHECKING:
-    from .runtime.steer import SteerControl
+    from .tool_calls._hint import BackgroundToolResults
+    from .runtime.steer import RunInbox
 
 # ---------------------------------------------------------------------------
 # Enums.
@@ -277,7 +278,10 @@ class AgentRequest(BaseModel):
     _channel_actor_unknown: bool = PrivateAttr(default=False)
     _channel_control: bool = PrivateAttr(default=False)
     _run_id: str | None = PrivateAttr(default=None)
-    _run_inbox: SteerControl | None = PrivateAttr(default=None)
+    _background_tool_results: BackgroundToolResults | None = PrivateAttr(
+        default=None,
+    )
+    _run_inbox: RunInbox | None = PrivateAttr(default=None)
 
     @model_validator(mode="before")
     @classmethod
@@ -286,12 +290,14 @@ class AgentRequest(BaseModel):
             "_channel_control_state" in value
             or "_channel_actor_unknown" in value
             or "_channel_control" in value
+            or "_background_tool_results" in value
             or "_run_id" in value
             or "_run_inbox" in value
         ):
             value = dict(value)
             value.pop("_channel_control_state", None)
             value.pop("_channel_actor_unknown", None)
+            value.pop("_background_tool_results", None)
             value.pop("_run_id", None)
             value.pop("_run_inbox", None)
             value.pop("_channel_control", None)

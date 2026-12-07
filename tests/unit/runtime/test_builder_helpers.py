@@ -334,11 +334,16 @@ def test_run_identity_comes_from_the_host_request():
     from qwenpaw.schemas import AgentRequest
 
     request = AgentRequest(
+        _background_tool_results="client-results",
         _run_id="client-run",
-        request_context={"run_id": "client-run"},
+        request_context={
+            "run_id": "client-run",
+            "background_tool_results": "untrusted",
+        },
     )
     builder_context = types.SimpleNamespace(request=request)
     build = builder_mod.AgentBuilder._build_request_context
     assert build(builder_context)["run_id"] is None
+    assert build(builder_context)["background_tool_results"] is None
     request._run_id = "server-run"
     assert build(builder_context)["run_id"] == "server-run"

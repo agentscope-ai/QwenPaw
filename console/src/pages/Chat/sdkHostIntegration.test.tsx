@@ -1830,21 +1830,92 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  // ── cancel callback → calls stopChat ───────────────────────────────────
-  it("cancel callback invokes stopChat", async () => {
-    const { chatApi } = await import("@/api/modules/chat");
+  it("cancels a preparing SDK request locally while another run is observed", async () => {
+    mockGetChatStatus.mockResolvedValue({
+      status: "running",
+      run_id: "previous",
+    });
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await screen.findByRole("button", { name: "Stop generating" });
 
-    if (capturedOptions?.api?.cancel) {
-      await capturedOptions.api.cancel({ session_id: "test-session" });
-      // stopChat should have been called
-      await waitFor(() => expect(chatApi.stopChat).toHaveBeenCalled());
-      expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
-    }
+    const abort = vi.fn();
+    await capturedOptions.api.cancel({
+      session_id: "test-session",
+      chatSessionId: "test-session",
+      runId: "preparing",
+      signal: new AbortController().signal,
+      abort,
+    });
+    expect(abort).toHaveBeenCalledOnce();
+    expect(mockStopChat).not.toHaveBeenCalled();
   });
+
+  it.each(["fetch", "reconnect"] as const)(
+    "binds early Stop to the %s response even after the session advances",
+    async (operation) => {
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+
+      const run = {
+        session_id: "test-session",
+        chatSessionId: "test-session",
+        runId: "sdk-A",
+        signal: new AbortController().signal,
+      };
+      let deliverHeaders!: (response: Response) => void;
+      vi.mocked(fetch).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            deliverHeaders = resolve;
+          }),
+      );
+      const request = capturedOptions.api[operation]({
+        ...run,
+        ...(operation === "fetch"
+          ? { input: [{ role: "user", content: "A" }] }
+          : {}),
+      });
+      await waitFor(() => expect(deliverHeaders).toBeTypeOf("function"));
+      const stop = capturedOptions.api.cancel(run);
+
+      // A finished on the server. Its response headers are still in transit.
+      mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "B" });
+      await act(async () => window.dispatchEvent(new Event("online")));
+      const successorStop = await screen.findByRole("button", {
+        name: "Stop generating",
+      });
+      const callsBeforeHeaders = mockStopChat.mock.calls.length;
+      await act(async () => {
+        deliverHeaders(
+          new Response(null, {
+            headers: { "X-QwenPaw-Run-Id": "A" },
+          }),
+        );
+        await Promise.all([request, stop]);
+      });
+      expect(callsBeforeHeaders).toBe(0);
+      expect(mockStopChat).toHaveBeenCalledExactlyOnceWith(
+        "test-session",
+        "default",
+        "A",
+      );
+      expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
+
+      await act(async () => fireEvent.click(successorStop));
+      expect(mockStopChat).toHaveBeenNthCalledWith(
+        2,
+        "test-session",
+        "default",
+        "B",
+      );
+    },
+  );
 
   it("queues from the SDK input while the backend runs but the SDK is idle", async () => {
     const { chatApi } = await import("@/api/modules/chat");
@@ -1852,7 +1923,7 @@ describe("ChatPage coverage", () => {
     const { AgentScopeRuntimeWebUI } = await vi.importActual<
       typeof import("@agentscope-ai/chat")
     >("@agentscope-ai/chat");
-    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "A" });
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -1888,8 +1959,44 @@ describe("ChatPage coverage", () => {
     expect(mockGetChatStatus).toHaveBeenCalled();
     fireEvent.click(stop);
     await waitFor(() =>
-      expect(chatApi.stopChat).toHaveBeenCalledWith("test-session", "default"),
+      expect(chatApi.stopChat).toHaveBeenCalledWith(
+        "test-session",
+        "default",
+        "A",
+      ),
     );
+  });
+
+  it("admits a new question immediately after the host confirms Stop", async () => {
+    mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "A" });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await screen.findByRole("button", { name: "Stop generating" });
+
+    let finishPoll!: (status: { status: string; run_id: string }) => void;
+    mockGetChatStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishPoll = resolve;
+        }),
+    );
+    await act(async () => window.dispatchEvent(new Event("online")));
+    mockStopChat.mockResolvedValueOnce({ stopped: true });
+    mockGetChatStatus.mockResolvedValue({ status: "idle" });
+    await act(async () => {
+      await capturedOptions.api.cancel({ session_id: "test-session" });
+      finishPoll({ status: "running", run_id: "A" });
+    });
+    expect(
+      screen.queryByRole("button", { name: "Stop generating" }),
+    ).toBeNull();
+    expect(
+      await capturedOptions.sender.beforeSubmit({ query: "new question" }),
+    ).toMatchObject({ proceed: true });
+    expect(mockQueueEnqueue).not.toHaveBeenCalled();
   });
 
   it("hides the detached stop when the SDK run reaches a terminal state", async () => {
@@ -2000,55 +2107,35 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  it("allows Stop again when SDK cancellation fails but the backend is still running", async () => {
-    mockGetChatStatus.mockResolvedValue({ status: "running" });
-    mockExecutionGetActiveRun.mockResolvedValue({
-      getState: () => "disconnected",
-    });
-    vi.mocked(sessionApi.refreshSession).mockResolvedValue({
-      id: "test-session",
-      name: "Disconnected run",
-      messages: [],
-      generating: true,
-    });
+  it("allows retrying a failed detached Stop while the same run is still active", async () => {
+    mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "A" });
     const failure = new Error("Temporary stop failure");
-    mockStopChat.mockRejectedValueOnce(failure).mockResolvedValueOnce({
-      stopped: true,
-    });
-    mockExecutionCancel.mockImplementationOnce(async () => {
-      try {
-        await capturedOptions.api.cancel({ session_id: "test-session" });
-      } catch (error) {
-        // The SDK cancels its local run even when backend cancellation throws.
-        mockExecutionGetActiveRun.mockResolvedValue(undefined);
-        for (const listener of mockSdkRunListeners) {
-          listener({ sessionId: "test-session", state: "canceled" });
-        }
-        return { status: "failed", error, locallyCanceled: true };
-      }
-      throw new Error("Expected backend cancellation to fail");
-    });
+    mockStopChat
+      .mockRejectedValueOnce(failure)
+      .mockImplementationOnce(async () => {
+        // A status poll can already observe the stop before its HTTP reply arrives.
+        mockGetChatStatus.mockResolvedValue({ status: "idle" });
+        window.dispatchEvent(new Event("online"));
+        return { stopped: true };
+      });
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
 
     await screen.findByTestId("chat-ui");
     await act(async () => window.dispatchEvent(new Event("online")));
-    expect(mockExecutionResume).toHaveBeenCalledTimes(1);
-    const pollsBeforeStop = mockGetChatStatus.mock.calls.length;
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
-    });
-
+    const stop = await screen.findByRole("button", { name: "Stop generating" });
+    await act(async () => fireEvent.click(stop));
     expect(mockMessageError).toHaveBeenCalledWith(failure.message);
-    expect(mockGetChatStatus).toHaveBeenCalledTimes(pollsBeforeStop + 1);
-    expect(mockExecutionResume).toHaveBeenCalledTimes(2);
     expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
     });
-    expect(mockStopChat).toHaveBeenCalledTimes(2);
+    expect(mockStopChat.mock.calls).toEqual([
+      ["test-session", "default", "A"],
+      ["test-session", "default", "A"],
+    ]);
     expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(1);
     expect(
       screen.queryByRole("button", { name: "Stop generating" }),
@@ -2099,25 +2186,52 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("does not mark the turn stopped when the backend rejects Stop", async () => {
-    const { chatApi } = await import("@/api/modules/chat");
-    mockGetChatStatus.mockResolvedValue({ status: "running" });
-    mockStopChat.mockResolvedValue({ stopped: false });
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
+  it.each([false, true])(
+    "keeps the successor running when Stop falls back to the host (SDK loading=%s)",
+    async (loading) => {
+      mockSdkInput.loading = loading;
+      let running: string | null = "A";
+      mockGetChatStatus.mockImplementation(async () => ({
+        status: running ? "running" : "idle",
+        run_id: running,
+      }));
+      mockExecutionCancel.mockImplementation(async () => {
+        if (loading) {
+          // The SDK handle vanished and a status poll now reports its successor.
+          window.dispatchEvent(new Event("online"));
+          return { status: "not-found" };
+        }
+        // When detached, a lookup by session would select the new SDK handle.
+        running = null;
+        return { status: "canceled", runId: "sdk-B" };
+      });
+      mockStopChat.mockImplementation(async (_chat, _agent, expectedRunId) => {
+        if (expectedRunId && expectedRunId !== running)
+          return { stopped: false };
+        running = null;
+        return { stopped: true };
+      });
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
 
-    await screen.findByTestId("chat-ui");
-    await act(async () => window.dispatchEvent(new Event("online")));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Stop generating" }),
-    );
-    await waitFor(() =>
-      expect(chatApi.stopChat).toHaveBeenCalledWith("test-session", "default"),
-    );
+      await screen.findByTestId("chat-ui");
+      await act(async () => window.dispatchEvent(new Event("online")));
+      const stop = await screen.findByRole("button", {
+        name: "Stop generating",
+      });
+      running = "B";
+      await act(async () => fireEvent.click(stop));
 
-    expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
-  });
+      expect(mockStopChat).toHaveBeenCalledExactlyOnceWith(
+        "test-session",
+        "default",
+        "A",
+      );
+      expect(running).toBe("B");
+      expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
+    },
+  );
 
   // ── reconnect callback → calls fetch ───────────────────────────────────
   it("reconnect callback invokes fetch with reconnect body", async () => {

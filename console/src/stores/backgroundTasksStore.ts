@@ -2,10 +2,22 @@ import { create } from "zustand";
 
 export type BackgroundTaskStatus = "running" | "done" | "cancelled";
 
-export interface BackgroundTask {
-  toolCallId: string;
-  toolName: string;
+export interface BackgroundTaskRef {
   sessionId: string;
+  toolCallId: string;
+  runId?: string;
+}
+
+export function backgroundTaskKey({
+  sessionId,
+  runId,
+  toolCallId,
+}: BackgroundTaskRef): string {
+  return JSON.stringify([sessionId, runId ?? null, toolCallId]);
+}
+
+export interface BackgroundTask extends BackgroundTaskRef {
+  toolName: string;
   startTime: number;
   /** Frozen when status becomes done/cancelled; used for stable duration display. */
   endTime: number | null;
@@ -27,7 +39,7 @@ interface BackgroundTasksState {
     >,
   ) => void;
   updateTask: (
-    toolCallId: string,
+    taskKey: string,
     updates: Partial<
       Pick<
         BackgroundTask,
@@ -40,17 +52,17 @@ interface BackgroundTasksState {
       >
     >,
   ) => void;
-  appendLiveOutput: (toolCallId: string, chunk: string) => void;
-  removeTask: (toolCallId: string) => void;
-  removeTasks: (toolCallIds: string[]) => void;
-  dismissHint: (toolCallId: string) => void;
+  appendLiveOutput: (taskKey: string, chunk: string) => void;
+  removeTask: (taskKey: string) => void;
+  removeTasks: (taskKeys: string[]) => void;
+  dismissHint: (taskKey: string) => void;
 }
 
-const LIVE_OUTPUT_MAX = 80_000;
+const OUTPUT_MAX = 80_000;
 
-function truncateLive(text: string): string {
-  if (text.length <= LIVE_OUTPUT_MAX) return text;
-  return text.slice(text.length - LIVE_OUTPUT_MAX);
+function truncateOutput(text: string): string {
+  if (text.length <= OUTPUT_MAX) return text;
+  return text.slice(text.length - OUTPUT_MAX);
 }
 
 export const useBackgroundTasksStore = create<BackgroundTasksState>((set) => ({
@@ -58,7 +70,11 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>((set) => ({
 
   addTask: (task) =>
     set((state) => {
-      if (state.tasks.some((t) => t.toolCallId === task.toolCallId)) {
+      if (
+        state.tasks.some(
+          (t) => backgroundTaskKey(t) === backgroundTaskKey(task),
+        )
+      ) {
         return state;
       }
       return {
@@ -76,11 +92,12 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>((set) => ({
       };
     }),
 
-  updateTask: (toolCallId, updates) =>
+  updateTask: (taskKey, updates) =>
     set((state) => ({
       tasks: state.tasks.map((t) => {
-        if (t.toolCallId !== toolCallId) return t;
+        if (backgroundTaskKey(t) !== taskKey) return t;
         const next = { ...t, ...updates };
+        if (updates.result) next.result = truncateOutput(updates.result);
         const becomingTerminal =
           (updates.status === "done" || updates.status === "cancelled") &&
           t.endTime == null &&
@@ -92,33 +109,33 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>((set) => ({
       }),
     })),
 
-  appendLiveOutput: (toolCallId, chunk) =>
+  appendLiveOutput: (taskKey, chunk) =>
     set((state) => ({
       tasks: state.tasks.map((t) =>
-        t.toolCallId === toolCallId
-          ? { ...t, liveOutput: truncateLive(t.liveOutput + chunk) }
+        backgroundTaskKey(t) === taskKey
+          ? { ...t, liveOutput: truncateOutput(t.liveOutput + chunk) }
           : t,
       ),
     })),
 
-  removeTask: (toolCallId) =>
+  removeTask: (taskKey) =>
     set((state) => ({
-      tasks: state.tasks.filter((t) => t.toolCallId !== toolCallId),
+      tasks: state.tasks.filter((t) => backgroundTaskKey(t) !== taskKey),
     })),
 
-  removeTasks: (toolCallIds) =>
+  removeTasks: (taskKeys) =>
     set((state) => {
-      if (toolCallIds.length === 0) return state;
-      const drop = new Set(toolCallIds);
+      if (taskKeys.length === 0) return state;
+      const drop = new Set(taskKeys);
       return {
-        tasks: state.tasks.filter((t) => !drop.has(t.toolCallId)),
+        tasks: state.tasks.filter((t) => !drop.has(backgroundTaskKey(t))),
       };
     }),
 
-  dismissHint: (toolCallId) =>
+  dismissHint: (taskKey) =>
     set((state) => ({
       tasks: state.tasks.map((t) =>
-        t.toolCallId === toolCallId ? { ...t, hintVisible: false } : t,
+        backgroundTaskKey(t) === taskKey ? { ...t, hintVisible: false } : t,
       ),
     })),
 }));

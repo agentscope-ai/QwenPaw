@@ -109,15 +109,16 @@ def test_local_attachment_hash_round_trips(tmp_path, content_type, encoded):
     assert Path(resolved).is_file()
 
 
-def test_file_input_preserves_independent_original_content():
+@pytest.mark.parametrize("name_field", ["filename", "file_name"])
+def test_file_input_preserves_independent_original_content(name_field):
     source = Message(
         role=Role.USER,
         content=[
             TextContent(text="read this"),
             FileContent(
                 file_url="/tmp/original.txt",
-                file_name="original.txt",
                 file_size=42,
+                **{name_field: "report.txt"},
             ),
         ],
         metadata={QWENPAW_USER_CONTENT_KEY: "untrusted override"},
@@ -129,9 +130,10 @@ def test_file_input_preserves_independent_original_content():
 
     assert saved[0]["text"] == "read this"
     assert saved[1]["file_url"] == "/tmp/original.txt"
-    assert saved[1]["file_name"] == "original.txt"
+    assert saved[1][name_field] == "report.txt"
     assert saved[1]["file_size"] == 42
     assert converted.content[1].type == "data"
+    assert converted.content[1].name == "report.txt"
 
 
 def test_text_input_cannot_supply_original_content_override():

@@ -15,12 +15,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.message import (
+    DataBlock,
     HintBlock,
     Msg,
     TextBlock,
     ThinkingBlock,
     ToolCallBlock,
     ToolResultBlock,
+    URLSource,
 )
 from agentscope.model import ChatModelBase, ChatResponse, FinishedReason
 
@@ -35,6 +37,7 @@ from qwenpaw.agents.context.scroll.manager import ScrollContextManager
 from qwenpaw.agents.context.scroll.recall_tool import (
     RECALL_PAGE_METADATA_KEY,
     RecallLoopGuard,
+    make_recall_history,
 )
 from qwenpaw.agents.context.types import ContextWindowUnfitError, LogEntry
 from qwenpaw.agents.memory.base_memory_manager import BaseMemoryManager
@@ -44,6 +47,7 @@ from qwenpaw.constant import (
     LOOP_CONTINUATION_MESSAGE_TAG,
     QWENPAW_MESSAGE_TAG_KEY,
     SCROLL_MEMORY_MESSAGE_TAG,
+    STEERING_HISTORY,
 )
 from qwenpaw.utils.tool_call_extra import (
     TOOL_CALL_EXTRAS_METADATA_KEY,
@@ -1037,6 +1041,89 @@ def test_summary_input_prioritizes_all_user_facts_over_tool_noise(
     for index in range(20):
         assert f"CRITICAL-MEMO-{index:02d}" in rendered
     assert len(rendered) <= 5000
+
+
+async def test_authored_steering_survives_scroll_summary_and_recall(store):
+    mgr = make_manager(store)
+    reply = assistant_with_tool("lookup", "tool price")
+    agent = FakeAgent([user("compare laptops"), reply])
+    mgr._persist_new(agent)
+    hint = HintBlock(
+        id="correction:0",
+        source="steering",
+        hint=[TextBlock(text="budget six thousand")],
+    )
+    url = "https://example.test/stock.csv"
+    file_hint = HintBlock(
+        id="correction:1",
+        source="steering",
+        hint=[
+            DataBlock(
+                name="stock.csv",
+                source=URLSource(url=url, media_type="text/csv"),
+            ),
+        ],
+    )
+    reply.content.extend(
+        [
+            HintBlock(hint="private hint", source="internal"),
+            hint,
+            file_hint,
+            TextBlock(text="updated reply"),
+        ],
+    )
+    original = {
+        "id": "correction-message",
+        "role": "user",
+        "content": [{"type": "text", "text": "budget six thousand"}],
+        "metadata": {"sender_id": "Alice"},
+    }
+    records = {
+        hint.id: original,
+        file_hint.id: {
+            "id": "file-message",
+            "role": "user",
+            "content": [{"type": "file", "file_url": url}],
+            "metadata": {"sender_id": "Bob"},
+        },
+    }
+    reply.metadata[STEERING_HISTORY] = records
+    restored = make_manager(store)
+    restored.load_state(mgr.to_dict())
+    restored_context = [
+        Msg.model_validate(msg.model_dump(mode="json"))
+        for msg in agent.state.context
+    ]
+    restored._persist_new(FakeAgent([*restored_context, user("next task")]))
+
+    summary = restored._summary_archived_context([reply], max_chars=3000)
+    assert summary.index("tool price") < summary.index(
+        "role=user sender='Alice'",
+    )
+    assert (
+        summary.index("budget six thousand")
+        < summary.index("role=user sender='Bob'")
+        < summary.index("[file: stock.csv")
+        < summary.index("updated reply")
+    )
+    assert "private hint" not in summary
+    recall = make_recall_history(
+        history_db_path=str(store.path),
+        session_id="s1",
+        agent_id="ag1",
+    )
+    hit = await recall(op="search", query="stock")
+    result = hit.content[0].text
+    assert result.index("[user 'Alice'] budget six thousand") < result.index(
+        "[user 'Bob'] [file: stock.csv",
+    )
+    assert "tool price" in result
+    assert "private hint" not in result
+    assert store.count("s1") == 4
+    row = store._conn.execute(
+        "SELECT metadata FROM conversation_history WHERE kind = 'model_turn'",
+    ).fetchone()
+    assert json.loads(row["metadata"])[STEERING_HISTORY] == records
 
 
 def test_summary_input_keeps_tool_outcome_budget(store: HistoryStore):

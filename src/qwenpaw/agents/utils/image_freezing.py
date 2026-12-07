@@ -56,6 +56,7 @@ def validate_image_bytes(
     except (
         Image.DecompressionBombError,
         OSError,
+        SyntaxError,
         UnidentifiedImageError,
         ValueError,
     ) as exc:
@@ -129,6 +130,7 @@ def freeze_image_bytes(
     except (
         Image.DecompressionBombError,
         OSError,
+        SyntaxError,
         UnidentifiedImageError,
         ValueError,
     ) as exc:

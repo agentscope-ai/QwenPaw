@@ -2029,7 +2029,10 @@ class IsolatedChannelProxy(BaseChannel):
             self._log_text_merge_finish_skipped(meta["_text_merge_error"])
             raise meta["_text_merge_error"]
         failure = None
+        identity = self._identity()
         for handle in dict.fromkeys(_response_handles(meta)):
+            if self._identity() != identity:
+                break
             if handle in retained:
                 continue
             checking_text_merge = outcome != f"cancelled"
@@ -2056,11 +2059,13 @@ class IsolatedChannelProxy(BaseChannel):
                         # The caller still receives the original send error.
                         # This exact batch has settled without an effect, so
                         # failed finish must release its child route/typing.
+                if self._identity() != identity:
+                    break
                 checking_text_merge = False
                 await self.channel_process.call(
                     "channel.response.finish",
                     {
-                        **self._identity().to_mapping(),
+                        **identity.to_mapping(),
                         "response_handle": handle,
                         "outcome": outcome,
                     },
@@ -2068,7 +2073,8 @@ class IsolatedChannelProxy(BaseChannel):
                     # ordinary finish may perform a full native cleanup.
                     **({"timeout": 5.0} if outcome == "cancelled" else {}),
                 )
-                await self._cancel_response_text(handle)
+                if self._identity() == identity:
+                    await self._cancel_response_text(handle)
             except Exception as exc:
                 if checking_text_merge:
                     self._log_text_merge_finish_skipped(exc)
@@ -2243,8 +2249,9 @@ class IsolatedChannelProxy(BaseChannel):
         return outgoing
 
     async def _access_control_gate(self, payload):
+        identity = self._identity()
         blocked = await super()._access_control_gate(payload)
-        if blocked:
+        if blocked and self._identity() == identity:
             meta = (
                 payload.get("meta", {})
                 if isinstance(payload, dict)

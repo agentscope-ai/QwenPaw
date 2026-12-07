@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 from uuid import uuid4
 
+from ...security.tool_guard.execution_level import ToolExecutionLevel
+from ...tool_calls._hint import BackgroundToolResults
 from ...runtime.session_input import InputReceipt, SessionInput, reply_scope
 from ..replay_persistence import replay_receipt
 from .events import RunEventStream
@@ -41,6 +43,13 @@ class RunRequest:
     discard: Callable[[str], Awaitable[None]] | None = None
     send_now_ready: asyncio.Future[bool] | None = None
     release_channel_slots: Callable[[], None] | None = None
+    replayable: bool = True
+
+    @property
+    def approval_override(self) -> ToolExecutionLevel | None:
+        context = getattr(self.payload, "request_context", None) or {}
+        value = context.get("approval_level")
+        return ToolExecutionLevel.from_config(value) if value else None
 
     def leave_backlog(self):
         if self.release_channel_slots is not None:
@@ -71,12 +80,15 @@ class AgentRun:
     entered: bool = False
     used_route: bool = False
     next_console_input: RunRequest | None = None
+    background_results: BackgroundToolResults = field(
+        default_factory=BackgroundToolResults,
+    )
 
     def __post_init__(self):
         if self.request.steering:
-            from ...runtime.steer import SteerControl
+            from ...runtime.steer import RunInbox
 
-            self.inbox = SteerControl()
+            self.inbox = RunInbox()
             self.request.payload._run_inbox = self.inbox
 
     async def execute(self, chat_id, delayed):
@@ -127,6 +139,7 @@ class AgentRun:
 
     def close(self, outcome):
         self.outcome = outcome
+        self.background_results.finish_run(self.run_id, outcome)
         if self.inbox:
             self.inbox.release()
             self.request.payload._run_inbox = None
@@ -169,11 +182,18 @@ class SessionRuntime:
 
     def __init__(self, chat_id, archive_receipt):
         self.chat_id = chat_id
+        self.background_results = BackgroundToolResults()
         self._archive_receipt = archive_receipt
         self.active: AgentRun | None = None
         self.pending: deque[RunRequest] = deque()
         self.paused: deque[PausedConsoleInput] = deque()
         self.idle = asyncio.get_running_loop().create_future()
+
+    @property
+    def can_retire(self):
+        return self.active is None and not (
+            self.paused or self.background_results
+        )
 
     def admit(self, work, start_only):
         envelope, receipt = work.envelope, work.receipt
@@ -193,8 +213,12 @@ class SessionRuntime:
         if run.inbox:
             self._release_consumed_inputs()
         limit = self.max_pending
-        if limit is not None and len(self.pending) + len(self.paused) >= limit:
-            return "inbox_full"
+        if limit is not None:
+            waiting = sum(
+                item.receipt.awaiting_execution for item in self.pending
+            )
+            if waiting + len(self.paused) >= limit:
+                return "inbox_full"
         same_principal = (
             current is not None
             and bool(envelope.source.actor)
@@ -208,21 +232,32 @@ class SessionRuntime:
             envelope.intent != "follow_up"
             and envelope.submitted_during_run_id in (None, run.run_id)
             and same_principal
+            # Turn-only inputs inherit the target run's policy. Requests that
+            # can execute independently bring their own approval override.
+            and (
+                work.stream is None
+                or work.approval_override == run.request.approval_override
+            )
             and reply_scope(envelope.route.fields)
             == reply_scope(current.route.fields)
             and run.inbox
             and not run.inbox.closed
         ):
             try:
-                run.inbox.offer(envelope, receipt, run.run_id)
+                run.inbox.offer(
+                    envelope,
+                    receipt,
+                    run.run_id,
+                    work.leave_backlog,
+                )
             except ValueError as exc:
-                if envelope.intent == "steer" or envelope.expected_run_id:
+                if envelope.requires_active_run:
                     return str(exc)
             else:
                 receipt.disposition = "steer_accepted"
                 receipt.run_id = run.run_id
         if receipt.disposition != "steer_accepted":
-            if envelope.intent == "steer" or envelope.expected_run_id:
+            if envelope.requires_active_run:
                 return "run_not_accepting_steering"
             receipt.disposition = "followup_queued"
         self.pending.append(work)
@@ -232,11 +267,7 @@ class SessionRuntime:
         """Reclaim settled steering inputs that have no native reply to close."""
         waiting = deque()
         for entry in self.pending:
-            if entry.discard or entry.receipt.status in (
-                "pending",
-                "claimed",
-                "unconsumed",
-            ):
+            if entry.discard or entry.receipt.awaiting_execution:
                 waiting.append(entry)
             else:
                 self._release_pending(entry)
@@ -269,19 +300,17 @@ class SessionRuntime:
             PausedConsoleInput(work.payload, work.envelope, work.receipt),
         )
 
-    def pause_console_queue(self, owner):
+    def pause_console_queue(self):
         """Park unclaimed Console follow-ups without interrupting the reply."""
         inbox = self.active.inbox if self.active else None
         waiting = deque()
         for work in self.pending:
             envelope, receipt = work.envelope, work.receipt
             if (
-                work.owner is owner
-                and work.channel_id == "console"
+                work.channel_id == "console"
                 and envelope.source.channel == "console"
-                and envelope.intent != "steer"
-                and not envelope.expected_run_id
-                and receipt.status in ("pending", "unconsumed")
+                and not envelope.requires_active_run
+                and receipt.status == "pending"
             ):
                 if inbox:
                     inbox.withdraw_offer(receipt)
@@ -337,22 +366,18 @@ class SessionRuntime:
         if run.inbox:
             run.inbox.release()
         if run.pause_followups and (run.stopping or outcome == "cancelled"):
-            self.pause_console_queue(run.request.owner)
+            self.pause_console_queue()
         waiting = deque()
         discarded = []
         for work in self.pending:
             receipt = work.receipt
-            if receipt.status in ("pending", "unconsumed"):
+            if receipt.status == "pending":
                 if run.stopping or outcome == "cancelled":
                     receipt.status = "cancelled"
                     receipt.reason = "preceding_run_stopped"
-                elif (
-                    work.envelope.intent == "steer"
-                    or work.envelope.expected_run_id
-                ):
+                elif work.envelope.requires_active_run:
                     receipt.status = "unconsumed"
                 else:
-                    receipt.status = "pending"
                     waiting.append(work)
                     continue
             self._release_pending(work)
