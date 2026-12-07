@@ -157,7 +157,7 @@ local-docs/
 docs-site/
 
 # Local review notes
-docs/
+/docs/
 .local-review/
 docs/reviews/
 tmp/
