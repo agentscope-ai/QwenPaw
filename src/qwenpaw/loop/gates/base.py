@@ -46,8 +46,6 @@ class StopHandlerResult:
     inject_on_tool_call: bool = False
     # For prompts that require I/O, invoked only if this gate is selected.
     prepare_continuation: Callable[[Any], Awaitable[str]] | None = None
-    # True only when the handler exhausted its gates with no decision.
-    natural_completion: bool = False
 
 
 @dataclass

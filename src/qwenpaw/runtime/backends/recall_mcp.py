@@ -59,7 +59,7 @@ class RecallMCP:
             name="recall_history",
             description=(
                 "Search visible public messages and tool results in this chat by query. "
-                "Follow next_cursor to continue searching. Pass a complete ref from "
+                "Follow next_cursor to continue searching. Pass a ref such as #12.1.0 from "
                 "the results or quoted history to read the original; pass next_offset "
                 "as offset for the next part. Use scope=attachments to list uploads by filename. "
                 "Search for exact source text with ref and query, then read with ref and offset. "

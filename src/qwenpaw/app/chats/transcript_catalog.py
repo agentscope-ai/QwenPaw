@@ -687,16 +687,15 @@ class TranscriptCatalog:
         budget,
         after_turn=0,
         foreign_only=False,
-        continuing=False,
-        standing_only=False,
         native_messages=False,
         include_attachments=True,
         active_attachment_turn=None,
+        recall_tool="recall_history",
         **identity,
     ):
         with self._lease(create=False, **identity) as handle:
             if handle is None:
-                if foreign_only or standing_only:
+                if foreign_only:
                     return [] if native_messages else ""
                 raise ValueError("Conversation history is unavailable.")
             return handle.store.public_handoff(
@@ -704,10 +703,9 @@ class TranscriptCatalog:
                 budget=budget,
                 after_turn=after_turn,
                 foreign_only=foreign_only,
-                standing_only=standing_only,
-                continuing=continuing,
                 native_messages=native_messages,
                 active_attachment_turn=active_attachment_turn,
+                recall_tool=recall_tool,
                 attachment_workspace=self._workspace_dir
                 if include_attachments and identity["channel"] == "console"
                 else None,

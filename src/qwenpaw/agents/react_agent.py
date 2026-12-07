@@ -321,8 +321,6 @@ class QwenPawAgent(Agent):
     _injected_events: asyncio.Queue[Any] | None = None
     _harness_public_history: list[tuple[str, str]] | None = None
     _harness_prior_ids: frozenset[str] = frozenset()
-    _selected_read_plan: list[str] | None = None
-    _resume_user_id: str | None = None
 
     def __init__(
         self,
@@ -342,7 +340,6 @@ class QwenPawAgent(Agent):
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
         harness_public_history: list[tuple[str, str]] | None = None,
-        selected_read_plan: list[str] | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -353,7 +350,6 @@ class QwenPawAgent(Agent):
         self._agent_config = agent_config
         self._request_context = dict(request_context or {})
         self._harness_public_history = harness_public_history
-        self._selected_read_plan = selected_read_plan
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
         if any(
@@ -1363,15 +1359,6 @@ class QwenPawAgent(Agent):
     async def _handle_incoming_messages(
         self, msgs: Msg | list[Msg] | None
     ) -> None:
-        if (self._selected_read_plan or self._resume_user_id) and msgs:
-            current = msgs[-1] if isinstance(msgs, list) else msgs
-            if self._resume_user_id:
-                self._selected_read_plan = (
-                    None  # A later input supersedes the resume.
-                )
-                self._resume_user_id = None
-            elif current.role == "user":
-                self._resume_user_id = current.id
         if self._harness_public_history:
             self._harness_prior_ids = frozenset(m.id for m in self.state.context)
         await super()._handle_incoming_messages(msgs)
@@ -1419,10 +1406,6 @@ class QwenPawAgent(Agent):
                     }
                 )
             messages[boundary:boundary] = quotes
-        if self._resume_user_id:
-            from .continuation_reads import include_file_read_status
-
-            include_file_read_status(prepared["messages"], self._resume_user_id)
         set_conversation_context_tokens(None)
         try:
             stats = await estimate_context_tokens(
@@ -2680,44 +2663,7 @@ class QwenPawAgent(Agent):
             agent=self,
             final_msg=final_msg,
             iteration=self.state.cur_iter,
-            check_natural_completion=(
-                (lambda: self._check_continuation_reads(final_msg))
-                if (
-                    self._selected_read_plan
-                    and self._resume_user_id
-                    and final_msg is not None
-                )
-                else None
-            ),
         )
-
-    def _check_continuation_reads(self, final_msg):
-        from .continuation_reads import scoped_search_reminder
-
-        completion = (final_msg.metadata or {}).get(COMPLETION_METADATA_KEY) or {}
-        if completion.get("finish_reason") not in (None, "stop", "end_turn"):
-            # A provider limit or refusal is a terminal outcome, not a
-            # proposed answer to reconcile against the read-only plan.
-            return None
-        reminder = scoped_search_reminder(
-            self.state.context,
-            self._resume_user_id,
-            final_msg,
-        )
-        if reminder:
-            ref = self._selected_read_plan
-            # The correction is spent; still label this turn's read receipts.
-            self._selected_read_plan = None
-            return StopHandlerResult(
-                action=StopAction.INTERRUPT_AND_CONTINUE,
-                reason="Check project read receipts for the selected plan",
-                continuation_message=reminder,
-                continuation_metadata={
-                    QWENPAW_MESSAGE_TAG_KEY: LOOP_CONTINUATION_MESSAGE_TAG,
-                    "selected_plan_ref": ref,
-                },
-            )
-        return None
 
     # pylint: disable=too-many-nested-blocks
     def _strip_media_blocks_from_memory(self) -> int:

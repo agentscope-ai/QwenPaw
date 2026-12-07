@@ -34,7 +34,6 @@ from .transcript_blocks import (
     write_message_envelope,
 )
 from .transcript_schema import initialize_database, validate_database
-from .continuity import index_completed_requirements, register_requirements
 from .transcript_models import (
     RuntimeSnapshot,
     TranscriptCursor,
@@ -120,7 +119,6 @@ class TranscriptStore(SteerStoreMixin):
                 ).fetchone()
                 if row is not None:
                     self._storage_id = str(row[0])
-            index_completed_requirements(self)
             if attachment_workspace:
                 from .history_attachments import index_existing_uploads
 
@@ -437,31 +435,10 @@ class TranscriptStore(SteerStoreMixin):
                 [self._storage_id, harness, cutoff, binding_seq, last_turn]
             ).encode()
         ).hexdigest()
-        from .continuity import current_requirements, effective_read_only
-
-        requirements = current_requirements(
-            db, session_id, self._storage_id, cutoff
-        )
-        task_read_only = any(
-            item["topic"] == "file-access"
-            and item["scope"] == "task"
-            and item["status"] == "active"
-            and effective_read_only(False, item["text"])
-            for _, item in requirements
-        )
-        plan = next(
-            (item for _, item in requirements
-             if item["topic"] == "selected-plan" and item["scope"] == "task"
-             and item["status"] == "active"),
-            {},
-        )
         return {
             "binding": binding,
             "receipt": receipt,
             "diverged": diverged,
-            "task_read_only": task_read_only,
-            "selected_plan_ref": plan.get("ref"),
-            "plan_request_with_upload": plan.get("request_with_upload"),
             "revision": revision,
             "first_visit": bool(latest)
             and None not in latest
@@ -530,10 +507,9 @@ class TranscriptStore(SteerStoreMixin):
         after_turn=0,
         foreign_only=False,
         attachment_workspace=None,
-        continuing=False,
-        standing_only=False,
         native_messages=False,
         active_attachment_turn=None,
+        recall_tool="recall_history",
     ):
         from .harness_history import public_handoff
 
@@ -547,10 +523,9 @@ class TranscriptStore(SteerStoreMixin):
                 after_turn,
                 foreign_only=foreign_only,
                 attachment_workspace=attachment_workspace,
-                standing_only=standing_only,
-                continuing=continuing,
                 native_messages=native_messages,
                 active_attachment_turn=active_attachment_turn,
+                recall_tool=recall_tool,
             )
 
     def read_public_history(self, *, session_id, **arguments):
@@ -2442,7 +2417,6 @@ class TranscriptStore(SteerStoreMixin):
                 idempotency_key="migration:json",
                 recorded_at=now,
             )
-            index_completed_requirements(self)
         return True
 
     def start_turn(
@@ -2895,19 +2869,6 @@ class TranscriptStore(SteerStoreMixin):
                 session_id=session_id,
                 turn_id=turn_id,
             )
-            # Keep an actually submitted instruction even when execution fails.
-            # A failed regeneration leaves the previously committed branch active.
-            if status == "completed":
-                index_completed_requirements(self)
-            elif (
-                existing["replaces_turn_id"] is None
-                and self._conn.execute(
-                    "SELECT 1 FROM event_log WHERE turn_id=? "
-                    "AND event_type='harness.dispatch' LIMIT 1",
-                    (turn_id,),
-                ).fetchone() is not None
-            ):
-                register_requirements(self, session_id, turn_id, timestamp)
             if status == "completed" and existing["replaces_turn_id"] is not None:
                 self._conn.execute(
                     "UPDATE transcript_messages SET superseded_at = ? "

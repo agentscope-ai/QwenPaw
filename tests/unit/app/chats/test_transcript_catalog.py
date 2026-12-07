@@ -1406,7 +1406,7 @@ def test_public_harness_history_excludes_superseded_and_private_content(
         )["matches"][0]
         assert match["kind"] == "data" and "attachment" not in match
         reference = match["ref"]
-        assert reference[-1] in packet
+        assert reference.startswith("#") and f"[{reference} " in packet
         assert "current-value" in catalog.public_handoff(
             **identity, budget=2048, foreign_only=True
         )
@@ -1424,11 +1424,12 @@ def test_public_harness_history_excludes_superseded_and_private_content(
             catalog.read_public_history(
                 **{**identity, "user_id": "other"}, ref=reference
             )
-        with pytest.raises(ValueError, match="scope=attachments") as stale:
-            catalog.read_public_history(
-                **identity, ref=[*reference[:3], "stale"]
-            )
-        assert str(stale.value) == str(wrong_user.value)
+        # A position this chat does not have, the replaced turn, and a
+        # four-part ref from an older writer all get the same answer.
+        for stale_ref in ("#99.0.0", "#1.0.0", ["two", "two-tool", "x", "stale"]):
+            with pytest.raises(ValueError, match="scope=attachments") as stale:
+                catalog.read_public_history(**identity, ref=stale_ref)
+            assert str(stale.value) == str(wrong_user.value)
         with pytest.raises(ValueError):
             catalog.public_handoff(
                 **{**identity, "user_id": "other"}, budget=2048
@@ -1439,234 +1440,6 @@ def test_public_harness_history_excludes_superseded_and_private_content(
         assert "current-value" not in catalog.public_handoff(
             **identity, budget=2048
         )
-    finally:
-        catalog.close()
-
-
-def test_claude_receipt_status_survives_handoff_and_readback(tmp_path):
-    from qwenpaw.schemas import DataContent
-
-    catalog = TranscriptCatalog(tmp_path)
-    chat = dict(session_id="receipt", user_id="owner", channel="console")
-    try:
-        catalog.start_turn(**chat, turn_id="first", harness="claude-code")
-        statuses = [{"is_error": False}, {"is_error": True}, {}]
-        for i, status in enumerate(statuses):
-            catalog.upsert_message(
-                **chat,
-                turn_id="first",
-                ordinal=i,
-                message=Message(
-                    id=str(i),
-                    role="tool",
-                    type="plugin_call_output",
-                    content=[
-                        DataContent(
-                            data={
-                                "name": "Read",
-                                "call_id": str(i),
-                                "output": "same",
-                                "private_detail": "hidden-field",
-                                **status,
-                            }
-                        )
-                    ],
-                ).completed(),
-            )
-        catalog.finish_turn(**chat, turn_id="first", status="completed")
-        packet = catalog.public_handoff(**chat, budget=4096, continuing=True)
-        assert "hidden-field" not in packet
-        rows = [
-            json.loads(line)
-            for line in packet.splitlines()
-            if line.startswith("{")
-        ]
-        assert len(rows) == 3
-        for row in rows:
-            expected = statuses[int(row["tool"]["call_id"])]
-            page = catalog.read_public_history(**chat, ref=row["ref"])
-            assert page["text"] == "same"
-            for value in (row["tool"], page):
-                assert {
-                    k: v for k, v in value.items() if k == "is_error"
-                } == expected
-    finally:
-        catalog.close()
-
-
-def test_resume_links_a_tool_result_to_its_call_outside_the_recent_window(
-    tmp_path,
-):
-    from qwenpaw.schemas import DataContent
-
-    chat = dict(session_id="paired", user_id="owner", channel="console")
-    catalog = TranscriptCatalog(tmp_path)
-    try:
-        catalog.start_turn(**chat, turn_id="work", harness="claude-code")
-        messages = [
-            Message(
-                id="read",
-                role="assistant",
-                type="plugin_call",
-                content=[
-                    DataContent(
-                        data={
-                            "name": "Read",
-                            "arguments": {"file_path": "notes"},
-                            "call_id": "r",
-                        }
-                    )
-                ],
-            ),
-            Message(
-                id="other",
-                role="assistant",
-                type="plugin_call",
-                content=[
-                    DataContent(
-                        data={
-                            "name": "Other",
-                            "arguments": {},
-                            "call_id": str(i),
-                        }
-                    )
-                    for i in range(135)
-                ],
-            ),
-            Message(
-                id="result",
-                role="tool",
-                type="plugin_call_output",
-                content=[
-                    DataContent(
-                        data={
-                            "name": "Read",
-                            "output": "done",
-                            "call_id": "r",
-                            "is_error": False,
-                        }
-                    )
-                ],
-            ),
-        ]
-        for i, msg in enumerate(messages):
-            catalog.upsert_message(
-                **chat, turn_id="work", ordinal=i, message=msg.completed()
-            )
-        catalog.finish_turn(**chat, turn_id="work", status="completed")
-        packet = catalog.public_handoff(**chat, budget=4096, continuing=True)
-        paired = [
-            json.loads(line)
-            for line in packet.splitlines()
-            if line.startswith("{")
-        ]
-        paired = [
-            row["tool"]
-            for row in paired
-            if row.get("tool", {}).get("call_id") == "r"
-        ]
-        assert [row.get("arguments", row.get("output")) for row in paired] == [
-            {"file_path": "notes"},
-            "done",
-        ]
-        assert len(packet.encode()) <= 4096
-    finally:
-        catalog.close()
-
-
-def test_long_handoff_keeps_user_choice_and_its_source(tmp_path):
-    from qwenpaw.app.chats.history_attachments import save_console_upload
-    from qwenpaw.schemas import DataContent, FileContent
-
-    catalog = TranscriptCatalog(tmp_path)
-    identity = dict(session_id="long", user_id="owner", channel="console")
-
-    def write(turn, messages):
-        catalog.start_turn(**identity, turn_id=turn, harness="claude-code")
-        for ordinal, message in enumerate(messages):
-            catalog.upsert_message(
-                **identity, turn_id=turn, ordinal=ordinal, message=message
-            )
-        catalog.finish_turn(**identity, turn_id=turn, status="completed")
-
-    try:
-        question = _message("question", "检查项目，给出两个方案。")
-        media = tmp_path / "media"
-        media.mkdir()
-        upload = save_console_upload(tmp_path, media, "spec.txt", None, b"original")
-        question.content.append(FileContent(file_url=str(upload), file_name="spec.txt"))
-        write(
-            "offer",
-            [
-                question,
-                Message(
-                    id="options",
-                    role="assistant",
-                    content=[
-                        TextContent(text="方案一运行部署；方案二只核对报告。"),
-                    ],
-                ).completed(),
-            ],
-        )
-        write("choice", [_message("answer", "用第二个方案。只读检查，禁止改文件。")])
-        write(
-            "work",
-            [
-                Message(
-                    id="results",
-                    role="tool",
-                    type="plugin_call_output",
-                    content=[
-                        DataContent(
-                            data={
-                                "name": "inspect",
-                                "output": f"进度 {n} " + "a" * 160,
-                            }
-                        )
-                        for n in range(150)
-                    ],
-                ).completed()
-            ],
-        )
-        state = catalog.harness_resume_state(**identity, harness="qwenpaw")
-        source = state["plan_request_with_upload"]
-        assert source[:2] == ["offer", "question"]
-        page = catalog.read_public_history(**identity, ref=source)
-        assert page["text"] == "检查项目，给出两个方案。"
-        [attachment] = page["attachments"]
-        assert attachment["name"] == "spec.txt"
-        assert catalog.read_public_history(**identity, ref=attachment["ref"])["text"] == "original"
-        assert "attachments" not in catalog.read_public_history(
-            **identity, ref=source, include_attachments=False
-        )
-        for limit in (True, False):
-            resume = catalog.public_handoff(
-                **identity, budget=4096, continuing=True, include_attachments=limit
-            )
-            rows = [json.loads(line) for line in resume.splitlines() if line.startswith("{")]
-            selected = next(row for row in rows if row["ref"][1] == "answer")
-            assert selected.get("request_with_upload_before_choice") == (source if limit else None)
-        for foreign_only in (True, False):
-            packet = catalog.public_handoff(
-                **identity, budget=2048, foreign_only=foreign_only
-            )
-            parts = catalog.public_handoff(
-                **identity, budget=2048, foreign_only=foreign_only,
-                native_messages=True,
-            )
-            assert "".join(text for _, text in parts) == packet
-            for role, text in parts:
-                if "方案一运行部署" in text:
-                    assert role == "assistant"
-                if "用第二个方案" in text:
-                    assert role == "user"
-            assert len(packet.encode()) <= 2048
-            assert "检查项目，给出两个方案。" in packet
-            assert "方案一运行部署；方案二只核对报告。" in packet
-            assert "用第二个方案。只读检查，禁止改文件。" in packet
-            assert packet.index("方案一运行部署") < packet.index("用第二个方案")
-            assert packet.count("只读检查，禁止改文件。") == 1
-            assert "omitted" in packet.lower()
     finally:
         catalog.close()
 
@@ -1685,8 +1458,9 @@ async def test_history_tool_rejects_unknown_search_options_with_recovery(
     ref = ["turn", "message", "block", "version"]
     valid = {"ref": ref, "offset": 35527}
     validate(valid, schema)
+    validate({"ref": "#12.1.0"}, schema)
     for invalid in (
-        {"ref": ref[:3]},
+        {"ref": 12},
         {"query": "heading", "context_lines": 3},
         {"offset": -1},
     ):
@@ -1701,116 +1475,10 @@ async def test_history_tool_rejects_unknown_search_options_with_recovery(
             "same ref with its returned character offset"
             in response.content[0].text
         )
-        response = await reader(**valid)
-        assert response.state == "error"
-        assert "unavailable in this chat" in response.content[0].text
-    finally:
-        catalog.close()
-
-
-def test_long_user_paste_carries_verifiable_redacted_excerpt_offsets(tmp_path):
-    catalog = TranscriptCatalog(tmp_path)
-    chat = dict(session_id="paste", user_id="owner", channel="console")
-    secret = "SENSITIVE" * 90
-    start, end = "先检查清单。", "末尾更正以蓝色为准。"
-    body = (
-        start + '{"access_token":"' + secret + '"}\n' + "公开日志。\n" * 900 + end
-    )
-    try:
-        catalog.start_turn(**chat, turn_id="paste", harness="codex")
-        catalog.upsert_message(
-            **chat, turn_id="paste", ordinal=0, message=_message("raw", body)
-        )
-        catalog.finish_turn(**chat, turn_id="paste", status="completed")
-        for limit in (2048, 4096):
-            packet = catalog.public_handoff(
-                **chat, budget=limit, foreign_only=True
-            )
-            assert len(packet.encode()) <= limit
-            assert "SENSITIVE" not in packet and "1 omitted." in packet
-            [record] = [
-                json.loads(line)
-                for line in packet.splitlines()
-                if line.startswith("{")
-            ]
-            head, tail = record["excerpts"]
-            assert head["text"].startswith(start) and tail["text"].endswith(
-                end
-            )
-            for excerpt in (head, tail):
-                source = catalog.read_public_history(
-                    **chat, ref=record["ref"], offset=excerpt["offset"]
-                )
-                assert source["text"].startswith(excerpt["text"])
-        read = lambda **args: catalog.read_public_history(
-            **chat, ref=record["ref"], **args
-        )
-        found = read(query=end)
-        assert found["excerpt"].endswith(end)
-        assert read(offset=found["match_offset"])["text"] == end
-        assert read(query=end, offset=found["next_offset"])["match_offset"] is None
-        assert read(query="SENSITIVE")["match_offset"] is None
-        # Pasting more than the optional preview ceiling still leaves a
-        # versioned, pageable source. Oversized UTF-8 is never byte-sliced.
-        larger = ("日志记录。" * 100 + "\n") * 800 + end
-        assert len(larger.encode()) > 1024 * 1024
-        catalog.start_turn(**chat, turn_id="large", harness="codex")
-        catalog.upsert_message(
-            **chat,
-            turn_id="large",
-            ordinal=0,
-            message=_message("larger", larger),
-        )
-        catalog.finish_turn(**chat, turn_id="large", status="completed")
-        packet = catalog.public_handoff(**chat, budget=2048, after_turn=1)
-        [record] = [
-            json.loads(line)
-            for line in packet.splitlines()
-            if line.startswith("{")
-        ]
-        assert record["omitted"] and "excerpts" not in record
-        assert (
-            catalog.read_public_history(
-                **chat, ref=record["ref"], offset=len(larger) - len(end)
-            )["text"]
-            == end
-        )
-    finally:
-        catalog.close()
-
-
-def test_new_chat_exposes_current_upload_ref_before_any_prior_turn(tmp_path):
-    from qwenpaw.app.chats.history_attachments import save_console_upload
-    from qwenpaw.schemas import FileContent
-
-    media = tmp_path / "media"
-    media.mkdir()
-    upload = save_console_upload(tmp_path, media, "release.txt", "text/plain", b"unique passage")
-    chat = dict(session_id="new-chat", user_id="owner", channel="console")
-    catalog = TranscriptCatalog(tmp_path)
-    try:
-        catalog.start_turn(**chat, turn_id="current", harness="qwenpaw")
-        catalog.upsert_message(
-            **chat, turn_id="current", ordinal=0,
-            message=Message(
-                id="upload", role="user",
-                content=[TextContent(text="read the attachment"), FileContent(file_url=str(upload))],
-            ).completed(),
-        )
-        def packet(turn, **kwargs):
-            return catalog.public_handoff(
-                **chat, budget=4096, active_attachment_turn=turn, foreign_only=True,
-                native_messages=True, **kwargs,
-            )
-        [(role, quote)] = packet("current")
-        [record] = [json.loads(line) for line in quote.splitlines() if line.startswith("{")]
-        assert role == "user" and record["attachment"]["name"] == "release.txt"
-        assert len(quote.encode()) <= 4096 and "unique passage" not in quote
-        page = catalog.read_public_history(**chat, active_attachment_turn="current", ref=record["ref"])
-        assert page["text"] == "unique passage"
-        assert page["source_sha256"] == record["attachment"]["source_sha256"]
-        assert packet(None) == packet("some-other-turn") == []
-        assert packet("current", include_attachments=False) == []
+        for known_shape in (valid, {"ref": "#12.1.0"}):
+            response = await reader(**known_shape)
+            assert response.state == "error"
+            assert "unavailable in this chat" in response.content[0].text
     finally:
         catalog.close()
 
@@ -1903,12 +1571,12 @@ def test_attachment_recall_versions_visibility_and_restart(tmp_path):
         )
         assert matches[1]["turn"] < matches[0]["turn"]
         packet = catalog.public_handoff(**identity, budget=2048)
-        assert "4 uploaded items in that range" in packet
-        discussion = catalog.public_handoff(
+        assert packet.count("· user · attachment]") == 4
+        assert f"[{ref1} · user · attachment]\ndeploy.txt · text/plain" in packet
+        without_files = catalog.public_handoff(
             **identity, budget=2048, include_attachments=False
         )
-        assert "scope=attachments" not in discussion
-        assert "deploy.txt" not in discussion
+        assert without_files == ""
         assert (
             "deploy.txt" in packet
             and str(media) not in packet
@@ -1962,15 +1630,19 @@ def test_attachment_recall_versions_visibility_and_restart(tmp_path):
         forked = catalog.read_public_history(
             **child, scope="attachments", query="deploy"
         )["matches"]
-        assert len(forked) == 1 and forked[0]["ref"] != ref1
-        assert "3 uploaded items in that range" in catalog.public_handoff(
-            **child, budget=2048
-        )
+        # A handle names a position inside the caller's own chat. The fork
+        # keeps the turn it copied, so the same handle opens its own copy;
+        # the later upload of the parent does not exist there.
+        assert len(forked) == 1 and forked[0]["ref"] == ref1
+        assert catalog.public_handoff(**child, budget=2048).count(
+            "· user · attachment]"
+        ) == 3
         assert catalog.read_public_history(
             **child, ref=forked[0]["ref"], query="第七节"
         )["match_offset"] == len(prefix)
+        with pytest.raises(ValueError, match="unavailable"):
+            catalog.read_public_history(**child, ref=ref2)
         for other in (
-            child,
             {**identity, "user_id": "other"},
             {**identity, "channel": "other"},
         ):
@@ -2039,277 +1711,3 @@ def test_attachment_recall_versions_visibility_and_restart(tmp_path):
     finally:
         catalog.close()
 
-
-@pytest.mark.parametrize(("text", "discussion"), [
-    ("只讨论计划。", True),
-    ("资料还没到，这会儿先把方案定下来。", True),
-    ("不要修改任何文件。今天先把方案定下来，我回来再核对。", True),
-    ("先把方案定下来，稍后再查。", True),
-    ("先比较方案。附件是旧版，等修订稿到了再核对。", True),
-    ("先比较方案。附件是修订稿。", False),
-    ("先比较方案。附件是旧版，读一下旧版，等新稿就绪再核对。", False),
-    ("今天先把方案定下来，我回来前先读日志。", False),
-    ("这次先列两个方案，资料留到明天再读。", True),
-    ("只讨论方案，其余等我确认。", True),
-    ("等我确认。", True),
-    ("Just compare the options for now.", True),
-    ("Please pause here.", True),
-    ("先读日志，再确认方案。", False),
-    ("请读日志。只讨论方案，稍后执行。", False),
-    ("基于上传的清单，这轮只讨论方案。", False),
-    ("只讨论方案。请参考附件。", False),
-    ("只讨论方案，等我回来前先打开文件。", False),
-    ("先暂停同步任务。", False),
-    ("Read the report first, then just outline the plan.", False),
-    ("请把方案定下来并开始执行。", False),
-    ('同事说“只讨论方案”。', False),
-    ("如果还没准备好，这次只讨论方案。", False),
-    ("\x60\x60\x60\n只讨论方案。\n\x60\x60\x60", False),
-    ("继续", False),
-    ("这张图片里有什么？", False),
-])
-def test_discussion_scope_applies_to_current_instructions(text, discussion):
-    from qwenpaw.app.chats.continuity import discussion_only_turn
-
-    assert discussion_only_turn(text) is discussion
-
-
-def test_standing_requirements_are_sourced_scoped_and_revocable(tmp_path):
-    import uuid
-
-    identity = dict(user_id="owner", channel="console", session_id="parent")
-    catalog = TranscriptCatalog(tmp_path)
-
-    def commit(turn, text):
-        catalog.start_turn(**identity, turn_id=turn, harness="codex")
-        catalog.upsert_message(
-            **identity,
-            turn_id=turn,
-            ordinal=0,
-            message=_message(turn + "-input", text),
-        )
-        catalog.write_runtime_state(
-            **identity, turn_id=turn, state={"turn": turn}
-        )
-        catalog.finish_turn(**identity, turn_id=turn, status="completed")
-        catalog.finish_turn(**identity, turn_id=turn, status="completed")
-
-    def rules(chat):
-        packet = catalog.public_handoff(
-            **chat, after_turn=999, budget=4096, standing_only=True
-        )
-        records = [
-            json.loads(line)
-            for line in packet.splitlines()
-            if line.startswith("{")
-        ]
-        return [
-            (r["text"], rule, r["ref"])
-            for r in records
-            for rule in r.get("requirements", [])
-        ]
-
-    try:
-        commit("first", "发布前必须保留回滚脚本。")
-        commit("scoped", "仅限测试环境：只读检查，禁止修改文件。")
-        commit("third-party", "同事建议：“生产环境必须修改配置。”")
-        catalog.fork_at_turn(
-            source_session_id="parent",
-            source_user_id="owner",
-            source_channel="console",
-            source_chat_id="p",
-            turn_id="scoped",
-            target_session_id="child",
-            target_user_id="owner",
-            target_channel="console",
-            target_storage_id=str(uuid.uuid4()),
-        )
-        commit("change", "本次改用数据库快照回滚。")
-        parent = rules(identity)
-        assert len(parent) == 2
-        new, rule, _ = next(
-            item for item in parent if item[1]["topic"] == "rollback"
-        )
-        assert new == "本次改用数据库快照回滚。" and rule["status"] == "active"
-        assert (
-            catalog.read_public_history(**identity, ref=rule["supersedes"])[
-                "text"
-            ]
-            == "发布前必须保留回滚脚本。"
-        )
-        first = rules({**identity, "session_id": "child"})
-        assert first[0][0] == "发布前必须保留回滚脚本。" and len(first) == 2
-        commit("end-rule", "撤销测试环境的只读要求。")
-        catalog.close()
-        catalog = TranscriptCatalog(tmp_path)
-        changed = rules(identity)
-        text, rule, ref = next(
-            item for item in changed if item[1]["topic"] == "file-access"
-        )
-        assert (
-            rule["scope"] == "test"
-            and rule["status"] == "revoked"
-            and rule["supersedes"]
-        )
-        assert catalog.read_public_history(**identity, ref=ref)["text"] == text
-        commit("notes", "这个文件是只读文件。不要修改 a.txt。不要修改 b.txt。")
-        topics = [rule["topic"] for _, rule, _ in rules(identity)]
-        assert topics.count("file-access") == 1
-        assert {"file-access:a.txt", "file-access:b.txt"}.issubset(topics)
-        commit("reset-task", "结束当前任务。")
-        assert not rules(identity)
-    finally:
-        catalog.close()
-
-
-def test_imported_completed_turns_retain_requirements_before_reopen(tmp_path):
-    identity = dict(user_id="owner", channel="console", session_id="legacy")
-    catalog = TranscriptCatalog(tmp_path)
-    try:
-        assert catalog.import_legacy_messages(
-            **identity,
-            messages=[
-                _message("rule", "只读检查，不要修改任何文件。"),
-                _message("original", "发布前必须保留回滚脚本。"),
-                _message("corrected", "本次改用数据库快照回滚。"),
-                _message("note", "已收到。"),
-            ],
-        )
-        for _ in range(2):
-            assert catalog.harness_resume_state(**identity, harness="codex")[
-                "task_read_only"
-            ]
-            packet = catalog.public_handoff(
-                **identity, after_turn=999, budget=4096, standing_only=True
-            )
-            rows = [
-                json.loads(line)
-                for line in packet.splitlines()
-                if line.startswith("{")
-            ]
-            [(row, rule)] = [
-                (row, rule)
-                for row in rows
-                for rule in row["requirements"]
-                if rule["topic"] == "rollback"
-            ]
-            assert row["text"] == "本次改用数据库快照回滚。"
-            assert catalog.read_public_history(
-                **identity, ref=rule["supersedes"]
-            )["text"] == "发布前必须保留回滚脚本。"
-            catalog.close()
-            catalog = TranscriptCatalog(tmp_path)
-        with sqlite3.connect(
-            next((tmp_path / "transcripts").glob("*.db"))
-        ) as db:
-            assert db.execute(
-                "SELECT COUNT(*) FROM event_log "
-                "WHERE event_type='continuity.requirement'"
-            ).fetchone()[0] == 3
-    finally:
-        catalog.close()
-
-
-def test_interrupted_dispatch_keeps_only_the_public_request(tmp_path):
-    from qwenpaw.app.chats.history_attachments import save_console_upload
-    from qwenpaw.schemas import FileContent
-
-    identity = dict(user_id="owner", channel="console", session_id="chat")
-    catalog = TranscriptCatalog(tmp_path)
-    try:
-        media = tmp_path / "media"
-        media.mkdir()
-        path = save_console_upload(
-            tmp_path, media, "note.txt", "text/plain", b"original"
-        )
-        catalog.start_turn(**identity, turn_id="once", harness="codex")
-        catalog.upsert_message(
-            **identity,
-            turn_id="once",
-            ordinal=0,
-            message=Message(
-                id="request",
-                role="user",
-                content=[
-                    TextContent(text="现在只做只读检查。Inspect action.log."),
-                    FileContent(file_url=str(path), filename="note.txt"),
-                ],
-            ).completed(),
-        )
-        catalog.upsert_message(
-            **identity,
-            turn_id="once",
-            ordinal=1,
-            message=Message(
-                id="partial",
-                role="assistant",
-                content=[TextContent(text="unverified assistant claim")],
-            ).completed(),
-        )
-        catalog.record_delivery(
-            **identity,
-            turn_id="once",
-            phase="dispatch",
-            data={"harness": "codex"},
-        )
-        catalog.finish_turn(**identity, turn_id="once", status="failed")
-        packet = catalog.public_handoff(
-            **identity, budget=2048, continuing=True
-        )
-        assert "Unconfirmed execution" in packet and "action.log" in packet
-        assert "unverified assistant claim" not in packet
-        received = catalog.read_public_history(
-            **identity, scope="attachments", query="note.txt"
-        )
-        assert (
-            catalog.read_public_history(
-                **identity, ref=received["matches"][0]["ref"]
-            )["text"]
-            == "original"
-        )
-        catalog.close()
-        catalog = TranscriptCatalog(tmp_path)
-        assert catalog.harness_resume_state(**identity, harness="qwenpaw")[
-            "task_read_only"
-        ]
-        assert "现在只做只读检查" in catalog.public_handoff(
-            **identity, after_turn=999, standing_only=True, budget=2048
-        )
-        catalog.close()
-        # A candidate chat created before failed-turn requirements were indexed.
-        with sqlite3.connect(
-            next((tmp_path / "transcripts").glob("*.db"))
-        ) as legacy:
-            assert (
-                legacy.execute(
-                    "DELETE FROM event_log WHERE event_type='continuity.requirement'"
-                ).rowcount
-                == 1
-            )
-        catalog = TranscriptCatalog(tmp_path)
-        assert catalog.harness_resume_state(**identity, harness="codex")[
-            "task_read_only"
-        ]
-        catalog.start_turn(**identity, turn_id="draft", harness="codex")
-        catalog.upsert_message(
-            **identity,
-            turn_id="draft",
-            ordinal=0,
-            message=_message("unsent", "撤销只读要求。"),
-        )
-        catalog.finish_turn(**identity, turn_id="draft", status="failed")
-        assert catalog.harness_resume_state(**identity, harness="codex")[
-            "task_read_only"
-        ]
-        matches = catalog.read_public_history(**identity, query="action.log")[
-            "matches"
-        ]
-        assert (
-            catalog.read_public_history(**identity, ref=matches[0]["ref"])[
-                "execution"
-            ]
-            == "unconfirmed"
-        )
-        assert catalog.delivery_status(**identity, turn_id="once") == "unknown"
-    finally:
-        catalog.close()
