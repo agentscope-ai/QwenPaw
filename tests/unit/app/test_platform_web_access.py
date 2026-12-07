@@ -144,7 +144,7 @@ async def test_relay_wss_connects_through_selected_proxy(proxy_env, setting):
 
 
 @pytest.mark.asyncio
-async def test_platform_proxy_respects_ipv6_port(monkeypatch):
+async def test_platform_and_sdk_clients_respect_ipv6_proxy_port(monkeypatch):
     async def respond(reader, writer):
         request = await reader.readuntil(b"\r\n\r\n")
         routed = request.startswith(b"GET http://")
@@ -176,11 +176,16 @@ async def test_platform_proxy_respects_ipv6_port(monkeypatch):
         proxy_port = proxy.sockets[0].getsockname()[1]
         monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
         monkeypatch.setenv("no_proxy", f".internal.test,[::1]:{port}")
-        for target, routed in [(port, False), (1 if port != 1 else 2, True)]:
-            client = PlatformRelayClient(f"http://[::1]:{target}")
-            assert await client.account_request("GET", "/test", "token") == {
-                "proxy": routed,
-            }
+        targets = [(port, False), (1 if port != 1 else 2, True)]
+        async with httpx.AsyncClient() as sdk_http:
+            for target, routed in targets:
+                origin = f"http://[::1]:{target}"
+                expected = {"proxy": routed}
+                response = await sdk_http.get(f"{origin}/test")
+                assert response.json()["data"] == expected
+                platform = PlatformRelayClient(origin)
+                data = await platform.account_request("GET", "/test", "token")
+                assert data == expected
 
 
 @pytest.mark.asyncio
