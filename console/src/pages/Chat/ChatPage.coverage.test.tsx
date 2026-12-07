@@ -40,6 +40,8 @@ const {
   mockRuntimeSubmit,
   mockRuntimeResume,
   mockRuntimeGetActiveRun,
+  mockRuntimeSubscribe,
+  executionListeners,
   mockSetSessionMessages,
   mockGetApiUrl,
   mockSelectedAgent,
@@ -68,6 +70,8 @@ const {
   mockRuntimeSubmit: vi.fn(),
   mockRuntimeResume: vi.fn(),
   mockRuntimeGetActiveRun: vi.fn(),
+  executionListeners: new Set<(event: any) => void>(),
+  mockRuntimeSubscribe: vi.fn(),
   mockSetSessionMessages: vi.fn(),
   mockGetApiUrl: vi.fn((p: string) => `http://localhost:3000${p}`),
   mockSelectedAgent: vi.fn(() => "default"),
@@ -144,7 +148,7 @@ vi.mock("@agentscope-ai/chat", () => ({
         cancel: vi.fn(async () => ({ status: "not-found" })),
         resume: mockRuntimeResume,
         getActiveRun: mockRuntimeGetActiveRun,
-        subscribe: vi.fn(() => vi.fn()),
+        subscribe: mockRuntimeSubscribe,
       },
     }));
     return (
@@ -624,6 +628,16 @@ describe("ChatPage coverage", () => {
     mockRuntimeResume.mockResolvedValue({});
     mockRuntimeGetActiveRun.mockReset();
     mockRuntimeGetActiveRun.mockResolvedValue(undefined);
+    executionListeners.clear();
+    mockRuntimeSubscribe.mockReset();
+    mockRuntimeSubscribe.mockImplementation(
+      (listener: (event: any) => void) => {
+        executionListeners.add(listener);
+        return () => {
+          executionListeners.delete(listener);
+        };
+      },
+    );
     mockSetSessionMessages.mockReset();
     mockRuntimeMount.mockReset();
     mockRemoveAllMessages.mockReset();
@@ -2362,6 +2376,125 @@ describe("ChatPage coverage", () => {
         loading: false,
       }),
     );
+  });
+
+  it("caps async reconnect failures that transition to disconnected and resets on online or streaming recovery", async () => {
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    let runState = "disconnected";
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockRuntimeGetActiveRun.mockImplementation(async () => ({
+      getState: () => runState,
+    }));
+    // Match @agentscope-ai/chat's real resume(): resolves to a handle in
+    // "reconnecting" state while reconnect runs asynchronously.
+    mockRuntimeResume.mockImplementation(async () => {
+      runState = "reconnecting";
+      return { getState: () => runState };
+    });
+
+    const emitExecution = (state: string) => {
+      runState = state;
+      for (const listener of executionListeners) {
+        listener({ sessionId: "test-session", state });
+      }
+    };
+
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+
+    const poll = setIntervalSpy.mock.calls.find(
+      ([, delay]) => delay === 5000,
+    )?.[0] as (() => void) | undefined;
+    expect(poll).toBeTypeOf("function");
+
+    // Attempts 1..3 each resolve in "reconnecting", stay paused while
+    // reconnecting, and then fail asynchronously via "disconnected".
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      act(() => poll?.());
+      await waitFor(() => {
+        expect(mockRuntimeResume).toHaveBeenCalledTimes(attempt);
+      });
+      // A poll while still "reconnecting" must not start a duplicate resume
+      // or reset the failure counter.
+      const prevGetActiveCalls = mockRuntimeGetActiveRun.mock.calls.length;
+      act(() => poll?.());
+      await waitFor(() => {
+        expect(mockRuntimeGetActiveRun).toHaveBeenCalledTimes(
+          prevGetActiveCalls + 1,
+        );
+      });
+      expect(mockRuntimeResume).toHaveBeenCalledTimes(attempt);
+
+      act(() => emitExecution("disconnected"));
+    }
+
+    // Attempt 4 must be suppressed once the 3-failure cap is reached.
+    const callsAtCap = mockRuntimeGetActiveRun.mock.calls.length;
+    act(() => poll?.());
+    await waitFor(() => {
+      expect(mockRuntimeGetActiveRun).toHaveBeenCalledTimes(callsAtCap + 1);
+    });
+    expect(mockRuntimeResume).toHaveBeenCalledTimes(3);
+
+    // Network recovery ("online") resets the cap and allows a fresh attempt.
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => {
+      expect(mockRuntimeResume).toHaveBeenCalledTimes(4);
+    });
+
+    // Reaching "streaming" resets the failure counter so a later disconnect
+    // gets a fresh retry budget.
+    act(() => emitExecution("streaming"));
+    act(() => emitExecution("disconnected"));
+    act(() => poll?.());
+    await waitFor(() => {
+      expect(mockRuntimeResume).toHaveBeenCalledTimes(5);
+    });
+
+    setIntervalSpy.mockRestore();
+  });
+
+  it("does not double-count or bypass the cap when reconnect fetch throws before disconnected event", async () => {
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockRuntimeGetActiveRun.mockResolvedValue({
+      getState: () => "disconnected",
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+
+    // 3 consecutive reconnect fetch rejections + matching SDK disconnected events
+    // must hit the cap of 3 so subsequent polls stop calling resume().
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      vi.mocked(fetch).mockRejectedValueOnce(new Error("network down"));
+      await expect(
+        capturedOptions.api.reconnect({
+          chatSessionId: "test-session",
+          signal: new AbortController().signal,
+        }),
+      ).rejects.toThrow("network down");
+      act(() => {
+        for (const listener of executionListeners) {
+          listener({ sessionId: "test-session", state: "disconnected" });
+        }
+      });
+    }
+
+    const poll = setIntervalSpy.mock.calls.find(
+      ([, delay]) => delay === 5000,
+    )?.[0] as (() => void) | undefined;
+    act(() => poll?.());
+    await waitFor(() => {
+      expect(mockRuntimeGetActiveRun).toHaveBeenCalledTimes(1);
+    });
+    expect(mockRuntimeResume).not.toHaveBeenCalled();
+    setIntervalSpy.mockRestore();
   });
 
   it("carries a detached live viewport into completed history", async () => {

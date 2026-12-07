@@ -2138,8 +2138,24 @@ export default function ChatPage() {
     key: "",
     sawRunning: false,
     resumeAttempted: false,
+    resumeInFlight: false,
     resumeFailures: 0,
   });
+  const resetActiveRunResumeState = (
+    state: typeof activeRunSyncRef.current,
+  ) => {
+    state.resumeAttempted = false;
+    state.resumeInFlight = false;
+    state.resumeFailures = 0;
+  };
+  const recordActiveRunResumeFailure = (
+    state: typeof activeRunSyncRef.current,
+  ) => {
+    state.resumeInFlight = false;
+    state.resumeFailures += 1;
+    state.resumeAttempted =
+      state.resumeFailures >= MAX_ACTIVE_RUN_RESUME_RETRIES;
+  };
 
   useEffect(() => {
     if (
@@ -2160,6 +2176,7 @@ export default function ChatPage() {
         key: syncKey,
         sawRunning: false,
         resumeAttempted: false,
+        resumeInFlight: false,
         resumeFailures: 0,
       };
     }
@@ -2210,9 +2227,12 @@ export default function ChatPage() {
           if (!activeRun && performance.now() < settleUntil) return;
           settleUntil = 0;
           setRunningVisit(queueVisit);
-          if (activeRun && activeRun.getState() !== "disconnected") {
-            syncState.resumeAttempted = false;
-            syncState.resumeFailures = 0;
+          const activeRunState = activeRun?.getState();
+          if (activeRunState === "reconnecting") {
+            return;
+          }
+          if (activeRun && activeRunState !== "disconnected") {
+            resetActiveRunResumeState(syncState);
             return;
           }
           if (syncState.resumeAttempted) return;
@@ -2223,20 +2243,27 @@ export default function ChatPage() {
           if (!isCurrent(requestRevision)) return;
           syncState.sawRunning = true;
           syncState.resumeAttempted = true;
+          syncState.resumeInFlight = true;
           try {
-            await execution.resume({
+            const resumedRun = await execution.resume({
               sessionId: queueSessionId,
               source: "direct",
             });
             if (isCurrent(requestRevision)) {
-              syncState.resumeFailures = 0;
+              const resumedState = resumedRun?.getState?.();
+              if (resumedState === "disconnected" && syncState.resumeInFlight) {
+                recordActiveRunResumeFailure(syncState);
+              } else if (
+                resumedState &&
+                resumedState !== "reconnecting" &&
+                resumedState !== "disconnected"
+              ) {
+                resetActiveRunResumeState(syncState);
+              }
             }
           } catch (error) {
-            if (isCurrent(requestRevision)) {
-              syncState.resumeFailures += 1;
-              if (syncState.resumeFailures < MAX_ACTIVE_RUN_RESUME_RETRIES) {
-                syncState.resumeAttempted = false;
-              }
+            if (isCurrent(requestRevision) && syncState.resumeInFlight) {
+              recordActiveRunResumeFailure(syncState);
             }
             throw error;
           }
@@ -2251,8 +2278,7 @@ export default function ChatPage() {
           isCurrent(requestRevision)
         ) {
           syncState.sawRunning = false;
-          syncState.resumeAttempted = false;
-          syncState.resumeFailures = 0;
+          resetActiveRunResumeState(syncState);
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -2270,8 +2296,7 @@ export default function ChatPage() {
     recheckRunAfterStopFailureRef.current = () => {
       terminalEventRevision += 1;
       settleUntil = 0;
-      syncState.resumeAttempted = false;
-      syncState.resumeFailures = 0;
+      resetActiveRunResumeState(syncState);
       if (inFlight) recheckPending = true;
       else void syncRun();
     };
@@ -2279,6 +2304,18 @@ export default function ChatPage() {
     const unsubscribeExecution = chatRef.current?.execution.subscribe(
       (event) => {
         if (event.sessionId !== queueSessionId) return;
+        if (event.state === "streaming") {
+          resetActiveRunResumeState(syncState);
+          return;
+        }
+        if (event.state === "disconnected") {
+          if (syncState.resumeInFlight) {
+            recordActiveRunResumeFailure(syncState);
+          } else if (syncState.resumeFailures < MAX_ACTIVE_RUN_RESUME_RETRIES) {
+            syncState.resumeAttempted = false;
+          }
+          return;
+        }
         const terminal =
           event.state === "completed" ||
           event.state === "failed" ||
@@ -2286,8 +2323,7 @@ export default function ChatPage() {
         settleUntil = terminal ? performance.now() + ACTIVE_RUN_SETTLE_MS : 0;
         if (!terminal) return;
         terminalEventRevision += 1;
-        syncState.resumeAttempted = false;
-        syncState.resumeFailures = 0;
+        resetActiveRunResumeState(syncState);
         setRunningVisit((visit) => (visit === queueVisit ? null : visit));
       },
     );
@@ -2295,18 +2331,24 @@ export default function ChatPage() {
     const retryWhenVisible = () => {
       if (!document.hidden) void syncRun();
     };
+    const retryWhenOnline = () => {
+      if (!syncState.resumeInFlight) {
+        resetActiveRunResumeState(syncState);
+      }
+      if (!document.hidden) void syncRun();
+    };
     const retryTimer = window.setInterval(
       retryWhenVisible,
       ACTIVE_RUN_POLL_INTERVAL_MS,
     );
-    window.addEventListener("online", retryWhenVisible);
+    window.addEventListener("online", retryWhenOnline);
     document.addEventListener("visibilitychange", retryWhenVisible);
     return () => {
       controller.abort();
       recheckRunAfterStopFailureRef.current = null;
       unsubscribeExecution?.();
       window.clearInterval(retryTimer);
-      window.removeEventListener("online", retryWhenVisible);
+      window.removeEventListener("online", retryWhenOnline);
       document.removeEventListener("visibilitychange", retryWhenVisible);
     };
   }, [
@@ -5765,10 +5807,13 @@ export default function ChatPage() {
                 key: syncKey,
                 sawRunning: true,
                 resumeAttempted: true,
+                resumeInFlight: true,
+                resumeFailures: 0,
               };
             } else {
               activeRunSyncRef.current.sawRunning = true;
               activeRunSyncRef.current.resumeAttempted = true;
+              activeRunSyncRef.current.resumeInFlight = true;
             }
           }
           // Attaching to a live turn only invalidates this session's stop.
@@ -5795,8 +5840,11 @@ export default function ChatPage() {
               },
             );
           } catch (error) {
-            if (activeRunSyncRef.current.key === syncKey) {
-              activeRunSyncRef.current.resumeAttempted = false;
+            if (
+              activeRunSyncRef.current.key === syncKey &&
+              activeRunSyncRef.current.resumeInFlight
+            ) {
+              recordActiveRunResumeFailure(activeRunSyncRef.current);
             }
             throw error;
           }
