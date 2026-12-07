@@ -131,6 +131,7 @@ class _ResponseText:
     timer: asyncio.Task | None = None
     flush: asyncio.Task | None = None
     error: BaseException | None = None
+    cleared_error: BaseException | None = None
     closed: bool = False
 
 
@@ -1493,6 +1494,97 @@ class IsolatedChannelProxy(BaseChannel):
         )
         return delivery_id
 
+    def _is_isolated_reply_scope(self):
+        scope = self._response_context.get()
+        return bool(scope and scope.get(f"isolate_delivery_errors"))
+
+    def _is_clearable_text_merge_error(self, state):
+        error = state.error
+        return (
+            self._is_isolated_reply_scope()
+            and isinstance(error, ChannelDeliveryError)
+            and not isinstance(error, _ChannelLifecycleError)
+            and error.state == f"failed"
+            and not error.side_effect_possible
+            and not state.closed
+            and state.fields is None
+            and state.size == 0
+            and state.flush is None
+            and state.identity == self._identity().to_mapping()
+        )
+
+    @staticmethod
+    def _is_unknown_delivery_error(exc, targets=()):
+        if isinstance(exc, ChannelDeliveryError) and exc.side_effect_possible:
+            return True
+        if isinstance(exc, ChannelCallUnknown):
+            return True
+        if isinstance(exc, RpcError) and _rpc_result_unknown(exc):
+            return True
+        return any(target.get(f"_reply_unknown") for target in targets)
+
+    def _delivery_meta_targets(self, request, send_meta):
+        targets = []
+        seen = set()
+        scope = self._response_context.get()
+        candidates = (
+            send_meta,
+            scope.get(f"meta") if scope is not None else None,
+            getattr(request, f"channel_meta", None)
+            if request is not None
+            else None,
+        )
+        for item in candidates:
+            if isinstance(item, dict) and id(item) not in seen:
+                seen.add(id(item))
+                targets.append(item)
+        return targets
+
+    def _record_delivery_failure(self, request, send_meta, stage, exc):
+        targets = self._delivery_meta_targets(request, send_meta)
+        unknown = self._is_unknown_delivery_error(exc, targets)
+        state_label = (
+            exc.state
+            if isinstance(exc, ChannelDeliveryError)
+            else (f"unknown" if unknown else f"failed")
+        )
+        reason_code = (
+            exc.reason_code
+            if isinstance(exc, ChannelDeliveryError)
+            else self._delivery_error_detail(exc)
+        )
+        summary = {f"state": state_label, f"reason_code": reason_code}
+        for target in targets:
+            target[f"_reply_failed"] = True
+            target.setdefault(f"_continued_event_delivery_error", summary)
+            if unknown:
+                target[f"_reply_unknown"] = True
+        scope = self._response_context.get()
+        if scope is not None:
+            scope[f"reply_failed"] = True
+            if unknown:
+                scope[f"reply_unknown"] = True
+        self._record_diagnostic(
+            f"EVENT_DELIVERY_UNKNOWN" if unknown else f"EVENT_DELIVERY_FAILED",
+        )
+        handle = next(
+            (
+                target.get(f"response_handle")
+                for target in targets
+                if target.get(f"response_handle")
+            ),
+            None,
+        )
+        if handle:
+            merge_state = self._text_merge.get(handle)
+            if (
+                merge_state is not None
+                and merge_state.error is exc
+                and self._is_clearable_text_merge_error(merge_state)
+            ):
+                merge_state.cleared_error = merge_state.error
+                merge_state.error = None
+
     def _check_text_state(self, state):
         if state.error is not None:
             raise state.error
@@ -1539,6 +1631,18 @@ class IsolatedChannelProxy(BaseChannel):
             self._text_merge[handle] = state
         while True:
             async with state.lock:
+                if self._is_clearable_text_merge_error(state):
+                    # Unblock later reply text after a determinate, already
+                    # cleared batch failure while keeping reply failure state.
+                    timer_error = state.error
+                    state.cleared_error = timer_error
+                    state.error = None
+                    self._handle_delivery_error(
+                        None,
+                        meta,
+                        f"text_merge_flush",
+                        timer_error,
+                    )
                 self._check_text_state(state)
                 task = state.flush
                 if task is None:
@@ -1637,8 +1741,11 @@ class IsolatedChannelProxy(BaseChannel):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Timer errors are rethrown by the next send/finish, never lost.
-            state.error = exc
+            # Timer errors are rethrown by the next send/finish, never lost,
+            # unless an isolated reply already observed and cleared this error.
+            async with state.lock:
+                if state.error is None and state.cleared_error is not exc:
+                    state.error = exc
 
     def _begin_text_flush(self, handle, state):
         if state.flush is None:
@@ -2385,44 +2492,49 @@ class IsolatedChannelProxy(BaseChannel):
         *args,
     ):
         identity = self._identity()
+        isolated = self._is_isolated_reply_scope()
         try:
             policy = await self._response_policy(to_handle, send_meta)
         except _ResponseOpenDeliveryError as exc:
-            if not exc.continue_on_delivery_error:
+            if not isolated and not exc.continue_on_delivery_error:
                 raise
             self._require_enabled()
             if self._identity() != identity:
                 raise _ChannelLifecycleError(
                     OutboundResult(
-                        "unroutable",
+                        f"unroutable",
                         DeliveryState.FAILED,
-                        "STALE_GENERATION",
+                        f"STALE_GENERATION",
                     ),
                 ) from exc
             health = self.channel_process.health_snapshot()
             if (
                 not self._ingress_open
                 or self._text_merge_stopping
-                or health["state"] != "ready"
-                or health["platform_state"] != "connected"
+                or health[f"state"] != f"ready"
+                or health[f"platform_state"] != f"connected"
             ):
                 raise _ChannelLifecycleError(
                     OutboundResult(
-                        "unroutable",
+                        f"unroutable",
                         DeliveryState.FAILED,
-                        "CHANNEL_NOT_CONNECTED",
+                        f"CHANNEL_NOT_CONNECTED",
                     ),
                 ) from exc
+            delivery_error = ChannelDeliveryError(exc.result)
+            if isolated:
+                raise delivery_error from exc
             self._record_continued_delivery_error(
                 send_meta,
-                ChannelDeliveryError(exc.result),
+                delivery_error,
             )
             return
         try:
             return await send(*args)
         except ChannelDeliveryError as exc:
             if (
-                isinstance(exc, _ChannelLifecycleError)
+                isolated
+                or isinstance(exc, _ChannelLifecycleError)
                 or not policy.continue_on_delivery_error
             ):
                 raise
@@ -2785,49 +2897,74 @@ class IsolatedChannelProxy(BaseChannel):
         await self._finish_route(meta, outcome)
 
     @asynccontextmanager
-    async def _response_scope(self, meta):
-        scope = {"meta": meta}
+    async def _response_scope(self, meta, *, isolate_delivery_errors=False):
+        scope = {
+            f"meta": meta,
+            f"isolate_delivery_errors": isolate_delivery_errors,
+        }
         token = self._response_context.set(scope)
-        outcome = "completed"
+        outcome = f"completed"
         try:
             yield
             # Unlike best-effort route cleanup, a proactive flush is part of
             # the requested send and its failure must reach that caller.
-            current = scope["meta"]
-            await self._flush_response_text(current.get("response_handle"))
+            current = scope[f"meta"]
+            if isolate_delivery_errors:
+                try:
+                    await self._flush_response_text(
+                        current.get(f"response_handle"),
+                    )
+                except Exception as flush_error:
+                    self._handle_delivery_error(
+                        None,
+                        current,
+                        f"response_scope_flush",
+                        flush_error,
+                    )
+            else:
+                await self._flush_response_text(
+                    current.get(f"response_handle"),
+                )
         except (asyncio.CancelledError, GeneratorExit):
-            outcome = "cancelled"
+            outcome = f"cancelled"
             raise
         except BaseException:
-            outcome = "failed"
+            outcome = f"failed"
             raise
         finally:
-            current = scope["meta"]
-            current.pop("_sdk_cycle", None)
-            if "run" in scope:
-                current["_sdk_cycle"] = scope["run"]
-            scope.pop("ordinary_event", None)
+            current = scope[f"meta"]
+            current.pop(f"_sdk_cycle", None)
+            if f"run" in scope:
+                current[f"_sdk_cycle"] = scope[f"run"]
+            if scope.get(f"reply_failed"):
+                current[f"_reply_failed"] = True
+            if scope.get(f"reply_unknown"):
+                current[f"_reply_unknown"] = True
+            scope.pop(f"ordinary_event", None)
             merge_owned = (
-                current.get("_text_merge_error") is not None
-                or current.get("response_handle") in self._text_merge
+                current.get(f"_text_merge_error") is not None
+                or current.get(f"response_handle") in self._text_merge
                 or any(
                     handle in self._text_merge
-                    for handle in current.get("_merged_response_handles", ())
+                    for handle in current.get(
+                        f"_merged_response_handles",
+                        (),
+                    )
                 )
             )
-            if outcome == "completed" and (
-                current.get("_reply_failed") or current.get("_reply_unknown")
+            if outcome == f"completed" and (
+                current.get(f"_reply_failed") or current.get(f"_reply_unknown")
             ):
-                outcome = "failed"
+                outcome = f"failed"
             try:
-                if current.get("response_handle"):
+                if current.get(f"response_handle"):
                     task = asyncio.create_task(
                         self._finish_cycle(current, outcome),
                     )
                     try:
                         await asyncio.shield(task)
                     except asyncio.CancelledError as cancelled:
-                        if merge_owned or current.get("_sdk_cycle"):
+                        if merge_owned or current.get(f"_sdk_cycle"):
                             # Merge cancellation owns this cleanup until it
                             # settles, including repeated owner cancellation.
                             while not task.done():
@@ -2847,7 +2984,7 @@ class IsolatedChannelProxy(BaseChannel):
                         raise
                     except Exception as cleanup_error:
                         self._record_finish_failure(cleanup_error)
-                        if merge_owned:
+                        if merge_owned and not isolate_delivery_errors:
                             raise
             finally:
                 self._response_context.reset(token)
@@ -2860,33 +2997,36 @@ class IsolatedChannelProxy(BaseChannel):
 
     async def _consume_request(self, request, payload):
         # Base calls this only after debounce and the host access gate.
-        meta = getattr(request, "channel_meta", None) or {}
+        meta = getattr(request, f"channel_meta", None) or {}
         request.channel_meta = meta
-        async with self._response_scope(meta):
+        async with self._response_scope(meta, isolate_delivery_errors=True):
             await super()._consume_request(request, payload)
 
     async def _run_process_loop(self, request, to_handle, send_meta):
         # Preparation can add policy, delivery state or a newly opened route.
-        request_meta = getattr(request, "channel_meta", None) or {}
-        if "bot_prefix" in request_meta and request_meta is not send_meta:
-            send_meta.pop("_bot_prefix_from_config", None)
+        request_meta = getattr(request, f"channel_meta", None) or {}
+        if f"bot_prefix" in request_meta and request_meta is not send_meta:
+            send_meta.pop(f"_bot_prefix_from_config", None)
         send_meta.update(request_meta)
         request.channel_meta = send_meta
         scope = self._response_context.get()
         if scope is not None:
-            scope["meta"] = send_meta
+            scope[f"meta"] = send_meta
             await super()._run_process_loop(request, to_handle, send_meta)
         else:
-            async with self._response_scope(send_meta):
+            async with self._response_scope(
+                send_meta,
+                isolate_delivery_errors=True,
+            ):
                 await super()._run_process_loop(request, to_handle, send_meta)
 
     async def _stream_with_tracker(self, payload):
         meta = (
-            dict(payload.get("meta") or {})
+            dict(payload.get(f"meta") or {})
             if isinstance(payload, dict)
-            else dict(getattr(payload, "channel_meta", None) or {})
+            else dict(getattr(payload, f"channel_meta", None) or {})
         )
-        async with self._response_scope(meta):
+        async with self._response_scope(meta, isolate_delivery_errors=True):
             iterator = super()._stream_with_tracker(payload)
             try:
                 async for item in iterator:

@@ -681,6 +681,62 @@ class BaseChannel(ABC):
             )
         return False
 
+    @staticmethod
+    def _delivery_error_detail(exc: Exception) -> str:
+        """Build a privacy-safe diagnostic label for a delivery failure."""
+        reason_code = getattr(exc, f"reason_code", None)
+        if isinstance(reason_code, str) and reason_code:
+            return f"{type(exc).__name__}({reason_code})"
+        if isinstance(exc, RuntimeError) and exc.args == (
+            f"CHANNEL_NOT_CONNECTED",
+        ):
+            return f"RuntimeError(CHANNEL_NOT_CONNECTED)"
+        data = getattr(exc, f"data", None)
+        if isinstance(data, dict):
+            rpc_reason = data.get(f"reason_code")
+            if isinstance(rpc_reason, str) and rpc_reason:
+                return f"{type(exc).__name__}({rpc_reason})"
+        return f"{type(exc).__name__}"
+
+    def _record_delivery_failure(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+        stage: str,
+        exc: Exception,
+    ) -> None:
+        """Hook for subclasses to record turn-scoped delivery failures."""
+
+    def _handle_delivery_error(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+        stage: str,
+        exc: Exception,
+    ) -> None:
+        """Log and record a channel delivery error without failing runtime."""
+        detail = self._delivery_error_detail(exc)
+        logger.warning(
+            f"{self.channel} delivery failed at {stage}: {detail}",
+        )
+        self._record_delivery_failure(request, send_meta, stage, exc)
+
+    async def _run_delivery_hook(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+        stage: str,
+        awaitable: Awaitable[Any],
+        *,
+        default: Any = None,
+    ) -> Any:
+        """Await one channel delivery hook while isolating delivery errors."""
+        try:
+            return await awaitable
+        except Exception as exc:
+            self._handle_delivery_error(request, send_meta, stage, exc)
+            return default
+
     async def _on_stream_msg_start(
         self,
         request: "AgentRequest",
@@ -701,14 +757,19 @@ class BaseChannel(ABC):
             and not self._display_config.show_thinking
         ):
             return True
-        streaming_buffers[stream_type] = ""
-        await self.on_streaming_start(
+        streaming_buffers[stream_type] = f""
+        await self._run_delivery_hook(
             request,
-            to_handle,
-            event,
             send_meta,
-            stream_type,
-            accumulated_text="",
+            f"streaming_start",
+            self.on_streaming_start(
+                request,
+                to_handle,
+                event,
+                send_meta,
+                stream_type,
+                accumulated_text=f"",
+            ),
         )
         return True
 
@@ -740,7 +801,7 @@ class BaseChannel(ABC):
         ):
             return True
 
-        # Detect content index change → split into a new streaming box
+        # Detect content index change -> split into a new streaming box
         content_index = getattr(event, "index", 0) or 0
         index_key = f"_stream_last_index_{stream_type}"
         last_index = send_meta.get(index_key, 0)
@@ -749,25 +810,40 @@ class BaseChannel(ABC):
             "",
         ):
             # Finalize current streaming box before starting a new one
-            await self._await_stream_flush(send_meta, stream_type)
-            accumulated = streaming_buffers.pop(stream_type, "")
-            await self.on_streaming_end(
+            await self._run_delivery_hook(
                 request,
-                to_handle,
-                event,
                 send_meta,
-                stream_type,
-                accumulated_text=accumulated,
+                f"streaming_flush",
+                self._await_stream_flush(send_meta, stream_type),
+            )
+            accumulated = streaming_buffers.pop(stream_type, f"")
+            await self._run_delivery_hook(
+                request,
+                send_meta,
+                f"streaming_end",
+                self.on_streaming_end(
+                    request,
+                    to_handle,
+                    event,
+                    send_meta,
+                    stream_type,
+                    accumulated_text=accumulated,
+                ),
             )
             # Start a new streaming box
-            streaming_buffers[stream_type] = ""
-            await self.on_streaming_start(
+            streaming_buffers[stream_type] = f""
+            await self._run_delivery_hook(
                 request,
-                to_handle,
-                event,
                 send_meta,
-                stream_type,
-                accumulated_text="",
+                f"streaming_start",
+                self.on_streaming_start(
+                    request,
+                    to_handle,
+                    event,
+                    send_meta,
+                    stream_type,
+                    accumulated_text=f"",
+                ),
             )
         send_meta[index_key] = content_index
 
@@ -785,7 +861,19 @@ class BaseChannel(ABC):
         if task and not task.done():
             return True
         if task:
-            task.result()
+            flush_meta[f"task"] = None
+            try:
+                task.result()
+            except Exception as exc:
+                self._handle_delivery_error(
+                    request,
+                    send_meta,
+                    f"streaming_delta",
+                    exc,
+                )
+
+        if send_meta.get(f"_reply_unknown"):
+            return True
 
         # Guard 2: minimum interval not elapsed
         if self._STREAM_DELTA_MIN_INTERVAL_S > 0:
@@ -846,20 +934,30 @@ class BaseChannel(ABC):
                 return True
 
             # Await pending flush to ensure ordering before finalize
-            await self._await_stream_flush(send_meta, stream_type)
+            await self._run_delivery_hook(
+                request,
+                send_meta,
+                f"streaming_flush",
+                self._await_stream_flush(send_meta, stream_type),
+            )
 
-            buf = streaming_buffers.pop(stream_type, "")
+            buf = streaming_buffers.pop(stream_type, f"")
             accumulated = self._extract_text_from_event(event) or buf
             from qwenpaw.agents.context.scroll.serialize import strip_headline
 
-            accumulated = strip_headline(accumulated) or ""
-            await self.on_streaming_end(
+            accumulated = strip_headline(accumulated) or f""
+            await self._run_delivery_hook(
                 request,
-                to_handle,
-                event,
                 send_meta,
-                stream_type,
-                accumulated_text=accumulated,
+                f"streaming_end",
+                self.on_streaming_end(
+                    request,
+                    to_handle,
+                    event,
+                    send_meta,
+                    stream_type,
+                    accumulated_text=accumulated,
+                ),
             )
         return True
 
@@ -911,7 +1009,12 @@ class BaseChannel(ABC):
         session_id = getattr(request, "session_id", "") or ""
         self._clear_session_turn_usage(session_id)
 
-        await self._before_consume_process(request)
+        await self._run_delivery_hook(
+            request,
+            send_meta,
+            f"before_consume_process",
+            self._before_consume_process(request),
+        )
 
         last_response = None
         process_iterator = None
@@ -953,43 +1056,76 @@ class BaseChannel(ABC):
                 # --- streaming path ---
                 handled_by_streaming = False
                 if self.streaming_enabled:
-                    handled_by_streaming = (
-                        await self._dispatch_streaming_event(
+                    stream_fallback = (
+                        obj == f"message"
+                        and status == RunStatus.Completed
+                        and self._resolve_stream_type(event)
+                        in self._STREAMABLE_TYPES
+                    )
+                    handled_by_streaming = bool(
+                        await self._run_delivery_hook(
                             request,
-                            to_handle,
-                            event,
                             send_meta,
-                            msg_id_to_stream_type,
-                            streaming_buffers,
-                        )
+                            f"streaming_event",
+                            self._dispatch_streaming_event(
+                                request,
+                                to_handle,
+                                event,
+                                send_meta,
+                                msg_id_to_stream_type,
+                                streaming_buffers,
+                            ),
+                            default=stream_fallback,
+                        ),
                     )
 
                 # --- non-streaming / fallback path ---
                 if obj == "content":
-                    if await self.on_event_content(
+                    if await self._run_delivery_hook(
                         request,
-                        to_handle,
-                        event,
                         send_meta,
-                    ):
-                        continue
-                if obj == "message" and status == RunStatus.Completed:
-                    if not handled_by_streaming:
-                        await self.on_event_message_completed(
+                        f"event_content",
+                        self.on_event_content(
                             request,
                             to_handle,
                             event,
                             send_meta,
+                        ),
+                        default=False,
+                    ):
+                        continue
+                if obj == "message" and status == RunStatus.Completed:
+                    if not handled_by_streaming:
+                        await self._run_delivery_hook(
+                            request,
+                            send_meta,
+                            f"message_completed",
+                            self.on_event_message_completed(
+                                request,
+                                to_handle,
+                                event,
+                                send_meta,
+                            ),
                         )
-                    await self._send_model_fallback_notice(
-                        to_handle,
-                        event,
+                    await self._run_delivery_hook(
+                        request,
                         send_meta,
-                        dispatched=notice_dispatch,
+                        f"model_fallback_notice",
+                        self._send_model_fallback_notice(
+                            to_handle,
+                            event,
+                            send_meta,
+                            dispatched=notice_dispatch,
+                        ),
                     )
                 elif obj == "response":
                     last_response = event
-                    await self.on_event_response(request, event)
+                    await self._run_delivery_hook(
+                        request,
+                        send_meta,
+                        f"event_response",
+                        self.on_event_response(request, event),
+                    )
 
             for pending_data in self._flush_headline_stream_states(
                 headline_stream_states,
@@ -1000,18 +1136,33 @@ class BaseChannel(ABC):
             if err_msg:
                 self._clear_session_turn_usage(session_id)
                 flush_cleanup_attempted = True
-                await self._stop_stream_flushes(send_meta)
-                flush_cleanup_complete = True
-                await self._on_consume_error(
+                await self._run_delivery_hook(
                     request,
-                    to_handle,
-                    f"Error: {err_msg}",
+                    send_meta,
+                    f"stop_stream_flushes",
+                    self._stop_stream_flushes(send_meta),
+                )
+                flush_cleanup_complete = True
+                await self._run_delivery_hook(
+                    request,
+                    send_meta,
+                    f"consume_error",
+                    self._on_consume_error(
+                        request,
+                        to_handle,
+                        f"Error: {err_msg}",
+                    ),
                 )
             else:
-                await self._on_process_completed(
+                await self._run_delivery_hook(
                     request,
-                    to_handle,
                     send_meta,
+                    f"process_completed",
+                    self._on_process_completed(
+                        request,
+                        to_handle,
+                        send_meta,
+                    ),
                 )
                 for sse in await self._commit_turn_usage(
                     request,
@@ -1044,10 +1195,15 @@ class BaseChannel(ABC):
                 flush_cleanup_complete = True
             if not flush_cleanup_complete:
                 raise
-            await self._on_consume_error(
+            await self._run_delivery_hook(
                 request,
-                to_handle,
-                "Internal error",
+                send_meta,
+                f"consume_error",
+                self._on_consume_error(
+                    request,
+                    to_handle,
+                    f"Internal error",
+                ),
             )
             raise
         finally:
@@ -1543,7 +1699,15 @@ class BaseChannel(ABC):
     ) -> None:
         """Run an admitted direct request, including response preparation."""
         to_handle = self.get_to_handle_from_request(request)
-        await self._before_consume_process(request)
+        prepare_meta = getattr(request, f"channel_meta", None)
+        if not isinstance(prepare_meta, dict):
+            prepare_meta = {}
+        await self._run_delivery_hook(
+            request,
+            prepare_meta,
+            f"before_consume_process",
+            self._before_consume_process(request),
+        )
         # Prefer meta built from payload so session_webhook is present when
         # request.channel_meta is missing (AgentRequest may not have the attr).
         if isinstance(payload, dict):
@@ -1552,6 +1716,10 @@ class BaseChannel(ABC):
                 send_meta["session_webhook"] = payload["session_webhook"]
         else:
             send_meta = getattr(request, "channel_meta", None) or {}
+        if prepare_meta.get(f"_reply_failed"):
+            send_meta[f"_reply_failed"] = True
+        if prepare_meta.get(f"_reply_unknown"):
+            send_meta[f"_reply_unknown"] = True
         send_meta = self._with_bot_prefix(send_meta)
         logger.info(
             "base _consume_one_request: send_meta has_session_webhook=%s",
@@ -1578,42 +1746,73 @@ class BaseChannel(ABC):
                 obj = getattr(event, "object", None)
                 status = getattr(event, "status", None)
                 if obj == "content":
-                    if await self.on_event_content(
+                    if await self._run_delivery_hook(
                         request,
-                        to_handle,
-                        event,
                         send_meta,
+                        f"event_content",
+                        self.on_event_content(
+                            request,
+                            to_handle,
+                            event,
+                            send_meta,
+                        ),
+                        default=False,
                     ):
                         continue
                 if obj == "message" and status == RunStatus.Completed:
-                    await self.on_event_message_completed(
+                    await self._run_delivery_hook(
                         request,
-                        to_handle,
-                        event,
                         send_meta,
+                        f"message_completed",
+                        self.on_event_message_completed(
+                            request,
+                            to_handle,
+                            event,
+                            send_meta,
+                        ),
                     )
-                    await self._send_model_fallback_notice(
-                        to_handle,
-                        event,
+                    await self._run_delivery_hook(
+                        request,
                         send_meta,
-                        dispatched=notice_dispatch,
+                        f"model_fallback_notice",
+                        self._send_model_fallback_notice(
+                            to_handle,
+                            event,
+                            send_meta,
+                            dispatched=notice_dispatch,
+                        ),
                     )
                 elif obj == "response":
                     last_response = event
-                    await self.on_event_response(request, event)
+                    await self._run_delivery_hook(
+                        request,
+                        send_meta,
+                        f"event_response",
+                        self.on_event_response(request, event),
+                    )
             err_msg = self._get_response_error_message(last_response)
             if err_msg:
                 self._clear_session_turn_usage(session_id)
-                await self._on_consume_error(
+                await self._run_delivery_hook(
                     request,
-                    to_handle,
-                    f"Error: {err_msg}",
+                    send_meta,
+                    f"consume_error",
+                    self._on_consume_error(
+                        request,
+                        to_handle,
+                        f"Error: {err_msg}",
+                    ),
                 )
             else:
-                await self._on_process_completed(
+                await self._run_delivery_hook(
                     request,
-                    to_handle,
                     send_meta,
+                    f"process_completed",
+                    self._on_process_completed(
+                        request,
+                        to_handle,
+                        send_meta,
+                    ),
                 )
                 await self._commit_turn_usage(
                     request,
@@ -1633,10 +1832,15 @@ class BaseChannel(ABC):
                 f"({type(exc).__name__})",
             )
             self._clear_session_turn_usage(session_id)
-            await self._on_consume_error(
+            await self._run_delivery_hook(
                 request,
-                to_handle,
-                "An error occurred while processing your request.",
+                send_meta,
+                f"consume_error",
+                self._on_consume_error(
+                    request,
+                    to_handle,
+                    f"An error occurred while processing your request.",
+                ),
             )
         finally:
             await self._finish_response_cycle(session_id)

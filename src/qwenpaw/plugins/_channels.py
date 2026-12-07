@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from contextlib import asynccontextmanager
 
+from .channel_workers import ChannelDeliveryError
 from .channels import (
     ChannelContext,
     ChannelMessage,
@@ -19,7 +20,7 @@ from .channels import (
     ChannelHealth,
     OutgoingMessage,
 )
-from .errors import SDKError, StaleContextError
+from .errors import SDKAccessError, SDKError, StaleContextError
 from .storage import PluginConfig, PluginStorage, MediaStore
 from ._events import _content, chat_event
 
@@ -690,7 +691,9 @@ def register(plugin, spec):
         def _set_run_status(self, request, status):
             state = self._run_states.get(id(request))
             if state is not None:
-                state["status"] = status
+                if status == f"completed" and state.get(f"delivery_failed"):
+                    return
+                state[f"status"] = status
 
         def _retain_terminal(self, task):
             self._terminal_notifications.add(task)
@@ -841,6 +844,37 @@ def register(plugin, spec):
                     # Scheduling failed before any delivery could start.
                     state.pop("ending", None)
 
+        def _record_delivery_failure(self, request, send_meta, stage, exc):
+            state = self._run_states.get(id(request))
+            if state is not None:
+                state[f"delivery_failed"] = True
+                if state.get(f"status") != f"cancelled":
+                    state[f"status"] = f"failed"
+            request_meta = (
+                getattr(request, f"channel_meta", None)
+                if request is not None
+                else None
+            )
+            unknown = (
+                isinstance(send_meta, dict)
+                and bool(send_meta.get(f"_reply_unknown"))
+            ) or (
+                isinstance(request_meta, dict)
+                and bool(request_meta.get(f"_reply_unknown"))
+            )
+            if not unknown and not isinstance(
+                exc,
+                (StaleContextError, SDKAccessError),
+            ):
+                unknown = (
+                    getattr(exc, f"side_effect_possible", None) is not False
+                )
+            if unknown:
+                if isinstance(send_meta, dict):
+                    send_meta[f"_reply_unknown"] = True
+                if isinstance(request_meta, dict):
+                    request_meta[f"_reply_unknown"] = True
+
         async def _on_consume_error(self, request, to_handle, err_text):
             self._set_run_status(request, "failed")
             await super()._on_consume_error(request, to_handle, err_text)
@@ -856,6 +890,11 @@ def register(plugin, spec):
 
         async def send_content_parts(self, to_handle, parts, meta=None):
             self._guard()
+            if isinstance(meta, dict) and meta.get(f"_reply_unknown"):
+                raise ChannelDeliveryError(
+                    f"PLATFORM_RESULT_UNKNOWN",
+                    side_effect_possible=True,
+                )
             async with (
                 self._owned_call(),
                 plugin._invocation(
@@ -870,17 +909,26 @@ def register(plugin, spec):
                     deadline=base.deadline,
                     _is_cancelled=base._is_cancelled,
                 )
-                await plugin._call(
-                    self._backend.send,
-                    context,
-                    OutgoingMessage(
-                        to_handle,
-                        tuple(_content(part) for part in parts),
-                        _metadata(meta),
-                        (meta or {}).get("_sdk_run_id", ""),
-                        bool((meta or {}).get("_api_send", False)),
-                    ),
-                )
+                try:
+                    await plugin._call(
+                        self._backend.send,
+                        context,
+                        OutgoingMessage(
+                            to_handle,
+                            tuple(_content(part) for part in parts),
+                            _metadata(meta),
+                            (meta or {}).get(f"_sdk_run_id", f""),
+                            bool((meta or {}).get(f"_api_send", False)),
+                        ),
+                    )
+                except BaseException as exc:
+                    if isinstance(meta, dict) and (
+                        isinstance(exc, asyncio.CancelledError)
+                        or getattr(exc, f"side_effect_possible", None)
+                        is not False
+                    ):
+                        meta[f"_reply_unknown"] = True
+                    raise
 
         async def send(self, to_handle, text, meta=None):
             await self.send_content_parts(
@@ -932,6 +980,11 @@ def register(plugin, spec):
             text,
         ):
             self._guard()
+            if isinstance(meta, dict) and meta.get(f"_reply_unknown"):
+                raise ChannelDeliveryError(
+                    f"PLATFORM_RESULT_UNKNOWN",
+                    side_effect_possible=True,
+                )
             key = (id(request), stream_type)
             if key in self._stream_ends:
                 return
@@ -953,25 +1006,34 @@ def register(plugin, spec):
                 ):
                     if phase != "end":
                         self._stream_contexts[key] = state
-                    await plugin._call(
-                        self._backend.on_stream,
-                        replace(
-                            self._sdk_context,
-                            resources=base.resources,
-                            session_id=base.session_id,
-                            deadline=base.deadline,
-                            _is_cancelled=base._is_cancelled,
-                        ),
-                        ChannelStreamEvent(
-                            phase,
-                            target,
-                            chat_event(event),
-                            stream_type,
-                            text,
-                            _metadata(meta),
-                            meta.get("_sdk_run_id", ""),
-                        ),
-                    )
+                    try:
+                        await plugin._call(
+                            self._backend.on_stream,
+                            replace(
+                                self._sdk_context,
+                                resources=base.resources,
+                                session_id=base.session_id,
+                                deadline=base.deadline,
+                                _is_cancelled=base._is_cancelled,
+                            ),
+                            ChannelStreamEvent(
+                                phase,
+                                target,
+                                chat_event(event),
+                                stream_type,
+                                text,
+                                _metadata(meta),
+                                meta.get(f"_sdk_run_id", f""),
+                            ),
+                        )
+                    except BaseException as exc:
+                        if isinstance(meta, dict) and (
+                            isinstance(exc, asyncio.CancelledError)
+                            or getattr(exc, f"side_effect_possible", None)
+                            is not False
+                        ):
+                            meta[f"_reply_unknown"] = True
+                        raise
 
             if phase != "end":
                 await deliver()
