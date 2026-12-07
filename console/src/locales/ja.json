@@ -98,6 +98,17 @@
     "useSourceVersion": "ソース版を使用"
   },
   "platformAccess": {
+    "reconnect": "今すぐ再接続",
+    "connecting": "接続中",
+    "reconnecting": "再接続中",
+    "authorization_required": "認証が必要",
+    "errors": {
+      "authorization": "ノードの認証情報が拒否されました。アカウントで登録を確認してください。",
+      "network": "ネットワークとプロキシ設定を確認してください。",
+      "closed": "リレー接続が閉じられました。",
+      "service": "接続要求を処理できませんでした。",
+      "unknown": "リレー接続に失敗しました。"
+    },
     "account": "Platform アカウント",
     "bind": "Platform と連携",
     "signIn": "Platform にログイン",

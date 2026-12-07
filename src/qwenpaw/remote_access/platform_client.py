@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .identity import RelayKeyPair
+from .proxy import proxy_for_url
 
 PLATFORM_OAUTH_CLIENT_ID = "qwenpaw-console"
 RELAY_PROTOCOL_VERSION = 1
@@ -324,6 +325,9 @@ class PlatformRelayClient:
     ) -> Mapping[str, Any]:
         owns_client = self._client is None
         client = self._client or httpx.AsyncClient(
+            transport=httpx.AsyncHTTPTransport(
+                proxy=proxy_for_url(self.base_url),
+            ),
             timeout=httpx.Timeout(15.0),
             follow_redirects=False,
         )
@@ -344,24 +348,7 @@ class PlatformRelayClient:
         finally:
             if owns_client:
                 await client.aclose()
-        body = _response_object(response)
-        if not response.is_success:
-            error = body.get("error")
-            if not isinstance(error, Mapping):
-                error = body
-            logger.warning(
-                "Platform Relay request to %s failed with %s (%s)",
-                path,
-                response.status_code,
-                error.get("code") or "platform_error",
-            )
-            raise RelayPlatformError(
-                str(error.get("code") or "platform_error"),
-                str(error.get("message") or "Platform Relay request failed"),
-                status_code=response.status_code,
-                retryable=error.get("retryable") is True,
-            )
-        return body
+        return _response_object(response, path)
 
 
 def _session(payload: Mapping[str, Any]) -> PlatformSession:
@@ -425,15 +412,28 @@ def _validate_relay_websocket_url(value: str) -> None:
         )
 
 
-def _response_object(response: httpx.Response) -> Mapping[str, Any]:
+def _response_object(response: httpx.Response, path: str) -> Mapping[str, Any]:
     try:
         body = response.json()
-    except ValueError as exc:
+    except ValueError:
+        body = None
+    if not response.is_success:
+        details = body if isinstance(body, Mapping) else {}
+        error = details.get("error")
+        if not isinstance(error, Mapping):
+            error = details
+        logger.warning(
+            "Platform Relay request to %s failed with %s (%s)",
+            path,
+            response.status_code,
+            error.get("code") or "platform_error",
+        )
         raise RelayPlatformError(
-            "invalid_response",
-            "Platform Relay returned a non-JSON response",
-            status_code=502,
-        ) from exc
+            str(error.get("code") or "platform_error"),
+            str(error.get("message") or "Platform Relay request failed"),
+            status_code=response.status_code,
+            retryable=error.get("retryable") is True,
+        )
     if not isinstance(body, Mapping):
         raise RelayPlatformError(
             "invalid_response",
