@@ -185,6 +185,7 @@ class TestBuiltinDescriptorGovernance:
         governance identities in the central dynamic-tool registration list.
         """
         expected_mappings = {
+            "read_chat_history": "ReadChatHistory",
             "memory_search": "MemorySearch",
             "memory_list_tags": "MemoryListTags",
             "memory_remember": "MemoryRemember",

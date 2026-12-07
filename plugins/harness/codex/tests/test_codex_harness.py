@@ -28,22 +28,82 @@ from qwenpaw.plugins.harnesses import (
     HarnessRunRequest,
     HarnessRuntimeCapabilities,
     HarnessSkillDefinition,
+    HarnessThreadBinding,
 )
 from qwenpaw.plugins.resources import ResourceOwner, ResourceScope
 from qwenpaw.plugins.storage import PluginStorage
 from qwenpaw.plugins.testing import PluginTestHost
 from plugins.harness.codex.adapter import CodexBackend
-from plugins.harness.codex.app_server import CodexAppServerClient
+from plugins.harness.codex.app_server import (
+    CodexAppServerClient,
+    CodexAppServerError,
+)
 from plugins.harness.codex.discovery import (
     bundled_cli_candidate,
     resolve_codex_binary_info,
 )
 
 
+def test_command_receipts_remain_distinct_through_public_history():
+    from qwenpaw.app.chats.harness_history import _public_value
+    from qwenpaw.runtime.backends.streaming import ToolStream
+    from qwenpaw.schemas import AgentResponse
+
+    tools = ToolStream(AgentResponse())
+
+    def item(item_id, method, **fields):
+        return CodexBackend._convert_notification(
+            {
+                "method": method,
+                "params": {
+                    "item": {
+                        "id": item_id,
+                        "type": "commandExecution",
+                        **fields,
+                    }
+                },
+            }
+        )
+
+    for key in ("snapshot", "stream", "empty", "missing"):
+        tools.start(item(key, "item/started"))
+    for key, delta in (
+        ("stream", "one"),
+        ("snapshot", "two"),
+        ("stream", "!"),
+    ):
+        tools.progress(
+            CodexBackend._convert_notification(
+                {
+                    "method": "item/commandExecution/outputDelta",
+                    "params": {"itemId": key, "delta": delta},
+                }
+            )
+        )
+    for key, fields, output, evidence in (
+        ("empty", {"aggregatedOutput": ""}, "", "reported"),
+        ("stream", {"aggregatedOutput": None}, "one!", "streamed"),
+        ("snapshot", {"aggregatedOutput": "two!"}, "two!", "reported"),
+        ("missing", {}, None, "unverified"),
+    ):
+        _, message = tools.complete(item(key, "item/completed", **fields))
+        public = _public_value(message.content[0].model_dump_json())["tool"]
+        assert (
+            public["call_id"],
+            public["output"],
+            public["output_evidence"],
+        ) == (
+            key,
+            output,
+            evidence,
+        )
+
+
 class CodexProcess:
     """JSON lines at the process boundary, consumed by the real RPC client."""
 
-    def __init__(self, args, environment):
+    def __init__(self, args, environment, threads=None):
+        self.threads = threads if threads is not None else {}
         self.args, self.environment = args, environment
         self.requests, self.decisions = [], []
         self.lines, self.exited = asyncio.Queue(), asyncio.Event()
@@ -59,6 +119,9 @@ class CodexProcess:
         self.emit({"method": method, "params": {**self.current, **params}})
 
     def complete(self, *, failed=False):
+        thread = self.threads.get(self.current.get("threadId"))
+        if thread and thread["turns"]:
+            thread["turns"][-1]["status"] = "failed" if failed else "completed"
         self.notify(
             "turn/completed",
             turn={
@@ -96,10 +159,34 @@ class CodexProcess:
                 "data": [{"skills": [{"name": "docs", "scope": "user"}]}],
             }
         elif method == "thread/start":
-            self.counter += 1
-            response = {"thread": {"id": f"new-{self.counter}"}}
+            self.counter = len(self.threads) + 1
+            response = {
+                "thread": {
+                    "id": f"new-{self.counter}",
+                    "cwd": params["cwd"],
+                    "turns": [],
+                }
+            }
+            self.threads[response["thread"]["id"]] = response["thread"]
         elif method == "thread/fork":
-            response = {"thread": {"id": "native-" + uuid.uuid4().hex}}
+            thread_id = "native-" + uuid.uuid4().hex
+            source = self.threads.get(params["threadId"])
+            turns = []
+            if source:
+                tip = next(
+                    i
+                    for i, t in enumerate(source["turns"])
+                    if t["id"] == params["lastTurnId"]
+                )
+                turns = list(source["turns"][: tip + 1])
+            child = {"id": thread_id, "cwd": params["cwd"], "turns": turns}
+            self.threads[thread_id] = child
+            response = {"thread": child}
+        elif (
+            method in {"thread/read", "thread/resume"}
+            and params["threadId"] in self.threads
+        ):
+            response = {"thread": self.threads[params["threadId"]]}
         elif method == "thread/resume":
             response = {"thread": {"id": params["threadId"]}}
         elif method == "thread/read":
@@ -126,6 +213,16 @@ class CodexProcess:
                 "threadId": params["threadId"],
                 "turnId": f"turn-{len(self.requests)}",
             }
+            if params["threadId"] in self.threads:
+                self.threads[params["threadId"]]["turns"].append(
+                    {
+                        "id": self.current["turnId"],
+                        "status": "inProgress",
+                        "items": [
+                            {"type": "userMessage", "content": params["input"]}
+                        ],
+                    }
+                )
             response = {"turn": {"id": self.current["turnId"]}}
         self.emit({"id": message["id"], "result": response})
         if method == "turn/start":
@@ -203,6 +300,7 @@ async def make_runtime(tmp_path, monkeypatch):
         SimpleNamespace(),
     )
     processes, backends = [], []
+    threads = {}
 
     async def spawn(*args, **kwargs):
         if args[1:3] == ("mcp", "list"):
@@ -219,7 +317,7 @@ async def make_runtime(tmp_path, monkeypatch):
                 return_value=(json.dumps(records).encode(), b""),
             )
             return process
-        process = CodexProcess(args, kwargs["env"])
+        process = CodexProcess(args, kwargs["env"], threads)
         processes.append(process)
         return process
 
@@ -385,6 +483,45 @@ async def test_scoped_skills_and_mcp_projection(runtime):
     )
 
 
+def test_policy_overrides_follow_current_catalog_and_do_not_forward_empty_grants():
+    from plugins.harness.codex.projection import project_runtime
+
+    server = HarnessMCPServerDefinition(
+        "project",
+        "Project",
+        "streamable_http",
+        url="http://localhost/mcp",
+        headers={"Authorization": "fixture-secret"},
+        default_policy="allow",
+        tool_policies={"merge": "deny", "comment": "ask"},
+    )
+
+    def project(value):
+        return project_runtime(
+            HarnessRuntimeCapabilities(mcp_servers=(value,))
+        )
+
+    broad = project(server)
+    assert (
+        'mcp_servers.project.disabled_tools=["merge"]'
+        in broad.config_overrides
+    )
+    assert (
+        'mcp_servers.project.tools.comment.approval_mode="prompt"'
+        in broad.config_overrides
+    )
+    updated = project(
+        replace(server, tools=("review",), tool_policies={"review": "allow"})
+    )
+    assert (
+        'mcp_servers.project.enabled_tools=["review"]'
+        in updated.config_overrides
+    )
+    empty = project(replace(server, tools=()))
+    assert "mcp_servers.project.enabled=false" in empty.config_overrides
+    assert empty.environment == {}
+
+
 async def test_legacy_session_reopens_with_same_identity_and_clears(runtime):
     old = runtime.context.workspace_dir / "harnesses" / "codex_sessions.json"
     old.parent.mkdir()
@@ -441,6 +578,26 @@ async def test_legacy_session_reopens_with_same_identity_and_clears(runtime):
     await second.bind_session(call, child)
     await collect(second, call)
     assert ("thread/resume", {"threadId": child}) in process.requests
+    # The old map records no account or worktree. A managed takeover must
+    # rebuild from public history until the host has a verified binding.
+    async with second.prepare_turn(call, None) as managed:
+        assert managed.thread_id != "native-old"
+        assert managed.verified_receipt is None
+        assert "thread/resume" not in dict(runtime.processes[-1].requests)
+    binding = HarnessThreadBinding(managed.namespace, managed.thread_id)
+    await second.verify_thread(call, binding=binding)
+    checked = [method for method, _ in runtime.processes[-1].requests]
+    assert "thread/read" in checked
+    assert not {"turn/start", "thread/resume", "thread/start"}.intersection(
+        checked
+    )
+    with pytest.raises(CodexAppServerError, match="history no longer matches"):
+        await second.verify_thread(
+            call,
+            binding=HarnessThreadBinding(
+                managed.namespace, managed.thread_id, "stale"
+            ),
+        )
     await second.reset_session(call)
     assert await second.history(call) == ()
     await collect(second, call)
@@ -513,6 +670,85 @@ async def test_cancel_then_continue_and_close_reaps_client(runtime):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_queued_native_frames_survive_burst_and_eof(runtime):
+    from plugins.harness.codex.app_server import CodexAppServerError
+
+    backend, call = runtime.backend(), runtime.call()
+    stream = backend.run_turn(call, HarnessRunRequest("wait"))
+    assert (await anext(stream)).kind == HarnessEventKind.SESSION_BOUND
+    assert (await anext(stream)).kind == HarnessEventKind.TURN_BOUNDARY
+    assert (await anext(stream)).text == "Working"
+    process = runtime.processes[-1]
+    # Exceed both the former frame count and the in-memory spill threshold.
+    for index in range(1250):
+        process.notify(
+            "item/agentMessage/delta",
+            itemId="answer",
+            delta=f"{index}:" + "x" * 600,
+        )
+    process.lines.put_nowait(b"")
+    pieces = []
+    with pytest.raises(CodexAppServerError, match="exited"):
+        async with asyncio.timeout(12):
+            async for item in stream:
+                pieces.append(item.text)
+    assert pieces == [f"{index}:" + "x" * 600 for index in range(1250)]
+
+
+@pytest.mark.parametrize(
+    ("method", "top_id", "nested_id"),
+    [
+        ("turn/started", None, "different"),
+        ("turn/completed", None, "different"),
+        ("turn/completed", "current", "different"),
+        ("turn/completed", None, None),
+    ],
+)
+async def test_prepared_turn_closes_owned_process_on_unmatched_lifecycle(
+    runtime, method, top_id, nested_id
+):
+    backend, call = runtime.backend(), runtime.call()
+    with pytest.raises(CodexAppServerError, match="outcome is unknown"):
+        async with backend.prepare_turn(call, None) as prepared:
+            stream = backend.run_prepared(call, prepared, HarnessRunRequest("wait"))
+            assert (await anext(stream)).kind == HarnessEventKind.SESSION_BOUND
+            assert (await anext(stream)).kind == HarnessEventKind.INPUT_ACCEPTED
+            assert (await anext(stream)).kind == HarnessEventKind.TURN_BOUNDARY
+            assert (await anext(stream)).text == "Working"
+            process = runtime.processes[-1]
+            assert any(
+                process.args[index : index + 2] == ("-c", "features.goals=false")
+                for index in range(len(process.args) - 1)
+            )
+            params = {"threadId": prepared.thread_id}
+            if top_id == "current":
+                params["turnId"] = process.current["turnId"]
+            if nested_id:
+                params["turn"] = {"id": nested_id, "status": "completed"}
+            process.emit({"method": method, "params": params})
+            async with asyncio.timeout(2):
+                await anext(stream)
+    assert process.exited.is_set()
+    assert sum(name == "turn/start" for name, _ in process.requests) == 1
+    assert not backend._thread_contexts
+
+
+async def test_unknown_codex_terminal_preserves_uncertainty(runtime):
+    backend = runtime.backend()
+    stream = backend.run_turn(runtime.call(), HarnessRunRequest("wait"))
+    assert (await anext(stream)).kind == HarnessEventKind.SESSION_BOUND
+    assert (await anext(stream)).kind == HarnessEventKind.TURN_BOUNDARY
+    assert (await anext(stream)).text == "Working"
+    process = runtime.processes[-1]
+    process.notify(
+        "turn/completed",
+        turn={"id": process.current["turnId"], "status": "new-vendor-state"},
+    )
+    tail = [e async for e in stream]
+    assert len(tail) == 1 and tail[0].kind == HarnessEventKind.ERROR
+    assert tail[0].data.get("terminal") is not True
 
 
 async def test_actual_zip_manifest_registration_and_host_call(

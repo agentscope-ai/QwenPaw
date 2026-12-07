@@ -25,6 +25,24 @@ from ...utils.io_utils import run_sync_io
 _HISTORY_BATCH_SIZE = 16
 
 
+async def resolve_chat_harness(agent_backend, chat, transcript_store):
+    """Prefer this chat's choice, then its legacy binding, then the agent."""
+    if chat and chat.channel == "console":
+        runtime = (chat.meta or {}).get("runtime_context") or {}
+        if runtime.get("backend"):
+            return runtime["backend"]
+        if not runtime.get("backend_initialized") and transcript_store:
+            legacy = await run_sync_io(
+                transcript_store.legacy_harness,
+                session_id=chat.session_id,
+                user_id=chat.user_id,
+                channel=chat.channel,
+            )
+            if legacy:
+                return legacy
+    return agent_backend
+
+
 class HarnessSessionBridge:
     """Materialize third-party turns in the existing session format."""
 

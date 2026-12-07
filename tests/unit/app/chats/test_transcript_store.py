@@ -43,6 +43,59 @@ def _start(
     )
 
 
+@pytest.mark.parametrize(
+    "phase,expected",
+    [
+        (None, "not_sent"),
+        ("dispatch", "unknown"),
+        ("accepted", "unknown"),
+    ],
+)
+def test_delivery_survives_interruption_and_projection_rebuild(
+    tmp_path, phase, expected
+):
+    path = tmp_path / "session.db"
+    owner = dict(session_id="session-1", user_id="user-1", channel="console")
+    key = dict(session_id="session-1", turn_id="client:one")
+    store = TranscriptStore(path)
+    store.start_turn(
+        **owner, turn_id=key["turn_id"], harness="codex", claim_delivery=True
+    )
+    with pytest.raises(ValueError, match="already recorded"):
+        store.start_turn(
+            **owner,
+            turn_id=key["turn_id"],
+            harness="codex",
+            claim_delivery=True,
+        )
+    if phase:
+        store.record_delivery(
+            **key, phase="dispatch", data={"harness": "codex"}
+        )
+        with pytest.raises(ValueError, match="already dispatched"):
+            store.record_delivery(
+                **key, phase="dispatch", data={"harness": "codex"}
+            )
+    if phase == "accepted":
+        store.record_delivery(
+            **key, phase="accepted", data={"receipt": "native-turn"}
+        )
+    store.close()
+    reopened = TranscriptStore(path)
+    assert reopened.recover_running_turns() == 1
+    reopened.rebuild_projections()
+    assert reopened.delivery_status(**key) == expected
+    assert (
+        reopened.latest_delivery_notice(session_id=key["session_id"])
+        == expected
+    )
+    with pytest.raises(ValueError, match="already recorded"):
+        reopened.start_turn(
+            **owner, turn_id=key["turn_id"], claim_delivery=True
+        )
+    reopened.close()
+
+
 def test_message_round_trip_preserves_attachment_and_metadata(tmp_path):
     store = TranscriptStore(tmp_path / "session.db")
     _start(store, "turn-1")
@@ -78,6 +131,28 @@ def test_message_round_trip_preserves_attachment_and_metadata(tmp_path):
     assert restored.metadata["custom"] == {"value": 1}
     assert restored.metadata["timestamp"]
     assert page.messages[0].content[1].filename == "report.txt"
+    identity = dict(
+        session_id="session-1", user_id="user-1", channel="console"
+    )
+    steer = Message(
+        id="steer-1",
+        role="user",
+        content=[TextContent(text="continue")],
+        metadata={"input_kind": "steer"},
+    ).completed()
+    store.upsert_message(
+        session_id="session-1", turn_id="turn-1", message=steer, ordinal=1
+    )
+    original = store.regeneration_input(**identity, turn_id="turn-1")
+    assert original["message_id"] == message.id
+    assert original["content"] == [
+        part.model_dump(mode="json") for part in message.content
+    ]
+    assert store.regeneration_input(**identity, turn_id="other") is None
+    with pytest.raises(ValueError, match="identity mismatch"):
+        store.regeneration_input(
+            **{**identity, "user_id": "other"}, turn_id="turn-1"
+        )
     store.close()
 
 

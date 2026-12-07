@@ -107,6 +107,29 @@ describe("SettingsCenter", () => {
     });
   });
 
+  it("redirects existing Harness bookmarks and keeps the selected harness", async () => {
+    function Destination() {
+      const location = useLocation();
+      return (
+        <output>{location.pathname + location.search + location.hash}</output>
+      );
+    }
+    renderWithProviders(
+      <Routes>
+        <Route path="/settings/agent-providers" element={<SettingsCenter />} />
+        <Route path="/settings/harness" element={<Destination />} />
+      </Routes>,
+      {
+        initialEntries: [
+          "/settings/agent-providers?provider=claude-code&lang=zh#details",
+        ],
+      },
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "/settings/harness?lang=zh&harness=claude-code#details",
+    );
+  });
+
   it("opens model configuration when searching the legacy maximum-input-length name", async () => {
     registry.routes = [
       {

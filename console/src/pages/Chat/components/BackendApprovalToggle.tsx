@@ -15,6 +15,7 @@ interface BackendApprovalToggleProps {
   sessionId: string;
   presets: HarnessApprovalPreset[];
   onChange: (settings: Record<string, unknown>) => void;
+  sessionControl?: { selected?: string | null; save: (preset: string) => void };
   className?: string;
   compact?: boolean;
 }
@@ -30,6 +31,7 @@ export default function BackendApprovalToggle({
   onChange,
   className,
   compact = false,
+  sessionControl,
 }: BackendApprovalToggleProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -40,22 +42,30 @@ export default function BackendApprovalToggle({
   onChangeRef.current = onChange;
 
   useEffect(() => {
+    if (sessionControl) return;
     const saved = localStorage.getItem(storageKey(backend, sessionId));
     const selected = presets.find((item) => item.id === saved) ?? presets[0];
     setSelectedId(selected?.id ?? "");
     onChangeRef.current(selected?.settings ?? {});
-  }, [backend, presets, sessionId]);
+  }, [backend, presets, sessionId, sessionControl]);
 
   const selected =
-    presets.find((item) => item.id === selectedId) ?? defaultPreset;
+    presets.find(
+      (item) =>
+        item.id === (sessionControl ? sessionControl.selected : selectedId),
+    ) ?? defaultPreset;
   const selectPreset = useCallback(
     (preset: HarnessApprovalPreset) => {
-      setSelectedId(preset.id);
       setOpen(false);
+      if (sessionControl) {
+        sessionControl.save(preset.id);
+        return;
+      }
+      setSelectedId(preset.id);
       localStorage.setItem(storageKey(backend, sessionId), preset.id);
       onChangeRef.current(preset.settings);
     },
-    [backend, sessionId],
+    [backend, sessionId, sessionControl],
   );
   const items: MenuProps["items"] = useMemo(
     () =>

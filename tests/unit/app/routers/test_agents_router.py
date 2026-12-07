@@ -470,6 +470,44 @@ def test_update_agent_returns_merged_config(client, fake_config):
     reload.assert_called_once()
 
 
+def test_legacy_profile_retains_each_backends_settings_after_round_trip(
+    client, fake_config, monkeypatch
+):
+    from qwenpaw.app.routers import agents
+    from qwenpaw.config.config import agent_backend_settings
+
+    original = {"binary": "/custom/claude", "vendor_option": {"nested": True}}
+    profile = AgentProfileConfig(
+        id="bot", name="Bot", workspace_dir="/tmp/ws/bot",
+        backend="claude-code", backend_settings=original,
+    )
+
+    async def save(_id, update):
+        nonlocal profile
+        update(profile)
+        profile = AgentProfileConfig.model_validate_json(profile.model_dump_json())
+        return profile
+
+    monkeypatch.setattr(agents, "load_config", lambda: fake_config)
+    monkeypatch.setattr(agents, "load_agent_config", lambda _id: profile)
+    monkeypatch.setattr(agents, "update_agent_config_async", save)
+    monkeypatch.setattr(agents, "_backend_metadata", lambda _: {"status": "available"})
+    monkeypatch.setattr(agents, "schedule_agent_reload", lambda *args: None)
+    for target, extra in (
+        ("codex", {"backend_settings": {"binary": "/custom/codex"}}),
+        ("claude-code", {}),
+        ("claude-code", {}),
+    ):
+        response = client.put(
+            "/api/agents/bot",
+            json={"id": "bot", "name": "Bot", "backend": target, **extra},
+        )
+        assert response.status_code == 200, response.text
+        assert agent_backend_settings(profile, "claude-code") == original
+        assert agent_backend_settings(profile, "codex") == {"binary": "/custom/codex"}
+        assert target not in profile.other_backend_settings
+
+
 def test_patch_agent_model_settings_preserves_active_model(
     client,
     fake_config,

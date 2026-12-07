@@ -1,3 +1,4 @@
+import type { SessionBackendView } from "@/features/session-settings/sessionBackend";
 import { request } from "../request";
 import { getApiUrl, getApiToken } from "../config";
 import { buildAuthHeaders } from "../authHeaders";
@@ -25,9 +26,47 @@ export interface ChatStatusResponse {
   status: "idle" | "running";
 }
 
+export interface HarnessReplacement {
+  revision: string;
+  project: string;
+}
+
 const FILES_PREVIEW = "/files/preview";
 
+export interface RegenerationInput {
+  effective_harness: string;
+  message_id: string;
+  client_message_id: string | null;
+  content: Array<Record<string, unknown>>;
+}
+
 export const chatApi = {
+  getRegenerationInput: (chatId: string, turnId: string, agentId: string) =>
+    request<RegenerationInput>(
+      `/chats/${encodeURIComponent(chatId)}/regeneration-input?${new URLSearchParams({ turn_id: turnId })}`,
+      { headers: { "X-Agent-Id": agentId } },
+    ),
+  getChatHarness: (chatId: string, agentId: string, signal?: AbortSignal) =>
+    request<SessionBackendView>(
+      `/chats/${encodeURIComponent(chatId)}/harness`,
+      { headers: { "X-Agent-Id": agentId }, signal },
+    ),
+  getHarnessAdmission: (chatId: string, agentId: string, expected?: string) =>
+    request<{ harness: string; issue: { code: string; message: string; action?: "update_plugin"; replacement?: HarnessReplacement } | null }>(
+      `/chats/${encodeURIComponent(chatId)}/harness/admission${expected ? "?" + new URLSearchParams({ expected }) : ""}`,
+      { headers: { "X-Agent-Id": agentId } },
+    ),
+  authorizeHarnessReplacement: (
+    chatId: string,
+    agentId: string,
+    harness: string,
+    replacement: HarnessReplacement,
+  ) =>
+    request<void>(`/chats/${encodeURIComponent(chatId)}/harness/replacement`, {
+      method: "POST",
+      headers: { "X-Agent-Id": agentId },
+      body: JSON.stringify({ harness, ...replacement }),
+    }),
   resolveChat: (
     chatId: string,
     options?: { currentAgentId?: string; signal?: AbortSignal },

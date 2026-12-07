@@ -9,7 +9,7 @@ import {
 } from "./sessionThinkingApi";
 import { resetSessionModel } from "../session-settings/sessionModel";
 import { dispatchSessionModelChanged } from "../session-settings/sessionModelEvents";
-import { SessionThinking } from "./SessionThinking";
+import { SessionModelPicker as SessionThinking } from "../../pages/Chat/ModelSelector/SessionModelPicker";
 import type { ThinkingView } from "./types";
 
 beforeEach(() => {

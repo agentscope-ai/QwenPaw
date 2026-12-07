@@ -85,6 +85,9 @@ describe("agent skill creation workflow", () => {
     const user = userEvent.setup();
     renderWithProviders(<AgentsPage />);
     await user.click(screen.getByRole("button", { name: "agent.create" }));
+    expect(
+      screen.queryByRole("radio", { name: "External backend" }),
+    ).not.toBeInTheDocument();
 
     const browser = await screen.findByText("browser");
     const customSkill = screen.getByText("custom-skill");
@@ -182,21 +185,23 @@ describe("agent skill creation workflow", () => {
     expect(mocks.listSkills).not.toHaveBeenCalled();
   });
 
-  it("excludes selected native skills when creating an external agent", async () => {
+  it("preserves the Codex default when editing an existing agent", async () => {
+    mocks.getAgent.mockResolvedValue({ ...mocks.agent, backend: "codex" });
     const user = userEvent.setup();
     renderWithProviders(<AgentsPage />);
-    await user.click(screen.getByRole("button", { name: "agent.create" }));
-    await user.click(await screen.findByText("browser"));
-    await user.click(screen.getByRole("radio", { name: "External backend" }));
+    await user.click(screen.getByRole("button", { name: "common.edit" }));
+    expect(
+      await screen.findByRole("radio", { name: "External backend" }),
+    ).toBeChecked();
 
     expect(screen.queryByText("agent.initialSkills")).not.toBeInTheDocument();
     expect(screen.queryByText("browser")).not.toBeInTheDocument();
-    await user.type(screen.getByLabelText("agent.name"), "External Agent");
     await user.click(screen.getByRole("button", { name: "common.save" }));
 
     await waitFor(() => {
-      expect(mocks.createAgent).toHaveBeenCalledWith(
-        expect.objectContaining({ backend: "codex", skill_names: [] }),
+      expect(mocks.updateAgent).toHaveBeenCalledWith(
+        "existing-agent",
+        expect.objectContaining({ backend: "codex" }),
       );
     });
   });

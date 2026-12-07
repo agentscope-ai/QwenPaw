@@ -72,6 +72,8 @@ def _get_last_user_text(msgs: List[Any]) -> str | None:
 # pylint: disable=too-many-branches
 def _request_input_to_msgs(
     input_list: List[Any],
+    *,
+    managed_console_files: bool = False,
 ) -> List[Any]:
     """Convert ``AgentRequest.input`` (list of 1.x Message) to a list of
     agentscope 2.0 ``Msg`` objects.
@@ -104,6 +106,7 @@ def _request_input_to_msgs(
             role = "assistant"
 
         blocks: list = []
+        uploads = []
         for c in getattr(m, "content", None) or []:
             ctype = getattr(c, "type", None)
             if hasattr(ctype, "value"):
@@ -151,6 +154,15 @@ def _request_input_to_msgs(
 
             elif ctype == "file":
                 url = getattr(c, "file_url", None) or getattr(c, "url", None)
+                if managed_console_files and role == "user":
+                    from ..app.chats.history_attachments import (
+                        console_upload_name,
+                    )
+
+                    name = console_upload_name(url)
+                    if name:
+                        uploads.append(name)
+                        continue
                 if url:
                     url = _ensure_url_scheme(str(url))
                     try:
@@ -169,6 +181,26 @@ def _request_input_to_msgs(
                             url,
                         )
 
+        if uploads:
+            import json
+
+            # This block travels with the user's message across turns. Tool
+            # instructions belong to the current turn's tool description.
+            names = json.dumps(uploads[:8], ensure_ascii=False)
+            if len(uploads) > 8:
+                summary = (
+                    f"{len(uploads)} Console uploads in this message. "
+                    f"First 8 filenames: {names}. "
+                    f"{len(uploads) - 8} more filenames omitted."
+                )
+            else:
+                summary = f"{len(uploads)} Console upload(s); filenames include {names}."
+            blocks.append(
+                TextBlock(
+                    type="text",
+                    text=summary,
+                )
+            )
         if not blocks:
             continue
 

@@ -109,11 +109,11 @@ function storedUser(id: string) {
 // ---------------------------------------------------------------------------
 // Module mocks
 // ---------------------------------------------------------------------------
-vi.mock("../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({
-    message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
-  }),
-}));
+vi.mock("../../hooks/useAppMessage", () => {
+  const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  const modal = { confirm: vi.fn() };
+  return { useAppMessage: () => ({ message, modal }) };
+});
 
 vi.mock("../../contexts/ApprovalContext", () => ({
   useApprovalContext: () => ({
@@ -229,6 +229,8 @@ vi.mock("@/api/modules/chat", () => ({
     uploadFile: mockUploadFile,
     filePreviewUrl: mockFilePreviewUrl,
     getChatStatus: mockGetChatStatus,
+    getChatHarness: vi.fn(async () => ({ backend_id: null, settings: {}, effective_harness: "qwenpaw", delivery_notice: null })),
+    getHarnessAdmission: vi.fn(async () => ({ harness: "codex", issue: null })),
     stopChat: vi.fn(async () => ({ stopped: true })),
     forkChat: vi.fn(),
     forkCapability: vi.fn(async () => ({ can_fork: true })),
@@ -522,8 +524,8 @@ vi.mock("./components/BackendApprovalToggle", () => ({
   default: () => <div data-testid="harness-approval" />,
 }));
 
-vi.mock("./components/BackendModelSelector", () => ({
-  default: () => <div data-testid="harness-model" />,
+vi.mock("./ModelSelector/SessionModelPicker", () => ({
+  SessionModelPicker: () => <div data-testid="harness-model" />,
 }));
 
 vi.mock("./replayFastForward", () => ({
@@ -2392,7 +2394,7 @@ describe("ChatPage coverage", () => {
         session_id: "test-session",
         attachments,
       });
-      expect(resolve).toBeTypeOf("function");
+      await waitFor(() => expect(resolve).toBeTypeOf("function"));
       act(() => {
         const intent = sessionSwitch.begin({
           owner: { agentId: "default", generation: 1 },
@@ -2558,6 +2560,7 @@ describe("ChatPage coverage", () => {
       );
     expect(JSON.parse(String(post?.[1]?.body)).request_context).toEqual({
       captured: "keep on wire",
+      expected_session_backend: "qwenpaw",
       approval_level: expect.any(String),
       session_id: "test-session",
       user_id: "test-user",

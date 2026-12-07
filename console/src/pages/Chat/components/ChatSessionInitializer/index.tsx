@@ -100,12 +100,14 @@ const ChatSessionInitializer: React.FC = () => {
       }
     };
 
-    const handleNewChat = () => {
+    const handleNewChat = (event?: Event) => {
       switchControllerRef.current?.abort();
       if (sessionApi.isSessionSwitching) {
         sessionApi.finishSessionSwitch();
       }
-      void createNewSessionRef.current();
+      const backend =
+        event instanceof CustomEvent ? event.detail?.backend : undefined;
+      void createNewSessionRef.current(backend);
     };
 
     window.addEventListener(

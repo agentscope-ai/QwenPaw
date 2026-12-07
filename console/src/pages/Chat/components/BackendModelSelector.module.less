@@ -1,137 +1,208 @@
-.trigger {
-  --hms-trigger-text: #201b17;
-  --hms-trigger-bg: var(--app-accent-faint);
-  --hms-trigger-border: var(--app-accent-border);
-  --hms-trigger-icon: var(--app-accent);
-
-  display: inline-flex;
-  max-width: 230px;
-  height: auto;
-  min-height: max(34px, calc(34px * var(--app-font-scale)));
-  min-width: var(--app-icon-button);
-  align-items: center;
-  gap: 7px;
-  padding: 0 11px;
-  overflow: hidden;
-  color: var(--hms-trigger-text);
-  background: var(--hms-trigger-bg);
-  border: 1px solid var(--hms-trigger-border);
-  border-radius: 10px;
-  cursor: pointer;
-
-  span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  > svg {
-    width: var(--app-icon-sm);
-    height: var(--app-icon-sm);
-    flex: 0 0 auto;
-  }
-
-  svg:first-child {
-    width: calc(15px * var(--app-font-scale));
-    height: calc(15px * var(--app-font-scale));
-    color: var(--hms-trigger-icon);
-  }
-}
-
-.triggerCompact {
-  width: 44px;
-  max-width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  padding: 0;
-  justify-content: center;
-  gap: 0;
-}
-
-.panel {
-  --hms-heading-text: #201b17;
-  --hms-text-muted: #72675e;
-  --hms-hint: #80746a;
-  --hms-heading-border: rgba(120, 99, 83, 0.14);
-  --hms-footer: #8b786a;
-
+.layout {
+  container-type: inline-size;
   display: grid;
-  width: min(340px, calc(100vw - 32px));
-  gap: 14px;
-  padding: 4px;
-
-  label {
-    display: grid;
-    gap: 6px;
-
-    > span {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--hms-text-muted);
-      font-size: var(--app-font-caption);
-
-      > svg {
-        width: var(--app-icon-sm);
-        height: var(--app-icon-sm);
-      }
-      font-weight: 600;
-    }
-  }
-
-  :global(.ant-select) {
-    width: 100%;
-  }
+  grid-template-columns: clamp(110px, 24%, 152px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100%;
+  min-height: 0;
+  color: var(--app-text-primary);
+  font-size: var(--app-font-body);
 }
-
-.heading {
-  display: grid;
-  gap: 3px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--hms-heading-border);
-
-  span {
-    color: var(--hms-heading-text);
-    text-transform: capitalize;
-    font-weight: 650;
-  }
-
-  small {
-    color: var(--hms-hint);
-  }
+.rail,
+.models,
+.efforts,
+.fallback {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
 }
-
-.footer {
+.rail {
+  grid-area: 1 / 1;
+  border-inline-end: 1px solid var(--app-border-subtle);
+}
+.caption,
+.scope,
+.choices small {
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+}
+.caption {
+  padding: 3px 6px;
+  font-weight: 600;
+}
+.effortCaption {
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--hms-footer);
-  font-size: var(--app-font-caption);
-
-  > svg {
-    width: var(--app-icon-sm);
-    height: var(--app-icon-sm);
+  justify-content: space-between;
+  min-height: 32px;
+  gap: 4px;
+  span {
+    font-weight: 400;
   }
 }
-
-:global(.dark-mode) .trigger {
-  --hms-trigger-text: #f5eee8;
-  --hms-trigger-bg: var(--app-accent-soft);
-  --hms-trigger-border: var(--app-accent-border);
-  --hms-trigger-icon: var(--app-accent-text);
+.details {
+  grid-area: 1 / 2;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: auto;
 }
-
-:global(.dark-mode) .panel {
-  --hms-heading-text: rgba(255, 255, 255, 0.88);
-  --hms-text-muted: rgba(255, 255, 255, 0.65);
-  --hms-hint: rgba(255, 255, 255, 0.65);
-  --hms-heading-border: rgba(255, 255, 255, 0.1);
-  --hms-footer: rgba(255, 255, 255, 0.58);
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  &[data-effort="true"] {
+    grid-template-columns: minmax(0, 1.4fr) minmax(125px, 1fr);
+  }
 }
-
-@media (max-width: 680px) {
-  .trigger {
-    max-width: 150px;
+.efforts {
+  border-inline-start: 1px solid var(--app-border-subtle);
+}
+.choices {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.choices button,
+.addChoice,
+.back,
+.effortOpen,
+.scope button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  min-height: 36px;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  svg {
+    flex: none;
+  }
+  > span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  small {
+    display: block;
+  }
+  &:hover,
+  &[aria-pressed="true"] {
+    background: var(--app-accent-faint);
+  }
+  &[aria-pressed="true"] {
+    font-weight: 600;
+  }
+  &[aria-disabled="true"] {
+    opacity: 0.65;
+    cursor: default;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: -2px;
+  }
+}
+.addChoice {
+  margin-top: auto;
+  color: var(--app-accent);
+}
+.defaultBadge {
+  font-weight: 400;
+}
+.scope {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px 12px;
+  border-top: 1px solid var(--app-border-subtle);
+  button {
+    width: auto;
+    color: var(--app-accent);
+  }
+  &:has(> span:empty:only-child) {
+    display: none;
+  }
+}
+.search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 6px;
+  color: var(--app-text-secondary);
+  border-bottom: 1px solid var(--app-border);
+  &:focus-within {
+    border-color: var(--app-accent);
+  }
+  input {
+    border: 0;
+    outline: 0;
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    color: var(--app-text-primary);
+    font: inherit;
+  }
+}
+.effortOpen,
+.back {
+  display: none;
+}
+@container (max-width: 570px) {
+  .columns[data-effort="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .efforts {
+    display: none;
+    border: 0;
+  }
+  .columns[data-effort-page="true"][data-effort="true"] {
+    .models {
+      display: none;
+    }
+    .efforts {
+      display: flex;
+    }
+  }
+  .effortOpen,
+  .back {
+    display: flex;
+  }
+  .effortOpen {
+    margin-top: auto;
+  }
+  .rail,
+  .models,
+  .efforts {
+    padding: 6px;
+  }
+  .rail .choices svg:first-child {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .layout {
+    height: min(440px, 62dvh);
+  }
+  .choices button,
+  .addChoice {
+    min-height: 42px;
   }
 }

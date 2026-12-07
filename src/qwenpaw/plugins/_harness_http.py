@@ -21,6 +21,49 @@ class _Settings(BaseModel):
     device_code: bool = False
 
 
+def _merge_device_settings(entry, config, changes):
+    fields = {field["name"]: field for field in entry.device_fields}
+    defaults = config.setdefault("harness_defaults", {})
+    if not isinstance(defaults, dict) or not isinstance(
+        defaults.get(entry.spec.id, {}),
+        dict,
+    ):
+        raise HTTPException(409, "Existing harness defaults must be an object")
+    values = defaults.setdefault(entry.spec.id, {})
+    for name, value in changes.items():
+        if name not in fields:
+            raise HTTPException(422, f"Unknown device setting: {name}")
+        if value is None or value == "":
+            values.pop(name, None)
+            continue
+        field = fields[name]
+        kind = field.get("type", "text")
+        valid = (
+            (kind == "text" and isinstance(value, str))
+            or (kind == "boolean" and type(value) is bool)
+            or (kind == "select" and value in field.get("options", []))
+            or (
+                kind == "number"
+                and type(value) in (int, float)
+                and field.get("min", value) <= value <= field.get("max", value)
+            )
+        )
+        if not valid:
+            raise HTTPException(422, f"Invalid device setting: {name}")
+        values[name] = value
+    return config
+
+
+def _console_capabilities(caps):
+    result = asdict(caps)
+    # Console uploads have a second supported transport through the scoped
+    # history MCP for managed threads. Plugins keep their native declaration.
+    result["attachments"] = caps.attachments or (
+        caps.session_handoff and caps.qwenpaw_mcp_projection
+    )
+    return result
+
+
 def backend_catalog(registry):
     """Describe backends without discovery, status calls or factories."""
     rows = [
@@ -41,7 +84,7 @@ def backend_catalog(registry):
                 "plugin_id": descriptor.plugin_id,
                 "status": descriptor.status,
                 "capabilities": (
-                    asdict(descriptor.capabilities)
+                    _console_capabilities(descriptor.capabilities)
                     if descriptor.capabilities
                     else {}
                 ),
@@ -78,11 +121,51 @@ class _Gateway:
                     {"code": "backend_unavailable", "backend_id": provider_id},
                 ) from exc
 
+        async def authorized_entry(provider_id, request):
+            from ..app.agent_context import get_agent_for_request
+
+            await get_agent_for_request(request)
+            if provider_id not in snapshot:
+                raise HTTPException(404, "Backend is unavailable")
+            return owner(provider_id, snapshot[provider_id])
+
+        @router.get("/{provider_id}/device-settings")
+        async def device_settings(provider_id: str, request: Request):
+            entry = await authorized_entry(provider_id, request)
+            return {
+                "fields": entry.device_fields,
+                "settings": entry.device_settings(),
+            }
+
+        @router.patch("/{provider_id}/device-settings")
+        async def update_device_settings(
+            provider_id: str,
+            body: _Settings,
+            request: Request,
+        ):
+            entry = await authorized_entry(provider_id, request)
+
+            def merge(config):
+                current = owner(provider_id, entry.owner)
+                return _merge_device_settings(current, config, body.settings)
+
+            try:
+                report = await request.app.state.plugin_loader.lifecycle.update_config(
+                    entry.owner.plugin_id,
+                    merge,
+                )
+            except PluginBusyError as exc:
+                raise HTTPException(409, exc.detail) from exc
+            if not report.ok:
+                raise HTTPException(409, "; ".join(report.errors))
+            return {"ok": True}
+
         async def dispatch(
             provider_id,
             request,
             operation,
             settings=None,
+            model=None,
             **arguments,
         ):
             # Resolve the trusted Agent before constructing any backend.
@@ -99,15 +182,16 @@ class _Gateway:
             owner(provider_id, expected_owner)
             values = settings
             if values is None:
-                from ..config.config import load_agent_config_async
+                from ..config.config import (
+                    agent_backend_settings,
+                    load_agent_config_async,
+                )
 
                 config = await load_agent_config_async(workspace.agent_id)
                 owner(provider_id, expected_owner)
-                values = (
-                    dict(config.backend_settings)
-                    if config.backend == provider_id
-                    else {}
-                )
+                values = agent_backend_settings(config, provider_id)
+            if model:
+                values = {**values, "model": model}
             try:
                 result = await workspace.backend_runtime.call(
                     provider_id,
@@ -141,12 +225,14 @@ class _Gateway:
             return {"providers": backend_catalog(self.registry)[1:]}
 
         @router.post("/{provider_id}/status")
-        async def status(provider_id: str, body: _Settings, request: Request):
+        async def status(
+            provider_id: str, request: Request, body: _Settings | None = None
+        ):
             entry, result = await dispatch(
                 provider_id,
                 request,
                 "status",
-                body.settings,
+                body.settings if body is not None else None,
             )
             return {
                 **asdict(result),
@@ -154,7 +240,7 @@ class _Gateway:
                 "available": True,
                 "id": entry.spec.id,
                 "name": entry.spec.label,
-                "capabilities": asdict(entry.spec.capabilities),
+                "capabilities": _console_capabilities(entry.spec.capabilities),
             }
 
         @router.post("/{provider_id}/login")
@@ -173,6 +259,24 @@ class _Gateway:
             await dispatch(provider_id, request, "logout", body.settings)
             return {"ok": True}
 
+        @router.post("/{provider_id}/models")
+        async def configured_models(
+            provider_id: str, body: _Settings, request: Request
+        ):
+            _, rows = await dispatch(
+                provider_id, request, "models", body.settings
+            )
+            return {"models": [asdict(row) for row in rows]}
+
+        @router.get("/{provider_id}/models")
+        async def models(
+            provider_id: str, request: Request, model: str | None = None
+        ):
+            _, rows = await dispatch(
+                provider_id, request, "models", model=model
+            )
+            return {"models": [asdict(row) for row in rows]}
+
         def listing(operation, key):
             async def endpoint(provider_id: str, request: Request):
                 _, result = await dispatch(provider_id, request, operation)
@@ -181,7 +285,6 @@ class _Gateway:
             return endpoint
 
         for suffix, operation, key in (
-            ("models", "models", "models"),
             ("skills", "discover_skills", "skills"),
             ("mcp", "discover_mcp", "servers"),
         ):

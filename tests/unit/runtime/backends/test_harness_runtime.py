@@ -35,7 +35,9 @@ class Backend:
 
     async def status(self, context):
         self.calls.append(context)
-        return HarnessStatus(installed=True, authenticated=True)
+        return HarnessStatus(
+            installed=True, authenticated=True, runtime_path=self.settings.get("binary")
+        )
 
     async def run_turn(self, context, request):
         self.calls.append(context)
@@ -100,6 +102,7 @@ class Plugin:
             "codex", "Codex", create,
             HarnessCapabilities(external_history=True),
             instance_settings_keys=("binary",),
+            config_fields=({"name": "binary", "type": "text", "label": "Binary"},),
         ))
 
 plugin = Plugin()
@@ -319,6 +322,38 @@ def test_native_app_chat_and_history_do_not_touch_vendors(tmp_path, steering):
     assert result.stdout.strip() == "native-ok"
 
 
+async def test_legacy_codex_recovery_requires_a_plugin_update(tmp_path):
+    from qwenpaw.runtime.backends.execution import (
+        BackendExecution,
+        HarnessResumeError,
+    )
+
+    old_plugin = SimpleNamespace(
+        status="available", capabilities=SimpleNamespace(session_handoff=False)
+    )
+    runtime = BackendExecution(
+        tmp_path,
+        workspace=SimpleNamespace(transcript_store=Mock()),
+        registry=SimpleNamespace(describe=lambda _: old_plugin),
+    )
+    old_chat = {
+        "binding": {"external_session_id": "thread"},
+        "has_history": True,
+    }
+    with pytest.raises(HarnessResumeError) as blocked:
+        await runtime.resume_binding(
+            "codex", {}, state=old_chat, verify_live=True
+        )
+    assert blocked.value.detail()["action"] == "update_plugin"
+    assert blocked.value.replacement is None
+
+    empty_chat = {
+        "binding": {"external_session_id": None},
+        "has_history": False,
+    }
+    assert await runtime.resume_binding("codex", {}, state=empty_chat) is None
+
+
 async def test_management_replaces_instances_and_preserves_user_data(
     host,
     tmp_path,
@@ -466,6 +501,38 @@ async def test_stream_attachments_history_restore_and_clear(host, tmp_path):
     )
 
 
+async def test_harness_uses_chat_project_for_console_turn(host, tmp_path):
+    from qwenpaw.config.config import load_agent_config, save_agent_config
+
+    workspace = await host._workspace("one")
+    config = load_agent_config("one")
+    config.backend = "codex"
+    save_agent_config("one", config)
+    chat = await workspace.chat_manager.get_or_create_chat(
+        "same",
+        "alice",
+        "console",
+    )
+    project = tmp_path / "selected-project"
+    project.mkdir()
+    await workspace.chat_manager.set_session_project_dirs(
+        chat.id,
+        [{"path": str(project)}],
+    )
+
+    events = [event async for event in workspace.stream_query(request())]
+    assert events[-1].status == "completed"
+    backend = plugin(host).created[0]
+    assert backend.calls[-1].cwd == project
+
+    project.rmdir()
+    calls = len(backend.calls)
+    with pytest.raises(ValueError, match="Project directory unavailable"):
+        async for _ in workspace.stream_query(request()):
+            pass
+    assert len(backend.calls) == calls
+
+
 async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
     from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
     from qwenpaw.config.config import load_agent_config, save_agent_config
@@ -506,6 +573,38 @@ async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
             channel="console",
         )
         assert len(plugin(test_host).created[0].calls) == 1
+
+
+async def test_public_provider_error_reaches_failed_response(
+    host, monkeypatch
+):
+    from qwenpaw.plugins.harnesses import HarnessEvent, HarnessEventKind
+
+    workspace = await host._workspace("one")
+    await host.harness_status("codex", workspace_id="one")
+
+    async def fail(*_args):
+        yield HarnessEvent(
+            HarnessEventKind.ERROR,
+            text="private upstream body",
+            data={
+                "error": {
+                    "code": "harness_provider_refusal",
+                    "reason": "reasoning_extraction",
+                    "request_id": "req_Public123",
+                    "details": "private diagnostics",
+                }
+            },
+        )
+
+    monkeypatch.setattr(plugin(host).created[0], "run_turn", fail)
+    events = await collect(workspace.backend_runtime)
+    response = events[-1]
+    assert response.status == "failed"
+    assert response.error["code"] == "harness_provider_refusal"
+    assert response.error["request_id"] == "req_Public123"
+    assert "req_Public123" in response.error["message"]
+    assert "private" not in str(response.error)
 
 
 @pytest.mark.parametrize("close_fails", [False, True])
@@ -1031,3 +1130,64 @@ async def test_pawport_requires_plugin_before_scan_then_reads_history(
         "old question",
         "old answer",
     ]
+
+
+async def test_device_settings_across_agents_and_busy_turn(host):
+    plugin_id = "qwenpaw-harness-codex"
+    await host.update_config(
+        plugin_id,
+        {
+            "vendor_option": {"nested": 1},
+            "harness_defaults": {"other": {"custom": 2}},
+        },
+    )
+    url = "/api/harnesses/codex/device-settings"
+    patch = {"settings": {"binary": "/device/example"}}
+    result = await host.request("PATCH", url, json=patch)
+    assert result.status == 200, result.text
+    for agent_id in ("one", "two"):
+        runtime = (await host._workspace(agent_id)).backend_runtime
+        headers = {"X-Agent-Id": agent_id}
+        response = await host.request("GET", url, headers=headers)
+        assert response.status == 200, response.text
+        assert response.json()["settings"] == patch["settings"]
+        status = await host.request(
+            "POST",
+            "/api/harnesses/codex/status",
+            headers=headers,
+            json={"settings": {}},
+        )
+        assert status.json()["runtime_path"] == "/device/example"
+        override = {"binary": "/agent/example"} if agent_id == "two" else {}
+        assert (await collect(runtime, settings=override))[
+            -1
+        ].status == "completed"
+        assert runtime._instances["codex"].settings == (
+            override or patch["settings"]
+        )
+    assert (
+        await host.request("PATCH", url, json={"settings": {"model": "x"}})
+    ).status == 422
+    task = asyncio.create_task(collect(runtime, "hold", settings=override))
+    backend = runtime._instances["codex"].backend
+    backend.entered.clear()
+    try:
+        await asyncio.wait_for(backend.entered.wait(), 5)
+        assert (
+            await host.request(
+                "PATCH", url, json={"settings": {"binary": None}}
+            )
+        ).status == 409
+        assert not task.done()
+    finally:
+        backend.release.set()
+        await task
+    assert (
+        await host.request("PATCH", url, json={"settings": {"binary": None}})
+    ).status == 200
+    assert (await host.request("GET", url)).json()["settings"] == {}
+    from qwenpaw.config.utils import load_config
+
+    saved = load_config().plugins[plugin_id]
+    assert saved["vendor_option"] == {"nested": 1} and saved["enabled"]
+    assert saved["harness_defaults"]["other"] == {"custom": 2}

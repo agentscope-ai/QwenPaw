@@ -20,12 +20,14 @@ export function ModelPickerPopover({
   content,
   children,
   picker = true,
+  fixedHeight = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   content: ReactNode;
   children: ReactNode;
   picker?: boolean;
+  fixedHeight?: boolean;
 }) {
   const { t } = useTranslation();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -75,13 +77,23 @@ export function ModelPickerPopover({
       }}
       className={styles.pickerViewport}
       style={{
-        width: 360,
+        width: fixedHeight ? "min(650px, calc(100vw - 24px))" : 360,
         borderRadius: 20,
         background: "var(--app-surface)",
+        height: fixedHeight
+          ? Math.max(120, Math.min(360, layout.height))
+          : undefined,
         maxHeight: Math.max(120, layout.height),
       }}
     >
-      <div style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+          flex: fixedHeight ? 1 : undefined,
+        }}
+      >
         {content}
       </div>
     </div>

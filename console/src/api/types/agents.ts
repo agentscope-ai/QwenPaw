@@ -23,6 +23,11 @@ export interface AgentSummary {
   backend_status?: "available" | "missing" | "disabled" | "failed";
   backend_plugin_id?: string | null;
   backend_capabilities?: Partial<HarnessCapabilities>;
+  backend_label?: string | null;
+  backend_model_defaults?: Record<
+    string,
+    { model?: string; reasoning_effort?: string }
+  >;
   backend_model?: string | null;
   backend_reasoning_effort?: string | null;
   active_model?: ModelSlotConfig | null;
@@ -128,6 +133,7 @@ export interface AgentProfileConfig {
   description?: string;
   workspace_dir?: string;
   backend?: AgentBackend;
+  other_backend_settings?: Record<string, Record<string, unknown>>;
   backend_settings?: {
     binary?: string;
     model?: string;
@@ -185,6 +191,7 @@ export interface CreateAgentRequest {
   subagent_model?: ModelSlotConfig | null;
   mail?: AgentMailConfig | null;
   backend?: AgentBackend;
+  other_backend_settings?: Record<string, Record<string, unknown>>;
   backend_settings?: {
     binary?: string;
     model?: string;

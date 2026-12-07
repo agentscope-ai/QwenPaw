@@ -6,6 +6,7 @@ Decouples stop handler execution logic from the agent class.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from agentscope.message import Msg, TextBlock
@@ -86,6 +87,7 @@ async def run_stop_handlers(
     agent: Any,
     final_msg: Any = None,
     iteration: int = 0,
+    check_natural_completion: Callable[[], StopHandlerResult | None] | None = None,
 ) -> StopHandlerResult:
     """Execute stop handlers in priority order.
 
@@ -103,9 +105,6 @@ async def run_stop_handlers(
         StopHandlerResult with TERMINATE or
         INTERRUPT_AND_CONTINUE.
     """
-    if not handlers:
-        return StopHandlerResult(action=StopAction.TERMINATE)
-
     handlers = _filter_by_scope(handlers)
     handlers = sorted(handlers, key=lambda h: h.priority)
 
@@ -128,6 +127,8 @@ async def run_stop_handlers(
             continue
 
         if isinstance(result, StopHandlerResult):
+            if result.natural_completion and check_natural_completion:
+                continue
             if result.action in (
                 StopAction.TERMINATE,
                 StopAction.INTERRUPT_AND_CONTINUE,
@@ -150,7 +151,11 @@ async def run_stop_handlers(
                     reason=result.get("reason", ""),
                 )
 
-    return StopHandlerResult(action=StopAction.TERMINATE)
+    if check_natural_completion:
+        decision = check_natural_completion()
+        if decision is not None:
+            return decision
+    return StopHandlerResult(action=StopAction.TERMINATE, natural_completion=True)
 
 
 def apply_stop_result(  # pylint: disable=protected-access

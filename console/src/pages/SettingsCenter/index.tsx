@@ -62,6 +62,7 @@ import { useAgentStore } from "@/stores/agentStore";
 import { supportsPortabilityImport } from "@/utils/agentBackend";
 import { openExternalLink } from "@/utils/openExternalLink";
 import GeneralSettings from "./GeneralSettings";
+import HarnessSettingsPage from "./HarnessSettingsPage";
 import SettingsAgentSelector from "./SettingsAgentSelector";
 import styles from "./index.module.less";
 import {
@@ -235,6 +236,16 @@ const SETTINGS_GROUPS: SettingsGroupDefinition[] = [
         descriptionFallback: "Extensions",
         routeId: "core.marketplace",
         Icon: Blocks,
+      },
+      {
+        key: "harness",
+        labelKey: "harnessSettings.title",
+        fallback: "Harness",
+        descriptionKey: "harnessSettings.scope",
+        descriptionFallback:
+          "Configure local runtimes and accounts for Codex, Claude Code and other harnesses",
+        Component: HarnessSettingsPage,
+        Icon: Plug,
       },
       {
         key: "agents",
@@ -708,6 +719,24 @@ export default function SettingsCenter({
   const hasPluginRoute = Boolean(routeId && componentByRouteId.has(routeId));
   const backToApp = () =>
     navigate(returnTo, { state: { settingsPluginContext: null } });
+
+  if (activeKey === "agent-providers") {
+    const search = new URLSearchParams(location.search);
+    const previousId = search.get("provider");
+    if (previousId && !search.has("harness")) search.set("harness", previousId);
+    search.delete("provider");
+    return (
+      <Navigate
+        replace
+        to={{
+          pathname: "/settings/harness",
+          search: search.toString(),
+          hash: location.hash,
+        }}
+        state={location.state}
+      />
+    );
+  }
 
   if (
     pluginsLoading &&

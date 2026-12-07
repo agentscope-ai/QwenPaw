@@ -1333,7 +1333,9 @@ export default function SessionProjectDirectory({
   const trigger = isMobile ? (
     triggerButton
   ) : (
-    <Tooltip title={info?.project_dir}>{triggerButton}</Tooltip>
+    <Tooltip title={info?.project_dir} open={open ? false : undefined}>
+      {triggerButton}
+    </Tooltip>
   );
 
   if (inline) {

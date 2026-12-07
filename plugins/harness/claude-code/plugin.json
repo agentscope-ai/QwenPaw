@@ -1,0 +1,34 @@
+{
+  "id": "qwenpaw-harness-claude-code",
+  "name": "Claude Code Harness",
+  "version": "1.0.3",
+  "description": "Claude Code sessions in the QwenPaw chat worktree",
+  "author": "QwenPaw Team",
+  "type": "general",
+  "entry": {
+    "backend": "main.py",
+    "frontend": "frontend/dist/index.js"
+  },
+  "sdk": {
+    "version": "1.3.0",
+    "capabilities": [
+      "harnesses"
+    ]
+  },
+  "meta": {
+    "harnesses": [
+      {
+        "id": "claude-code",
+        "label": "Claude Code"
+      }
+    ]
+  },
+  "pack_exclude": [
+    "tests",
+    "frontend/src",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/tsconfig.json",
+    "frontend/vite.config.ts"
+  ]
+}

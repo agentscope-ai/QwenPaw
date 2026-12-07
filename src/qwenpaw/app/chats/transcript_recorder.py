@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...utils.io_utils import run_sync_io
 from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
+from ...plugins.harnesses import public_harness_refusal
 from ..._session_signals import (
     TRANSCRIPT_RECORDING_READY_KEY,
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -36,6 +37,26 @@ _TERMINAL_STATUS: dict[RunStatus, TurnStatus] = {
 }
 
 
+def submission_turn_id(context: dict, client_id: str | None) -> str | None:
+    """Stable identity shared by HTTP admission and transcript recording."""
+    for key in ("delivery_id", "turn_id"):
+        if context.get(key):
+            return f"{key}:{context[key]}"
+    if client_id and not context.get(REGENERATE_FROM):
+        return f"client:{client_id}"
+    return None
+
+
+def regeneration_target_ids(target: Any) -> dict:
+    if isinstance(target, dict):
+        return {
+            "message_id": str(target.get("message_id") or "") or None,
+            "client_message_id": str(target.get("client_message_id") or "")
+            or None,
+        }
+    return {"client_message_id": str(target)}
+
+
 class TranscriptRecorder:
     """Persist one request turn before acknowledging its completion."""
 
@@ -45,6 +66,7 @@ class TranscriptRecorder:
         store: TranscriptStore | TranscriptCatalog | None,
         request: Any,
         legacy_messages: list[Message] | None = None,
+        harness: str | None = None,
     ) -> None:
         self._store = store
         self._request = request
@@ -59,6 +81,7 @@ class TranscriptRecorder:
         )
         self._turn_id = self._resolve_turn_id(request)
         self._legacy_messages = legacy_messages or []
+        self._harness = harness
         request_context = getattr(request, "request_context", None)
         if not isinstance(request_context, dict):
             request_context = {}
@@ -133,11 +156,16 @@ class TranscriptRecorder:
             step_index=step_index,
         )
 
+    def _start_turn(self, **kwargs: Any) -> None:
+        # The caller can be cancelled while SQLite commits on the I/O thread.
+        # Only the recorder that actually created the turn may settle it.
+        self._store.start_turn(**kwargs)
+        self._started = True
+
     async def start(self) -> None:
         """Create the turn and persist its incoming display messages."""
         if self._store is None or self._started or self._degraded:
             return
-        self._started = True
         if self._legacy_messages:
             legacy_messages = self._legacy_messages
             self._legacy_messages = []
@@ -154,12 +182,18 @@ class TranscriptRecorder:
         if self._degraded:
             return
         await self._write(
-            self._store.start_turn,
+            self._start_turn,
             session_id=self._session_id,
             user_id=self._user_id,
             channel=self._channel,
             turn_id=self._turn_id,
             replaces_turn_id=replaces_turn_id,
+            **({"harness": self._harness} if self._harness else {}),
+            **(
+                {"claim_delivery": True}
+                if self._harness and self._channel == "console"
+                else {}
+            ),
         )
         if self._degraded:
             return
@@ -317,23 +351,18 @@ class TranscriptRecorder:
         target = request_context.get(REGENERATE_FROM)
         if not target:
             return None
-        message_id = None
-        client_message_id = None
-        if isinstance(target, dict):
-            message_id = str(target.get("message_id") or "") or None
-            client_message_id = (
-                str(target.get("client_message_id") or "") or None
-            )
-        else:
-            client_message_id = str(target)
-        return await self._write(
+        turn_id = await self._write(
             self._store.find_turn_for_message,
             session_id=self._session_id,
             user_id=self._user_id,
             channel=self._channel,
-            message_id=message_id,
-            client_message_id=client_message_id,
+            **regeneration_target_ids(target),
         )
+        if not turn_id:
+            raise ValueError(
+                "The regeneration target is no longer the last turn"
+            )
+        return turn_id
 
     async def _write(self, method: Any, **kwargs: Any) -> Any:
         task = asyncio.create_task(asyncio.to_thread(method, **kwargs))
@@ -363,24 +392,22 @@ class TranscriptRecorder:
     @staticmethod
     def _resolve_turn_id(request: Any) -> str:
         request_context = getattr(request, "request_context", None) or {}
-        for key in ("delivery_id", "turn_id"):
-            candidate = request_context.get(key)
-            if candidate:
-                return f"{key}:{candidate}"
         regeneration_target = request_context.get(REGENERATE_FROM)
+        client_id = None
         for message in getattr(request, "input", None) or []:
             metadata = getattr(message, "metadata", None) or {}
             client_id = metadata.get(QWENPAW_CLIENT_MESSAGE_ID_KEY)
             if client_id:
-                if regeneration_target:
-                    return f"regenerate:{client_id}:{uuid.uuid4().hex}"
-                return f"client:{client_id}"
+                break
+        stable = submission_turn_id(request_context, client_id)
+        if stable:
+            return stable
         if regeneration_target:
             if isinstance(regeneration_target, dict):
                 target_id = regeneration_target.get("message_id")
             else:
                 target_id = regeneration_target
-            return f"regenerate:{target_id or 'turn'}:{uuid.uuid4().hex}"
+            return f"regenerate:{client_id or target_id or 'turn'}:{uuid.uuid4().hex}"
         return f"turn:{uuid.uuid4().hex}"
 
     @staticmethod
@@ -388,7 +415,7 @@ class TranscriptRecorder:
         if not value:
             return None
         if isinstance(value, dict):
-            return {
+            return public_harness_refusal(value) or {
                 "code": str(value.get("code") or "error"),
                 "message": "",
             }
