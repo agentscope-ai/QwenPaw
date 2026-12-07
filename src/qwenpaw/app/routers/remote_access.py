@@ -9,7 +9,7 @@ from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from ...constant import EnvVarLoader, SECRET_DIR
@@ -110,7 +110,16 @@ async def status(request: Request) -> dict:
     return {
         **asdict(await service.account.status()),
         "transport_status": service.supervisor.status,
+        "transport_error": service.supervisor.transport_error,
     }
+
+
+@router.post("/reconnect", status_code=204)
+async def reconnect(request: Request) -> Response:
+    """Retry a waiting Relay connection with its existing binding."""
+    _same_origin(request)
+    (await _service(request)).supervisor.retry_now()
+    return Response(status_code=204)
 
 
 @router.post("/login")
