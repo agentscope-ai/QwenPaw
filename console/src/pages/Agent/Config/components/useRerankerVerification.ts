@@ -94,63 +94,12 @@ export function useRerankerVerification(
     [agentId, clearStoredVerification],
   );
 
-  const markVerified = useCallback(
-    async (
-      latency: number,
-      precision: number | null,
-      correctCount: number,
-      total: number,
-      testedConfigKey?: string,
-    ) => {
-      const key = testedConfigKey || configKey;
-      // A verdict for a service the form has since moved away from must not
-      // be presented as the current one.
-      const live = configKeyRef.current;
-      if (live && key !== live) return;
-      setVerification(agentId, {
-        configKey: key,
-        latency,
-        precision,
-        correctCount,
-        total,
-        verifiedAt: Date.now(),
-      });
-    },
-    [agentId, configKey, setVerification],
-  );
-
-  /**
-   * Refresh the stored history series for the active (or specified) service.
-   * History is a separate slice scoped by service key, so it can neither
-   * manufacture a verdict nor leak across models within the same agent.
-   */
-  const setHistory = useCallback(
-    (
-      records: RerankerHistoryRecord[],
-      fingerprint = "",
-      targetConfigKey?: string,
-    ) => {
-      const key = targetConfigKey || configKeyRef.current;
-      if (!key) return;
-      setStoredHistory(agentId, key, records, fingerprint);
-    },
-    [agentId, setStoredHistory],
-  );
-
-  /**
-   * Load persisted history for the agent's saved reranker configuration.
-   *
-   * Associates the returned fingerprint with the service key that was active
-   * when the load started (or an existing entry already carrying that
-   * fingerprint), so editing the model in the form never shows another
-   * service's history.
-   */
+  /** Load history under the saved snapshot's key, never the editable form. */
   const loadHistory = useCallback(
-    async (requestedConfigKey?: string) => {
-      const targetKey = requestedConfigKey || configKeyRef.current;
-      if (!targetKey) return;
-      const requestedAgentId = agentIdRef.current;
+    async (savedConfigKey: string) => {
       const loadId = ++historyLoadIdRef.current;
+      if (!savedConfigKey) return;
+      const requestedAgentId = agentIdRef.current;
       try {
         const res = await api.getRerankerHistory();
         if (
@@ -161,17 +110,9 @@ export function useRerankerVerification(
           return;
         }
         if (!res.fingerprint) return;
-        const agentHistory =
-          useRerankerVerificationStore.getState().historyByAgent[
-            requestedAgentId
-          ] ?? {};
-        const matchedByFingerprint = Object.values(agentHistory).find(
-          (entry) => entry.fingerprint === res.fingerprint,
-        );
-        const scopedKey = matchedByFingerprint?.configKey ?? targetKey;
         setStoredHistory(
           requestedAgentId,
-          scopedKey,
+          savedConfigKey,
           res.history,
           res.fingerprint,
         );
@@ -271,14 +212,11 @@ export function useRerankerVerification(
   return {
     agentId,
     testingReranker,
-    setTestingReranker,
     testedReranker: verifiedReranker,
     testedRerankerIsCurrent,
     history,
     configKey,
     isMounted,
-    markVerified,
-    setHistory,
     loadHistory,
     runManualProbe,
     clearVerification,

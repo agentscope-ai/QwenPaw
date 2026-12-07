@@ -332,7 +332,10 @@ def test_history_endpoint_without_saved_config(monkeypatch) -> None:
     assert body == {"fingerprint": "", "history": []}
 
 
-def test_history_endpoint_tolerates_malformed_records(monkeypatch) -> None:
+def test_history_endpoint_tolerates_malformed_records(
+    monkeypatch,
+    tmp_path,
+) -> None:
     """A null entry under a valid fingerprint must not 500 the endpoint."""
     monkeypatch.setattr(
         workspace,
@@ -352,11 +355,12 @@ def test_history_endpoint_tolerates_malformed_records(monkeypatch) -> None:
 
     from qwenpaw.agents.memory import reranker_history as history_module
 
-    monkeypatch.setattr(
-        history_module,
-        "_load",
-        lambda: {_SAVED_FINGERPRINT: [None, {"ts": 7, "precision": 0.75}]},
+    history_path = tmp_path / "reranker_history.json"
+    history_path.write_text(
+        json.dumps({_SAVED_FINGERPRINT: [None, {"ts": 7, "precision": 0.75}]}),
+        encoding="utf-8",
     )
+    monkeypatch.setattr(history_module, "_history_path", lambda: history_path)
 
     client = _client(monkeypatch)
     response = client.get("/api/workspace/reranker/history")

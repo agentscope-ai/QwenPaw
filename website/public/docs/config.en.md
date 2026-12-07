@@ -572,6 +572,7 @@ See [Decision model compaction](./context#optional-decision-model-compaction) fo
 | `auto_fin_window_hours`          | float       | `24`                             | Rolling number of hours of CLS telegraph news to fetch; must be between 1 and 168                                                                                                |
 | `memory_search_enabled`          | bool        | `true`                           | Whether to expose the `memory_search` tool to the agent; independent from automatic memory search                                                                                |
 | `auto_memory_search_config`      | object      | _(see below)_                    | Auto memory search configuration                                                                                                                                                 |
+| `reranker_config`                | object      | _(see below)_                    | Memory search reranker configuration                                                                                                                                             |
 | `embedding_model_config`         | object      | _(see below)_                    | Embedding model configuration                                                                                                                                                    |
 | `needs_reindex`                  | bool        | `false`                          | Runtime-maintained flag indicating that the saved vector space changed and a manual index rebuild is required                                                                    |
 
@@ -594,6 +595,24 @@ Inbox switches, then the field is excluded from serialized configuration.
 | ------------- | ---- | ------- | -------------------------------------------------------- |
 | `enabled`     | bool | `false` | Whether to auto search memory on every conversation turn |
 | `max_results` | int  | `2`     | Maximum results for auto memory search                   |
+
+**Reranker Configuration (`reme_light_memory_config.reranker_config` object):**
+
+| Field                        | Type   | Default | Description                                                                                |
+| ---------------------------- | ------ | ------- | ------------------------------------------------------------------------------------------ |
+| `enabled`                    | bool   | `false` | Enable reranking of memory search candidates                                               |
+| `base_url`                   | string | `""`    | OpenAI-compatible reranker base URL; required when enabled                                 |
+| `model_name`                 | string | `""`    | Reranker model name; required when enabled                                                 |
+| `api_key`                    | string | `""`    | API key; must contain non-whitespace characters when enabled                               |
+| `candidate_multiplier`       | int    | `3`     | Retrieve N × multiplier candidates before reranking to top N; at least 1                   |
+| `timeout`                    | float  | `10.0`  | Per-request timeout in seconds; at least 1                                                 |
+| `auto_verify_interval_hours` | int    | `0`     | Minimum hours between automatic verification attempts; `0` disables automatic verification |
+
+The Console's manual verification runs five fixed example queries (password reset, hotel checkout, flour measurement, Mercury, and subscription cancellation). The displayed percentage is the fraction of these examples whose expected document ranks first, not an evaluation of the user's retrieval corpus. An unavailable service fails verification; incomplete relevance scores are reported separately.
+
+Automatic verification is a ReMe service job, registered only for a configured, enabled reranker with a positive `auto_verify_interval_hours`. It follows that ReMe instance's start/close lifecycle, not an application-wide background sweep. Every 30 minutes, with scheduler jitter, the job checks the saved configuration and whether the interval has elapsed; both successful and failed attempts count toward the interval. Setting the interval to `0` turns it off.
+
+Successful probes append results to `reranker_history.json` in the QwenPaw working directory, under an opaque SHA-256 service fingerprint (URL, API key, model and timeout). Plaintext API keys are not stored in history. `GET /workspace/reranker/history` (under the `/api` prefix) takes no fingerprint query parameter: the server resolves the selected agent's saved configuration. Unsaved form edits neither select nor relabel that saved service's history. Historical results alone do not grant a current-session Verified badge.
 
 **Embedding Configuration (`reme_light_memory_config.embedding_model_config` object):**
 

@@ -1,11 +1,12 @@
 import type { RerankerConfig } from "@/api/types/agent";
 
-// Keep in sync with reme_reranker.py::load_reranker_config: the backend only
-// treats reranking as active when the switch is on and a model is set, and
-// call_reranker_api additionally needs a base URL to post to.
+// Keep readiness aligned with the runtime reranker and connectivity probe.
 export function isRerankerConfigured(config?: Partial<RerankerConfig>) {
   return Boolean(
-    config?.enabled && config?.base_url?.trim() && config?.model_name?.trim(),
+    config?.enabled &&
+      config?.base_url?.trim() &&
+      config?.model_name?.trim() &&
+      config?.api_key?.trim(),
   );
 }
 
@@ -22,13 +23,11 @@ function canonicalTimeout(timeout: unknown): string {
 }
 
 /**
- * Stable in-memory identity for a reranker configuration.
+ * Stable in-memory identity for manual verdicts and service-scoped history.
  *
- * Used only to decide whether a stored manual verdict still describes the
- * form's current settings. It is never sent to the server and never hashed:
- * history lookup is computed server-side from the saved agent configuration,
- * because `crypto.subtle` is unavailable on a plain-HTTP console served from
- * a non-loopback origin.
+ * It is never sent to the server or hashed: history lookup is computed
+ * server-side from the saved agent configuration, because `crypto.subtle`
+ * is unavailable on a plain-HTTP console served from a non-loopback origin.
  */
 export function getRerankerConfigKey(config?: Partial<RerankerConfig>): string {
   if (!config) return "";

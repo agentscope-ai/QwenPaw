@@ -1,10 +1,3 @@
-/**
- * useRerankerVerification — verdict lifecycle and history loading.
- *
- * Loading history must never manufacture a successful verification, must never
- * erase a completed manual result, and a multiplier-only change must not
- * invalidate the stored verdict.
- */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,27 +6,20 @@ import type { RerankerTestResponse } from "@/api/modules/agent";
 import type { RerankerConfig } from "@/api/types/agent";
 import { useAgentStore } from "@/stores/agentStore";
 import { useRerankerVerificationStore } from "@/stores/rerankerVerificationStore";
-import { isRerankerConfigured } from "./rerankerUtils";
+import { getRerankerConfigKey, isRerankerConfigured } from "./rerankerUtils";
 import { useRerankerVerification } from "./useRerankerVerification";
-
-// Generated per run so no credential-like literal is committed.
-const TEST_API_KEY = `probe-${crypto.randomUUID().replace(/-/g, "")}`;
 
 const enabledConfig: RerankerConfig = {
   enabled: true,
-  api_key: TEST_API_KEY,
+  api_key: `probe-${crypto.randomUUID().replace(/-/g, "")}`,
   base_url: "https://api.siliconflow.cn/v1",
   model_name: "BAAI/bge-reranker-v2-m3",
   candidate_multiplier: 3,
   timeout: 10,
   auto_verify_interval_hours: 0,
 };
-
-const disabledConfig: RerankerConfig = {
-  ...enabledConfig,
-  enabled: false,
-};
-
+const disabledConfig = { ...enabledConfig, enabled: false };
+const fingerprint = `sha256:${"a".repeat(64)}`;
 const historyRecord = {
   ts: 1_700_000_000_000,
   latency_ms: 120,
@@ -41,8 +27,19 @@ const historyRecord = {
   correct_count: 4,
   total: 5,
 };
+const probeResponse: RerankerTestResponse = {
+  success: true,
+  latency_ms: 320,
+  message: "ok",
+  total: 5,
+  correct_count: 5,
+  precision: 1,
+  cases: null,
+  fingerprint,
+  history: [historyRecord],
+};
 
-function renderVerificationHook(config: RerankerConfig) {
+function renderVerificationHook(config = enabledConfig) {
   return renderHook(
     ({ currentConfig }) =>
       useRerankerVerification(
@@ -51,6 +48,36 @@ function renderVerificationHook(config: RerankerConfig) {
       ),
     { initialProps: { currentConfig: config } },
   );
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function mockHistory(history = [historyRecord]) {
+  return vi
+    .spyOn(api, "getRerankerHistory")
+    .mockResolvedValue({ fingerprint, history });
+}
+
+async function probe(
+  result: ReturnType<typeof renderVerificationHook>["result"],
+) {
+  await act(async () => {
+    await result.current.runManualProbe(enabledConfig);
+  });
+}
+
+async function loadHistory(
+  result: ReturnType<typeof renderVerificationHook>["result"],
+) {
+  await act(async () => {
+    await result.current.loadHistory(getRerankerConfigKey(enabledConfig));
+  });
 }
 
 afterEach(() => {
@@ -63,286 +90,247 @@ afterEach(() => {
 });
 
 describe("useRerankerVerification", () => {
-  it("stores latency and the ranking verdict for the agent", async () => {
-    const { result } = renderVerificationHook(enabledConfig);
-
-    await act(async () => result.current.markVerified(320, 1, 3, 3));
-
-    const stored =
-      useRerankerVerificationStore.getState().verificationByAgent.default;
-    expect(stored).toMatchObject({
+  it("stores a completed manual verdict and history for the agent", async () => {
+    vi.spyOn(api, "testReranker").mockResolvedValue(probeResponse);
+    const { result } = renderVerificationHook();
+    await probe(result);
+    expect(api.testReranker).toHaveBeenCalledWith(enabledConfig);
+    expect(
+      useRerankerVerificationStore.getState().verificationByAgent.default,
+    ).toMatchObject({
       latency: 320,
       precision: 1,
-      correctCount: 3,
-      total: 3,
+      correctCount: 5,
+      total: 5,
+      configKey: getRerankerConfigKey(enabledConfig),
     });
-    expect(stored?.configKey).toBe(result.current.configKey);
     expect(result.current.testedRerankerIsCurrent).toBe(true);
+    expect(result.current.history).toEqual([historyRecord]);
+    expect(result.current.testingReranker).toBe(false);
   });
 
   it("preserves the selected agent verification during a mixed config frame", async () => {
-    const { result, rerender } = renderVerificationHook(enabledConfig);
-
-    await act(async () => result.current.markVerified(320, 1, 3, 3));
-    expect(
-      useRerankerVerificationStore.getState().verificationByAgent.default,
-    ).toBeDefined();
-
+    vi.spyOn(api, "testReranker").mockResolvedValue(probeResponse);
+    const { result, rerender } = renderVerificationHook();
+    await probe(result);
     act(() => useAgentStore.setState({ selectedAgent: "other-agent" }));
     rerender({ currentConfig: disabledConfig });
-
-    // selectedAgent changes synchronously, while the form still contains the
-    // previous agent's values until its asynchronous config load completes.
     act(() => useAgentStore.setState({ selectedAgent: "default" }));
-
     expect(
       useRerankerVerificationStore.getState().verificationByAgent.default,
     ).toBeDefined();
-
     rerender({ currentConfig: enabledConfig });
     expect(result.current.testedRerankerIsCurrent).toBe(true);
   });
 
-  it("still clears verification when the same agent becomes disabled", async () => {
-    const { result, rerender } = renderVerificationHook(enabledConfig);
-
-    await act(async () => result.current.markVerified(320, 1, 3, 3));
+  it("clears verification when the same agent becomes disabled", async () => {
+    vi.spyOn(api, "testReranker").mockResolvedValue(probeResponse);
+    const { result, rerender } = renderVerificationHook();
+    await probe(result);
     rerender({ currentConfig: disabledConfig });
-
     expect(
       useRerankerVerificationStore.getState().verificationByAgent.default,
     ).toBeUndefined();
   });
 
-  it("invalidates the stored verdict when the service config changes", async () => {
-    const { result, rerender } = renderVerificationHook(enabledConfig);
-
-    await act(async () => result.current.markVerified(320, 1, 3, 3));
+  it("invalidates the verdict when service config changes", async () => {
+    vi.spyOn(api, "testReranker").mockResolvedValue(probeResponse);
+    const { result, rerender } = renderVerificationHook();
+    await probe(result);
     rerender({
-      currentConfig: { ...enabledConfig, model_name: "other-reranker-model" },
+      currentConfig: { ...enabledConfig, model_name: "other-model" },
     });
-
     await waitFor(() =>
       expect(result.current.testedRerankerIsCurrent).toBe(false),
     );
   });
 
-  it("history-only load does not manufacture a verification", async () => {
-    const { result } = renderVerificationHook(enabledConfig);
+  it.each([{ history: [] }, { history: [historyRecord] }])(
+    "history-only loading does not manufacture a verdict (%j)",
+    async ({ history }) => {
+      mockHistory(history);
+      const { result } = renderVerificationHook();
+      await loadHistory(result);
+      expect(
+        useRerankerVerificationStore.getState().verificationByAgent.default,
+      ).toBeUndefined();
+      expect(result.current.history).toEqual(history);
+    },
+  );
 
+  it("does not request history without a saved config snapshot", async () => {
+    const request = mockHistory();
+    const { result } = renderVerificationHook();
     await act(async () => {
-      result.current.setHistory([historyRecord]);
+      await result.current.loadHistory("");
     });
-
-    // No verdict exists at all: history lives in its own slice.
-    expect(
-      useRerankerVerificationStore.getState().verificationByAgent.default,
-    ).toBeUndefined();
-    expect(result.current.history).toHaveLength(1);
+    expect(request).not.toHaveBeenCalled();
   });
 
-  it("empty history leaves both slices empty", async () => {
-    const { result } = renderVerificationHook(enabledConfig);
-
-    await act(async () => {
-      result.current.setHistory([]);
+  it("associates an unknown fingerprint with saved A rather than unsaved B", async () => {
+    mockHistory();
+    const { result, rerender } = renderVerificationHook({
+      ...enabledConfig,
+      model_name: "unsaved-b",
     });
-
-    const state = useRerankerVerificationStore.getState();
-    expect(state.verificationByAgent.default).toBeUndefined();
+    await loadHistory(result);
     expect(result.current.history).toEqual([]);
+    rerender({ currentConfig: enabledConfig });
+    expect(result.current.history).toEqual([historyRecord]);
+    expect(result.current.testedRerankerIsCurrent).toBe(false);
   });
 
-  it("drops a verdict for a superseded configuration", async () => {
-    const { result, rerender } = renderVerificationHook(enabledConfig);
-    const staleConfigKey = result.current.configKey;
+  it.each(["config", "agent", "unmount"])(
+    "drops a pending manual response after %s changes",
+    async (change) => {
+      const response = deferred<RerankerTestResponse>();
+      vi.spyOn(api, "testReranker").mockReturnValue(response.promise);
+      const { result, rerender, unmount } = renderVerificationHook();
+      let pending!: ReturnType<typeof result.current.runManualProbe>;
+      await act(async () => {
+        pending = result.current.runManualProbe(enabledConfig);
+      });
+      expect(result.current.testingReranker).toBe(true);
+      if (change === "config")
+        rerender({
+          currentConfig: { ...enabledConfig, model_name: "changed" },
+        });
+      if (change === "agent")
+        act(() => useAgentStore.setState({ selectedAgent: "other-agent" }));
+      if (change === "unmount") unmount();
+      response.resolve(probeResponse);
+      await act(async () => {
+        expect(await pending).toEqual({ status: "stale" });
+      });
+      expect(
+        useRerankerVerificationStore.getState().verificationByAgent.default,
+      ).toBeUndefined();
+      expect(
+        useRerankerVerificationStore.getState().historyByAgent.default,
+      ).toBeUndefined();
+    },
+  );
 
-    rerender({
-      currentConfig: { ...enabledConfig, model_name: "changed-reranker" },
+  it("a late history read cannot erase a manual verdict or newer series", async () => {
+    const older = { ...historyRecord, ts: 1000, precision: 0.2 };
+    const newer = { ...historyRecord, ts: 2000, precision: 1 };
+    const response = deferred<{
+      fingerprint: string;
+      history: (typeof older)[];
+    }>();
+    vi.spyOn(api, "getRerankerHistory").mockReturnValue(response.promise);
+    vi.spyOn(api, "testReranker").mockResolvedValue({
+      ...probeResponse,
+      history: [older, newer],
     });
-    await waitFor(() =>
-      expect(result.current.configKey).not.toBe(staleConfigKey),
-    );
-
+    const { result } = renderVerificationHook();
+    let pending!: Promise<void>;
     await act(async () => {
-      await result.current.markVerified(321, 1, 5, 5, staleConfigKey);
+      pending = result.current.loadHistory(getRerankerConfigKey(enabledConfig));
     });
-
-    expect(
-      useRerankerVerificationStore.getState().verificationByAgent.default,
-    ).toBeUndefined();
-  });
-
-  it("a late history response does not erase a completed manual result", async () => {
-    const { result } = renderVerificationHook(enabledConfig);
-
-    await act(async () => {
-      await result.current.markVerified(321, 1.0, 5, 5);
-    });
+    await probe(result);
     const manual =
       useRerankerVerificationStore.getState().verificationByAgent.default;
-    expect(manual?.verifiedAt).toBeGreaterThan(0);
-
+    response.resolve({ fingerprint, history: [older] });
     await act(async () => {
-      result.current.setHistory([historyRecord]);
+      await pending;
     });
-
     expect(
       useRerankerVerificationStore.getState().verificationByAgent.default,
     ).toEqual(manual);
-    expect(result.current.history).toHaveLength(1);
+    expect(result.current.history).toEqual([older, newer]);
   });
 
-  it("a delayed history read cannot overwrite a newer series", async () => {
-    const { result } = renderVerificationHook(enabledConfig);
-    const older = { ...historyRecord, ts: 1_000, precision: 0.2 };
-    const newer = { ...historyRecord, ts: 2_000, precision: 1.0 };
+  it.each(["reload", "agent", "unmount"])(
+    "discards stale history after %s",
+    async (change) => {
+      const response = deferred<{
+        fingerprint: string;
+        history: (typeof historyRecord)[];
+      }>();
+      vi.spyOn(api, "getRerankerHistory").mockReturnValue(response.promise);
+      const { result, unmount } = renderVerificationHook();
+      let pending!: Promise<void>;
+      await act(async () => {
+        pending = result.current.loadHistory(
+          getRerankerConfigKey(enabledConfig),
+        );
+      });
+      if (change === "reload")
+        await act(async () => {
+          await result.current.loadHistory("");
+        });
+      if (change === "agent")
+        act(() => useAgentStore.setState({ selectedAgent: "other-agent" }));
+      if (change === "unmount") unmount();
+      response.resolve({ fingerprint, history: [historyRecord] });
+      await act(async () => {
+        await pending;
+      });
+      expect(
+        useRerankerVerificationStore.getState().historyByAgent.default,
+      ).toBeUndefined();
+    },
+  );
 
-    // The manual probe response already carries the freshly appended series.
-    await act(async () => {
-      await result.current.markVerified(321, 1.0, 5, 5);
-      result.current.setHistory([older, newer]);
-    });
-    expect(result.current.history.map((entry) => entry.ts)).toEqual([
-      1_000, 2_000,
-    ]);
-
-    // A GET that started earlier resolves afterwards with the stale series.
-    await act(async () => {
-      result.current.setHistory([older]);
-    });
-
-    expect(result.current.history.map((entry) => entry.ts)).toEqual([
-      1_000, 2_000,
-    ]);
-  });
-
-  it("multiplier-only change keeps verification config key stable", async () => {
-    const { result, rerender } = renderVerificationHook(enabledConfig);
-
-    await act(async () => {
-      await result.current.markVerified(321, 1.0, 5, 5);
-    });
+  it("multiplier-only changes preserve the verdict", async () => {
+    vi.spyOn(api, "testReranker").mockResolvedValue(probeResponse);
+    const { result, rerender } = renderVerificationHook();
+    await probe(result);
     const before =
       useRerankerVerificationStore.getState().verificationByAgent.default;
-
     rerender({ currentConfig: { ...enabledConfig, candidate_multiplier: 5 } });
-    await waitFor(() =>
-      expect(result.current.configKey).toBe(before?.configKey),
-    );
-
-    const after =
-      useRerankerVerificationStore.getState().verificationByAgent.default;
-    expect(after?.configKey).toBe(before?.configKey);
-    expect(after?.verifiedAt).toBe(before?.verifiedAt);
-    expect(after?.precision).toBe(1.0);
+    expect(result.current.testedRerankerIsCurrent).toBe(true);
+    expect(
+      useRerankerVerificationStore.getState().verificationByAgent.default,
+    ).toEqual(before);
   });
 
-  it("hides model A history when switching to model B within the same agent", async () => {
-    const { result, rerender } = renderVerificationHook(enabledConfig);
-    const fpA = `sha256:${"a".repeat(64)}`;
-
-    await act(async () => {
-      result.current.setHistory([historyRecord], fpA);
-    });
-    expect(result.current.history).toEqual([historyRecord]);
-
-    rerender({
-      currentConfig: { ...enabledConfig, model_name: "model-b" },
-    });
+  it("restores A history after switching from A to B and back", async () => {
+    mockHistory();
+    const { result, rerender } = renderVerificationHook();
+    await loadHistory(result);
+    rerender({ currentConfig: { ...enabledConfig, model_name: "model-b" } });
     expect(result.current.history).toEqual([]);
-
-    // Switching back restores model A's series.
     rerender({ currentConfig: enabledConfig });
     expect(result.current.history).toEqual([historyRecord]);
   });
 
-  it("preserves existing history when a manual probe fails", async () => {
-    vi.spyOn(api, "testReranker").mockResolvedValue({
+  it("preserves history but clears verification on a failed probe", async () => {
+    const request = vi
+      .spyOn(api, "testReranker")
+      .mockResolvedValue(probeResponse);
+    const { result } = renderVerificationHook();
+    await probe(result);
+    request.mockResolvedValue({
+      ...probeResponse,
       success: false,
-      latency_ms: 15,
       message: "upstream 503",
-      total: 0,
-      correct_count: 0,
-      precision: null,
-      cases: null,
       history: null,
     });
-    const { result } = renderVerificationHook(enabledConfig);
-
     await act(async () => {
-      await result.current.markVerified(321, 1.0, 5, 5);
-      result.current.setHistory([historyRecord], `sha256:${"a".repeat(64)}`);
+      expect(await result.current.runManualProbe(enabledConfig)).toEqual({
+        status: "failed",
+        message: "upstream 503",
+      });
     });
-
-    const outcome = await act(async () =>
-      result.current.runManualProbe(enabledConfig),
-    );
-    expect(outcome).toEqual({ status: "failed", message: "upstream 503" });
     expect(
       useRerankerVerificationStore.getState().verificationByAgent.default,
     ).toBeUndefined();
     expect(result.current.history).toEqual([historyRecord]);
   });
 
-  it("preserves existing history when a successful probe reports history_error", async () => {
+  it("preserves history when a successful probe reports history_error", async () => {
+    mockHistory();
     vi.spyOn(api, "testReranker").mockResolvedValue({
-      success: true,
-      latency_ms: 42,
-      message: "ok",
-      total: 5,
-      correct_count: 5,
-      precision: 1,
-      cases: null,
-      fingerprint: `sha256:${"a".repeat(64)}`,
+      ...probeResponse,
       history: null,
-      history_error: "Failed to save verification history: disk full",
+      history_error: "disk full",
     });
-    const { result } = renderVerificationHook(enabledConfig);
-
-    await act(async () => {
-      result.current.setHistory([historyRecord], `sha256:${"a".repeat(64)}`);
-    });
-
-    const outcome = await act(async () =>
-      result.current.runManualProbe(enabledConfig),
-    );
-    expect(outcome.status).toBe("success");
+    const { result } = renderVerificationHook();
+    await loadHistory(result);
+    await probe(result);
     expect(result.current.testedRerankerIsCurrent).toBe(true);
     expect(result.current.history).toEqual([historyRecord]);
-  });
-
-  it("invalidates a pending manual probe when unmounted", async () => {
-    let resolveProbe!: (value: RerankerTestResponse) => void;
-    vi.spyOn(api, "testReranker").mockReturnValue(
-      new Promise<RerankerTestResponse>((resolve) => {
-        resolveProbe = resolve;
-      }),
-    );
-    const { result, unmount } = renderVerificationHook(enabledConfig);
-
-    let pending!: Promise<unknown>;
-    await act(async () => {
-      pending = result.current.runManualProbe(enabledConfig);
-    });
-    unmount();
-
-    resolveProbe({
-      success: true,
-      latency_ms: 42,
-      message: "ok",
-      total: 5,
-      correct_count: 5,
-      precision: 1,
-      cases: null,
-      fingerprint: `sha256:${"a".repeat(64)}`,
-      history: [historyRecord],
-    });
-    const outcome = await pending;
-
-    expect(outcome).toEqual({ status: "stale" });
-    expect(
-      useRerankerVerificationStore.getState().verificationByAgent.default,
-    ).toBeUndefined();
   });
 });

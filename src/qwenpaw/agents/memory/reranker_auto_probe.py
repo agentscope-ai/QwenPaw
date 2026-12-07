@@ -130,7 +130,7 @@ async def probe_agent_reranker_if_due(
     reranker = await load_reranker_config(agent_id)
     if reranker is None or not (reranker.base_url or "").strip():
         return None
-    interval_hours = getattr(reranker, "auto_verify_interval_hours", 0) or 0
+    interval_hours = reranker.auto_verify_interval_hours
     if interval_hours <= 0:
         return None
 

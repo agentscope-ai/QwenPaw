@@ -34,9 +34,12 @@ describe("isRerankerConfigured", () => {
     expect(isRerankerConfigured(undefined)).toBe(false);
   });
 
-  it("mirrors load_reranker_config: api_key stays optional", () => {
-    expect(isRerankerConfigured({ ...enabledConfig, api_key: "" })).toBe(true);
-  });
+  it.each(["", "   "])(
+    "requires a nonblank API key (%j), matching the backend",
+    (api_key) => {
+      expect(isRerankerConfigured({ ...enabledConfig, api_key })).toBe(false);
+    },
+  );
 });
 
 describe("getRerankerConfigKey", () => {

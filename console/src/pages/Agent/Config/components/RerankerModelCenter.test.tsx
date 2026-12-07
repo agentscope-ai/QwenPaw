@@ -17,6 +17,10 @@ import { useRerankerVerificationStore } from "@/stores/rerankerVerificationStore
 import { renderWithProviders } from "@/test/common_setup";
 import { getRerankerConfigKey } from "./rerankerUtils";
 import { RerankerModelCenter } from "./RerankerModelCenter";
+import {
+  MemoryMaintenanceContext,
+  useMemoryMaintenance,
+} from "../memoryMaintenanceContext";
 
 const modalMocks = vi.hoisted(() => ({
   success: vi.fn(),
@@ -67,10 +71,14 @@ const historyRecord = {
 
 function Harness({
   config = enabledConfig,
+  savedConfig = enabledConfig,
 }: {
   config?: typeof enabledConfig;
+  savedConfig?: typeof enabledConfig;
 }) {
   const [form] = Form.useForm();
+  const maintenance = useMemoryMaintenance();
+  const agentId = useAgentStore((state) => state.selectedAgent) || "default";
   useEffect(() => {
     form.setFieldsValue({
       reme_light_memory_config: { reranker_config: config },
@@ -85,7 +93,14 @@ function Harness({
       <Form.Item name={["reme_light_memory_config", "reranker_config"]} hidden>
         <input />
       </Form.Item>
-      <RerankerModelCenter />
+      <MemoryMaintenanceContext.Provider
+        value={{
+          ...maintenance,
+          persistedRerankerConfig: { agentId, config: savedConfig },
+        }}
+      >
+        <RerankerModelCenter />
+      </MemoryMaintenanceContext.Provider>
     </Form>
   );
 }
@@ -194,6 +209,51 @@ describe("RerankerModelCenter verification status", () => {
     );
     expect(screen.queryByText("agentConfig.rerankerVerified")).toBeNull();
   });
+
+  it("keeps saved A history out of unsaved B after a cold remount", async () => {
+    mockHistory([historyRecord]);
+    const modelB = { ...enabledConfig, model_name: "unsaved-b" };
+    const firstMount = renderWithProviders(<Harness config={modelB} />);
+    await waitFor(() =>
+      expect(api.getRerankerHistory).toHaveBeenCalledTimes(1),
+    );
+    firstMount.unmount();
+    useRerankerVerificationStore.setState({ historyByAgent: {} });
+
+    const { rerender } = renderWithProviders(<Harness config={modelB} />);
+    await waitFor(() =>
+      expect(api.getRerankerHistory).toHaveBeenCalledTimes(2),
+    );
+    expect(
+      screen.queryByText("agentConfig.rerankerPrecisionHistoryOnly"),
+    ).toBeNull();
+    expect(
+      useRerankerVerificationStore.getState().historyByAgent.default?.[
+        getRerankerConfigKey(modelB)
+      ],
+    ).toBeUndefined();
+    rerender(<Harness config={enabledConfig} />);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("agentConfig.rerankerPrecisionHistoryOnly"),
+      ).not.toBeNull(),
+    );
+  });
+
+  it.each(["", "   "])(
+    "does not allow probing with a blank API key (%j)",
+    async (api_key) => {
+      mockHistory([]);
+      const request = vi.spyOn(api, "testReranker");
+      renderWithProviders(<Harness config={{ ...enabledConfig, api_key }} />);
+      expect(
+        screen.getByLabelText("agentConfig.rerankerTestConnection"),
+      ).toBeDisabled();
+      await clickTest();
+      expect(request).not.toHaveBeenCalled();
+      expect(screen.queryByText("agentConfig.rerankerVerified")).toBeNull();
+    },
+  );
 
   it("history is resolved by the backend, without a client fingerprint", async () => {
     const spy = mockHistory([historyRecord]);

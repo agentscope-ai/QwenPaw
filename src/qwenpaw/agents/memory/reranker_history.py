@@ -167,7 +167,7 @@ def _is_current_key(key: Any) -> bool:
     return len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
 
 
-def _load() -> dict[str, list[dict[str, Any]]]:
+def _load() -> dict[str, list[RerankerHistoryRecord]]:
     path = _history_path()
     if not path.exists():
         return {}
@@ -183,7 +183,7 @@ def _load() -> dict[str, list[dict[str, Any]]]:
     # credentials on disk. Also drop malformed entries (non-list series or
     # corrupt records such as null). Persist the cleaned file so neither
     # credentials nor corrupt records survive the next restart.
-    cleaned: dict[str, list[dict[str, Any]]] = {}
+    cleaned: dict[str, list[RerankerHistoryRecord]] = {}
     dropped_keys = 0
     dropped_records = 0
     for key, value in data.items():
@@ -192,7 +192,7 @@ def _load() -> dict[str, list[dict[str, Any]]]:
             continue
         valid_records = parse_history_series(value)
         dropped_records += len(value) - len(valid_records)
-        cleaned[key] = [record.model_dump() for record in valid_records]
+        cleaned[key] = valid_records
 
     if dropped_keys or dropped_records:
         logger.warning(
@@ -211,12 +211,19 @@ def _load() -> dict[str, list[dict[str, Any]]]:
     return cleaned
 
 
-def _write(data: dict[str, list[dict[str, Any]]]) -> None:
+def _write(data: dict[str, list[RerankerHistoryRecord]]) -> None:
     path = _history_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        serialized = {
+            key: [record.model_dump() for record in series]
+            for key, series in data.items()
+        }
+        tmp.write_text(
+            json.dumps(serialized, ensure_ascii=False),
+            encoding="utf-8",
+        )
         tmp.replace(path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -234,11 +241,11 @@ def append_record(
         raise ValueError("Invalid reranker history record")
     with _LOCK:
         data = _load()
-        series = parse_history_series(data.get(fingerprint, []))
+        series = data.get(fingerprint, [])
         series.append(validated)
         if len(series) > _MAX_ENTRIES:
             del series[: len(series) - _MAX_ENTRIES]
-        data[fingerprint] = [item.model_dump() for item in series]
+        data[fingerprint] = series
         _write(data)
         return series[-limit:] if limit > 0 else []
 
@@ -250,7 +257,7 @@ def get_history(
     """Return the most recent valid records for a fingerprint."""
     with _LOCK:
         data = _load()
-        series = parse_history_series(data.get(fingerprint, []))
+        series = data.get(fingerprint, [])
         return series[-limit:] if limit > 0 else []
 
 

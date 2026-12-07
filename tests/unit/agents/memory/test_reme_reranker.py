@@ -2,6 +2,7 @@
 """Unit tests for the reranker connectivity probe (test_reranker_model)."""
 
 import asyncio
+import json
 import socket
 import time
 from types import SimpleNamespace
@@ -703,3 +704,98 @@ def test_extract_scores_ignores_boolean_relevance_scores() -> None:
 
     assert scores is None
     assert correct is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_proxy", ["localhost", "127.0.0.1"])
+async def test_probe_uses_origin_proxy_rules_with_pinned_addresses(
+    monkeypatch,
+    no_proxy,
+) -> None:
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    direct_requests = []
+    proxy_requests = []
+    expected = {query: index for query, _, index in module._TEST_SUITE}
+
+    async def respond(reader, writer, requests):
+        try:
+            headers = await reader.readuntil(b"\r\n\r\n")
+            lines = headers.decode("ascii").split("\r\n")
+            length = next(
+                int(line.split(":", 1)[1])
+                for line in lines[1:]
+                if line.lower().startswith("content-length:")
+            )
+            payload = json.loads(await reader.readexactly(length))
+            requests.append((lines[0], lines, payload))
+            top = expected[payload["query"]]
+            body = json.dumps(
+                _results(
+                    *[
+                        0.9 if index == top else 0.1
+                        for index in range(len(payload["documents"]))
+                    ],
+                ),
+            ).encode()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                + f"Content-Length: {len(body)}\r\n".encode()
+                + b"Connection: close\r\n\r\n"
+                + body,
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    origin = await asyncio.start_server(
+        lambda reader, writer: respond(reader, writer, direct_requests),
+        "127.0.0.1",
+        0,
+    )
+    proxy = await asyncio.start_server(
+        lambda reader, writer: respond(reader, writer, proxy_requests),
+        "127.0.0.1",
+        0,
+    )
+    async with origin, proxy:
+        port = origin.sockets[0].getsockname()[1]
+        proxy_port = proxy.sockets[0].getsockname()[1]
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy_port}")
+        monkeypatch.setenv("NO_PROXY", no_proxy)
+        config = _config(base_url=f"http://localhost:{port}/v1")
+        query, documents, _ = module._TEST_SUITE[0]
+        runtime = await module.call_reranker_api(query, documents, config)
+        result = await module.test_reranker_model(config, allow_private=True)
+
+    assert runtime is not None
+    assert result.success, result.message
+    assert result.precision == 1.0
+    assert result.total == 5
+    requests = direct_requests if no_proxy == "localhost" else proxy_requests
+    assert len(requests) == 6
+    if no_proxy == "localhost":
+        assert not proxy_requests
+        assert all(
+            line == "POST /v1/rerank HTTP/1.1" for line, _, _ in requests
+        )
+    else:
+        assert not direct_requests
+        assert requests[0][0] == (
+            f"POST http://localhost:{port}/v1/rerank HTTP/1.1"
+        )
+        for request_line, headers, _ in requests[1:]:
+            assert "localhost" not in request_line
+            assert any(
+                line.lower() == f"host: localhost:{port}" for line in headers
+            )

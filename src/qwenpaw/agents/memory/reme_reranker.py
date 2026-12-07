@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from httpx._utils import URLPattern, get_environment_proxies
 
 from ...config.config import (
     RerankerConfig,
@@ -211,7 +212,7 @@ def _strip_html(text: str) -> str:
 def _redact_secret(text: str, secret: str) -> str:
     """Remove a credential from text that may echo request headers.
 
-    The console route masks the key as well, but the background sweep logs
+    The console route masks the key as well, but the scheduled probe job logs
     probe messages directly, so redaction belongs at the probe boundary.
     """
     if secret:
@@ -393,6 +394,21 @@ async def _validate_reranker_base_url(
     return targets
 
 
+def _probe_transport(base_url: str) -> httpx.AsyncHTTPTransport:
+    origin = httpx.URL(base_url.strip())
+    proxy = None
+    for pattern, candidate in sorted(
+        (URLPattern(key), value)
+        for key, value in get_environment_proxies().items()
+    ):
+        if pattern.matches(origin):
+            proxy = candidate
+            break
+    # An explicit transport prevents reselecting environment proxies using the
+    # pinned IP, while retaining HTTPX's environment-based TLS configuration.
+    return httpx.AsyncHTTPTransport(proxy=proxy)
+
+
 async def test_reranker_model(
     config: RerankerConfig,
     *,
@@ -423,7 +439,10 @@ async def test_reranker_model(
             if not config.api_key or not config.api_key.strip():
                 raise ValueError("Reranker API key is not configured")
 
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                transport=_probe_transport(config.base_url),
+            ) as client:
 
                 async def _probe(target: _ResolvedTarget) -> None:
                     nonlocal correct_count

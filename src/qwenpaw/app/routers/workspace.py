@@ -58,7 +58,6 @@ from ...agents.memory.reme_reranker import load_reranker_config
 from ...agents.memory.reranker_history import (
     RerankerHistoryRecord,
     get_history,
-    parse_history_series,
     service_fingerprint,
 )
 from ...agents.memory.agent_md_manager import AgentMdManager
@@ -160,7 +159,7 @@ class RerankerTestResponse(BaseModel):
         *,
         api_key: str = "",
         fingerprint: str = "",
-        history: list[Any] | None = None,
+        history: list[RerankerHistoryRecord] | None = None,
         history_error: str | None = None,
     ) -> "RerankerTestResponse":
         """Convert a probe result in one step, masking the API key."""
@@ -170,9 +169,7 @@ class RerankerTestResponse(BaseModel):
             if history_error:
                 history_error = history_error.replace(api_key, "***")
         response.fingerprint = fingerprint
-        response.history = (
-            parse_history_series(history) if history is not None else None
-        )
+        response.history = history
         response.history_error = history_error
         return response
 

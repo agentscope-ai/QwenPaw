@@ -156,8 +156,17 @@ def test_reme_omits_reranker_job_when_stopped_disabled_or_zero_interval() -> (
         _reranker(auto_verify_interval_hours=0),
     )
     no_url = _reme_manager_with_reranker(_reranker(base_url=""))
+    no_model = _reme_manager_with_reranker(_reranker(model_name="   "))
+    no_key = _reme_manager_with_reranker(_reranker(api_key="   "))
 
-    for manager in (stopped, disabled, zero_interval, no_url):
+    for manager in (
+        stopped,
+        disabled,
+        zero_interval,
+        no_url,
+        no_model,
+        no_key,
+    ):
         assert [
             job for job in manager.list_cron_jobs() if "reranker" in job.key
         ] == []

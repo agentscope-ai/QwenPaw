@@ -500,6 +500,7 @@ ADBPG 和 PowerContext 插件配置见[长期记忆](./memory)。
 | `auto_fin_window_hours`          | float       | `24`                             | 每次向前抓取财联社电报的滚动小时数，范围为 1–168                                                  |
 | `memory_search_enabled`          | bool        | `true`                           | 是否向智能体提供 `memory_search` 工具；不影响自动记忆搜索                                         |
 | `auto_memory_search_config`      | object      | _（见下方）_                     | 自动记忆搜索配置                                                                                  |
+| `reranker_config`                | object      | _（见下方）_                     | 记忆检索重排序配置                                                                                |
 | `embedding_model_config`         | object      | _（见下方）_                     | Embedding 模型配置                                                                                |
 | `needs_reindex`                  | bool        | `false`                          | 运行时维护的标记，表示已保存的向量空间发生变化，需要手动重建索引                                  |
 
@@ -521,6 +522,24 @@ ReMe wrapper 默认限制为**单次 Auto-Memory 最多 5 张图**，
 | ------------- | ---- | ------- | -------------------------------- |
 | `enabled`     | bool | `false` | 是否在每轮对话时自动执行记忆搜索 |
 | `max_results` | int  | `2`     | 自动搜索时最多返回的结果数       |
+
+**Reranker 配置（`reme_light_memory_config.reranker_config` 对象）：**
+
+| 字段                         | 类型   | 默认值  | 说明                                               |
+| ---------------------------- | ------ | ------- | -------------------------------------------------- |
+| `enabled`                    | bool   | `false` | 是否对记忆搜索候选结果进行重排序                   |
+| `base_url`                   | string | `""`    | OpenAI 兼容重排序服务地址，启用时必填              |
+| `model_name`                 | string | `""`    | 重排序模型名称，启用时必填                         |
+| `api_key`                    | string | `""`    | API 密钥，启用时必须包含非空白字符                 |
+| `candidate_multiplier`       | int    | `3`     | 先召回 N × 倍率条候选，再重排取前 N 条；最小为 1   |
+| `timeout`                    | float  | `10.0`  | 单次请求超时秒数，最小为 1                         |
+| `auto_verify_interval_hours` | int    | `0`     | 自动验证尝试之间的最小间隔小时数，`0` 关闭自动验证 |
+
+控制台的手动验证使用五个固定示例查询（密码重置、酒店退房、面粉计量、水星和取消订阅）。显示的百分比是这些示例中预期文档排在首位的比例，**不是对用户检索语料库的评估**。服务不可用时验证失败；相关性分数不完整时会单独提示。
+
+自动验证通过 ReMe service job 实现，仅在重排序已启用、配置完整且 `auto_verify_interval_hours` 大于 `0` 时注册。任务随对应 ReMe 实例启动和关闭，并非应用级后台遍历。任务每 30 分钟（带调度抖动）检查已保存配置和验证间隔是否到期；成功和失败的尝试均计入间隔。设为 `0` 即关闭自动验证。
+
+成功探测会将结果写入 QwenPaw 工作目录下的 `reranker_history.json`，按服务地址、API 密钥、模型和超时生成的不透明 SHA-256 指纹分组，不保存明文 API 密钥。`GET /workspace/reranker/history`（使用 `/api` 前缀）不接收 fingerprint 查询参数，由服务端根据所选智能体的已保存配置解析历史。未保存的表单修改不会选择或重新标记已保存服务的历史；仅加载历史也不会获得当前会话的“已验证”标记。
 
 **Embedding 配置（`reme_light_memory_config.embedding_model_config` 对象）：**
 

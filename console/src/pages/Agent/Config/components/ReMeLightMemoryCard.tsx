@@ -73,17 +73,17 @@ export function ReMeLightMemoryCard() {
     field,
   ];
 
-  // base_url and model_name only become required once reranking is enabled, and
-  // the rules carrying that condition are re-created by the render that follows
-  // the Switch flip. Validating inside the onChange would run against the
-  // previous render's rules (required: false) and pass silently, so the same
-  // validation is re-run after that render commits instead.
+  // Service fields become required after the enablement render commits.
   useEffect(() => {
     if (!rerankerEnabled) {
       return;
     }
     void form
-      .validateFields([rerankerPath("base_url"), rerankerPath("model_name")])
+      .validateFields([
+        rerankerPath("base_url"),
+        rerankerPath("model_name"),
+        rerankerPath("api_key"),
+      ])
       .catch(() => {
         // Rejection is the point: it records the field errors.
       });
@@ -118,6 +118,10 @@ export function ReMeLightMemoryCard() {
       },
       {
         name: rerankerPath("model_name"),
+        errors: [],
+      },
+      {
+        name: rerankerPath("api_key"),
         errors: [],
       },
       {
@@ -1016,6 +1020,13 @@ export function ReMeLightMemoryCard() {
                   "reme_light_memory_config",
                   "reranker_config",
                   "api_key",
+                ]}
+                rules={[
+                  {
+                    required: rerankerEnabled,
+                    whitespace: rerankerEnabled,
+                    message: t("agentConfig.rerankerApiKeyRequired"),
+                  },
                 ]}
                 tooltip={t("agentConfig.rerankerApiKeyTooltip")}
               >

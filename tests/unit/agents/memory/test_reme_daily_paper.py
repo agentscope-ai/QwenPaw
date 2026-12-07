@@ -260,7 +260,7 @@ def test_zh_memory_prompt_describes_the_four_memory_surfaces() -> None:
 def test_reme_declares_its_enabled_cron_jobs() -> None:
     manager = ReMeLightMemoryManager.__new__(ReMeLightMemoryManager)
     manager._reme = SimpleNamespace(is_started=True)
-    manager._load_memory_config = lambda: SimpleNamespace(
+    manager._load_memory_config = lambda: ReMeLightMemoryConfig(
         dream_cron_enabled=True,
         dream_cron="0 23 * * *",
         daily_paper_cron_enabled=True,

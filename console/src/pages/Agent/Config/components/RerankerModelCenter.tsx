@@ -8,7 +8,7 @@ import type { RerankerHistoryRecord } from "@/api/modules/agent";
 import type { RerankerConfig } from "@/api/types/agent";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { useMemoryMaintenance } from "../memoryMaintenanceContext";
-import { isRerankerConfigured } from "./rerankerUtils";
+import { getRerankerConfigKey, isRerankerConfigured } from "./rerankerUtils";
 import styles from "../index.module.less";
 import { useRerankerVerification } from "./useRerankerVerification";
 
@@ -24,7 +24,8 @@ export function RerankerModelCenter() {
   const { t } = useTranslation();
   const { modal } = useAppMessage();
   const form = Form.useFormInstance();
-  const { configLoadRevision } = useMemoryMaintenance();
+  const { configLoadRevision, persistedRerankerConfig } =
+    useMemoryMaintenance();
 
   const rerankerConfig = Form.useWatch(
     ["reme_light_memory_config", "reranker_config"],
@@ -40,7 +41,6 @@ export function RerankerModelCenter() {
     testedReranker,
     testedRerankerIsCurrent,
     history,
-    configKey,
     isMounted,
     loadHistory,
     runManualProbe,
@@ -51,25 +51,24 @@ export function RerankerModelCenter() {
   const verifiedReranker =
     testedReranker && testedReranker.verifiedAt > 0 ? testedReranker : null;
 
-  // Load the persistent verification history once per agent / config load once
-  // the form's reranker settings are populated. The backend resolves the saved
-  // agent config and computes the fingerprint itself, and the hook scopes the
-  // returned series to that service so editing to another model never shows
-  // the previous model's trend.
+  const savedConfigKey =
+    persistedRerankerConfig?.agentId === agentId
+      ? getRerankerConfigKey(persistedRerankerConfig.config)
+      : "";
   const loadedHistoryTokenRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!configKey) return;
-    const token = `${agentId}:${configLoadRevision}`;
+    const token = `${agentId}:${configLoadRevision}:${savedConfigKey}`;
     if (loadedHistoryTokenRef.current === token) return;
     loadedHistoryTokenRef.current = token;
-    void loadHistory(configKey);
-  }, [agentId, configKey, configLoadRevision, loadHistory]);
+    void loadHistory(savedConfigKey);
+  }, [agentId, savedConfigKey, configLoadRevision, loadHistory]);
 
   const testReranker = async () => {
     try {
       await form.validateFields([
         ["reme_light_memory_config", "reranker_config", "base_url"],
         ["reme_light_memory_config", "reranker_config", "model_name"],
+        ["reme_light_memory_config", "reranker_config", "api_key"],
       ]);
     } catch {
       return;

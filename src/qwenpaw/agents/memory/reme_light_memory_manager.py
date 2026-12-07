@@ -516,14 +516,13 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                     misfire_grace_seconds=600,
                 ),
             )
-        reranker = getattr(cfg, "reranker_config", None)
+        reranker = cfg.reranker_config
         if (
-            reranker is not None
-            and getattr(reranker, "enabled", False)
-            and (getattr(reranker, "base_url", "") or "").strip()
-            and (getattr(reranker, "model_name", "") or "").strip()
-            and (getattr(reranker, "api_key", "") or "").strip()
-            and (getattr(reranker, "auto_verify_interval_hours", 0) or 0) > 0
+            reranker.enabled
+            and reranker.base_url.strip()
+            and reranker.model_name.strip()
+            and reranker.api_key.strip()
+            and reranker.auto_verify_interval_hours > 0
         ):
             from .reranker_auto_probe import RERANKER_AUTO_VERIFY_CRON
 
