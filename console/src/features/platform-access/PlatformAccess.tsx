@@ -266,18 +266,17 @@ function PlatformAccessDialog() {
         {recoveryRequired && (
           <Alert type="warning" message={t("platformAccess.bindingExpired")} />
         )}
-        {connection?.node_id &&
-          connection.transport_status !== "online" &&
-          connection.last_error &&
-          connection.last_error_at && (
-            <Alert
-              type="warning"
-              message={t(`platformAccess.errors.${connection.last_error}`)}
-              description={new Date(
-                connection.last_error_at * 1000,
-              ).toLocaleString()}
-            />
-          )}
+        {connection?.transport_error && (
+          <Alert
+            type="warning"
+            message={t(
+              `platformAccess.errors.${connection.transport_error.reason}`,
+            )}
+            description={new Date(
+              connection.transport_error.occurred_at * 1000,
+            ).toLocaleString()}
+          />
+        )}
         {connection?.transport_status === "reconnecting" && (
           <Button
             loading={busy}

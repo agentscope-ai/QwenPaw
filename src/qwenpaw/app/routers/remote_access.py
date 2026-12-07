@@ -110,8 +110,7 @@ async def status(request: Request) -> dict:
     return {
         **asdict(await service.account.status()),
         "transport_status": service.supervisor.status,
-        "last_error": service.supervisor.failure_reason,
-        "last_error_at": service.supervisor.last_error_at,
+        "transport_error": service.supervisor.transport_error,
     }
 
 

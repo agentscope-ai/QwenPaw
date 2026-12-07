@@ -18,14 +18,10 @@ export interface PlatformConnection {
     | "online"
     | "reconnecting"
     | "authorization_required";
-  last_error:
-    | "authorization"
-    | "network"
-    | "closed"
-    | "service"
-    | "unknown"
-    | null;
-  last_error_at: number | null;
+  transport_error: {
+    reason: "authorization" | "network" | "closed" | "service" | "unknown";
+    occurred_at: number;
+  } | null;
 }
 
 export interface MobileLogin {

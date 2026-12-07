@@ -7,8 +7,8 @@ import asyncio
 import logging
 import random
 import time
-from dataclasses import replace
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 import httpx
 from websockets.exceptions import (
@@ -23,6 +23,14 @@ from .platform_client import PlatformRelayClient, RelayPlatformError
 from .store import RelayNodeStore
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class TransportError:
+    """Safe to return to the Console without credentials or server messages."""
+
+    reason: str
+    occurred_at: float
 
 
 class RelayNodeConnectionService:
@@ -82,18 +90,15 @@ class RelayNodeSupervisor:
         self,
         connection: RelayNodeConnectionService,
         *,
-        sleep: Callable[[float], Awaitable[None]] | None = None,
         jitter: Callable[[float], float] | None = None,
     ) -> None:
         self._connection = connection
         self._retry = asyncio.Event()
-        self._sleep = sleep or self._wait_for_retry
         self._jitter = jitter or _reconnect_jitter
         self._task: asyncio.Task[None] | None = None
         self._status = "stopped"
         self._last_error: str | None = None
-        self.failure_reason: str | None = None
-        self.last_error_at: float | None = None
+        self._failure: TransportError | None = None
 
     @property
     def status(self) -> str:
@@ -106,6 +111,11 @@ class RelayNodeSupervisor:
     def last_error(self) -> str | None:
         """Return the diagnostic error code for the current attempt."""
         return self._last_error
+
+    @property
+    def transport_error(self) -> TransportError | None:
+        """Expose a failure while the connection still needs recovery."""
+        return None if self._connection.connected else self._failure
 
     def retry_now(self) -> None:
         """Wake the backoff without interrupting an active ticket or socket."""
@@ -139,8 +149,7 @@ class RelayNodeSupervisor:
             reason = "service"
         else:
             reason = "unknown"
-        self.failure_reason = reason
-        self.last_error_at = time.time()
+        self._failure = TransportError(reason, time.time())
 
     def start(self) -> None:
         """Start one background reconnect loop if it is not running."""
@@ -156,7 +165,7 @@ class RelayNodeSupervisor:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self._status = "stopped"
-        self.failure_reason = self.last_error_at = None
+        self._failure = None
         self._retry.clear()
 
     async def _run(self) -> None:
@@ -167,7 +176,7 @@ class RelayNodeSupervisor:
                 self._status = "connecting"
                 self._last_error = None
                 await self._connection.connect_once()
-                self.failure_reason = self.last_error_at = None
+                self._failure = None
                 self._status = "reconnecting"
                 delay = 1.0
             except RelayPlatformError as exc:
@@ -193,7 +202,7 @@ class RelayNodeSupervisor:
                     self._last_error,
                     close_code,
                 )
-            await self._sleep(self._jitter(delay))
+            await self._wait_for_retry(self._jitter(delay))
             delay = min(delay * 2, 30.0)
 
 

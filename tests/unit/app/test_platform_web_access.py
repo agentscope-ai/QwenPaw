@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from fastapi import FastAPI
+from websockets.asyncio.server import serve
 
 from qwenpaw.app import auth
 from qwenpaw.app.routers.console_frontend import (
@@ -29,6 +30,7 @@ from qwenpaw.remote_access.platform_client import (
     EnrollmentToken,
     PlatformRelayClient,
     PlatformSession,
+    RelayConnectTicket,
     RegisteredNode,
     RelayPlatformError,
 )
@@ -512,9 +514,23 @@ async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
     node = RegisteredNode("node", "secret", "nonce", 1)
     store.save(replace(state, registered_node=node))
     attempts = []
+    close_socket = asyncio.Event()
+
+    async def relay(socket):
+        await socket.recv()
+        await close_socket.wait()
 
     async def ticket(_client, registered, _key):
         attempts.append(registered)
+        if len(attempts) == 2:
+            port = server.sockets[0].getsockname()[1]
+            return RelayConnectTicket(
+                "ticket",
+                f"ws://127.0.0.1:{port}",
+                60,
+                "proof",
+                "rotated",
+            )
         status = 503 if len(attempts) == 1 else 401
         raise RelayPlatformError(
             "private detail",
@@ -532,10 +548,13 @@ async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
     app.state.platform_connection = connection
     app.include_router(platform_router)
     path = "/remote-access/platform"
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://localhost",
-    ) as client:
+    async with (
+        serve(relay, "127.0.0.1", 0) as server,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+        ) as client,
+    ):
         await connection.start()
         try:
 
@@ -548,20 +567,29 @@ async def test_manual_retry_reuses_binding_and_reports_ticket_errors(
                         await asyncio.sleep(0)
 
             first = await wait_for_status("reconnecting")
-            assert first["last_error"] == "service"
-            assert first["last_error_at"] is not None
+            assert first["transport_error"]["reason"] == "service"
+            assert first["transport_error"]["occurred_at"] > 0
             cross_origin = await client.post(
                 path + "/reconnect",
                 headers={"Origin": "https://other.test"},
             )
             assert cross_origin.status_code == 403
             assert (await client.post(path + "/reconnect")).status_code == 204
+            online = await wait_for_status("online")
+            assert online["transport_error"] is None
+            assert (await client.post(path + "/reconnect")).status_code == 204
+            close_socket.set()
+            closed = await wait_for_status("reconnecting")
+            assert closed["transport_error"] is None
+            assert (await client.post(path + "/reconnect")).status_code == 204
             second = await wait_for_status("authorization_required")
-            assert second["last_error"] == "authorization"
+            assert second["transport_error"]["reason"] == "authorization"
             assert second["node_id"] == first["node_id"] == node.node_id
-            assert attempts == [node, node]
-            assert store.load().registered_node == node
+            rotated = replace(node, dpop_nonce="rotated")
+            assert attempts == [node, node, rotated]
+            assert store.load().registered_node == rotated
         finally:
+            close_socket.set()
             await connection.close()
 
 
