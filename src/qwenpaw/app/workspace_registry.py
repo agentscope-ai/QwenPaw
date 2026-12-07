@@ -37,12 +37,12 @@ class WorkspaceRegistry(MultiAgentManager):
         self._bootstrap_kwargs = bootstrap_plugins_kwargs or {}
         self._startup_plugins_ready = startup_plugins_ready
 
-    async def get_agent(self, agent_id: str) -> Any:
-        """Wait for startup plugin registration before lazy workspace creation."""
+    async def _get_agent(self, agent_id: str) -> Any:
+        """Wait for plugins inside the manager's tracked startup operation."""
         if self._startup_plugins_ready is not None:
             # A disconnected request must not cancel registration for others.
             await asyncio.shield(self._startup_plugins_ready)
-        return await super().get_agent(agent_id)
+        return await super()._get_agent(agent_id)
 
     def _create_workspace(self, agent_id: str, workspace_dir: str) -> Any:
         """Override to run bootstrap_plugins after creation."""

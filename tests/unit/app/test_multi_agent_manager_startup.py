@@ -161,6 +161,39 @@ async def test_failed_startup_registration_rejects_waiting_and_later_requests(
 
 
 @pytest.mark.asyncio
+async def test_shutdown_cancels_requests_waiting_for_startup_registration(
+    startup_registry,
+):
+    registry, ready = startup_registry
+    request = asyncio.create_task(registry.get_agent("default"))
+    await asyncio.sleep(0)
+
+    try:
+        await registry.stop_all()
+
+        assert request.cancelled()
+        assert not ready.done()
+        registry._create_workspace.assert_not_called()
+    finally:
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stopped_registry_rejects_requests_before_plugins_are_ready(
+    startup_registry,
+):
+    registry, ready = startup_registry
+    await registry.stop_all()
+
+    with pytest.raises(RuntimeError, match="Workspace manager is stopping"):
+        await asyncio.wait_for(registry.get_agent("default"), timeout=1)
+
+    assert not ready.done()
+    registry._create_workspace.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_completed_startup_keeps_missing_plugin_fallback(
     startup_registry,
 ):
