@@ -79,6 +79,7 @@ describe("incremental Console UI icon gate", () => {
     write("console/src/ui.tsx", 'import { Settings } from "lucide-react";');
     write("console/src/ui.test.tsx", 'import "react-icons";');
     write("console/src/test/setup.ts", 'import "react-icons";');
+    write("console/src/pages/Chat/tests/helper.ts", 'import "react-icons";');
     write("website/src/ui.tsx", 'import "react-icons";');
     commit("Allowed changes");
 
@@ -127,6 +128,60 @@ describe("incremental Console UI icon gate", () => {
       );
       expect(result.stderr).toContain(`console/src/icons.ts:${index + 1}:`);
     }
+  });
+
+  it("checks production modules in nested test and tests directories", () => {
+    write(
+      "console/src/App.ts",
+      'import "./pages/Settings/test/panel";\n' +
+        'import "./pages/Settings/tests/panel";',
+    );
+    write("console/src/pages/Settings/test/panel.ts", 'import "react-icons";');
+    write("console/src/pages/Settings/tests/panel.ts", 'import "react-icons";');
+    commit("Add production panels");
+
+    const result = run("HEAD^1");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "console/src/pages/Settings/test/panel.ts:1:",
+    );
+    expect(result.stderr).toContain(
+      "console/src/pages/Settings/tests/panel.ts:1:",
+    );
+  });
+
+  it("allows an unchanged legacy module to replace its barrel", () => {
+    write("console/src/plugins/index.ts", 'export * from "./host";');
+    commit("Add barrel for the legacy module");
+
+    renameSync(
+      join(directory, "console/src/plugins/host.ts"),
+      join(directory, "console/src/plugins/index.ts"),
+    );
+    commit("Replace the barrel with the legacy module");
+
+    const result = run("HEAD^1");
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  });
+
+  it("does not reuse a deleted legacy module as the baseline for two copies", () => {
+    const original = "console/src/plugins/host.ts";
+    const first = "console/src/plugins/first.ts";
+    const second = "console/src/plugins/second.ts";
+    write(first, 'export * from "./host";');
+    write(second, 'export const label = "second";');
+    commit("Add two tracked destinations");
+
+    renameSync(join(directory, original), join(directory, first));
+    write(second, legacy);
+    commit("Move the legacy module and add a second copy");
+
+    const result = run("HEAD^1");
+    expect(result.status).toBe(1);
+    expect(
+      result.stderr.match(/New reference to @ant-design\/icons/g),
+    ).toHaveLength(2);
   });
 
   it("does not grandfather a legacy reference moved from tests into production", () => {

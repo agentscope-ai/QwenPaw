@@ -23,7 +23,9 @@ function isProductionSource(path) {
     path.startsWith("console/src/") &&
     /\.[cm]?[jt]sx?$/.test(path) &&
     !/\.(?:d|test|spec)\.[cm]?[jt]sx?$/.test(path) &&
-    !/\/(?:test|tests|__tests__|__mocks__|__fixtures__)\//.test(path)
+    !path.startsWith("console/src/test/") &&
+    !path.startsWith("console/src/pages/Chat/tests/") &&
+    !/\/(?:__tests__|__mocks__|__fixtures__)\//.test(path)
   );
 }
 
@@ -124,23 +126,33 @@ function check(baseRef, targetRef) {
   const changes = git(
     "diff",
     "--no-ext-diff",
-    "--name-status",
+    "--raw",
+    "--no-abbrev",
     "-z",
     "--find-renames",
-    "--diff-filter=AMRT",
+    "--diff-filter=ADMRT",
     base,
     target,
     "--",
     "console/src/",
   ).split("\0");
-  const violations = [];
+  const deletedBlobs = new Map();
+  const changed = [];
 
   for (let i = 0; i < changes.length - 1; ) {
-    const status = changes[i++];
+    const [, , oldBlob, newBlob, status] = changes[i++].split(" ");
     const from = changes[i++];
     const to = status.startsWith("R") ? changes[i++] : from;
     if (!isProductionSource(to)) continue;
+    if (status === "D") {
+      deletedBlobs.set(oldBlob, (deletedBlobs.get(oldBlob) ?? 0) + 1);
+    } else {
+      changed.push({ status, from, to, newBlob });
+    }
+  }
 
+  const violations = [];
+  for (const { status, from, to, newBlob } of changed) {
     // Compare bindings instead of diff lines so reformatting and renames do
     // not make an existing reference new, but additional bindings still do.
     const existing = new Map();
@@ -149,11 +161,21 @@ function check(baseRef, targetRef) {
         existing.set(key, (existing.get(key) ?? 0) + 1);
       }
     }
+    const added = [];
     for (const ref of references(to, git("show", `${target}:${to}`))) {
       const remaining = existing.get(ref.key) ?? 0;
       if (remaining > 0) existing.set(ref.key, remaining - 1);
-      else violations.push(ref);
+      else added.push(ref);
     }
+
+    // Git can report an exact move over a tracked file as D + M, not R.
+    // Consume the deleted blob once so an extra copy still counts as new.
+    const availableMoves = deletedBlobs.get(newBlob) ?? 0;
+    if (status === "M" && added.length && availableMoves) {
+      deletedBlobs.set(newBlob, availableMoves - 1);
+      continue;
+    }
+    for (const ref of added) violations.push(ref);
   }
 
   return violations;
