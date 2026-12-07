@@ -15,6 +15,7 @@ import { Suspense } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import i18next from "../../i18n";
 import { lazyImportWithRetry } from "../../utils/lazyWithRetry";
+import ChatPage from "../../pages/Chat/ChatRouteGate";
 import { routeRegistry } from "../../plugins/registry/store";
 import type {
   Route,
@@ -26,7 +27,6 @@ import type {
 } from "../../plugins/registry/types";
 
 // Lazy pages
-const ChatPage = lazyImportWithRetry("../../pages/Chat");
 const ChannelsPage = lazyImportWithRetry("../../pages/Control/Channels");
 const SessionsPage = lazyImportWithRetry("../../pages/Control/Sessions");
 const InboxPage = lazyImportWithRetry("../../pages/Inbox");
@@ -46,6 +46,7 @@ const EnvironmentsPage = lazyImportWithRetry(
 const OffloadPolicyPage = lazyImportWithRetry(
   "../../pages/Settings/OffloadPolicy",
 );
+const CommunityPage = lazyImportWithRetry("../../pages/Settings/Community");
 const SecurityPage = lazyImportWithRetry("../../pages/Settings/Security");
 const TokenUsagePage = lazyImportWithRetry("../../pages/Settings/TokenUsage");
 const AgentStatsPage = lazyImportWithRetry("../../pages/Settings/AgentStats");
@@ -324,6 +325,19 @@ export const BUILTIN_ROUTES: Route[] = [
     path: "/agent-stats",
     component: AgentStatsPage,
     meta: routeMeta("nav.agentStats", "Agent Statistics", "workspace", "agent"),
+  },
+  {
+    id: "core.community",
+    path: "/community-settings",
+    component: CommunityPage,
+    meta: routeMeta(
+      "community.title",
+      "Community",
+      "settings",
+      "global",
+      "standard",
+      "settings",
+    ),
   },
   {
     id: "core.voice-transcription",

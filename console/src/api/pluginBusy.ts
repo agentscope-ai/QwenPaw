@@ -4,7 +4,7 @@ import i18n from "../i18n";
 /** Retry a busy operation only after explicit consent to interrupt its tasks. */
 export async function requestWithPluginBusyConfirmation(
   request: (interruptTasks: boolean) => Promise<Response>,
-  action: "update" | "uninstall",
+  action: "update" | "uninstall" | "disable",
 ): Promise<Response> {
   const response = await request(false);
   if (response.status !== 409) return response;
@@ -25,6 +25,7 @@ export async function requestWithPluginBusyConfirmation(
       okText: i18n.t(`pluginManager.busy.${action}.confirm`),
       cancelText: i18n.t(`pluginManager.busy.${action}.cancel`),
       okType: "danger",
+      autoFocusButton: "cancel",
       onOk: () => resolve(true),
       onCancel: () => resolve(false),
       afterClose: () => resolve(false),
