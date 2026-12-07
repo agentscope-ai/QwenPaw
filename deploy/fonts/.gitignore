@@ -1,0 +1,7 @@
+# Font binaries (Founder / ZhongYi commercial fonts) are intentionally not
+# committed. Run `bash deploy/fonts/download.sh` before building the offline
+# image so that `COPY deploy/fonts/*.ttf` finds the files.
+*.ttf
+*.TTF
+*.otf
+*.OTF

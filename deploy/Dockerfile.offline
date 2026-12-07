@@ -10,14 +10,22 @@
 #   DOCKERFILE=deploy/Dockerfile.offline bash scripts/docker_build.sh qwenpaw:offline
 # or:
 #   docker build -f deploy/Dockerfile.offline \
-#     --build-arg QWENPAW_MANAGED_RUNTIME_BOUNDARY_VERSION=2.2.2 \
+#     --build-arg QWENPAW_MANAGED_RUNTIME_BOUNDARY_VERSION=<version> \
 #     -t qwenpaw:offline .
 #
+# The 2.3.0-baseline offline image is built from a v2.3.0 checkout: that
+# checkout carries its own deploy/Dockerfile.offline whose shared layers track
+# v2.3.0's deploy/Dockerfile, plus the same font/Office additions and
+# deploy/build-anonymous.sh as the build entrypoint.
+#
+# 公文字体 (仿宋_GB2312 / 方正小标宋简体 / 楷体_GB2312) are installed with
+# fontconfig; see deploy/fonts/README.md. 黑体/SimHei is intentionally absent.
+#
 # Keep this file in sync with `deploy/Dockerfile`: everything outside the
-# "Office / PDF toolchain" blocks below must stay identical. If that becomes a
-# maintenance burden, the alternative is an opt-in build arg in the default
-# Dockerfile, which was intentionally avoided here so the default image and its
-# build cache are unaffected.
+# explicitly marked "Office / PDF toolchain" and "公文字体" blocks below must
+# stay identical. If that becomes a maintenance burden, the alternative is an
+# opt-in build arg in the default Dockerfile, which was intentionally avoided
+# here so the default image and its build cache are unaffected.
 #
 # Base images — override with --build-arg for environments without ACR access.
 ARG NODE_IMAGE=agentscope-registry.ap-southeast-1.cr.aliyuncs.com/agentscope/node:slim
@@ -76,6 +84,7 @@ RUN apt-get update && apt-get install -y --fix-missing \
     dbus-x11 \
     fonts-wqy-zenhei \
     fonts-wqy-microhei \
+    fontconfig \
   && rm -rf /var/lib/apt/lists/* \
   && apt-get clean
 
@@ -112,10 +121,39 @@ ENV QWENPAW_RUNNING_IN_CONTAINER=1
 
 
 # -----------------------------------------------------------------------------
+# BEGIN 公文字体 (Chinese official-document fonts), registered with fontconfig.
+#   FangSong_GB2312.ttf   仿宋_GB2312 / FangSong_GB2312        正文
+#   FZXiaoBiaoSong.ttf    方正小标宋简体 / FZXiaoBiaoSong-B05S  标题
+#   KaiTi_GB2312.ttf      楷体_GB2312 / KaiTi_GB2312            二级标题
+# Files come from deploy/fonts/download.sh (SUIBE IT page) and are not committed
+# to git. 黑体/SimHei and 宋体/SimSun are intentionally NOT shipped: no font
+# file was provided, and no substitute alias is declared in fonts-gov.conf.
+# -----------------------------------------------------------------------------
+COPY deploy/fonts/*.ttf /usr/share/fonts/truetype/qwenpaw-gw/
+COPY deploy/config/fonts-gov.conf /etc/fonts/conf.d/99-qwenpaw-gov.conf
+RUN chmod 0644 /usr/share/fonts/truetype/qwenpaw-gw/*.ttf \
+  && fc-cache -fv /usr/share/fonts/truetype/qwenpaw-gw \
+  && for family in \
+       "仿宋_GB2312" "FangSong_GB2312" "仿宋" "仿宋GB2312" "FangSong" \
+       "楷体_GB2312" "KaiTi_GB2312" "楷体" "楷体GB2312" "KaiTi" \
+       "方正小标宋简体" "FZXiaoBiaoSong-B05S" "方正小标宋" \
+       "方正小标宋简" "FZXiaoBiaoSong"; do \
+       resolved="$(fc-match -f '%{family}\n' "$family")"; \
+       case "$resolved" in \
+         *FangSong_GB2312*|*KaiTi_GB2312*|*FZXiaoBiaoSong*) ;; \
+         *) echo "font resolution failed: ${family} -> ${resolved}" >&2; \
+            exit 1 ;; \
+       esac; \
+       printf 'fc-match %-22s -> %s\n' "$family" "$resolved"; \
+     done
+# END 公文字体.
+
+# -----------------------------------------------------------------------------
 # Office / PDF toolchain (system packages).
 # Preinstalled so the docx/pptx/xlsx/pdf skills never have to apt-install at
 # task time; see src/qwenpaw/agents/skills/{docx,pptx,xlsx,pdf}/SKILL.md for the
 # authoritative prerequisite list.
+#   ffmpeg          audio/video transcoding, ffprobe metadata and thumbnails
 #   libreoffice-*   headless `soffice`: legacy .doc/.ppt/.xls -> modern formats,
 #                   * -> PDF export, and xlsx formula recalculation
 #   pandoc          docx text extraction (incl. --track-changes=all)
@@ -124,6 +162,7 @@ ENV QWENPAW_RUNNING_IN_CONTAINER=1
 #   tesseract-ocr   OCR engine behind pytesseract, with eng + zh traineddata
 # -----------------------------------------------------------------------------
 RUN apt-get update && apt-get install -y --fix-missing --no-install-recommends \
+    ffmpeg \
     libreoffice-writer \
     libreoffice-calc \
     libreoffice-impress \
