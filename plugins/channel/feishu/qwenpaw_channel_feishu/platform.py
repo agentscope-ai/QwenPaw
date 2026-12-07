@@ -1821,14 +1821,19 @@ class LarkOapiPlatform:
         message_type = str(getattr(message, "message_type", "text") or "text")
         filter_broadcasts = chat_type == "group" and self._config.get(
             "ignore_mention_all",
-            True,
+            False,
         )
         mentioned = not filter_broadcasts and "@_all" in content
         mentions_all = False
         for mention in mentions:
             key = str(getattr(mention, "key", "") or "")
-            open_id = getattr(getattr(mention, "id", None), "open_id", "")
-            if key == "@_all" or open_id == "all":
+            mention_id = getattr(mention, "id", None)
+            open_id = getattr(mention_id, "open_id", "")
+            if (
+                key == "@_all"
+                or open_id == "all"
+                or getattr(mention_id, "user_id", "") == "all"
+            ):
                 mentions_all = True
             if self._bot_open_id and open_id == self._bot_open_id:
                 mentioned = True

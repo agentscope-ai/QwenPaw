@@ -646,7 +646,7 @@ describe("ChannelDrawer builtin channel rendering", () => {
     },
   );
 
-  it.each([undefined, false])(
+  it.each([undefined, false, true])(
     "renders and auto-saves the Feishu broadcast filter (saved: %s)",
     async (saved) => {
       const onSubmitSnapshot = vi.fn().mockResolvedValue(true);
@@ -665,7 +665,7 @@ describe("ChannelDrawer builtin channel rendering", () => {
       const ignoreMentionAll = screen.getByRole("switch", {
         name: /^channels\.ignoreMentionAll\b/,
       });
-      const checked = saved ?? true;
+      const checked = saved ?? false;
       expect(ignoreMentionAll).toHaveAttribute("aria-checked", String(checked));
       fireEvent.click(ignoreMentionAll);
       await waitFor(

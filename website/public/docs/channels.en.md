@@ -253,7 +253,7 @@ Find `channels.feishu` in your agent's `agent.json` (e.g., `~/.qwenpaw/workspace
 | `encrypt_key`            | string | `""`            | Event encryption key (optional)                                                                                                                     |
 | `verification_token`     | string | `""`            | Event verification token (optional)                                                                                                                 |
 | `share_session_in_group` | bool   | `false`         | If `true`, all members in a group share one session; if `false`, each member gets an independent session                                            |
-| `ignore_mention_all`     | bool   | `true`          | Ignore group messages that mention everyone, even if they also mention the bot directly. Available under **Channels → Feishu → Advanced Settings**. |
+| `ignore_mention_all`     | bool   | `false`         | Ignore group messages that mention everyone, even if they also mention the bot directly. Available under **Channels → Feishu → Advanced Settings**. |
 | `media_dir`              | string | `null`          | Directory for received media files                                                                                                                  |
 
 > **Tip:** Other fields (encrypt_key, verification_token, media_dir) are optional; with WebSocket mode you can omit them (defaults apply).

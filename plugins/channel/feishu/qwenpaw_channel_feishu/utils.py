@@ -281,19 +281,22 @@ def _extract_post_keys(
     return keys
 
 
+_MENTION_ALL_TOKEN = re.compile(r"(?<![A-Za-z0-9_])@_all(?![A-Za-z0-9_])")
+
+
 def has_broadcast_mention(message_type: str, content: str) -> bool:
     if message_type == "text":
         text = extract_json_key(content, "text") or ""
         return bool(
-            re.search(
-                r'(?<![A-Za-z0-9_])@_all(?![A-Za-z0-9_])|<at user_id="all">',
-                text,
-            ),
+            _MENTION_ALL_TOKEN.search(text) or '<at user_id="all">' in text,
         )
     if message_type == "post":
         return any(
             key in {"all", "@_all"}
             for key in _extract_post_keys(content, "at", "user_id")
+        ) or any(
+            _MENTION_ALL_TOKEN.search(text)
+            for text in _extract_post_keys(content, "text", "text")
         )
     return False
 

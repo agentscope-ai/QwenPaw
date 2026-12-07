@@ -246,7 +246,7 @@
 | `encrypt_key`            | string | `""`         | 消息加密密钥（可选，WebSocket 模式可不填）                                                           |
 | `verification_token`     | string | `""`         | 验证 Token（可选，WebSocket 模式可不填）                                                             |
 | `share_session_in_group` | bool   | `false`      | 为 `true` 时群成员共享一个会话；为 `false` 时每个成员独立会话                                        |
-| `ignore_mention_all`     | bool   | `true`       | 忽略含有 @所有人 的群消息，即使同一条消息也单独 @ 了机器人。可在 **频道 → 飞书 → 高级设置** 中切换。 |
+| `ignore_mention_all`     | bool   | `false`      | 忽略含有 @所有人 的群消息，即使同一条消息也单独 @ 了机器人。可在 **频道 → 飞书 → 高级设置** 中切换。 |
 | `media_dir`              | string | `null`       | 媒体文件下载目录（留空则不保存）                                                                     |
 
 > **提示：** 其他字段（encrypt_key、verification_token、media_dir）可选，WebSocket 模式可不填，有默认值。

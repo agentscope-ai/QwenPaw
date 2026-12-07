@@ -271,7 +271,7 @@ export function ChannelDrawer({
   );
   const formInitialValues: Record<string, unknown> = {
     ...(activeKey !== "console" ? { no_text_debounce: true } : {}),
-    ...(activeKey === "feishu" ? { ignore_mention_all: true } : {}),
+    ...(activeKey === "feishu" ? { ignore_mention_all: false } : {}),
     ...(activeKey === "sip" ? { sip_mode: "dev", sip_transport: "UDP" } : {}),
     ...(activeKey === "mqtt" ? { transport: "tcp", qos: "2" } : {}),
     ...initialValues,

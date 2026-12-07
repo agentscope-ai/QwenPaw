@@ -453,7 +453,7 @@ class FeishuConfig(BaseChannelConfig):
 
     streaming_enabled: bool = False
     share_session_in_group: bool = False
-    ignore_mention_all: bool = True
+    ignore_mention_all: bool = False
     # Auto-collapse the reasoning panel once a stream finishes. The panel is
     # always collapsible by hand; this only controls the automatic collapse.
     auto_collapse_thinking: bool = False

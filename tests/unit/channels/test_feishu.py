@@ -276,10 +276,20 @@ async def test_dm_and_group_mention_keep_sender_and_reply_target(
 
 
 @pytest.mark.parametrize(
-    ("message_type", "content", "mentioned"),
+    ("message_type", "content", "mentions"),
     [
-        ("text", {"text": "@_all hello"}, False),
-        ("text", {"text": '<at user_id="all">所有人</at> hello'}, False),
+        ("text", {"text": "@_all hello"}, []),
+        ("text", {"text": '<at user_id="all">所有人</at> hello'}, []),
+        (
+            "text",
+            {"text": "@_user_1 @_user_2 hello"},
+            [{"key": "@_user_2", "id": {"user_id": "all"}}],
+        ),
+        (
+            "post",
+            {"content": [[{"tag": "text", "text": "@_all hello"}]]},
+            [],
+        ),
         (
             "post",
             {
@@ -290,33 +300,37 @@ async def test_dm_and_group_mention_keep_sender_and_reply_target(
                     ],
                 ],
             },
-            True,
+            [],
         ),
     ],
+)
+@pytest.mark.parametrize(
+    "native",
+    [{"ignore_mention_all": True}],
+    indirect=True,
 )
 async def test_group_mention_all_is_dropped_before_download_or_admission(
     native,
     message_type,
     content,
-    mentioned,
+    mentions,
 ):
-    await ingress(
-        native,
-        message(
-            "broadcast",
-            group=True,
-            mentioned=mentioned,
-            kind=message_type,
-            content=content,
-        ),
+    event = message(
+        "broadcast",
+        group=True,
+        mentioned=True,
+        kind=message_type,
+        content=content,
     )
+    event["event"]["message"]["mentions"].extend(mentions)
+    await ingress(native, event)
     assert not native.peer.batches
     assert not native.rows
 
 
 @pytest.mark.parametrize(
     "native",
-    [{"ignore_mention_all": False}],
+    [{}, {"ignore_mention_all": False}],
     indirect=True,
 )
 async def test_group_mention_all_keeps_legacy_admission_when_switch_is_off(
@@ -329,6 +343,11 @@ async def test_group_mention_all_keeps_legacy_admission_when_switch_is_off(
     assert event["event_id"] == "broadcast"
 
 
+@pytest.mark.parametrize(
+    "native",
+    [{"ignore_mention_all": True}],
+    indirect=True,
+)
 async def test_group_literal_mention_all_text_is_not_a_broadcast(native):
     event = await ingress(
         native,

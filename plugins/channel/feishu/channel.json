@@ -166,7 +166,7 @@
         "type": "boolean"
       },
       "ignore_mention_all": {
-        "default": true,
+        "default": false,
         "title": "Ignore Mention All",
         "type": "boolean"
       },
