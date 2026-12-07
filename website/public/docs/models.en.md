@@ -44,9 +44,9 @@ Under **Models → Default models → Decision model**, check that Piccolo is se
 - **Tool review**. Choose **Decision Model Mode** in the agent's security settings and enable tool review in the conversation.
 - **Context compaction**. Turn on automatic context compaction in the agent's context settings, then select **Enable decision model compaction**.
 
-### Self-hosted System One decision models
+### Self-hosted SystemOne decision models
 
-1. In **Settings → Models**, open **Decision Service (TypeSafe)** and set its **Base URL** and **API key** to those of your System One-compatible service.
+1. In **Settings → Models**, open **TypeSafe** and set its **Base URL** and **API key** to those of your SystemOne-compatible service.
 2. In its model manager, add your model ID as a **Decision** model and run that model's connection test.
 3. Under **Models → Default models → Decision model**, select the newly added model.
 

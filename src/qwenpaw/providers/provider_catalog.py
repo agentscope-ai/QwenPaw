@@ -106,7 +106,7 @@ PROVIDER_DASHSCOPE = DashScopeProvider(
 
 PROVIDER_TYPESAFE = TypeSafeProvider(
     id="typesafe",
-    name="Decision Service (TypeSafe)",
+    name="TypeSafe",
     base_url="https://api.typesafe.ai",
     models=[
         ModelInfo(
