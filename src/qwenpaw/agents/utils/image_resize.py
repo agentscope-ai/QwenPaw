@@ -13,6 +13,7 @@ media later. Two properties matter more than shrinking:
 from __future__ import annotations
 
 import base64
+import copy
 import math
 from io import BytesIO
 from typing import Any
@@ -78,11 +79,15 @@ def _encode(
             method=4,
         )
     else:
-        image.convert("RGBA" if has_alpha else "RGB").save(
-            output,
-            format="PNG",
-            optimize=True,
-        )
+        # A 1-bit or indexed PNG is already far smaller than its RGB
+        # conversion. Converting unconditionally made a 596-byte 1-bit
+        # screenshot grow to 1,489 bytes when a retry shrank its side, so a
+        # smaller request could carry more bytes than the one it replaced.
+        # Keep modes PNG can encode directly; convert only the rest.
+        png_image = image
+        if image.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
+            png_image = image.convert("RGBA" if has_alpha else "RGB")
+        png_image.save(output, format="PNG", optimize=True)
     return output.getvalue()
 
 
@@ -92,7 +97,11 @@ def downscale_image_bytes(
     *,
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
     max_side: int = MAX_IMAGE_SIDE,
+    max_output_bytes: int | None = None,
+    max_output_pixels: int | None = None,
     observed_sides: list[int] | None = None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> tuple[bytes, str]:
     """Return request-sized bytes for one image.
 
@@ -105,12 +114,20 @@ def downscale_image_bytes(
     through to Pillow would reach ``thumbnail((0, 0))`` and raise
     ``ZeroDivisionError`` on an otherwise valid image.
 
+    ``max_output_bytes`` and ``max_output_pixels`` are the room left for this
+    image in the whole request. They are used on a retry so the single-image
+    fallback cannot re-encode a tiny indexed PNG into a larger RGB one and
+    send more data than the refused request.
+
     ``observed_sides`` collects the longest side of every image this call
     returns — the size the request will actually carry, not the source
     image's. A caller that has to pick a smaller rendition afterwards starts
     from the dimensions the provider really saw, so each round shrinks below
     the previous one instead of recomputing the same target from a source
-    image that never changed.
+    image that never changed. ``observed_pixels`` and ``observed_bytes``
+    record the same emitted image's pixel count and raw payload size; a
+    retry uses their sums as the previous request's budget, so a smaller
+    side limit cannot silently turn one image into a larger tiled payload.
 
     Images inside both limits, animated images, and anything the encoder
     cannot handle are returned unchanged: this can only improve the odds of
@@ -118,18 +135,25 @@ def downscale_image_bytes(
     """
 
     def _emit(data: bytes, mtype: str) -> tuple[bytes, str]:
-        """Record the longest side of what this request will carry.
+        """Record the geometry and payload of what this request will carry.
 
-        The width is read back from the bytes returned, not from the source
-        image. After a resize the caller has to learn the size that was
-        actually sent; recording the original dimensions made every later
+        The dimensions are read back from the bytes returned, not from the
+        source image. After a resize the caller has to learn the size that
+        was actually sent; recording the original dimensions made every later
         tighten recompute the same target from a 2000 px source, so the retry
-        carried 1000 px over and over.
+        carried 1000 px over and over. The total counts let a retry compare
+        whole-request output instead of only one image's side.
         """
-        if observed_sides is not None:
+        if observed_bytes is not None:
+            observed_bytes.append(len(data))
+        if observed_sides is not None or observed_pixels is not None:
             try:
                 with Image.open(BytesIO(data)) as out:
-                    observed_sides.append(max(out.size))
+                    width, height = out.size
+                    if observed_sides is not None:
+                        observed_sides.append(max(width, height))
+                    if observed_pixels is not None:
+                        observed_pixels.append(width * height)
             except (
                 Image.DecompressionBombError,
                 OSError,
@@ -149,10 +173,24 @@ def downscale_image_bytes(
             # such images untouched and the request over its inline budget.
             # ``max_bytes <= 0`` means "no byte limit", matching the
             # formatter field where 0 disables the cap.
+            width, height = opened.size
             within_bytes = max_bytes <= 0 or len(image_bytes) <= max_bytes
+            within_total_bytes = (
+                max_output_bytes is None
+                or len(image_bytes) <= max_output_bytes
+            )
+            within_total_pixels = (
+                max_output_pixels is None
+                or width * height <= max_output_pixels
+            )
             side_limited = max_side > 0
-            within_side = not side_limited or max(opened.size) <= max_side
-            if within_side and within_bytes:
+            within_side = not side_limited or max(width, height) <= max_side
+            if (
+                within_side
+                and within_bytes
+                and within_total_bytes
+                and within_total_pixels
+            ):
                 return _emit(image_bytes, media_type)
             opened.load()
             oriented = ImageOps.exif_transpose(opened) or opened
@@ -178,13 +216,30 @@ def downscale_image_bytes(
             quality_steps: tuple[int | None, ...] = (
                 (None,) if target == "image/png" else _QUALITY_STEPS
             )
+            best_data: bytes | None = None
+            best_size = len(image_bytes)
             for _ in range(_MAX_REDUCTIONS):
+                candidate_pixels = candidate.width * candidate.height
                 for quality in quality_steps:
                     encoded = _encode(candidate, target, has_alpha, quality)
-                    if encoded and (
-                        max_bytes <= 0 or len(encoded) <= max_bytes
+                    if not encoded:
+                        continue
+                    if best_data is None or len(encoded) < best_size:
+                        best_data = encoded
+                        best_size = len(encoded)
+                    if 0 < max_bytes < len(encoded):
+                        continue
+                    if (
+                        max_output_bytes is not None
+                        and len(encoded) > max_output_bytes
                     ):
-                        return _emit(encoded, target)
+                        continue
+                    if (
+                        max_output_pixels is not None
+                        and candidate_pixels > max_output_pixels
+                    ):
+                        continue
+                    return _emit(encoded, target)
                 candidate = candidate.resize(
                     (
                         max(1, candidate.width // 2),
@@ -192,6 +247,12 @@ def downscale_image_bytes(
                     ),
                     Image.Resampling.LANCZOS,
                 )
+            # No candidate met every cap. Returning the original replayed
+            # more bytes than the retry was allowed to send; returning the
+            # smallest candidate is at least a reduction, and a candidate
+            # larger than the original is never an improvement.
+            if best_data is not None and best_size < len(image_bytes):
+                return _emit(best_data, target)
     except (
         Image.DecompressionBombError,
         OSError,
@@ -238,13 +299,14 @@ def _encode_within_budget(
     return None
 
 
-def tile_image_bytes(
+def tile_image_bytes(  # pylint: disable=too-many-return-statements,too-many-branches,too-many-statements
     image_bytes: bytes,
     media_type: str,
     *,
     max_side: int,
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
     max_total_bytes: int | None = None,
+    max_total_pixels: int | None = None,
 ) -> list[tuple[bytes, str]] | None:
     """Cut a very tall image into consecutive tiles, or return ``None``.
 
@@ -260,6 +322,11 @@ def tile_image_bytes(
     it is refused here, so the caller falls back to the single-image path.
     Cutting first and letting the per-request budget drop the oldest tiles
     later would send the second half of the page and silently lose the first.
+    ``max_total_pixels`` applies the same rule to the group's pixel count:
+    a retry may lower the side limit and turn a refused single image into
+    several tiles whose combined pixels are larger than the image the
+    provider just rejected. That retry is worse, not smaller, and falls back
+    to the single-image path.
 
     ``None`` means "not a tiling case", and the caller falls back to the
     ordinary downscale. Any failure to decide or encode also returns ``None``:
@@ -274,6 +341,18 @@ def tile_image_bytes(
             if getattr(opened, "n_frames", 1) > 1:
                 return None
             width, height = opened.size
+            long_side, short_side = max(width, height), min(width, height)
+            if short_side <= 0 or long_side <= 0:
+                return None
+            # Neither orientation can need a cut: the longest side fits, or
+            # the stored shape is not tall enough to become a tall image when
+            # EXIF swaps the axes. Return before reading EXIF so a small
+            # landscape PNG is not fully decoded just to decide it needs no
+            # tiling.
+            if long_side <= max_side:
+                return None
+            if long_side <= short_side * _TILE_ASPECT_RATIO:
+                return None
             # EXIF orientation decides which side is displayed as height: a
             # JPEG stored 2000x9000 with orientation 6 shows as 9000x2000.
             # Deciding on the stored size tiled a landscape panorama and left
@@ -284,8 +363,6 @@ def tile_image_bytes(
             ):
                 width, height = height, width
             long_side, short_side = max(width, height), min(width, height)
-            if short_side <= 0 or long_side <= 0:
-                return None
             # Only very tall images are tiled. A wide panorama shrunk to the
             # side limit is still legible at a glance, and cutting it would
             # change the message shape for no gain.
@@ -310,7 +387,7 @@ def tile_image_bytes(
             # the raw count can exceed the cap while the post-narrowing count
             # fits: 2540x18410 at 1568 looks like 13 tiles before the width is
             # reduced and 8 after. Reject only when narrowing cannot help.
-            will_narrow = height >= width and width > max_side
+            will_narrow = max_side < width <= height
             if count < 2 or (count > _TILE_MAX_COUNT and not will_narrow):
                 return None
 
@@ -378,6 +455,7 @@ def tile_image_bytes(
             )
             tiles: list[tuple[bytes, str]] = []
             total_bytes = 0
+            total_pixels = 0
             start = 0
             while start < long_side:
                 end = min(long_side, start + max_side)
@@ -388,6 +466,12 @@ def tile_image_bytes(
                 )
                 piece = oriented.crop(box)
                 try:
+                    total_pixels += piece.width * piece.height
+                    if (
+                        max_total_pixels is not None
+                        and total_pixels > max_total_pixels
+                    ):
+                        return None
                     encoded = _encode_within_budget(
                         piece,
                         target,
@@ -427,7 +511,11 @@ def _rescale_source(
     *,
     max_bytes: int,
     max_side: int,
+    max_output_bytes: int | None = None,
+    max_output_pixels: int | None = None,
     observed_sides: list[int] | None = None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> tuple[str, str] | None:
     """Rescale one base64 payload.
 
@@ -450,7 +538,11 @@ def _rescale_source(
         media_type,
         max_bytes=max_bytes,
         max_side=max_side,
+        max_output_bytes=max_output_bytes,
+        max_output_pixels=max_output_pixels,
         observed_sides=observed_sides,
+        observed_pixels=observed_pixels,
+        observed_bytes=observed_bytes,
     )
     if scaled == raw and scaled_type == media_type:
         return None
@@ -464,6 +556,7 @@ def _tile_source(
     max_bytes: int,
     max_side: int,
     max_total_bytes: int | None = None,
+    max_total_pixels: int | None = None,
 ) -> list[tuple[bytes, str]] | None:
     """Decode one base64 payload and tile it, or return ``None``."""
     if not data or not media_type.startswith("image/"):
@@ -478,43 +571,59 @@ def _tile_source(
         max_side=max_side,
         max_bytes=max_bytes,
         max_total_bytes=max_total_bytes,
+        max_total_pixels=max_total_pixels,
     )
-
-
-def _encoded_long_side(data: bytes) -> int | None:
-    """Longest side of an encoded image, read from its header."""
-    try:
-        with Image.open(BytesIO(data)) as image:
-            return max(image.size)
-    except (OSError, ValueError, UnidentifiedImageError):
-        return None
 
 
 def _record_tile_sides(
     tiles: list[tuple[bytes, str]],
     observed_sides: list[int] | None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> None:
     """Record what each tile actually looks like on the wire.
 
     Without this the request looks like it carried no re-encodable image
     (the tiling branch returns before the single-image path runs), and a
     provider that rejects the sizes skips the shrink retry as pointless.
+    The per-tile payload and pixel counts feed the same whole-request
+    comparison as the single-image path.
     """
-    if observed_sides is None:
+    if (
+        observed_sides is None
+        and observed_pixels is None
+        and observed_bytes is None
+    ):
         return
     for data, _media_type in tiles:
-        side = _encoded_long_side(data)
-        if side is not None:
-            observed_sides.append(side)
+        if observed_bytes is not None:
+            observed_bytes.append(len(data))
+        if observed_sides is None and observed_pixels is None:
+            continue
+        try:
+            with Image.open(BytesIO(data)) as image:
+                width, height = image.size
+                if observed_sides is not None:
+                    observed_sides.append(max(width, height))
+                if observed_pixels is not None:
+                    observed_pixels.append(width * height)
+        except (OSError, ValueError, UnidentifiedImageError):
+            continue
 
 
-def _rescale_block(
+def _rescale_block(  # pylint: disable=too-many-return-statements
     block: Any,
     *,
     max_bytes: int,
     max_side: int,
     max_total_bytes: int | None = None,
+    max_total_pixels: int | None = None,
+    retry_budget: bool = False,
+    enforce_total_caps: bool = True,
+    dedup_media: bool = False,
     observed_sides: list[int] | None = None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> list[Any] | None:
     """Rescale one base64 image block.
 
@@ -530,15 +639,25 @@ def _rescale_block(
             return None
         data = str(source.get("data") or "")
         media_type = str(source.get("media_type") or "")
-        tiles = _tile_source(
-            data,
-            media_type,
-            max_bytes=max_bytes,
-            max_side=max_side,
-            max_total_bytes=max_total_bytes,
+        tiles = (
+            None
+            if retry_budget
+            else _tile_source(
+                data,
+                media_type,
+                max_bytes=max_bytes,
+                max_side=max_side,
+                max_total_bytes=max_total_bytes,
+                max_total_pixels=max_total_pixels,
+            )
         )
         if tiles is not None:
-            _record_tile_sides(tiles, observed_sides)
+            _record_tile_sides(
+                tiles,
+                observed_sides,
+                observed_pixels,
+                observed_bytes,
+            )
             group = f"qwenpaw-tile:{id(block)}"
             base_id = block.get("id")
             return [
@@ -558,12 +677,22 @@ def _rescale_block(
                 }
                 for index, (tile, tile_type) in enumerate(tiles)
             ]
+        # On a retry the group budget is the room left for this image. It is
+        # conservative because the total was measured before provider dedup,
+        # but the final formatted payload is verified after dedup and falls
+        # back to dropping media if even these caps cannot be met.
         replaced = _rescale_source(
             data,
             media_type,
             max_bytes=max_bytes,
             max_side=max_side,
+            max_output_bytes=(max_total_bytes if enforce_total_caps else None),
+            max_output_pixels=(
+                max_total_pixels if enforce_total_caps else None
+            ),
             observed_sides=observed_sides,
+            observed_pixels=observed_pixels,
+            observed_bytes=observed_bytes,
         )
         if replaced is None:
             return None
@@ -576,15 +705,25 @@ def _rescale_block(
             return None
         data = str(source.data or "")
         media_type = str(source.media_type or "")
-        tiles = _tile_source(
-            data,
-            media_type,
-            max_bytes=max_bytes,
-            max_side=max_side,
-            max_total_bytes=max_total_bytes,
+        tiles = (
+            None
+            if retry_budget
+            else _tile_source(
+                data,
+                media_type,
+                max_bytes=max_bytes,
+                max_side=max_side,
+                max_total_bytes=max_total_bytes,
+                max_total_pixels=max_total_pixels,
+            )
         )
         if tiles is not None:
-            _record_tile_sides(tiles, observed_sides)
+            _record_tile_sides(
+                tiles,
+                observed_sides,
+                observed_pixels,
+                observed_bytes,
+            )
             group = f"qwenpaw-tile:{id(block)}"
             base_id = getattr(block, "id", None)
             return [
@@ -611,7 +750,13 @@ def _rescale_block(
             media_type,
             max_bytes=max_bytes,
             max_side=max_side,
+            max_output_bytes=(max_total_bytes if enforce_total_caps else None),
+            max_output_pixels=(
+                max_total_pixels if enforce_total_caps else None
+            ),
             observed_sides=observed_sides,
+            observed_pixels=observed_pixels,
+            observed_bytes=observed_bytes,
         )
         if replaced is None:
             return None
@@ -632,7 +777,115 @@ def _block_media_size(item: Any) -> int:
     return size if size is not None else 0
 
 
-def _sum_media_sizes(value: Any) -> int:
+def _block_media_identity(item: Any) -> tuple[str, str] | None:
+    """Identity of one inline image, matching the provider's dedup key."""
+    source = (
+        item.get("source")
+        if isinstance(item, dict)
+        else getattr(item, "source", None)
+    )
+    data = (
+        source.get("data")
+        if isinstance(source, dict)
+        else getattr(source, "data", None)
+    )
+    if not isinstance(data, str) or not data:
+        return None
+    media_type = (
+        source.get("media_type")
+        if isinstance(source, dict)
+        else getattr(source, "media_type", "")
+    ) or ""
+    return (str(media_type), data)
+
+
+def _unique_media_metrics(
+    value: Any,
+) -> dict[tuple[str, str], tuple[int, int]]:
+    """Return unique inline image (bytes, pixels) keyed by source identity."""
+    metrics: dict[tuple[str, str], tuple[int, int]] = {}
+    seen: set[int] = set()
+
+    def walk(node: Any) -> None:
+        if node is None or isinstance(node, (str, bytes)):
+            return
+        node_id = id(node)
+        if node_id in seen:
+            return
+        seen.add(node_id)
+        if isinstance(node, list):
+            for item in node:
+                key = _block_media_identity(item)
+                if (
+                    key is not None
+                    and _is_image_block(item)
+                    and key not in metrics
+                ):
+                    metrics[key] = (
+                        _block_media_size(item),
+                        _block_media_pixels(item),
+                    )
+                walk(item)
+            return
+        if isinstance(node, dict):
+            for name in ("content", "output"):
+                walk(node.get(name))
+            return
+        for attribute in ("content", "output"):
+            walk(getattr(node, attribute, None))
+
+    walk(value)
+    return metrics
+
+
+def _media_shares(
+    metrics: dict[tuple[str, str], tuple[int, int]],
+    total_bytes: int | None,
+    total_pixels: int | None,
+) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], int]]:
+    """Allocate a whole-request cap across unique source identities.
+
+    Proportional to the source's own size keeps a large duplicate from
+    consuming the room a different image needs, and does not depend on the
+    order occurrences appear in the message.
+    """
+    byte_total = sum(item[0] for item in metrics.values())
+    pixel_total = sum(item[1] for item in metrics.values())
+    byte_shares: dict[tuple[str, str], int] = {}
+    pixel_shares: dict[tuple[str, str], int] = {}
+    if total_bytes is not None and byte_total > 0:
+        for key, (own_bytes, _own_pixels) in metrics.items():
+            byte_shares[key] = max(1, total_bytes * own_bytes // byte_total)
+    if total_pixels is not None and pixel_total > 0:
+        for key, (_own_bytes, own_pixels) in metrics.items():
+            pixel_shares[key] = max(
+                1,
+                total_pixels * own_pixels // pixel_total,
+            )
+    return byte_shares, pixel_shares
+
+
+def _is_image_block(item: Any) -> bool:
+    """Whether one inline block carries an image."""
+    source = (
+        item.get("source")
+        if isinstance(item, dict)
+        else getattr(item, "source", None)
+    )
+    media_type = (
+        source.get("media_type")
+        if isinstance(source, dict)
+        else getattr(source, "media_type", "")
+    ) or ""
+    return str(media_type).startswith("image/")
+
+
+def _sum_media_sizes(
+    value: Any,
+    seen: set | None = None,
+    *,
+    image_only: bool = False,
+) -> int:
     """Inline-media bytes anywhere under *value*.
 
     Used to reserve what the rest of the request already spends, so a tiled
@@ -644,18 +897,29 @@ def _sum_media_sizes(value: Any) -> int:
     if isinstance(value, list):
         total = 0
         for item in value:
-            total += _block_media_size(item)
-            total += _sum_media_sizes(item)
+            key = _block_media_identity(item)
+            if seen is not None and key is not None:
+                if key in seen:
+                    continue
+                seen.add(key)
+            if not image_only or _is_image_block(item):
+                total += _block_media_size(item)
+            total += _sum_media_sizes(item, seen, image_only=image_only)
         return total
     if isinstance(value, dict):
         return sum(
-            _sum_media_sizes(value.get(key)) for key in ("content", "output")
+            _sum_media_sizes(value.get(key), seen, image_only=image_only)
+            for key in ("content", "output")
         )
     total = 0
     for attribute in ("content", "output"):
         nested = getattr(value, attribute, None)
         if isinstance(nested, list):
-            total += _sum_media_sizes(nested)
+            total += _sum_media_sizes(
+                nested,
+                seen,
+                image_only=image_only,
+            )
     return total
 
 
@@ -664,14 +928,91 @@ def _replacement_media_bytes(blocks: list[Any]) -> int:
     return sum(_block_media_size(block) for block in blocks)
 
 
+def _block_media_pixels(item: Any) -> int:
+    """Pixel count of one inline image block, or 0 when it has none.
+
+    Only base64 sources are decoded: those are the blocks the tiling path can
+    multiply. A remote URL is forwarded verbatim and cannot be cut here.
+    """
+    source = (
+        item.get("source")
+        if isinstance(item, dict)
+        else getattr(item, "source", None)
+    )
+    data = (
+        source.get("data")
+        if isinstance(source, dict)
+        else getattr(source, "data", None)
+    )
+    if not isinstance(data, str) or not data:
+        return 0
+    try:
+        raw = base64.b64decode(data, validate=True)
+        with Image.open(BytesIO(raw)) as image:
+            width, height = image.size
+    except (
+        Image.DecompressionBombError,
+        OSError,
+        UnidentifiedImageError,
+        ValueError,
+    ):
+        return 0
+    return width * height
+
+
+def _sum_media_pixels(value: Any, seen: set | None = None) -> int:
+    """Pixel count of every inline image under *value*.
+
+    Mirrors :func:`_sum_media_sizes` so the retry cap accounts for the whole
+    request, not just the image that happened to be cut.
+    """
+    if isinstance(value, list):
+        total = 0
+        for item in value:
+            key = _block_media_identity(item)
+            if seen is not None and key is not None:
+                if key in seen:
+                    continue
+                seen.add(key)
+            total += _block_media_pixels(item)
+            total += _sum_media_pixels(item, seen)
+        return total
+    if isinstance(value, dict):
+        return sum(
+            _sum_media_pixels(value.get(key), seen)
+            for key in ("content", "output")
+        )
+    total = 0
+    for attribute in ("content", "output"):
+        nested = getattr(value, attribute, None)
+        if isinstance(nested, list):
+            total += _sum_media_pixels(nested, seen)
+    return total
+
+
+def _replacement_media_pixels(blocks: list[Any]) -> int:
+    """Pixels one replacement block list will carry."""
+    return sum(_block_media_pixels(block) for block in blocks)
+
+
 def _rescale_value(
     value: Any,
     *,
     max_bytes: int,
     max_side: int,
     max_total_bytes: int | None = None,
+    max_total_pixels: int | None = None,
+    retry_budget: bool = False,
+    enforce_total_caps: bool = True,
+    dedup_media: bool = False,
+    media_cache: dict[tuple[str, str], list[Any] | None] | None = None,
+    byte_shares: dict[tuple[str, str], int] | None = None,
+    pixel_shares: dict[tuple[str, str], int] | None = None,
     remaining: list[int] | None = None,
+    pixel_remaining: list[int] | None = None,
     observed_sides: list[int] | None = None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> int:
     """Recursively rescale base64 images in messages and tool results.
 
@@ -682,39 +1023,102 @@ def _rescale_value(
     rescaled, in a one-element list so recursive calls share it. It is
     updated on every replacement: a second tall image has to be cut against
     what the first one actually became, not against the source image it
-    replaced.
+    replaced. ``pixel_remaining`` is the same ledger for the retry's total
+    pixel cap.
     """
     if isinstance(value, list):
         total = 0
         index = 0
         while index < len(value):
             item = value[index]
+            key = (
+                _block_media_identity(item)
+                if dedup_media and media_cache is not None
+                else None
+            )
+            if (
+                key is not None
+                and media_cache is not None
+                and key in media_cache
+            ):
+                cached = media_cache[key]
+                if cached is None:
+                    index += 1
+                    continue
+                clone = copy.deepcopy(cached)
+                value[index : index + 1] = clone
+                total += 1
+                index += len(clone)
+                continue
             own = _block_media_size(item)
+            own_pixels = (
+                _block_media_pixels(item)
+                if max_total_pixels is not None
+                else 0
+            )
             group_budget = max_total_bytes
-            if max_total_bytes is not None and remaining is not None:
+            if (
+                key is not None
+                and byte_shares is not None
+                and key in byte_shares
+            ):
+                group_budget = byte_shares[key]
+            elif max_total_bytes is not None and remaining is not None:
                 # Cut against the room this image has after the rest of the
                 # request, including the tiles an earlier image became.
                 group_budget = max(0, remaining[0] + own)
+            group_pixel_budget = max_total_pixels
+            if (
+                key is not None
+                and pixel_shares is not None
+                and key in pixel_shares
+            ):
+                group_pixel_budget = pixel_shares[key]
+            elif max_total_pixels is not None and pixel_remaining is not None:
+                group_pixel_budget = max(0, pixel_remaining[0] + own_pixels)
             replacement = _rescale_block(
                 item,
                 max_bytes=max_bytes,
                 max_side=max_side,
                 max_total_bytes=group_budget,
+                max_total_pixels=group_pixel_budget,
+                retry_budget=retry_budget,
+                enforce_total_caps=enforce_total_caps,
                 observed_sides=observed_sides,
+                observed_pixels=observed_pixels,
+                observed_bytes=observed_bytes,
             )
             if replacement is None:
+                if key is not None and media_cache is not None:
+                    media_cache[key] = None
                 total += _rescale_value(
                     item,
                     max_bytes=max_bytes,
                     max_side=max_side,
                     max_total_bytes=max_total_bytes,
+                    max_total_pixels=max_total_pixels,
+                    retry_budget=retry_budget,
+                    enforce_total_caps=enforce_total_caps,
+                    dedup_media=dedup_media,
+                    media_cache=media_cache,
+                    byte_shares=byte_shares,
+                    pixel_shares=pixel_shares,
                     remaining=remaining,
+                    pixel_remaining=pixel_remaining,
                     observed_sides=observed_sides,
+                    observed_pixels=observed_pixels,
+                    observed_bytes=observed_bytes,
                 )
                 index += 1
             else:
+                if key is not None and media_cache is not None:
+                    media_cache[key] = replacement
                 if remaining is not None:
                     remaining[0] -= _replacement_media_bytes(replacement) - own
+                if pixel_remaining is not None:
+                    pixel_remaining[0] -= (
+                        _replacement_media_pixels(replacement) - own_pixels
+                    )
                 value[index : index + 1] = replacement
                 total += 1
                 index += len(replacement)
@@ -727,8 +1131,18 @@ def _rescale_value(
                 max_bytes=max_bytes,
                 max_side=max_side,
                 max_total_bytes=max_total_bytes,
+                max_total_pixels=max_total_pixels,
+                retry_budget=retry_budget,
+                enforce_total_caps=enforce_total_caps,
+                dedup_media=dedup_media,
+                media_cache=media_cache,
+                byte_shares=byte_shares,
+                pixel_shares=pixel_shares,
                 remaining=remaining,
+                pixel_remaining=pixel_remaining,
                 observed_sides=observed_sides,
+                observed_pixels=observed_pixels,
+                observed_bytes=observed_bytes,
             )
             for key in ("content", "output")
         )
@@ -742,8 +1156,18 @@ def _rescale_value(
                 max_bytes=max_bytes,
                 max_side=max_side,
                 max_total_bytes=max_total_bytes,
+                max_total_pixels=max_total_pixels,
+                retry_budget=retry_budget,
+                enforce_total_caps=enforce_total_caps,
+                dedup_media=dedup_media,
+                media_cache=media_cache,
+                byte_shares=byte_shares,
+                pixel_shares=pixel_shares,
                 remaining=remaining,
+                pixel_remaining=pixel_remaining,
                 observed_sides=observed_sides,
+                observed_pixels=observed_pixels,
+                observed_bytes=observed_bytes,
             )
     return total
 
@@ -754,30 +1178,152 @@ def downscale_oversized_images(
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
     max_side: int = MAX_IMAGE_SIDE,
     max_total_bytes: int | None = None,
+    max_total_pixels: int | None = None,
+    cumulative_total_bytes: int | None = None,
+    retry_budget: bool = False,
+    enforce_total_caps: bool = True,
+    dedup_media: bool = False,
     observed_sides: list[int] | None = None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> int:
     """Rescale oversized images on a request copy. Returns the count changed.
 
     The two limits are passed in rather than read from module constants so a
     provisioned formatter and this pass cannot disagree about what fits.
     ``max_total_bytes`` is the per-request media budget; a tiled image is only
-    cut when all of its tiles fit inside it.
+    cut when all of its tiles fit inside it. ``max_total_pixels`` is the same
+    whole-request cap in pixels, used by a retry that must not grow the
+    payload it is replacing. ``retry_budget`` disables tiling on that retry:
+    a smaller side can split one image into a larger group, while a
+    single-image downscale reduces both measured quantities.
+    ``dedup_media`` makes identical sources share one scaled rendition and
+    one budget entry, matching the provider's dedup key; without it, earlier
+    copies consume the budget and later copies are encoded at another size.
 
     ``observed_sides`` collects the longest side of every image inspected,
     including the ones that already fit, so a caller that has to choose a
     smaller rendition afterwards knows what the provider was looking at.
+    ``observed_pixels`` and ``observed_bytes`` collect the matching geometry
+    and payload totals for the whole request.
     """
+    byte_seen = set() if dedup_media else None
+    pixel_seen = set() if dedup_media else None
     remaining = None
     if max_total_bytes is not None:
-        remaining = [max_total_bytes - _sum_media_sizes(msgs)]
-    return _rescale_value(
+        remaining = [
+            max_total_bytes
+            - _sum_media_sizes(
+                msgs,
+                seen=byte_seen,
+                image_only=retry_budget,
+            ),
+        ]
+    pixel_remaining = None
+    if max_total_pixels is not None:
+        pixel_remaining = [
+            max_total_pixels - _sum_media_pixels(msgs, seen=pixel_seen),
+        ]
+    media_cache = {} if dedup_media else None
+    unique_media = len(_unique_media_metrics(msgs)) if dedup_media else 0
+    enforce_total_caps = retry_budget and (
+        not dedup_media or unique_media <= 1
+    )
+    byte_shares = None
+    pixel_shares = None
+    if dedup_media and retry_budget:
+        byte_shares, pixel_shares = _media_shares(
+            _unique_media_metrics(msgs),
+            max_total_bytes,
+            max_total_pixels,
+        )
+    total = _rescale_value(
         msgs,
         max_bytes=max_bytes,
         max_side=max_side,
         max_total_bytes=max_total_bytes,
+        max_total_pixels=max_total_pixels,
+        retry_budget=retry_budget,
+        enforce_total_caps=enforce_total_caps,
+        dedup_media=dedup_media,
+        media_cache=media_cache,
+        byte_shares=byte_shares,
+        pixel_shares=pixel_shares,
         remaining=remaining,
+        pixel_remaining=pixel_remaining,
         observed_sides=observed_sides,
+        observed_pixels=observed_pixels,
+        observed_bytes=observed_bytes,
     )
+    if not (retry_budget and dedup_media and unique_media > 1):
+        return total
+    if max_total_bytes is None and max_total_pixels is None:
+        return total
+
+    def _over_budget() -> bool:
+        # The retry budget is measured in image bytes: the formatter's
+        # refused totals exclude a PDF or other non-image block. The
+        # cumulative request budget is also checked against the images that
+        # survive it; a PDF the formatter will cull must not drive image
+        # shrinking. Folding that PDF into either denominator shrinks two
+        # distinct images until their marks disappear and dedup merges them.
+        if (
+            max_total_bytes is not None
+            and _sum_media_sizes(
+                msgs,
+                seen=set(),
+                image_only=True,
+            )
+            > max_total_bytes
+        ):
+            return True
+        if (
+            max_total_pixels is not None
+            and _sum_media_pixels(msgs, seen=set()) > max_total_pixels
+        ):
+            return True
+        return (
+            cumulative_total_bytes is not None
+            and _sum_media_sizes(msgs, seen=set(), image_only=True)
+            > cumulative_total_bytes
+        )
+
+    # The formatter applies its cumulative budget after this pass and drops
+    # images before the formatter-level re-shrink can see them. Shrink the
+    # candidates here, before that deletion, using the whole budget rather
+    # than a fixed per-image share. Re-running the pass from the already
+    # scaled copy also lets one image use the room another image released.
+    # Do not stop after a fixed number of rounds: a candidate can grow at
+    # one side and fit at the next, so the boundary itself moves.
+    side = max_side
+    while _over_budget() and side > 1:
+        side = max(1, side // 2)
+        for observed in (
+            observed_sides,
+            observed_pixels,
+            observed_bytes,
+        ):
+            if observed is not None:
+                del observed[:]
+        _rescale_value(
+            msgs,
+            max_bytes=max_bytes,
+            max_side=side,
+            max_total_bytes=None,
+            max_total_pixels=None,
+            retry_budget=True,
+            enforce_total_caps=False,
+            dedup_media=True,
+            media_cache={},
+            byte_shares=None,
+            pixel_shares=None,
+            remaining=None,
+            pixel_remaining=None,
+            observed_sides=observed_sides,
+            observed_pixels=observed_pixels,
+            observed_bytes=observed_bytes,
+        )
+    return total
 
 
 async def downscale_oversized_images_async(
@@ -786,7 +1332,14 @@ async def downscale_oversized_images_async(
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
     max_side: int = MAX_IMAGE_SIDE,
     max_total_bytes: int | None = None,
+    max_total_pixels: int | None = None,
+    cumulative_total_bytes: int | None = None,
+    retry_budget: bool = False,
+    enforce_total_caps: bool = True,
+    dedup_media: bool = False,
     observed_sides: list[int] | None = None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> int:
     """Rescale a request copy without blocking the event loop.
 
@@ -801,7 +1354,13 @@ async def downscale_oversized_images_async(
         max_bytes=max_bytes,
         max_side=max_side,
         max_total_bytes=max_total_bytes,
+        max_total_pixels=max_total_pixels,
+        cumulative_total_bytes=cumulative_total_bytes,
+        retry_budget=retry_budget,
+        dedup_media=dedup_media,
         observed_sides=observed_sides,
+        observed_pixels=observed_pixels,
+        observed_bytes=observed_bytes,
     )
 
 

@@ -9,6 +9,7 @@ cut into consecutive tiles instead, so each part is read at full resolution.
 
 import base64
 from io import BytesIO
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
@@ -16,6 +17,7 @@ from agentscope.message import Base64Source, DataBlock, Msg
 
 from qwenpaw.agents.utils.image_resize import (
     _rescale_block,
+    downscale_image_bytes,
     downscale_oversized_images,
     tile_image_bytes,
 )
@@ -98,6 +100,84 @@ def test_does_not_tile_when_the_short_side_stays_readable() -> None:
     # 600 * 5000 / 4000 == 750 px short side: still readable, no tiling.
     assert (
         tile_image_bytes(raw, "image/png", max_side=5000, max_bytes=0) is None
+    )
+
+
+def test_a_small_landscape_png_is_rejected_before_exif() -> None:
+    """A shape that cannot become tall must not pay for an EXIF read.
+
+    ``getexif`` on a PNG may force a full decode because its eXIf chunk can
+    trail the image data. A 640x480 image is not a tiling candidate in either
+    orientation, so the decision belongs before that call.
+    """
+    raw = _png(640, 480)
+
+    with patch.object(
+        Image.Image,
+        "getexif",
+        side_effect=AssertionError("EXIF must not be read"),
+    ):
+        assert (
+            tile_image_bytes(raw, "image/png", max_side=512, max_bytes=0)
+            is None
+        )
+
+
+def _one_bit_png(width: int, height: int) -> bytes:
+    """A 1-bit PNG whose RGB conversion is larger than the indexed image."""
+    image = Image.new("1", (width, height), 1)
+    draw = ImageDraw.Draw(image)
+    for y in range(0, height, 16):
+        draw.line([(0, y), (width, y)], fill=0)
+    buffer = BytesIO()
+    image.save(buffer, format="PNG", optimize=True)
+    image.close()
+    return buffer.getvalue()
+
+
+def test_a_retry_budget_keeps_an_indexed_png_small() -> None:
+    """The single-image fallback must obey the retry's total byte budget.
+
+    A 1024x1024 1-bit PNG can be smaller than its RGB re-encode. Without
+    preserving the indexed mode, shrinking the side to 512 produced 1,489 B
+    for a request whose previous payload was 596 B.
+    """
+    raw = _one_bit_png(1024, 1024)
+    budget = len(raw) - 1
+
+    output, media_type = downscale_image_bytes(
+        raw,
+        "image/png",
+        max_bytes=0,
+        max_side=512,
+        max_output_bytes=budget,
+        max_output_pixels=512 * 512,
+    )
+
+    assert media_type == "image/png"
+    assert len(output) <= budget
+    width, height = _size_of(output)
+    assert max(width, height) <= 512
+
+
+def test_a_retry_pixel_budget_refuses_a_larger_tile_group() -> None:
+    """A smaller side limit must not be spent on a larger tiled payload.
+
+    The reviewed 1100x4400 screenshot becomes one 1.05 MP image at a 2048 px
+    limit. Retrying at 1024 px would cut it into five tiles totalling 4.40 MP,
+    so the retry is worse than the request the provider refused.
+    """
+    raw = _tall_page(1100, 4400)
+
+    assert (
+        tile_image_bytes(
+            raw,
+            "image/png",
+            max_side=1024,
+            max_bytes=0,
+            max_total_pixels=1_048_575,
+        )
+        is None
     )
 
 
@@ -467,6 +547,73 @@ def test_tiles_report_the_sizes_that_reach_the_wire() -> None:
     assert len(observed) == len(msg.content)
     assert all(side > 0 for side in observed)
     assert all(side <= 1568 for side in observed)
+
+
+def test_a_retry_budget_keeps_the_whole_request_smaller() -> None:
+    """The reviewed 1100x4400 retry must shrink, not multiply, the payload.
+
+    At a 2048 px limit the source becomes one 512x2048 image (about 1.05 MP).
+    A retry at 1024 px used to narrow and cut it into five tiles (about
+    4.40 MP). The retry is bounded by the refused request's totals, so it
+    falls back to the single-image path.
+    """
+    raw = _tall_page(1100, 4400)
+
+    def make_message() -> Msg:
+        return Msg(
+            name="user",
+            role="user",
+            content=[
+                DataBlock(
+                    source=Base64Source(
+                        data=base64.b64encode(raw).decode("ascii"),
+                        media_type="image/png",
+                    ),
+                ),
+            ],
+        )
+
+    def totals(message: Msg) -> tuple[int, int]:
+        total_bytes = 0
+        total_pixels = 0
+        for block in message.content:
+            data = base64.b64decode(block.source.data)
+            total_bytes += len(data)
+            with Image.open(BytesIO(data)) as image:
+                total_pixels += image.width * image.height
+        return total_bytes, total_pixels
+
+    first = make_message()
+    first_bytes: list[int] = []
+    first_pixels: list[int] = []
+    downscale_oversized_images(
+        [first],
+        max_side=2048,
+        max_bytes=0,
+        observed_bytes=first_bytes,
+        observed_pixels=first_pixels,
+    )
+    assert len(first.content) == 1
+    first_total_bytes = sum(first_bytes)
+    first_total_pixels = sum(first_pixels)
+
+    second = make_message()
+    second_bytes: list[int] = []
+    second_pixels: list[int] = []
+    downscale_oversized_images(
+        [second],
+        max_side=1024,
+        max_bytes=0,
+        max_total_bytes=first_total_bytes - 1,
+        max_total_pixels=first_total_pixels - 1,
+        observed_bytes=second_bytes,
+        observed_pixels=second_pixels,
+    )
+
+    assert len(second.content) == 1, "tiling would grow the refused payload"
+    second_total_bytes, second_total_pixels = totals(second)
+    assert second_total_bytes < first_total_bytes
+    assert second_total_pixels < first_total_pixels
 
 
 def _jpeg_with_orientation(size: tuple[int, int], orientation: int) -> bytes:

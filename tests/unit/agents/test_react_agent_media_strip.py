@@ -1947,6 +1947,47 @@ def test_a_later_call_reuses_the_accepted_rendition() -> None:
     assert formatter.max_image_side == 1000
 
 
+def test_a_retry_records_the_totals_it_must_stay_below() -> None:
+    """The retry cap comes from the refused request, not the configured cap.
+
+    A smaller side limit can tile one image into several; the formatter has
+    to know the previous request's whole-request bytes and pixels so tiling
+    cannot make the retry larger.
+    """
+    agent, formatter = _tightening_agent()
+    formatter._qwenpaw_last_wire_max_image_side = 2048
+    formatter._qwenpaw_last_wire_resizable_images = 1
+    formatter._qwenpaw_last_wire_total_image_bytes = 5702
+    formatter._qwenpaw_last_wire_total_image_pixels = 1_048_576
+
+    saved = agent._tighten_media_limits()
+
+    assert saved is not None
+    assert formatter._qwenpaw_media_retry_total_bytes == 5702
+    assert formatter._qwenpaw_media_retry_total_pixels == 1_048_576
+    agent._restore_media_limits(saved)
+    assert formatter._qwenpaw_media_retry_total_bytes == 0
+    assert formatter._qwenpaw_media_retry_total_pixels == 0
+
+
+def test_media_retry_requires_an_actual_shrink() -> None:
+    """Media rejection must require less than the refused payload."""
+    agent, formatter = _tightening_agent()
+    formatter._qwenpaw_last_wire_max_image_side = 2048
+    formatter._qwenpaw_last_wire_resizable_images = 1
+    formatter._qwenpaw_last_wire_total_image_bytes = 5702
+    formatter._qwenpaw_last_wire_total_image_pixels = 1_048_576
+
+    saved = agent._tighten_media_limits(enforce_payload_check=True)
+
+    assert saved is not None
+    assert formatter._qwenpaw_media_retry_must_shrink is True
+    assert formatter._qwenpaw_media_retry_total_bytes == 5702
+    assert formatter._qwenpaw_media_retry_total_pixels == 1_048_576
+    agent._restore_media_limits(saved)
+    assert formatter._qwenpaw_media_retry_must_shrink is False
+
+
 def test_a_structured_tool_schema_error_is_not_media_recovery() -> None:
     """The failing parameter lives in the body, not in the message.
 

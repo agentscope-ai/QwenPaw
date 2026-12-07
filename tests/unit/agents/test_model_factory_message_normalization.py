@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 from io import BytesIO
+import random
 import threading
 from types import SimpleNamespace
 
@@ -35,7 +36,7 @@ try:
 except ImportError:
     GeminiChatFormatter = None
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from qwenpaw.agents import model_factory
 from qwenpaw.constant import MEDIA_UNSUPPORTED_PLACEHOLDER
@@ -109,6 +110,35 @@ async def test_video_strip_runs_before_local_media_preparation(
     assert [msg.model_dump() for msg in messages] == before
 
 
+def _tall_text_png(lines: int = 60) -> bytes:
+    """A 1100x4400 text screenshot: ~22 KiB thumbnail, ~196 KiB tiles."""
+    image = Image.new("RGB", (1100, 4400), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default()
+    text = "The quick brown fox jumps over the lazy dog 0123456789"
+    step = max(1, 4380 // lines)
+    for index in range(lines):
+        draw.text((20, 10 + index * step), text, fill="black", font=font)
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    image.close()
+    return output.getvalue()
+
+
+def _mask_png(mark: tuple[int, int]) -> bytes:
+    """A 1-bit mask with a different tiny mark in each copy."""
+    image = Image.new("1", (1024, 1024), 255)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle(
+        (mark[0], mark[1], mark[0] + 1, mark[1] + 1),
+        fill=0,
+    )
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    image.close()
+    return output.getvalue()
+
+
 def _png_bytes(size: tuple[int, int], *, compress_level: int = 6) -> bytes:
     output = BytesIO()
     Image.new("RGB", size, color="red").save(
@@ -117,6 +147,160 @@ def _png_bytes(size: tuple[int, int], *, compress_level: int = 6) -> bytes:
         compress_level=compress_level,
     )
     return output.getvalue()
+
+
+def _grid_png(size: int = 1024, period: int = 23) -> bytes:
+    """An RGB black/white grid that grows when LANCZOS adds gray edges."""
+    image = Image.new("RGB", (size, size), color="white")
+    draw = ImageDraw.Draw(image)
+    for offset in range(0, size, period):
+        draw.line([(offset, 0), (offset, size)], fill="black", width=2)
+        draw.line([(0, offset), (size, offset)], fill="black", width=2)
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    image.close()
+    return output.getvalue()
+
+
+def _cell_blocks_png(cell: int = 48) -> bytes:
+    """Color blocks: ~7.3 KiB at 1024, ~8.9 KiB at 64, ~3.1 KiB at 32."""
+    image = Image.new("RGB", (1024, 1024))
+    rng = random.Random(3)
+    for y in range(0, 1024, cell):
+        for x in range(0, 1024, cell):
+            color = (
+                rng.randrange(256),
+                rng.randrange(256),
+                rng.randrange(256),
+            )
+            image.paste(color, (x, y, x + cell, y + cell))
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    image.close()
+    return output.getvalue()
+
+
+def _dots_png(count: int = 803) -> bytes:
+    """Sparse dots: 7.6 KiB at 1024, ~11 KiB at 512, ~7 KiB at 256."""
+    image = Image.new("RGB", (1024, 1024), color="white")
+    draw = ImageDraw.Draw(image)
+    rng = random.Random(7)
+    for _ in range(count):
+        draw.point(
+            (rng.randrange(1024), rng.randrange(1024)),
+            fill="black",
+        )
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    image.close()
+    return output.getvalue()
+
+
+def _aliasing_png(dots: int = 134) -> bytes:
+    """A 7.6 KiB image whose every 1024/512/256/128 candidate grows.
+
+    Randomly colored 64 px blocks compress well at full size, but LANCZOS
+    turns their borders into gradients at every smaller side. The sparse dots
+    make the original exactly the reviewer's 7,637 B while the 128 px copy is
+    still about 13 KiB.
+    """
+    image = Image.new("RGB", (1024, 1024))
+    rng = random.Random(3)
+    for y in range(0, 1024, 64):
+        for x in range(0, 1024, 64):
+            color = (
+                rng.randrange(256),
+                rng.randrange(256),
+                rng.randrange(256),
+            )
+            image.paste(color, (x, y, x + 64, y + 64))
+    draw = ImageDraw.Draw(image)
+    for _ in range(dots):
+        draw.point(
+            (rng.randrange(1024), rng.randrange(1024)),
+            fill="black",
+        )
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    image.close()
+    return output.getvalue()
+
+
+def _uncompressed_rgba_png(size: int = 512) -> bytes:
+    """A large, poorly compressible RGBA PNG like the reviewer's fixture."""
+    data = bytes((index * 37 + 11) & 0xFF for index in range(size * size * 4))
+    image = Image.frombytes("RGBA", (size, size), data)
+    output = BytesIO()
+    image.save(output, format="PNG", compress_level=0)
+    image.close()
+    return output.getvalue()
+
+
+def _wire_document_bytes(messages) -> list[bytes]:
+    payloads = []
+
+    def walk(node):
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("type") == "file":
+            file_data = (node.get("file") or {}).get("file_data") or ""
+            _header, _, payload = file_data.partition(",")
+            if payload:
+                payloads.append(base64.b64decode(payload))
+            return
+        for name in ("content", "output"):
+            walk(node.get(name))
+
+    walk(messages)
+    return payloads
+
+
+def _wire_image_bytes(messages) -> list[bytes]:
+    payloads = []
+
+    def walk(node):
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        media_type, payload = model_factory._wire_image_payload(node)
+        if media_type.startswith("image/") and payload:
+            payloads.append(base64.b64decode(payload))
+            return
+        for name in ("content", "output"):
+            walk(node.get(name))
+
+    walk(messages)
+    return payloads
+
+
+def _wire_image_sizes(messages) -> list[tuple[int, int]]:
+    sizes = []
+
+    def walk(node):
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        media_type, payload = model_factory._wire_image_payload(node)
+        if media_type.startswith("image/") and payload:
+            raw = base64.b64decode(payload)
+            with Image.open(BytesIO(raw)) as image:
+                sizes.append(image.size)
+            return
+        for item in node.values():
+            walk(item)
+
+    walk(messages)
+    return sizes
 
 
 def _mock_remote_media(monkeypatch, content: bytes, *, headers=None):
@@ -2137,3 +2321,552 @@ async def test_a_tiled_request_stays_retryable_with_tighter_sides():
 
     assert sides
     assert max(sides) <= 900
+
+
+async def test_retry_after_dedup_uses_the_actual_wire_totals():
+    """A retry budget must count deduplicated images, not normalizer output.
+
+    Four identical 2048x2048 images fold into one on the Anthropic wire.
+    Recording the pre-format totals made the retry budget look smaller than
+    the refused request: lowering the side limit then turned the tall image
+    into five tiles, so the retry carried more bytes and pixels than the
+    request it replaced. Tiling is disabled for a retry and the final
+    formatted payload must be smaller on both measures.
+    """
+    if AnthropicChatFormatter is None:
+        pytest.skip("agentscope Anthropic formatter is unavailable")
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingAnthropicFormatter,
+        "anthropic",
+        "claude-opus-4-8",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=2048,
+        max_total_bytes=0,
+    )
+    duplicate = _png_bytes((2048, 2048))
+    tall = _png_bytes((1100, 4400))
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[_base64_data_block("image/png", duplicate) for _ in range(4)]
+        + [_base64_data_block("image/png", tall)],
+    )
+
+    first = await formatter.format([msg])
+    first_bytes = formatter._qwenpaw_last_wire_total_image_bytes
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+    assert first_bytes > 0
+    assert first_pixels > 0
+    assert model_factory._count_wire_media_blocks(first) == 2
+
+    formatter.max_image_side = 1024
+    formatter._qwenpaw_media_retry_total_bytes = first_bytes - 1
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels - 1
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 2
+    assert formatter._qwenpaw_last_wire_total_image_bytes < first_bytes
+    assert formatter._qwenpaw_last_wire_total_image_pixels < first_pixels
+
+
+async def test_identical_images_share_one_scaled_rendition():
+    """Budget must be charged per original image, not per occurrence.
+
+    Four identical 2048x2048 images and one tall image dedup to two wire
+    images. If each occurrence consumes the remaining budget in order, the
+    first copy shrinks to 256 while the later copies stay 1024, so their
+    encodings differ and Anthropic no longer folds them. The same source
+    must produce one rendition and one budget charge.
+    """
+    if AnthropicChatFormatter is None:
+        pytest.skip("agentscope Anthropic formatter is unavailable")
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingAnthropicFormatter,
+        "anthropic",
+        "claude-opus-4-8",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=2048,
+        max_total_bytes=0,
+    )
+    duplicate = _png_bytes((2048, 2048))
+    tall = _png_bytes((1100, 4400))
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[_base64_data_block("image/png", duplicate) for _ in range(4)]
+        + [_base64_data_block("image/png", tall)],
+    )
+
+    await formatter.format([msg])
+    first_bytes = formatter._qwenpaw_last_wire_total_image_bytes
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+
+    formatter.max_image_side = 1024
+    formatter._qwenpaw_media_retry_total_bytes = first_bytes - 1
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels - 1
+    formatter._qwenpaw_media_retry_must_shrink = True
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 2
+    assert sorted(_wire_image_sizes(second)) == [
+        (256, 1024),
+        (1024, 1024),
+    ]
+    assert formatter._qwenpaw_last_wire_total_image_bytes < first_bytes
+    assert formatter._qwenpaw_last_wire_total_image_pixels < first_pixels
+
+
+@pytest.mark.parametrize(
+    "base,provider,model",
+    [
+        (_CappingOpenAIFormatter, "openai", "gpt-5"),
+        (_CappingAnthropicFormatter, "anthropic", "claude-opus-4-8"),
+    ],
+)
+async def test_two_different_images_keep_both_after_retry(
+    base,
+    provider,
+    model,
+):
+    """A second image must not make the whole request drop its media.
+
+    The grid and the small icon are distinct sources, each with its own
+    proportional share. Both can fit the retry budget; the final guard must
+    not remove all media just because the pre-dedup total was larger. Run
+    both providers because only Anthropic enables source-identity dedup.
+    """
+    if base is None:
+        pytest.skip(f"agentscope {provider} formatter is unavailable")
+    formatter_class = model_factory._create_file_block_support_formatter(
+        base,
+        provider,
+        model,
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=2048,
+        max_total_bytes=0,
+    )
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[
+            _base64_data_block("image/png", _grid_png(period=16)),
+            _base64_data_block("image/png", _png_bytes((64, 64))),
+        ],
+    )
+    await formatter.format([msg])
+    first_bytes = formatter._qwenpaw_last_wire_total_image_bytes
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+
+    formatter.max_image_side = 512
+    formatter._qwenpaw_media_retry_total_bytes = first_bytes - 1
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels - 1
+    formatter._qwenpaw_media_retry_must_shrink = True
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 2
+    assert formatter._qwenpaw_last_wire_total_image_bytes < first_bytes
+    assert formatter._qwenpaw_last_wire_total_image_pixels < first_pixels
+
+
+async def test_a_second_image_can_borrow_released_budget():
+    """A compressed large image must free room for a small one.
+
+    Reviewer's Anthropic repro: A is 1024x1024, 7,637 B; B is a 512x512
+    uncompressed RGBA PNG (about 1 MiB). At 512/1 MiB, B compresses to a few
+    KiB and A fits in the freed space. Fixed per-image shares cannot borrow
+    that space and used to delete both.
+    """
+    if _CappingAnthropicFormatter is None:
+        pytest.skip("agentscope anthropic formatter is unavailable")
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingAnthropicFormatter,
+        "anthropic",
+        "claude-opus-4-8",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=1024,
+        max_total_bytes=2 * 1024 * 1024,
+    )
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[
+            _base64_data_block("image/png", _aliasing_png(134)),
+            _base64_data_block(
+                "image/png",
+                _uncompressed_rgba_png(512),
+            ),
+        ],
+    )
+    await formatter.format([msg])
+    first_bytes = formatter._qwenpaw_last_wire_total_image_bytes
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+
+    formatter.max_image_side = 512
+    formatter._qwenpaw_media_retry_total_bytes = 1024 * 1024 - 1
+    # The retry must not grow the *pixels* it replaces; the reviewer's run
+    # kept B at 512 px, so the whole-pixel cap is the refused total itself.
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels
+    formatter._qwenpaw_media_retry_must_shrink = True
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 2
+    assert formatter._qwenpaw_last_wire_total_image_bytes < first_bytes
+    assert formatter._qwenpaw_last_wire_total_image_pixels < first_pixels
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_cumulative_budget_reshrinks_before_dropping_media(reverse):
+    """A tight cumulative budget must not delete images before the retry.
+
+    Reviewer repro: a 1024 grid and a 64 px icon, max_total_bytes=8192,
+    tightened from 1024 to 512. At 512 the grid re-encodes larger; the
+    formatter's cumulative budget used to delete it before the formatter-level
+    re-shrink saw the payload. The retry must shrink the candidates first,
+    in either input order, and keep both.
+    """
+    if _CappingAnthropicFormatter is None:
+        pytest.skip("agentscope anthropic formatter is unavailable")
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingAnthropicFormatter,
+        "anthropic",
+        "claude-opus-4-8",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=1024,
+        # Keep the first request comfortably under its cap on every zlib:
+        # the fixture is ~7.7 KiB here, but compressed PNG bytes vary by
+        # platform. The retry budget below is the 8 KiB under test.
+        max_total_bytes=64 * 1024,
+    )
+    parts = [
+        _base64_data_block("image/png", _dots_png(803)),
+        _base64_data_block("image/png", _png_bytes((64, 64))),
+    ]
+    if reverse:
+        parts.reverse()
+    msg = Msg(name="user", role="user", content=parts)
+    await formatter.format([msg])
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+
+    formatter.max_image_side = 512
+    formatter._qwenpaw_media_retry_total_bytes = 8192
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels
+    formatter._qwenpaw_media_retry_must_shrink = True
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 2
+    assert formatter._qwenpaw_last_wire_total_image_bytes <= 8192
+    assert formatter._qwenpaw_last_wire_total_image_pixels <= first_pixels
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_retry_beyond_three_rounds_reaches_a_fitting_candidate(
+    reverse,
+):
+    """A fixed three-round stop leaves a fit one side away.
+
+    The cell blocks are ~7.3 KiB at 1024, ~8.9 KiB at 64, and ~3.1 KiB at
+    32. With the 8,192 B budget and a 64 px icon, the first pass is under,
+    but the retry only fits at 32. Stopping after three turns leaves the
+    cumulative budget to drop an image that a fourth turn would save.
+    """
+    if _CappingAnthropicFormatter is None:
+        pytest.skip("agentscope anthropic formatter is unavailable")
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingAnthropicFormatter,
+        "anthropic",
+        "claude-opus-4-8",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=1024,
+        max_total_bytes=8192,
+    )
+    parts = [
+        _base64_data_block("image/png", _cell_blocks_png(48)),
+        _base64_data_block("image/png", _png_bytes((64, 64))),
+    ]
+    if reverse:
+        parts.reverse()
+    msg = Msg(name="user", role="user", content=parts)
+    await formatter.format([msg])
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+
+    formatter.max_image_side = 512
+    formatter._qwenpaw_media_retry_total_bytes = 8192
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels
+    formatter._qwenpaw_media_retry_must_shrink = True
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 2
+    assert formatter._qwenpaw_last_wire_total_image_bytes <= 8192
+    assert formatter._qwenpaw_last_wire_total_image_pixels <= first_pixels
+
+
+async def test_pdf_bytes_are_not_charged_to_the_image_retry_budget():
+    """A PDF in the request must not shrink images against the image total.
+
+    Reviewer repro: two distinct 1-bit masks plus a 16,734 B PDF, an 8 MiB
+    cumulative budget, and 1,220 B of refused image bytes. The image retry
+    fits at 512 px. Counting the PDF in that budget shrinks the masks until
+    their marks vanish and dedup leaves one image.
+    """
+    if _CappingAnthropicFormatter is None:
+        pytest.skip("agentscope anthropic formatter is unavailable")
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingAnthropicFormatter,
+        "anthropic",
+        "claude-opus-4-8",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=1024,
+        max_total_bytes=8 * 1024 * 1024,
+    )
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[
+            _base64_data_block("image/png", _mask_png((100, 100))),
+            _base64_data_block("image/png", _mask_png((900, 900))),
+            _base64_data_block("application/pdf", b"x" * 16734),
+        ],
+    )
+    await formatter.format([msg])
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+
+    formatter.max_image_side = 512
+    formatter._qwenpaw_media_retry_total_bytes = 1220
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels
+    formatter._qwenpaw_media_retry_must_shrink = True
+
+    second = await formatter.format([msg])
+
+    assert len(_wire_image_sizes(second)) == 2
+    assert formatter._qwenpaw_last_wire_total_image_bytes <= 1220
+    assert formatter._qwenpaw_last_wire_total_image_pixels <= first_pixels
+
+
+async def test_pdfs_that_the_formatter_culls_do_not_drive_image_shrinking():
+    """A non-image block destined for the cumulative cutoff must not shrink.
+
+    Nine 999,354 B PDFs plus two distinct masks at the 8 MiB cumulative cap:
+    the formatter drops the oldest PDF and keeps eight plus both images.
+    Counting all nine PDFs in the shrink-stage cumulative check makes the
+    loop run to side=1, erasing the marks and letting dedup merge the images.
+    """
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingOpenAIFormatter,
+        "openai",
+        "gpt-5",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=1024,
+        max_total_bytes=8 * 1024 * 1024,
+    )
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[
+            _base64_data_block(
+                "application/pdf",
+                bytes([index]) * 999354,
+            )
+            for index in range(9)
+        ]
+        + [
+            _base64_data_block("image/png", _mask_png((100, 100))),
+            _base64_data_block("image/png", _mask_png((900, 900))),
+        ],
+    )
+    await formatter.format([msg])
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+
+    formatter.max_image_side = 512
+    formatter._qwenpaw_media_retry_total_bytes = 1220
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels
+    formatter._qwenpaw_media_retry_must_shrink = True
+
+    second = await formatter.format([msg])
+
+    images = _wire_image_bytes(second)
+    assert len(images) == 2
+    for raw in images:
+        with Image.open(BytesIO(raw)) as image:
+            assert image.convert("L").getextrema()[0] < 128
+    documents = _wire_document_bytes(second)
+    assert len(documents) == 8
+    assert all(len(document) == 999354 for document in documents)
+    assert _wire_image_sizes(second) == [(512, 512), (512, 512)]
+    final_media_bytes = sum(len(document) for document in documents) + sum(
+        len(raw) for raw in images
+    )
+    assert final_media_bytes <= 8 * 1024 * 1024
+    assert formatter._qwenpaw_last_wire_total_image_bytes <= 1220
+    assert formatter._qwenpaw_last_wire_total_image_pixels <= first_pixels
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_initial_tiling_counts_non_image_media(reverse):
+    """Initial tiling must reserve the PDFs that share the same request.
+
+    No retry is active here, so ``max_total_bytes`` is the whole-media
+    cumulative budget. A tall screenshot plus five 1,660,000 B PDFs fits as
+    one 256x1024 image and five documents. If tiling ignores the PDFs it
+    cuts five tiles, the cumulative budget culls the screenshot group or a
+    PDF, and media is lost even though the fallback image fit.
+    """
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingOpenAIFormatter,
+        "openai",
+        "gpt-5",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=1024,
+        max_total_bytes=8 * 1024 * 1024,
+    )
+    parts = [
+        _base64_data_block("image/png", _tall_text_png()),
+    ] + [
+        _base64_data_block(
+            "application/pdf",
+            bytes([index]) * 1660000,
+        )
+        for index in range(5)
+    ]
+    if reverse:
+        parts.reverse()
+    msg = Msg(name="user", role="user", content=parts)
+
+    formatted = await formatter.format([msg])
+
+    assert len(_wire_image_sizes(formatted)) == 1
+    assert len(_wire_document_bytes(formatted)) == 5
+    final_media_bytes = formatter._qwenpaw_last_wire_total_image_bytes + sum(
+        len(document) for document in _wire_document_bytes(formatted)
+    )
+    assert final_media_bytes <= 8 * 1024 * 1024
+
+
+async def test_a_retry_that_did_not_shrink_degrades_media():
+    """A media rejection must not replay the identical wire payload.
+
+    When no candidate is smaller, the retry totals equal the refused ones.
+    The formatter must treat "must shrink" as strict and drop media rather
+    than sending the same bytes again.
+    """
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingOpenAIFormatter,
+        "openai",
+        "gpt-5",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=2048,
+        max_total_bytes=0,
+    )
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[_base64_data_block("image/png", _png_bytes((64, 64)))],
+    )
+    await formatter.format([msg])
+    first_bytes = formatter._qwenpaw_last_wire_total_image_bytes
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+
+    formatter._qwenpaw_media_retry_total_bytes = first_bytes
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels
+    formatter._qwenpaw_media_retry_must_shrink = True
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 0
+    assert formatter._qwenpaw_last_wire_total_image_bytes == 0
+    assert formatter._qwenpaw_last_wire_total_image_pixels == 0
+
+
+async def test_a_retry_budget_reaches_the_single_image_fallback():
+    """An RGB PNG can grow when LANCZOS adds gray edge pixels.
+
+    The first 1024x1024 grid is about 5.2 KB. Shrinking it to 512 px with a
+    plain re-encode produced about 11 KB. The retry budget has to reach the
+    single-image fallback so it keeps shrinking until the final payload fits.
+    """
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingOpenAIFormatter,
+        "openai",
+        "gpt-5",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=2048,
+        max_total_bytes=0,
+    )
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[_base64_data_block("image/png", _grid_png())],
+    )
+
+    first = await formatter.format([msg])
+    first_bytes = formatter._qwenpaw_last_wire_total_image_bytes
+    first_pixels = formatter._qwenpaw_last_wire_total_image_pixels
+    assert first_bytes > 0
+    assert model_factory._count_wire_media_blocks(first) == 1
+
+    formatter.max_image_side = 512
+    formatter._qwenpaw_media_retry_total_bytes = first_bytes - 1
+    formatter._qwenpaw_media_retry_total_pixels = first_pixels - 1
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 1
+    assert formatter._qwenpaw_last_wire_total_image_bytes < first_bytes
+    assert formatter._qwenpaw_last_wire_total_image_pixels < first_pixels
+
+
+async def test_a_retry_budget_drops_media_when_no_candidate_fits():
+    """The final wire is the last guard when every shrink candidate is over."""
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingOpenAIFormatter,
+        "openai",
+        "gpt-5",
+        supports_multimodal=True,
+    )
+    formatter = formatter_class(
+        max_image_side=2048,
+        max_total_bytes=0,
+    )
+    msg = Msg(
+        name="user",
+        role="user",
+        content=[_base64_data_block("image/png", _grid_png())],
+    )
+    await formatter.format([msg])
+
+    formatter.max_image_side = 512
+    formatter._qwenpaw_media_retry_total_bytes = 1
+    formatter._qwenpaw_media_retry_total_pixels = 1
+
+    second = await formatter.format([msg])
+
+    assert model_factory._count_wire_media_blocks(second) == 0
+    assert formatter._qwenpaw_last_wire_total_image_bytes == 0
+    assert formatter._qwenpaw_last_wire_total_image_pixels == 0

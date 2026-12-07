@@ -376,6 +376,41 @@ def test_max_image_side_unknown_provider_is_none() -> None:
     assert reg.get_max_image_side("") is None
 
 
+def test_reload_default_registry_replaces_request_time_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refreshed catalog must be visible to formatter construction.
+
+    ``model_factory`` reads the module-level registry, while the manager
+    reloads its own instance. Reloading only the latter left new formatters
+    on the previous ``max_image_side``.
+    """
+    created = []
+
+    class FakeRegistry:
+        def __init__(self) -> None:
+            created.append(self)
+
+        def get_max_image_side(
+            self,
+            provider_id: str,
+            model_id: str | None = None,
+        ) -> int:
+            _ = provider_id, model_id
+            return 1024 if len(created) == 1 else 2048
+
+    monkeypatch.setattr(
+        capability_baseline,
+        "ExpectedCapabilityRegistry",
+        FakeRegistry,
+    )
+    monkeypatch.setattr(capability_baseline, "_default_registry", None)
+
+    assert capability_baseline.get_provider_max_image_side("openai") == 1024
+    capability_baseline.reload_default_capability_registry()
+    assert capability_baseline.get_provider_max_image_side("openai") == 2048
+
+
 def test_capability_catalog_accepts_older_schema(tmp_path: Path) -> None:
     packaged = tmp_path / "packaged.json"
     ota = tmp_path / "ota.json"

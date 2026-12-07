@@ -578,7 +578,7 @@ def omitted_media_marker(peers: list[Any]) -> Any:
     return TextBlock(type="text", text=MEDIA_UNSUPPORTED_PLACEHOLDER)
 
 
-def _strip_media_blocks_in_place(
+def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-statements,too-many-nested-blocks
     msgs: list[Msg],
     *,
     audio_only: bool = False,
@@ -832,7 +832,13 @@ async def normalize_messages_for_model_request_async(
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
     max_side: int = MAX_IMAGE_SIDE,
     max_total_bytes: int | None = None,
+    max_total_pixels: int | None = None,
+    cumulative_total_bytes: int | None = None,
+    retry_budget: bool = False,
+    dedup_media: bool = False,
     observed_sides: list[int] | None = None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> list[Msg]:
     """Prepare a provider request copy, downscaling images off the loop.
 
@@ -844,11 +850,17 @@ async def normalize_messages_for_model_request_async(
     provisioned formatter, so this pass shrinks an image to the same limits
     the formatter will later enforce. ``max_total_bytes`` is the per-request
     media budget; a tall image is only cut into tiles when the whole group
-    fits inside it.
+    fits inside it. ``max_total_pixels`` is the same request cap in pixels,
+    used when a retry must not grow the payload it replaces.
+    ``retry_budget`` disables tiling on that retry so a smaller side cannot
+    split one image into a larger group. ``dedup_media`` lets identical
+    sources share one scaled rendition and one budget entry.
 
     ``observed_sides`` collects the longest side of every image inspected,
     so a rejection can be answered with a rendition smaller than the image
     the provider refused instead of a smaller configured limit.
+    ``observed_pixels`` and ``observed_bytes`` collect the matching totals
+    so the retry can be bounded by what the refused request actually carried.
     """
     normalized = normalize_messages_for_model_request(
         msgs,
@@ -864,7 +876,13 @@ async def normalize_messages_for_model_request_async(
         max_bytes=max_bytes,
         max_side=max_side,
         max_total_bytes=max_total_bytes,
+        max_total_pixels=max_total_pixels,
+        cumulative_total_bytes=cumulative_total_bytes,
+        retry_budget=retry_budget,
+        dedup_media=dedup_media,
         observed_sides=observed_sides,
+        observed_pixels=observed_pixels,
+        observed_bytes=observed_bytes,
     )
     return normalized
 
