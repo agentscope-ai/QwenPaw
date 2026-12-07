@@ -10,7 +10,7 @@ from typing import Any, Iterable
 
 from ...schemas import Message
 from ...token_usage.turn_usage import TURN_USAGE_META_KEY
-from .context_revisions import read_revision_state
+from .context_revisions import read_revision_state, revision_retired
 from .transcript_blocks import (
     message_envelope,
     write_message_blocks,
@@ -128,7 +128,7 @@ def _project_terminal(
         "ORDER BY rowid DESC LIMIT 1",
         (session_id, turn_id),
     ).fetchone()
-    if revision is not None:
+    if revision is not None and not revision_retired(connection, revision[0]):
         connection.execute(
             "INSERT OR REPLACE INTO turn_context_revision VALUES (?, ?, ?)",
             (session_id, turn_id, revision[0]),

@@ -305,6 +305,8 @@
     "noResults": "No apps match your search",
     "loadFailed": "Failed to load apps. Please retry.",
     "appNotLoaded": "This app is not loaded yet.",
+    "appStarting": "The app is starting. It will open automatically when ready.",
+    "appStartupTimeout": "The app is taking longer than expected to start. Please try again.",
     "appLoadFailed": "The app failed to load. You can retry without affecting other apps.",
     "uninstall": "Uninstall",
     "uninstallConfirmTitle": "Uninstall app?",

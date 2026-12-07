@@ -60,6 +60,92 @@ on:
           - 'all'
 
 jobs:
+  build-wheel:
+    if: inputs.form != 'release'
+    uses: ./.github/workflows/build-wheel.yml
+
+  build-plugins:
+    if: inputs.form != 'release'
+    uses: ./.github/workflows/build-plugins.yml
+
+  resolve-plugin-baseline:
+    if: inputs.form != 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.baseline.outputs.tag }}
+      sha: ${{ steps.baseline.outputs.sha }}
+    steps:
+      - name: Resolve official release baseline
+        id: baseline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_REPO: agentscope-ai/QwenPaw
+        run: |
+          if ! tag=$(gh api --paginate --slurp "repos/$BASELINE_REPO/releases?per_page=100" |
+            jq -er '[.[][] | select(.draft == false and .published_at != null)] | max_by(.published_at).tag_name // empty') ||
+            ! git check-ref-format "refs/tags/$tag"; then
+            echo "::error::Could not resolve a published release baseline from $BASELINE_REPO"
+            exit 1
+          fi
+          encoded_tag=$(jq -rn --arg tag "$tag" '$tag | @uri')
+          if ! sha=$(gh api "repos/$BASELINE_REPO/commits/tags/$encoded_tag" --jq .sha) ||
+            [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve the commit for published tag $tag"
+            exit 1
+          fi
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
+
+  build-baseline-plugins:
+    if: inputs.form != 'release'
+    needs: resolve-plugin-baseline
+    uses: ./.github/workflows/build-plugins.yml
+    with:
+      repository: agentscope-ai/QwenPaw
+      ref: ${{ needs.resolve-plugin-baseline.outputs.sha }}
+      artifact-name: qwenpaw-plugins-baseline-dist
+
+  preflight-plugin-versions:
+    name: Check Plugin Versions Against GitHub Release
+    if: inputs.form != 'release'
+    needs: [build-wheel, build-plugins, resolve-plugin-baseline, build-baseline-plugins]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download candidate plugin ZIPs
+        uses: actions/download-artifact@v4
+        with:
+          name: qwenpaw-plugins-dist
+          path: candidate-plugins
+      - name: Download baseline plugin ZIPs
+        uses: actions/download-artifact@v4
+        with:
+          name: qwenpaw-plugins-baseline-dist
+          path: baseline-plugins
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compare plugin ZIP content
+        shell: bash
+        env:
+          BASELINE_TAG: ${{ needs.resolve-plugin-baseline.outputs.tag }}
+          BASELINE_SHA: ${{ needs.resolve-plugin-baseline.outputs.sha }}
+        run: |
+          printf 'Rebuilt baseline %s: %s\n' "$BASELINE_TAG" "$BASELINE_SHA"
+          printf 'Candidate: %s\n' "$GITHUB_SHA"
+          python -m pip install packaging
+          python scripts/pack/check_plugin_versions.py compare-release-archives \
+            --base-root baseline-plugins --candidate-root candidate-plugins
+
   unit-tests:
     name: Unit Tests - py${{ matrix.python-version }} - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -792,7 +878,7 @@ jobs:
 
   test-summary:
     name: Test Summary
-    needs: [unit-tests, contract-tests, integrated-tests, e2e-p0, e2e-p1, e2e-p2, e2e-release-gate, e2e-release-watch, frontend-tests, coverage-report, desktop-build]
+    needs: [unit-tests, contract-tests, integrated-tests, e2e-p0, e2e-p1, e2e-p2, e2e-release-gate, e2e-release-watch, frontend-tests, coverage-report, desktop-build, preflight-plugin-versions]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -847,3 +933,11 @@ jobs:
           else
             echo "✅ All tests passed"
           fi
+      - name: Check plugin version preflight result
+        if: always() && inputs.form != 'release'
+        shell: bash
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight-plugin-versions.result }}
+        run: |
+          echo "Plugin version preflight: $PREFLIGHT_RESULT"
+          test "$PREFLIGHT_RESULT" = success

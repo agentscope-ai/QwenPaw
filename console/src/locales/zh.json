@@ -304,6 +304,8 @@
     "noResults": "没有匹配的应用",
     "loadFailed": "加载应用失败，请重试。",
     "appNotLoaded": "该应用尚未加载。",
+    "appStarting": "应用正在启动，就绪后会自动打开。",
+    "appStartupTimeout": "应用启动时间比预期长，请重试。",
     "appLoadFailed": "应用加载失败。你可以重新加载，当前工作区和其他应用不会受到影响。",
     "uninstall": "卸载",
     "uninstallConfirmTitle": "卸载应用？",

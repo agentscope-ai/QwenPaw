@@ -1285,8 +1285,6 @@ def test_cli_cleanup_keeps_memory_implementations_unloaded(tmp_path):
 
     import qwenpaw
 
-    from .timing import WAIT_TIMEOUT
-
     plugin = tmp_path / "plugins" / "import-boundary"
     plugin.mkdir(parents=True)
     (tmp_path / "config.json").write_text("{}", encoding="utf-8")
@@ -1304,6 +1302,8 @@ def test_cli_cleanup_keeps_memory_implementations_unloaded(tmp_path):
     )
     (plugin / "main.py").write_text(
         """
+import sys
+
 import click
 from qwenpaw.plugins.cli import CliSpec
 
@@ -1312,6 +1312,7 @@ def build(call):
     @click.option('--fail', is_flag=True)
     def status(fail):
         click.echo('ready')
+        print('Plugin callback reached its end', file=sys.__stderr__, flush=True)
         if fail:
             raise click.ClickException('requested failure')
     return status
@@ -1326,8 +1327,16 @@ plugin = Plugin()
     )
     code = """
 import sys
-sys.path.insert(0, sys.argv[1])
 import threading
+from time import monotonic
+
+started_at = monotonic()
+
+def report(phase):
+    print(f"{monotonic() - started_at:.2f}s {phase}", file=sys.stderr, flush=True)
+
+report("Importing the CLI")
+sys.path.insert(0, sys.argv[1])
 from click.testing import CliRunner
 from qwenpaw.cli.main import cli
 from qwenpaw.plugins.registry import PluginRegistry
@@ -1339,7 +1348,9 @@ for args, expected in (
     (['example'], 0),
     (['example', '--fail'], 1),
 ):
+    report(f"Invoking qwenpaw {' '.join(args)}")
     result = CliRunner().invoke(cli, args)
+    report("Checking command result and released resources")
     assert result.exit_code == expected, (result.output, result.exception)
     if '--help' not in args:
         assert 'ready' in result.output
@@ -1348,6 +1359,7 @@ for args, expected in (
     assert not PluginRegistry().cli_contributions
     assert set(threading.enumerate()) <= threads
 
+report("Checking legacy memory API compatibility")
 from qwenpaw.memory.registry import memory_registry as internal
 import qwenpaw.memory as public
 assert public.memory_registry is internal
@@ -1358,23 +1370,35 @@ assert set(public.__all__) <= set(dir(public))
 assert not hasattr(public, 'unknown_memory_contract')
 for backend in ('none', 'remelight'):
     assert public.get_memory_manager_backend(backend) is internal.get(backend)
+report("Assertions complete, exiting the child process")
 """
     source = Path(qwenpaw.__file__).resolve().parent.parent
-    result = subprocess.run(
-        [sys.executable, "-I", "-c", code, str(source)],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "QWENPAW_WORKING_DIR": str(tmp_path),
-            "QWENPAW_SECRET_DIR": str(tmp_path / "secrets"),
-            "QWENPAW_TELEMETRY_DISABLED": "true",
-        },
-        capture_output=True,
-        text=True,
-        timeout=WAIT_TIMEOUT,
-        check=False,
+    # This budget covers interpreter startup and several CLI invocations.
+    timeout = 30
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", code, str(source)],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "QWENPAW_WORKING_DIR": str(tmp_path),
+                "QWENPAW_SECRET_DIR": str(tmp_path / "secrets"),
+                "QWENPAW_TELEMETRY_DISABLED": "true",
+            },
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        progress = (exc.stderr or b"").decode(errors="replace").strip()
+        pytest.fail(
+            f"CLI cleanup subprocess timed out after {timeout:g}s.\n"
+            f"Child progress:\n{progress or '(child emitted no progress)'}",
+            pytrace=False,
+        )
+    assert result.returncode == 0, (result.stdout + result.stderr).decode(
+        errors="replace",
     )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_interrupt_waits_for_async_cleanup_before_session_close(tmp_path):

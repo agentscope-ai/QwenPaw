@@ -501,6 +501,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     app.state.backup_manager = backup_manager
     app.state.plugin_loader = None
     app.state.plugin_registry = None
+    app.state.pawapp_scan_pending = True
     app.state.channel_management = None
     app.state.channel_qrcode_sessions = None
 
@@ -723,6 +724,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 activate=False,
                 exclude=deferred_providers,
             )
+            app.state.pawapp_scan_pending = False
             logger.debug(
                 f"Loaded {len(loaded_plugins)} plugin(s) with "
                 f"{len(plugin_configs)} configured entries",
@@ -838,6 +840,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
         finally:
             if not runtime_published:
                 mark_runtime_failed("background startup did not complete")
+            app.state.pawapp_scan_pending = False
             if not app.state.market_ready.is_set():
                 app.state.market_startup_failed = True
                 app.state.market_ready.set()
