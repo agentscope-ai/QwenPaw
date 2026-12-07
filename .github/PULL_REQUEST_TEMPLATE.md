@@ -56,6 +56,13 @@
      your PR will be flagged as missing context even if you filled in the
      content. -->
 
+<!-- For Console UI changes (all contributors): name the affected route or
+     component, checks run, observed results, and applicable unverified cases.
+     Attach screenshots for visual changes or a recording for interaction and
+     motion changes. Add focused tests for deterministic regressions. See
+     console/AGENTS.md for the review criteria. No visual evidence is required
+     for changes that do not affect the UI. -->
+
 Examples of valid evidence:
 - Terminal transcript of the test run (e.g. `pytest tests/unit/app/chats/ -q` output)
 - Screenshot of the Console UI showing the fix

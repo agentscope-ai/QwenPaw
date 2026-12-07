@@ -9,6 +9,13 @@
 # AI agent / copilot local config
 .aone_copilot/
 .agents/
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/qwenpaw-console-ui/
+/.agents/skills/qwenpaw-console-ui/*
+!/.agents/skills/qwenpaw-console-ui/SKILL.md
 
 # dependencies
 /.pnp
@@ -111,6 +118,7 @@ logs/
 
 # vibe coding
 AGENTS.md
+!/console/AGENTS.md
 .claude
 openspec
 CLAUDE.md
@@ -157,6 +165,11 @@ docs-site/
 
 # Local review notes
 docs/
+!/console/docs/
+/console/docs/*
+!/console/docs/plans/
+/console/docs/plans/*
+!/console/docs/plans/qwenpaw-console-ui-policy.md
 .local-review/
 docs/reviews/
 tmp/
