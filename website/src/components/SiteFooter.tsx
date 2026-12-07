@@ -14,8 +14,7 @@ export function SiteFooter() {
   // Normalize trailing slashes so `/docs/intro/` and `/docs/intro` both match.
   const normalized = pathname.replace(/\/+$/, "") || "/";
   const hideFooter = FOOTERLESS_PREFIXES.some(
-    (prefix) =>
-      normalized === prefix || normalized.startsWith(`${prefix}/`),
+    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
   );
   if (hideFooter) {
     return null;

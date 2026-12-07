@@ -4,7 +4,8 @@ import { absoluteUrl } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Benchmarks",
-  description: "Benchmark definitions and methodology behind QwenPaw evaluation.",
+  description:
+    "Benchmark definitions and methodology behind QwenPaw evaluation.",
   alternates: {
     canonical: absoluteUrl("/evaluation/benchmarks/"),
     languages: {

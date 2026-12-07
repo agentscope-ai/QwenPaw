@@ -1,11 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import BlogPost from "@/views/Blog/Post";
-import {
-  getAllBlogSlugs,
-  getBlogAdjacent,
-  getBlogPost,
-} from "@/lib/content";
+import { getAllBlogSlugs, getBlogAdjacent, getBlogPost } from "@/lib/content";
 import { absoluteUrl, SITE_NAME, SITE_URL } from "@/lib/site";
 
 type Params = { slug: string };
@@ -24,8 +20,7 @@ export async function generateMetadata({
   const url = absoluteUrl(`/blog/${slug}/`);
   const title = post?.frontmatter.title ?? "Blog";
   const description =
-    post?.frontmatter.excerpt ??
-    "A QwenPaw engineering blog post.";
+    post?.frontmatter.excerpt ?? "A QwenPaw engineering blog post.";
   const image = post?.frontmatter.cover;
   // Page-level openGraph replaces the root one, so posts without a cover
   // must fall back to the site share image explicitly.
@@ -93,7 +88,11 @@ export default async function BlogPostPage({
                 },
               }
             : { author: { "@type": "Organization", name: SITE_NAME } }),
-          publisher: { "@type": "Organization", name: SITE_NAME, url: SITE_URL },
+          publisher: {
+            "@type": "Organization",
+            name: SITE_NAME,
+            url: SITE_URL,
+          },
           mainEntityOfPage: { "@type": "WebPage", "@id": url },
           ...(initialPost.frontmatter.cover
             ? { image: initialPost.frontmatter.cover }

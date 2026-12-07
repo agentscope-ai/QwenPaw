@@ -20,8 +20,7 @@ export function ScrollToTop() {
 
   useEffect(() => {
     if (BLOG_POST_PATH.test(pathname)) return;
-    const query =
-      typeof window !== "undefined" ? window.location.search : "";
+    const query = typeof window !== "undefined" ? window.location.search : "";
     trackPageView(`${pathname}${query}`);
   }, [pathname]);
 

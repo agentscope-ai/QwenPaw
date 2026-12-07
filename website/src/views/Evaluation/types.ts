@@ -93,9 +93,7 @@ export function harnessLogo(name: string): string | undefined {
     deepseekharness: "deepseekharness.svg",
   };
   const file = files[name.toLowerCase().replace(/[^a-z]/g, "")];
-  return file
-    ? `${BASE_URL}evaluation/logos/${file}`
-    : undefined;
+  return file ? `${BASE_URL}evaluation/logos/${file}` : undefined;
 }
 export function harnessLabel(harness: string): string {
   const labels: Record<string, string> = {
