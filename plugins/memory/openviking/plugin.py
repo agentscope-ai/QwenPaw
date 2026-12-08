@@ -1,18 +1,26 @@
 # -*- coding: utf-8 -*-
 """OpenViking memory plugin entry point."""
 
-try:
-    # The plugin loader executes this file from the plugin root.
-    from backend import OpenVikingMemoryConfig, OpenVikingMemoryManager
-except ModuleNotFoundError:  # pragma: no cover - package-import test path
-    from .backend import OpenVikingMemoryConfig, OpenVikingMemoryManager
+from packaging.version import Version
+from qwenpaw.__version__ import __version__ as host_version
 from qwenpaw.plugins.api import PluginApi
+
+from .backend import OpenVikingMemoryConfig, OpenVikingMemoryManager
+
+MIN_QWENPAW_VERSION = "2.3.0b3"
 
 
 class OpenVikingMemoryPlugin:
     """Register the OpenViking backend and its governance metadata."""
 
     def register(self, api: PluginApi) -> None:
+        if Version(host_version) < Version(MIN_QWENPAW_VERSION):
+            raise RuntimeError(
+                "OpenViking memory plugin requires QwenPaw >= "
+                f"{MIN_QWENPAW_VERSION}; current version is {host_version}. "
+                "Please upgrade QwenPaw.",
+            )
+
         api.register_memory_backend(
             backend_id="openviking",
             factory=OpenVikingMemoryManager,
