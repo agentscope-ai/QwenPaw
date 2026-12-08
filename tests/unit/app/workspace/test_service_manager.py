@@ -17,6 +17,7 @@ from qwenpaw.app.workspace.service_manager import (
 )
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.app.workspace.workspace import _memory_manager_reuse_compatible
+from qwenpaw.app.chats.storage_factory import create_transcript_catalog
 from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.constant import WORKING_DIR
 from qwenpaw.memory import MemoryBackendContext
@@ -25,6 +26,60 @@ from qwenpaw.memory import MemoryBackendContext
 async def _wait_for(event: threading.Event) -> None:
     while not event.is_set():
         await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_transcript_factory_keeps_workspace_lifetime(
+    tmp_path,
+    monkeypatch,
+):
+    created = []
+
+    def create(*args, **kwargs):
+        store = create_transcript_catalog(*args, **kwargs)
+        created.append(store)
+        return store
+
+    monkeypatch.setattr(
+        "qwenpaw.app.workspace.workspace.create_transcript_catalog",
+        create,
+    )
+    workspace = Workspace("agent-1", str(tmp_path))
+    manager = workspace._service_manager
+    descriptor = manager.descriptors["transcript_store"]
+    await manager._start_service(descriptor)
+    store = workspace.transcript_store
+    replacement = Workspace("agent-1", str(tmp_path))
+    next_manager = replacement._service_manager
+    try:
+        store.start_turn(
+            session_id="session",
+            user_id="user",
+            channel="console",
+            turn_id="turn",
+        )
+        await manager.stop_all()
+        await next_manager.set_reusable("transcript_store", store)
+        await next_manager._start_service(
+            next_manager.descriptors["transcript_store"],
+        )
+        assert created == [store]
+        assert replacement.transcript_store is store
+        assert store.has_session(
+            session_id="session",
+            user_id="user",
+            channel="console",
+        )
+    finally:
+        await next_manager.stop_all(final=True)
+        await manager.stop_all(final=True)
+
+    with pytest.raises(RuntimeError, match="closed"):
+        store.has_session(
+            session_id="session",
+            user_id="user",
+            channel="console",
+        )
 
 
 @pytest.fixture

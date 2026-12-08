@@ -17,6 +17,7 @@ from qwenpaw.app.chats.provider_migration import _record_matches, _signature
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.app.chats.storage_factory import create_transcript_catalog
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.types import LogEntry
 from qwenpaw.schemas import Message, TextContent
@@ -436,7 +437,7 @@ def test_read_only_catalog_does_not_recover_running_turn(
         ordinal=1,
     )
 
-    reader = TranscriptCatalog(
+    reader = create_transcript_catalog(
         tmp_path,
         recover_orphaned_turns=False,
         recover_on_open=False,

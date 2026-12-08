@@ -52,6 +52,7 @@ from .local_workspace import QwenPawLocalWorkspace
 from ..task_tracker import TaskTracker
 from ..chats.session import DatabaseSession
 from ..chats.transcript_catalog import TranscriptCatalog
+from ..chats.storage_factory import create_transcript_catalog
 from ..chats.history_store import TranscriptHistoryStore
 from ..chats.transcript_recorder import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -947,10 +948,10 @@ class Workspace:  # pylint: disable=too-many-public-methods
             ServiceDescriptor(
                 name="transcript_store",
                 service_class=TranscriptCatalog,
-                init_args=lambda ws: {
-                    "workspace_dir": ws.workspace_dir,
-                    "recover_on_open": False,
-                },
+                create_service=lambda ws: create_transcript_catalog(
+                    ws.workspace_dir,
+                    recover_on_open=False,
+                ),
                 start_method="recover_startup_state",
                 stop_method="close",
                 reusable=True,
