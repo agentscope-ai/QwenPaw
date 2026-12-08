@@ -91,7 +91,20 @@ class Backend:
         yield HarnessEvent(HarnessEventKind.COMPLETED)
 
 
-async def deliver(catalog, prompt, **arguments):
+class InjectingBackend(Backend):
+    """A runtime that can store quoted history as thread items."""
+
+    def __init__(self, accepts=True):
+        super().__init__()
+        self.accepts, self.injected = accepts, []
+
+    async def inject_history(self, context, prepared, messages):
+        assert prepared.thread_id == "thread-1" and not self.prompts
+        self.injected.append(messages)
+        return self.accepts
+
+
+async def deliver(catalog, prompt, backend=None, **arguments):
     """Run the host's prepared-turn path and return what the plugin received."""
     execution = object.__new__(BackendExecution)
     execution._store = catalog  # pylint: disable=protected-access
@@ -100,7 +113,7 @@ async def deliver(catalog, prompt, **arguments):
     execution._entry = lambda harness: SimpleNamespace(  # pylint: disable=protected-access
         spec=SimpleNamespace(capabilities=capabilities)
     )
-    backend = Backend()
+    backend = backend or Backend()
     context = SimpleNamespace(**CHAT, cwd="/project", thread_binding=None)
     events = [
         event
@@ -152,3 +165,59 @@ async def test_plugin_receives_only_the_turns_it_missed(catalog):
     # After the catch-up turn completes, the next message is sent as written.
     write(catalog, "t4", "codex", "继续", "A4")
     assert await deliver(catalog, "next", after_turn=gap(catalog, "codex")) == "next"
+
+
+async def test_history_becomes_thread_items_when_the_runtime_can_store_them(catalog):
+    write(catalog, "t1", "codex", "Q1-own", "A1-own")
+    write(catalog, "t2", "claude-code", "Q2-missed", "A2-missed")
+    backend = InjectingBackend()
+    received = await deliver(catalog, "继续", backend, after_turn=gap(catalog, "codex"))
+    assert received == "继续"
+    [items] = backend.injected
+    assert [role for role, _ in items] == ["user", "user", "assistant"]
+    note, question, answer = (text for _, text in items)
+    assert note.startswith("[QwenPaw chat history · context only]\nTurns of this chat since")
+    assert note.endswith('recall_history(scope="attachments").') or "Turns 2–2" in note
+    assert question == "[#2.0.0 · user]\nQ2-missed"
+    assert answer == "[#2.1.0 · assistant]\nA2-missed"
+    assert not any("User message:" in text or "End of history" in text for _, text in items)
+    # Nothing to close: the runtime is not asked to store anything.
+    backend = InjectingBackend()
+    assert await deliver(catalog, "继续", backend, after_turn=None) == "继续"
+    assert not backend.injected
+
+
+async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
+    write(catalog, "t1", "codex", "Q1-own", "A1-own")
+    write(catalog, "t2", "claude-code", "Q2-missed", "A2-missed")
+    declined = InjectingBackend(accepts=False)
+    received = await deliver(catalog, "继续", declined, after_turn=1)
+    assert len(declined.injected) == 1
+    assert received.startswith("[QwenPaw chat history · context only]\n")
+    assert received.endswith("[End of history]\n\nUser message:\n继续")
+    assert received.count("Q2-missed") == 1
+    # An earlier injection into this thread never got its confirmation.
+    skipped = InjectingBackend()
+    inline = await deliver(catalog, "继续", skipped, after_turn=1, allow_injection=False)
+    assert not skipped.injected and inline == received
+
+
+def test_an_interrupted_injection_is_remembered_until_the_thread_catches_up(catalog):
+    write(catalog, "t1", "codex", "Q1", "A1")
+    write(catalog, "t2", "claude-code", "Q2", "A2")
+    assert not catalog.harness_resume_state(**CHAT, harness="codex")["injection_unconfirmed"]
+    catalog.start_turn(**CHAT, turn_id="t3", harness="codex")
+    catalog.upsert_message(**CHAT, turn_id="t3", ordinal=0, message=said("t3-q", "继续"))
+    catalog.record_delivery(
+        **CHAT,
+        turn_id="t3",
+        phase="dispatch",
+        data={"harness": "codex", "thread_id": "codex-1", "handoff_delivery": "native"},
+    )
+    catalog.finish_turn(**CHAT, turn_id="t3", status="failed")
+    state = catalog.harness_resume_state(**CHAT, harness="codex")
+    assert state["injection_unconfirmed"] and state["needs_handoff"] and state["covered"] == 1
+    # Text delivery leaves no such doubt, and a completed turn settles it.
+    assert not catalog.harness_resume_state(**CHAT, harness="claude-code")["injection_unconfirmed"]
+    write(catalog, "t4", "codex", "继续", "A4")
+    assert not catalog.harness_resume_state(**CHAT, harness="codex")["injection_unconfirmed"]

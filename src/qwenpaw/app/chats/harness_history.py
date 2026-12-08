@@ -383,12 +383,17 @@ def public_handoff(
     native_messages=False,
     active_attachment_turn=None,
     recall_tool="recall_history",
+    note_as_message=False,
 ):
     """Quote completed public history for an assistant that has not seen it.
 
     The result is plain text: a fixed note, then one provenance line and the
     original content per record. Records are kept whole or left out; a
     left-out record stays readable through the recall tool by its handle.
+
+    With ``native_messages`` the records come back as (role, text) messages
+    under their original roles. ``note_as_message`` also puts the note in a
+    user message of its own, for a runtime that stores them as thread items.
     """
     foreign_turns = (
         "AND EXISTS (SELECT 1 FROM event_log h WHERE h.turn_id=t.turn_id "
@@ -433,7 +438,7 @@ def public_handoff(
         return [] if native_messages else ""
 
     footer = "[End of history]\n"
-    if not foreign_only:
+    if not foreign_only and not native_messages:
         footer += "\nUser message:\n"
     remaining = budget - HANDOFF_HEADER_LIMIT - len(footer.encode()) - 2
     if remaining < 0:
@@ -650,6 +655,9 @@ def public_handoff(
         (role, "\n\n".join(text for _, text in group))
         for role, group in groupby(records, lambda record: record[0])
     ]
+    if note_as_message:
+        # The note is the reader's only cue that these items are quotations.
+        return [("user", header.rstrip("\n")), *parts]
     if not parts:
         return [("user", header + "\n" + footer)]
     role, text = parts[0]
