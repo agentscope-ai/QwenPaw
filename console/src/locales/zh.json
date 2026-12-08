@@ -4264,6 +4264,7 @@
     "system": "跟随系统"
   },
   "chat": {
+    "recoveryExhausted": "多次重连失败，已停止自动重连。刷新页面可重试。",
     "fork": "分叉",
     "forkBoundary": "从 {{name}} 分支到这里",
     "forkParent": "原会话",

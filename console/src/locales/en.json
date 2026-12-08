@@ -4438,6 +4438,7 @@
     "system": "System"
   },
   "chat": {
+    "recoveryExhausted": "Automatic reconnection stopped after repeated failures. Refresh the page to try again.",
     "fork": "Fork",
     "forkBoundary": "Branched from {{name}} up to here",
     "forkParent": "original conversation",
