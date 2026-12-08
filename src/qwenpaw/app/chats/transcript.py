@@ -22,6 +22,7 @@ from .steer_store import SteerStoreMixin, steer_fork_boundary
 from .models import session_storage_identity
 from .context_revisions import (
     commit_turn_revision,
+    has_turn_revision,
     read_revision_state,
     record_revision,
 )
@@ -239,6 +240,16 @@ class TranscriptStore(SteerStoreMixin):
         )
         return event_seq
 
+    @staticmethod
+    def _legacy_anchor_turn_seq(connection, session_id: str) -> int:
+        return connection.execute(
+            "SELECT COALESCE(MAX(t.turn_seq), 0) FROM context_revisions r "
+            "JOIN transcript_turns t ON t.session_id = r.session_id "
+            "AND t.turn_id = r.anchor_turn_id "
+            "WHERE r.session_id = ? AND r.kind = 'migration_anchor'",
+            (session_id,),
+        ).fetchone()[0]
+
     def read_provider_state(self, *, session_id: str) -> dict[str, Any]:
         """Read external identities directly from immutable provider facts."""
         with self._read_connection() as connection:
@@ -264,6 +275,20 @@ class TranscriptStore(SteerStoreMixin):
                 ).fetchone()
                 is not None
             )
+            legacy_anchor = self._legacy_anchor_turn_seq(
+                connection,
+                session_id,
+            )
+            if legacy_anchor:
+                completed.difference_update(
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT turn_id FROM transcript_turns "
+                        "WHERE session_id = ? AND turn_seq < ? "
+                        "AND turn_id LIKE 'legacy:%'",
+                        (session_id, legacy_anchor),
+                    )
+                )
         binding = None
         boundaries = {}
         for row in rows:
@@ -290,9 +315,16 @@ class TranscriptStore(SteerStoreMixin):
                 "AND b.message_id=m.message_id "
                 "WHERE t.session_id=? AND t.status='completed' "
                 "AND t.turn_id LIKE 'legacy:%' "
+                "AND t.turn_seq >= ? "
                 "AND m.superseded_at IS NULL "
                 "ORDER BY t.turn_seq, m.ordinal, b.ordinal",
-                (session_id,),
+                (
+                    session_id,
+                    self._legacy_anchor_turn_seq(
+                        connection,
+                        session_id,
+                    ),
+                ),
             ).fetchall()
         turns = {}
         for row in rows:
@@ -598,6 +630,35 @@ class TranscriptStore(SteerStoreMixin):
                     if row["current_usage_json"]
                     else None
                 ),
+            )
+
+    def turn_context_exists(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+    ) -> bool:
+        """Report whether one turn already owns a readable revision.
+
+        Same identity checks as ``read_turn_context``, but no chain rebuild:
+        callers that only need existence must not pay for the whole context.
+        """
+        with self._read_connection() as connection:
+            session = self._session_row(session_id, connection)
+            if session is None:
+                return False
+            self._assert_identity(
+                session,
+                user_id=user_id,
+                channel=channel,
+                storage_id=self._storage_id,
+            )
+            return has_turn_revision(
+                connection,
+                session_id=session_id,
+                turn_id=turn_id,
             )
 
     def _ensure_migration_anchor(

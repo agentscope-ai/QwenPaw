@@ -1,4 +1,8 @@
 import { TurnForkAction } from "./TurnForkAction";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../../stores/sessionSwitchStore";
 import { MESSAGE_QUEUE_ENABLED, STEER_SUBMIT_QUEUE } from "./chatFeatures";
 import { useSteerSender } from "./useSteerSender";
 import { useMessageHistoryNavigation } from "./useMessageHistoryNavigation";
@@ -67,7 +71,7 @@ import sessionApi, { mergeHistoryMessages } from "./sessionApi";
 import { preserveLiveBubbleIds } from "./chatHistoryRefresh";
 import {
   getDraftStorageKey,
-  handoverDraftToSession,
+  rotatePendingComposer,
   useChatInputDraft,
 } from "./chatInputDraft";
 import {
@@ -139,6 +143,7 @@ import {
 import ChatSessionInitializer from "./components/ChatSessionInitializer";
 import { ApprovalCard } from "../../components/ApprovalCard/ApprovalCard";
 import { commandsApi } from "../../api/modules/commands";
+import type { PendingApproval } from "../../api/modules/console";
 import { useApprovalContext } from "../../contexts/ApprovalContext";
 import {
   useChatScalarSnapshot,
@@ -230,6 +235,7 @@ import { LongTextPasteInput, LongTextPasteProvider } from "./LongTextPaste";
 import type { ParsedFileReference } from "./fileReferenceFormatting";
 import {
   captureMessageScrollAnchor,
+  focusMessageScrollerOnClick,
   getMessageScroller,
   getUnscrollableHistoryTarget,
   isOldestLoadedMessageVisible,
@@ -262,6 +268,7 @@ interface ApprovalMessageData {
   isGeneralized?: boolean;
   exactTarget?: string;
   similarTarget?: string;
+  approvalBehavior?: PendingApproval["approval_behavior"];
   sourceType: string;
 }
 
@@ -845,6 +852,25 @@ const DEFAULT_USER_ID = "default";
 const DEFAULT_CHANNEL = "console";
 const ACTIVE_RUN_POLL_INTERVAL_MS = 5000;
 const ACTIVE_RUN_SETTLE_MS = 1000;
+// Carried by the SDK's in-memory submission snapshot, never sent on the wire.
+const DIRECT_SUBMISSION = Symbol("directSubmission");
+type DirectSubmission = {
+  switchVersion: number;
+  onAccepted?: (sessionId?: string) => void;
+};
+type DirectSubmissionContext = Record<string, unknown> & {
+  [DIRECT_SUBMISSION]?: () => DirectSubmission | undefined;
+};
+
+function takeDirectSubmissionOnce(submission: DirectSubmission) {
+  // The SDK clones context and reuses it for regenerate (a new submission).
+  let pending: DirectSubmission | undefined = submission;
+  return () => {
+    const current = pending;
+    pending = undefined;
+    return current;
+  };
+}
 
 // Stable fallback so an absent queue entry doesn't produce a fresh array
 // reference on every render (which would invalidate the options memo).
@@ -2370,6 +2396,7 @@ export default function ChatPage() {
         isGeneralized: approval.is_generalized,
         exactTarget: approval.exact_target,
         similarTarget: approval.similar_target,
+        approvalBehavior: approval.approval_behavior,
         sourceType: approval.source_type,
       });
     }
@@ -2405,7 +2432,7 @@ export default function ChatPage() {
   const handleApprove = useCallback(
     async (requestId: string, scope?: "exact" | "similar") => {
       const request = approvalRequests.get(requestId);
-      if (!request) return;
+      if (!request) throw new ApiError(404, "Approval request unavailable");
 
       const rootSessionId = request.rootSessionId || request.sessionId;
       const currentChatId = chatIdRef.current;
@@ -2425,50 +2452,29 @@ export default function ChatPage() {
           isSessionTransitionRef.current,
         )
       ) {
-        console.warn("[Chat] Ignoring stale approval action target");
-        return;
+        throw new ApiError(
+          409,
+          "Approval request is outside the active session",
+        );
       }
 
-      try {
-        const cardElement = document.querySelector(
-          `[data-approval-id="${requestId}"]`,
-        );
-        if (cardElement) {
-          cardElement.classList.add("approvalCardExit");
-        }
-
-        await commandsApi.sendApprovalCommand(
-          "approve",
-          requestId,
-          rootSessionId,
-          undefined,
-          scope,
-        );
-        setApprovals((prev) =>
-          prev.filter((item) => item.request_id !== requestId),
-        );
-        message.success(t("approval.approved"));
-
-        // Delay removal to let exit animation complete
-        setTimeout(() => {
-          setApprovalRequests((prev) => {
-            const next = new Map(prev);
-            next.delete(requestId);
-            return next;
-          });
-        }, 300);
-      } catch (error) {
-        message.error(t("approval.approveFailed"));
-        console.error("Failed to approve:", error);
-      }
+      await commandsApi.sendApprovalCommand(
+        "approve",
+        requestId,
+        rootSessionId,
+        undefined,
+        scope,
+      );
+      dismissApproval(requestId);
+      message.success(t("approval.approved"));
     },
-    [approvalRequests, t, message, setApprovals],
+    [approvalRequests, t, message, dismissApproval],
   );
 
   const handleDeny = useCallback(
     async (requestId: string) => {
       const request = approvalRequests.get(requestId);
-      if (!request) return;
+      if (!request) throw new ApiError(404, "Approval request unavailable");
 
       // Use currentSessionId (root session) instead of request.sessionId (sub-agent session)
       const rootSessionId = request.rootSessionId || request.sessionId;
@@ -2489,40 +2495,23 @@ export default function ChatPage() {
           isSessionTransitionRef.current,
         )
       ) {
-        console.warn("[Chat] Ignoring stale approval action target");
-        return;
+        throw new ApiError(
+          409,
+          "Approval request is outside the active session",
+        );
       }
 
-      try {
-        // Add exit animation class
-        const cardElement = document.querySelector(
-          `[data-approval-id="${requestId}"]`,
-        );
-        if (cardElement) {
-          cardElement.classList.add("approvalCardExit");
-        }
-
-        await commandsApi.sendApprovalCommand("deny", requestId, rootSessionId);
-        setApprovals((prev) =>
-          prev.filter((item) => item.request_id !== requestId),
-        );
-        message.success(t("approval.denied"));
-
-        // Delay removal to let animation complete
-        // Backend will remove from pending list, next poll will update UI
-        setTimeout(() => {
-          setApprovalRequests((prev) => {
-            const next = new Map(prev);
-            next.delete(requestId);
-            return next;
-          });
-        }, 300); // Match animation duration
-      } catch (error) {
-        message.error(t("approval.denyFailed"));
-        console.error("Failed to deny:", error);
-      }
+      await commandsApi.sendApprovalCommand("deny", requestId, rootSessionId);
+      dismissApproval(requestId);
+      message.success(
+        t(
+          request.approvalBehavior === "session_app"
+            ? "approval.appDenied"
+            : "approval.denied",
+        ),
+      );
     },
-    [approvalRequests, t, message, setApprovals],
+    [approvalRequests, t, message, dismissApproval],
   );
 
   // Use custom hooks for better separation of concerns
@@ -2592,7 +2581,38 @@ export default function ChatPage() {
   }, []);
 
   useMessageHistoryNavigation(chatRef, isChatActive, isComposingRef, chatId);
-  useChatInputDraft(isChatActiveRef.current, selectedAgent, routeChatId);
+  const linkedDraft =
+    location.pathname === CHAT_BASE_PATH
+      ? new URLSearchParams(location.search).get("q")
+      : null;
+  const { getSubmitScope, handoverComposerDraft } = useChatInputDraft(
+    isChatActivePage && linkedDraft === null,
+    selectedAgent,
+    routeChatId,
+  );
+  const importedDraftLocation = useRef<string>();
+  useEffect(() => {
+    if (
+      !isChatActivePage ||
+      linkedDraft === null ||
+      importedDraftLocation.current === location.key
+    ) {
+      return;
+    }
+    importedDraftLocation.current = location.key;
+    if (linkedDraft.trim()) rotatePendingComposer(selectedAgent, linkedDraft);
+
+    const params = new URLSearchParams(location.search);
+    params.delete("q");
+    navigate(
+      {
+        pathname: location.pathname,
+        search: params.toString(),
+        hash: location.hash,
+      },
+      { replace: true, state: location.state },
+    );
+  }, [isChatActivePage, linkedDraft, location, navigate, selectedAgent]);
   useEffect(() => {
     if (!isChatActivePage) return;
     const binding = bindChatComposer({
@@ -2726,6 +2746,9 @@ export default function ChatPage() {
   useEffect(() => {
     if (!isChatActivePage) return;
     const binding = bindChatSubmit(async (input) => {
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion))
+        throw new Error(t("chat.pluginSubmission.staleConversation"));
       if (!MESSAGE_QUEUE_ENABLED) {
         const identity = sessionApi.getSessionIdentity(chatIdRef.current || "");
         const requested = sessionApi.getSessionIdentity(input.sessionId);
@@ -2750,6 +2773,7 @@ export default function ChatPage() {
         }
         if (
           originalChat !== chatIdRef.current ||
+          !sessionSwitch.canSubmit(switchVersion) ||
           selectedAgent !== selectedAgentRef.current
         ) {
           throw new Error(t("chat.pluginSubmission.staleConversation"));
@@ -2764,7 +2788,12 @@ export default function ChatPage() {
             channel: identity.channel,
             agent_id: selectedAgent,
             context: buildChatSubmissionContext(
-              captureRequestContext(),
+              {
+                ...captureRequestContext(),
+                [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+                  switchVersion,
+                }),
+              },
               identity,
               selectedAgent,
             ),
@@ -2896,12 +2925,18 @@ export default function ChatPage() {
 
   const handleQueueInterruptAndSend = useCallback(
     (item: QueueItem) => {
-      if (!isOwnerRef.current) return;
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion) || !isOwnerRef.current)
+        return;
       const signal = queueExecutionScopeRef.current.signal;
       const agentId = item.agentId || selectedAgent;
       const sessionId = chatIdRef.current;
       void withSendLock(queueKey, async () => {
-        if (signal.aborted || queueSessionIdRef.current !== queueSessionId)
+        if (
+          !sessionSwitch.canSubmit(switchVersion) ||
+          signal.aborted ||
+          queueSessionIdRef.current !== queueSessionId
+        )
           return;
         try {
           if (sessionId) {
@@ -2917,7 +2952,7 @@ export default function ChatPage() {
               await chatApi.stopChat(resolvedId, agentId);
             }
           }
-          if (signal.aborted) return;
+          if (signal.aborted || !sessionSwitch.canSubmit(switchVersion)) return;
           const store = useMessageQueueStore.getState();
           const current = store
             .getQueue(queueKey)
@@ -2957,6 +2992,7 @@ export default function ChatPage() {
   }, [queueSessionId, queueKey]);
 
   const handleQueuePauseResume = useCallback(() => {
+    if (!sessionSwitch.canSubmit()) return;
     const current = useMessageQueueStore.getState().getRunState(queueKey);
     if (current === "paused" || current === "error") {
       const store = useMessageQueueStore.getState();
@@ -2981,6 +3017,7 @@ export default function ChatPage() {
 
   const handleQueueRetry = useCallback(
     (id: string) => {
+      if (!sessionSwitch.canSubmit()) return;
       useMessageQueueStore.getState().setItemStatus(queueKey, id, "pending");
       useMessageQueueStore.getState().setRunState(queueKey, "running");
       // Trigger send if idle
@@ -2998,6 +3035,7 @@ export default function ChatPage() {
 
   const handleQueueSkip = useCallback(
     (id: string) => {
+      if (!sessionSwitch.canSubmit()) return;
       const store = useMessageQueueStore.getState();
       const skipped = store.getQueue(queueKey).find((item) => item.id === id);
       store.remove(queueKey, id);
@@ -3229,7 +3267,7 @@ export default function ChatPage() {
       migrateSessionResources(agentId, tempId, realId);
       // The first send stays on /chat until this id exists. Move the
       // follow-up typed there onto the new session before the route changes.
-      handoverDraftToSession(agentId, realId);
+      handoverComposerDraft(agentId, realId);
       lastSessionIdRef.current = realId;
       sessionApi.trackNavigatedSession(
         realId,
@@ -3411,7 +3449,7 @@ export default function ChatPage() {
         removeLastChatIdRef.current(selectedAgentRef.current);
       } else {
         setLastChatIdRef.current(selectedAgentRef.current, sessionId);
-        handoverDraftToSession(agentId, sessionId);
+        handoverComposerDraft(agentId, sessionId);
       }
       navigateRef.current(
         isLocalTimestampId(sessionId)
@@ -3427,7 +3465,7 @@ export default function ChatPage() {
       sessionApi.onSessionSelected = null;
       sessionApi.onSessionCreated = null;
     };
-  }, []);
+  }, [handoverComposerDraft]);
 
   // Setup multimodal capabilities tracking via custom hook
 
@@ -3735,6 +3773,18 @@ export default function ChatPage() {
           "Chat submission has no input; wait for session history to load",
         );
       }
+      const { [DIRECT_SUBMISSION]: takeSubmission, ...context } =
+        (data.context ?? {}) as DirectSubmissionContext;
+      const submission = takeSubmission?.();
+      const switchVersion =
+        submission?.switchVersion ?? useSessionSwitchStore.getState().version;
+      const assertCurrentSubmission = () => {
+        if (data.signal?.aborted || !sessionSwitch.canSubmit(switchVersion)) {
+          throw new DOMException("Chat submission superseded", "AbortError");
+        }
+      };
+      assertCurrentSubmission();
+      const transportData = { ...data, context };
       pendingFallbackEventsRef.current = [];
       pendingFallbackEventKeysRef.current.clear();
       pendingMediaOmittedRef.current = null;
@@ -3749,7 +3799,7 @@ export default function ChatPage() {
         fallbackLocalChatId || undefined,
       );
       const entrySnapshot = resolveChatRequestSnapshot(
-        data,
+        transportData,
         fallbackIdentity,
         {},
         selectedAgent,
@@ -3773,19 +3823,15 @@ export default function ChatPage() {
       }
 
       if (usesQwenPawBackend) {
-        try {
-          const activeModels = await loadSessionModel(entrySnapshot.agentId, {
-            sessionId: fallbackLocalChatId || "new",
-            chatId: resolveBackendChatId(fallbackLocalChatId || undefined),
-          });
-          if (
-            !activeModels?.active_llm?.provider_id ||
-            !activeModels?.active_llm?.model
-          ) {
-            setShowModelPrompt(true);
-            return buildModelError();
-          }
-        } catch {
+        const activeModels = await loadSessionModel(entrySnapshot.agentId, {
+          sessionId: fallbackLocalChatId || "new",
+          chatId: resolveBackendChatId(fallbackLocalChatId || undefined),
+        }).catch(() => null);
+        assertCurrentSubmission();
+        if (
+          !activeModels?.active_llm?.provider_id ||
+          !activeModels?.active_llm?.model
+        ) {
           setShowModelPrompt(true);
           return buildModelError();
         }
@@ -3851,7 +3897,7 @@ export default function ChatPage() {
       }
 
       const requestSnapshot = resolveChatRequestSnapshot(
-        data,
+        transportData,
         fallbackIdentity,
         session,
         selectedAgent,
@@ -3897,6 +3943,7 @@ export default function ChatPage() {
 
       headlineStreamFilterRef.current = createHeadlineFilterState();
 
+      assertCurrentSubmission();
       const response = await fetch(getApiUrl("/console/chat"), {
         method: "POST",
         headers,
@@ -3905,6 +3952,7 @@ export default function ChatPage() {
       });
 
       const localIdToResolve = fallbackLocalChatId;
+      if (response.ok) submission?.onAccepted?.(data.chatSessionId);
       if (response.ok && projectSessionId) {
         setPendingThinking(requestSnapshot.agentId, projectSessionId, null);
       }
@@ -4276,6 +4324,7 @@ export default function ChatPage() {
             historyMessageWindow.begin({
               sessionId,
               turnRows,
+              focusOnMount: target.contains(document.activeElement),
               initialScrollAnchor:
                 distanceFromBottom(target) > BOTTOM_THRESHOLD_PX
                   ? captureMessageScrollAnchor(target) ?? undefined
@@ -4750,7 +4799,8 @@ export default function ChatPage() {
     ): Promise<boolean | IAgentScopeRuntimeWebUISenderBeforeSubmitResult> => {
       if (
         isComposingRef.current ||
-        isSessionTransition ||
+        isSessionTransitionRef.current ||
+        !sessionSwitch.canSubmit() ||
         !sdkSessionAdapter.isReady(chatIdRef.current)
       )
         return false;
@@ -4758,6 +4808,7 @@ export default function ChatPage() {
       // Capture the original route and input before checking backend status.
       // SDK 1.2 owns submission cancellation; the host owns queued snapshots.
       const admissionVisit = queueVisitRef.current;
+      const switchVersion = useSessionSwitchStore.getState().version;
       const enqueueIdentity = sessionApi.getSessionIdentity(
         data.session_id ||
           chatIdRef.current ||
@@ -4802,6 +4853,8 @@ export default function ChatPage() {
           }
         }
       }
+      // 预加载不改变路由；意图版本也能识别切换后又取消回原会话。
+      if (!sessionSwitch.canSubmit(switchVersion)) return false;
       const sameVisit = queueVisitRef.current === admissionVisit;
       // Keep the render-time busy state: an in-flight submission must not
       // fall through to SDK enqueue if the run ends during the status check.
@@ -4892,14 +4945,6 @@ export default function ChatPage() {
       const prepared = usesQwenPawBackend
         ? beginLoopModeSubmission(data.query)
         : data.query;
-      // Consume this submission before model lookup, session allocation or
-      // transport. Preserve any draft and files added during the status check.
-      if (localStorage.getItem(draftStorageKey) === submittedDraft) {
-        localStorage.removeItem(draftStorageKey);
-      }
-      pendingFileListRef.current = pendingFileListRef.current.filter(
-        (file) => !submittedFiles.has(file),
-      );
       // beforeSubmit runs before the SDK allocates a new session. An empty
       // route therefore has no runtime identity yet; let the SDK supply the
       // new local ID instead of freezing a stale history/global identity.
@@ -4909,11 +4954,29 @@ export default function ChatPage() {
 
       return {
         proceed: true,
-        clear: true,
         query: prepared,
         session_id: identity.sessionId || undefined,
         context: buildChatSubmissionContext(
-          captureRequestContext(data.context),
+          {
+            ...captureRequestContext(data.context),
+            [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+              switchVersion,
+              // Match the SDK's acceptance-based cleanup and leave an
+              // interrupted draft (or newer edits) intact.
+              onAccepted: (sessionId?: string) => {
+                const key =
+                  !chatId && sessionId
+                    ? getDraftStorageKey(selectedAgent, sessionId)
+                    : draftStorageKey;
+                if (localStorage.getItem(key) === submittedDraft) {
+                  localStorage.removeItem(key);
+                }
+                pendingFileListRef.current = pendingFileListRef.current.filter(
+                  (file) => !submittedFiles.has(file),
+                );
+              },
+            }),
+          },
           identity,
           selectedAgent,
         ),
@@ -5251,6 +5314,7 @@ export default function ChatPage() {
         ...i18nConfig?.sender,
         components: { input: LongTextPasteInput },
         beforeSubmit: handleBeforeSubmit,
+        getSubmitScope,
         queue:
           usesQwenPawBackend && !MESSAGE_QUEUE_ENABLED && Boolean(chatLoading)
             ? {
@@ -5836,6 +5900,7 @@ export default function ChatPage() {
     forkResponse,
     submitSteer,
     hasPendingSteer,
+    getSubmitScope,
     chatLoading,
     handleFileUpload,
     t,
@@ -5926,6 +5991,7 @@ export default function ChatPage() {
         <div className={styles.chatMainArea}>
           <div
             ref={chatMessagesAreaRef}
+            onClick={focusMessageScrollerOnClick}
             onScrollCapture={handleHistoryScroll}
             className={[
               styles.chatMessagesArea,
@@ -6075,6 +6141,7 @@ export default function ChatPage() {
                   isGeneralized={request.isGeneralized}
                   exactTarget={request.exactTarget}
                   similarTarget={request.similarTarget}
+                  approvalBehavior={request.approvalBehavior}
                   onApprove={(reqId, scope) => handleApprove(reqId, scope)}
                   onDeny={handleDeny}
                   onCancel={() => {
