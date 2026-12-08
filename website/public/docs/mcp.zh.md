@@ -263,7 +263,7 @@ QwenPaw 提供了一组开箱即用的内置工具，智能体可以直接调用
 | 文件操作     | `append_file`             | 追加内容到文件末尾                                    |
 | 文件搜索     | `grep_search`             | 按内容搜索文件，支持正则表达式和上下文                |
 | 文件搜索     | `glob_search`             | 按文件名模式查找文件                                  |
-| 网页搜索     | `web_search`              | 搜索网页（Tavily、AnySearch、Firecrawl、Desearch） |
+| 网页搜索     | `web_search`              | 搜索网页（Tavily、AnySearch、Firecrawl、Desearch）    |
 | 网页读取     | `web_fetch`               | 读取网页内容并转换为 Markdown                         |
 | 命令执行     | `execute_shell_command`   | 执行 Shell 命令，支持异步执行                         |
 | 智能体委托   | `delegate_external_agent` | 通过 ACP 将任务委托给外部智能体 runner                |
