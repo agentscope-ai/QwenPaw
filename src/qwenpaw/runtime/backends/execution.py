@@ -250,6 +250,7 @@ class BackendExecution:
         after_turn=None,
         turn_id=None,
         regenerating=False,
+        allow_injection=True,
     ):
         async with AsyncExitStack() as stack:
             if self._entry(harness).spec.capabilities.qwenpaw_mcp_projection:
@@ -349,15 +350,17 @@ class BackendExecution:
                     )
                 origin = {"replacement_origin": replacement}
             history = ""
-            # A thread that already covers the latest turn gets the user's
-            # text as written. History is sent only to close a gap.
-            if self._store is not None and (
-                replacement or after_turn is not None
-            ):
+            items = None
+            # A runtime that can store history as thread items gets it that
+            # way. Other runtimes get the same history as text ahead of the
+            # user's message.
+            inject = getattr(backend, "inject_history", None)
+
+            async def quoted(**shape):
                 budget = 16 * 1024
                 if prepared.max_handoff_bytes is not None:
                     budget = min(budget, prepared.max_handoff_bytes)
-                history = await run_sync_io(
+                return await run_sync_io(
                     self._store.public_handoff,
                     budget=budget,
                     after_turn=0 if replacement else after_turn,
@@ -369,8 +372,21 @@ class BackendExecution:
                     session_id=context.session_id,
                     user_id=context.user_id,
                     channel=context.channel,
+                    **shape,
                 )
-                request = replace(request, prompt=history + request.prompt)
+
+            # A thread that already covers the latest turn gets the user's
+            # text as written. History is sent only to close a gap.
+            if self._store is not None and (
+                replacement or after_turn is not None
+            ):
+                if inject is not None and allow_injection:
+                    items = await quoted(
+                        native_messages=True, note_as_message=True
+                    )
+                if not items:
+                    items = None
+                    history = await quoted()
             yield HarnessEvent(
                 HarnessEventKind.SESSION_BOUND,
                 data={
@@ -395,12 +411,27 @@ class BackendExecution:
                         "cwd": str(context.cwd),
                         "after_turn": after_turn,
                         "handoff_sha256": hashlib.sha256(
-                            history.encode()
+                            (
+                                history
+                                or "\n\n".join(text for _, text in items or ())
+                            ).encode()
                         ).hexdigest()
+                        if history or items
+                        else None,
+                        "handoff_delivery": "native"
+                        if items
+                        else "inline"
                         if history
                         else None,
                     },
                 )
+            if items:
+                # The dispatch record above precedes this write, so a turn
+                # that dies here is known to have an unconfirmed injection.
+                if not await inject(context, prepared, tuple(items)):
+                    history = await quoted()
+            if history:
+                request = replace(request, prompt=history + request.prompt)
             async with aclosing(
                 backend.run_prepared(context, prepared, request)
             ) as events:
@@ -956,6 +987,7 @@ class BackendExecution:
                         )
                 replacement = None
                 after_turn = None
+                state = None
                 regenerating = bool(request_context.get(REGENERATE_FROM))
                 if regenerating and (not managed or command):
                     raise ValueError(
@@ -1093,6 +1125,9 @@ class BackendExecution:
                             after_turn,
                             turn_id if guarded else None,
                             regenerating=regenerating,
+                            allow_injection=not (state or {}).get(
+                                "injection_unconfirmed"
+                            ),
                         )
                         if managed
                         else backend.run_turn(context, incoming)

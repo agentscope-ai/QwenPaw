@@ -444,6 +444,20 @@ class TranscriptStore(SteerStoreMixin):
             and None not in latest
             and harness not in latest,
             "covered": covered,
+            # History written into this thread by a turn that then failed may
+            # or may not be there. It must not be written a second time.
+            "injection_unconfirmed": bool(thread_id)
+            and db.execute(
+                "SELECT 1 FROM transcript_turns t JOIN event_log e "
+                "ON e.turn_id=t.turn_id WHERE t.session_id=? AND t.turn_seq>? "
+                "AND e.seq>? AND e.event_type='harness.dispatch' "
+                "AND t.status IN ('failed','cancelled') "
+                "AND json_extract(e.payload_json,'$.thread_id')=? "
+                "AND json_extract(e.payload_json,'$.handoff_delivery')='native' "
+                "LIMIT 1",
+                (session_id, covered, cutoff, thread_id),
+            ).fetchone()
+            is not None,
             "needs_handoff": any(
                 seq > covered
                 for origin, seq in latest.items()
@@ -510,6 +524,7 @@ class TranscriptStore(SteerStoreMixin):
         native_messages=False,
         active_attachment_turn=None,
         recall_tool="recall_history",
+        note_as_message=False,
     ):
         from .harness_history import public_handoff
 
@@ -526,6 +541,7 @@ class TranscriptStore(SteerStoreMixin):
                 native_messages=native_messages,
                 active_attachment_turn=active_attachment_turn,
                 recall_tool=recall_tool,
+                note_as_message=note_as_message,
             )
 
     def read_public_history(self, *, session_id, **arguments):

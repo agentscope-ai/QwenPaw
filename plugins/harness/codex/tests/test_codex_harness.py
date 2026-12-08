@@ -102,6 +102,8 @@ def test_command_receipts_remain_distinct_through_public_history():
 class CodexProcess:
     """JSON lines at the process boundary, consumed by the real RPC client."""
 
+    reject_injection = False
+
     def __init__(self, args, environment, threads=None):
         self.threads = threads if threads is not None else {}
         self.args, self.environment = args, environment
@@ -207,6 +209,11 @@ class CodexProcess:
                     ],
                 },
             }
+        elif method == "thread/inject_items" and self.reject_injection:
+            self.emit(
+                {"id": message["id"], "error": {"message": "unknown request"}}
+            )
+            return
         elif method == "turn/start":
             self.previous_turn = self.current.get("turnId", "old-turn")
             self.current = {
@@ -733,6 +740,29 @@ async def test_prepared_turn_closes_owned_process_on_unmatched_lifecycle(
     assert process.exited.is_set()
     assert sum(name == "turn/start" for name, _ in process.requests) == 1
     assert not backend._thread_contexts
+
+
+async def test_quoted_history_is_written_as_thread_items(runtime, monkeypatch):
+    backend, call = runtime.backend(), runtime.call()
+    history = (
+        ("user", "[QwenPaw chat history · context only]"),
+        ("user", "[#1.0.0 · user]\nQ"),
+        ("assistant", "[#1.1.0 · assistant]\nA"),
+    )
+    async with backend.prepare_turn(call, None) as prepared:
+        assert await backend.inject_history(call, prepared, history) is True
+        process = runtime.processes[-1]
+        [(method, params)] = [r for r in process.requests if r[0] == "thread/inject_items"]
+        assert params["threadId"] == prepared.thread_id
+        assert [(i["type"], i["role"], i["content"]) for i in params["items"]] == [
+            ("message", "user", [{"type": "input_text", "text": history[0][1]}]),
+            ("message", "user", [{"type": "input_text", "text": history[1][1]}]),
+            ("message", "assistant", [{"type": "output_text", "text": history[2][1]}]),
+        ]
+    # An app-server without the request declines; the host then sends text.
+    monkeypatch.setattr(CodexProcess, "reject_injection", True)
+    async with backend.prepare_turn(call, None) as prepared:
+        assert await backend.inject_history(call, prepared, history) is False
 
 
 async def test_unknown_codex_terminal_preserves_uncertainty(runtime):

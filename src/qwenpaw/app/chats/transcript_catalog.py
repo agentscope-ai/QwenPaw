@@ -691,6 +691,7 @@ class TranscriptCatalog:
         include_attachments=True,
         active_attachment_turn=None,
         recall_tool="recall_history",
+        note_as_message=False,
         **identity,
     ):
         with self._lease(create=False, **identity) as handle:
@@ -706,6 +707,7 @@ class TranscriptCatalog:
                 native_messages=native_messages,
                 active_attachment_turn=active_attachment_turn,
                 recall_tool=recall_tool,
+                note_as_message=note_as_message,
                 attachment_workspace=self._workspace_dir
                 if include_attachments and identity["channel"] == "console"
                 else None,

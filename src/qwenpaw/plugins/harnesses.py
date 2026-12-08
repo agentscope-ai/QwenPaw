@@ -483,6 +483,29 @@ class HarnessSwitchingBackend(Protocol):
         ...
 
 
+class HarnessHistoryInjection(Protocol):
+    """Optional for switching backends whose runtime stores thread items.
+
+    The host calls ``inject_history`` only on a backend that defines it,
+    after ``prepare_turn`` and before ``run_prepared``.
+    """
+
+    async def inject_history(
+        self,
+        context: HarnessCallContext,
+        prepared: HarnessPreparedTurn,
+        messages: tuple[tuple[str, str], ...],
+    ) -> bool:
+        """Append quoted chat history to the native thread as its own items.
+
+        Each message is ``(role, text)`` with role ``user`` or ``assistant``.
+        The first one is a note saying the rest are quotations. Return False
+        when the runtime cannot do this; the host then sends the same history
+        as text ahead of the user's message.
+        """
+        ...
+
+
 class HarnessBackend(Protocol):
     async def status(self, context: HarnessCallContext) -> HarnessStatus:
         ...
@@ -647,6 +670,7 @@ __all__ = [
     "HarnessBackend",
     "HarnessThreadBinding",
     "HarnessPreparedTurn",
+    "HarnessHistoryInjection",
     "HarnessSwitchingBackend",
     "HarnessArchiveBackend",
     "HarnessOperationNotSupportedError",

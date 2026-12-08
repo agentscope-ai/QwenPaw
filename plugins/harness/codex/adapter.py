@@ -672,6 +672,35 @@ class CodexBackend:
             json.dumps(profile, sort_keys=True).encode()
         ).hexdigest()
 
+    async def inject_history(self, context, prepared, messages):
+        """Write quoted chat history into the thread as model-visible items."""
+        items = [
+            {
+                "type": "message",
+                "role": role,
+                "content": [
+                    {
+                        "type": "input_text" if role == "user" else "output_text",
+                        "text": text,
+                    }
+                ],
+            }
+            for role, text in messages
+        ]
+        try:
+            await prepared.handle.request(
+                "thread/inject_items",
+                {"threadId": prepared.thread_id, "items": items},
+                start_if_needed=False,
+            )
+        except CodexAppServerError:
+            # An app-server without this request rejects it. The host then
+            # sends the same history as text, which every version accepts.
+            if not prepared.handle.connected:
+                raise
+            return False
+        return True
+
     def run_prepared(self, context, prepared, request):
         return self._submit_turn(
             context,
