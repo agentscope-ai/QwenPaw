@@ -21,6 +21,9 @@ from http.server import HTTPServer
 from pathlib import Path
 
 import pytest
+
+from qwenpaw.constant import TRUNCATION_NOTICE_MARKER
+
 from helpers import (
     MOCK_LLM_PROVIDER_ID,
     MockLLMHandler,
@@ -140,6 +143,47 @@ def test_write_then_read_file_tools(
             prompt="read the file",
         )
         assert final_read.get("status") == "finished", final_read
+    finally:
+        srv.force_tool_call = False
+        unregister_mock_provider(app_server, provider_id)
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+def test_agent_read_file_truncates_large_tool_output(app_server, mock_llm):
+    """Return a bounded preview with recovery instructions in a real turn."""
+    srv, mock_url = mock_llm
+    path = _workspace_dir(app_server) / "large-tool-result.txt"
+    head = "Start of fixed tool output"
+    tail = "End of fixed tool output"
+    path.write_text(
+        f"{head}\n" + "fixed row\n" * 12000 + tail,
+        encoding="utf-8",
+    )
+
+    srv.force_tool_call = True
+    srv.tool_call_name = "read_file"
+    srv.tool_call_arguments = json.dumps({"file_path": path.name})
+    unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
+    provider_id = register_mock_provider(app_server, mock_url)
+    try:
+        final = _run_tool(
+            app_server,
+            user_id="integ-tools-read-large",
+            prompt="Read the large workspace file",
+        )
+        result = final["result"]
+        assert result["status"] == "completed", result.get("error")
+        output = next(
+            block["data"]["output"]
+            for message in result["output"]
+            if message["type"] == "plugin_call_output"
+            for block in message["content"]
+            if block["data"]["name"] == "read_file"
+        )
+        assert head in output
+        assert TRUNCATION_NOTICE_MARKER in output
+        assert tail not in output
     finally:
         srv.force_tool_call = False
         unregister_mock_provider(app_server, provider_id)
