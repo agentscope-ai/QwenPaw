@@ -46,6 +46,9 @@ export default function HeroComposerCard() {
           resolution: recreateParams.resolution,
           aspectRatio: recreateParams.aspectRatio,
           sourceUrls: recreateParams.sourceUrls,
+          projectId: recreateParams.projectId,
+          templateId: recreateParams.templateId,
+          sourceFiles: recreateParams.sourceFiles,
         }
       : undefined,
   });

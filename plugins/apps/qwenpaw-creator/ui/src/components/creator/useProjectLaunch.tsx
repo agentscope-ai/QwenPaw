@@ -12,6 +12,7 @@ import type {
 import {
   createAssetImport,
   createProject,
+  getAssetContentUrl,
   getAssetImport,
   getTask,
   importTimelineScript,
@@ -419,6 +420,14 @@ export function useProjectLaunch(options?: {
     resolution: string;
     aspectRatio: string;
     sourceUrls: string[];
+    projectId?: string;
+    templateId?: string | null;
+    sourceFiles?: {
+      name: string;
+      mediaKind: string;
+      assetId: string;
+      versionId: string;
+    }[];
   };
 }) {
   const { t } = useTranslation();
@@ -442,7 +451,7 @@ export function useProjectLaunch(options?: {
     initialValues?.aspectRatio ?? "16:9",
   );
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
-    null,
+    initialValues?.templateId ?? null,
   );
   // Captions are opt-in: a new project starts without them so the first cut
   // is never surprised by burned-in text the user did not ask for.
@@ -467,6 +476,46 @@ export function useProjectLaunch(options?: {
       url,
     })),
   );
+  // Re-creation carries the original uploaded materials: refetch each source
+  // asset as a local File draft so the composer shows (and re-uploads) them.
+  useEffect(() => {
+    const pid = initialValues?.projectId;
+    const files = initialValues?.sourceFiles;
+    if (!pid || !files?.length) return;
+    let cancelled = false;
+    (async () => {
+      const drafts: AttachmentDraft[] = [];
+      for (const item of files) {
+        try {
+          const resp = await fetch(
+            getAssetContentUrl(pid, item.assetId, item.versionId),
+          );
+          if (!resp.ok) continue;
+          const blob = await resp.blob();
+          if (cancelled) return;
+          drafts.push({
+            kind: "file",
+            id: `att-recreate-${item.versionId}`,
+            file: new File([blob], item.name, {
+              type: blob.type || "application/octet-stream",
+            }),
+            source: "file",
+            scriptKind: "none" as ScriptUploadKind,
+            asScript: false,
+          });
+        } catch {
+          // Unreadable source: skip it, the rest still travel.
+        }
+      }
+      if (!cancelled && drafts.length) {
+        setAttachments((prev) => [...prev, ...drafts]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [urlDraft, setUrlDraft] = useState("");
   const [launching, setLaunching] = useState(false);
   const [dragOver, setDragOver] = useState(false);

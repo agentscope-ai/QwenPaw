@@ -1375,18 +1375,45 @@ async def submit_video_task(
                 "parameters": parameters,
             }
         elif normalized_mode == "video_edit":
-            # Duration/ratio follow the input video; audio_setting maps
-            # generateAudio onto "auto" (regenerate) vs "origin" (keep).
-            parameters = {
-                "resolution": active_resolution,
-                "watermark": watermark,
-                "audio_setting": "auto" if generate_audio else "origin",
-            }
-            body = {
-                "model": effective_model,
-                "input": {"prompt": prompt, "media": media},
-                "parameters": parameters,
-            }
+            if uses_wan3:
+                # Wan3.0 All-in-One edit: reference_video + reference_image,
+                # adaptive ratio and smart duration; audio is regenerated
+                # (wan3 has no audio_setting=origin, keep-original is done by
+                # the replica orchestrator via ffmpeg remux).
+                wan3_media = []
+                for item in media:
+                    kind = item.get("type")
+                    if kind == "video":
+                        kind = "reference_video"
+                    elif kind in ("image", "reference_image"):
+                        kind = "reference_image"
+                    wan3_media.append({"type": kind, "url": item["url"]})
+                parameters = {
+                    "resolution": wan3_resolution or active_resolution,
+                    "ratio": "adaptive",
+                    "duration": -1,
+                    "audio": bool(generate_audio),
+                    "prompt_extend": False,
+                    "watermark": watermark,
+                }
+                body = {
+                    "model": effective_model,
+                    "input": {"prompt": prompt, "media": wan3_media},
+                    "parameters": parameters,
+                }
+            else:
+                # Duration/ratio follow the input video; audio_setting maps
+                # generateAudio onto "auto" (regenerate) vs "origin" (keep).
+                parameters = {
+                    "resolution": active_resolution,
+                    "watermark": watermark,
+                    "audio_setting": "auto" if generate_audio else "origin",
+                }
+                body = {
+                    "model": effective_model,
+                    "input": {"prompt": prompt, "media": media},
+                    "parameters": parameters,
+                }
         else:
             parameters = {
                 "resolution": default_resolution,

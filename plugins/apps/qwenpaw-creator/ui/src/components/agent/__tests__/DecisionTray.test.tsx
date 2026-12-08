@@ -550,12 +550,11 @@ describe("DecisionTray", () => {
     ).toBeInTheDocument();
   });
 
-  it("drags the tray within [floor, feed slack], nudges by keyboard and resets on double click", () => {
+  it("drags the tray within [floor, dock cap], nudges by keyboard and resets on double click", () => {
     // The tray is bottom-anchored, so dragging its top edge UP grows it — the
-    // mirror of the creation overview. Render inside a dock with a flex-growing
-    // feed sibling so trayHeightBounds can measure real slack; the dragged
-    // height lives in the dock UI store and is exposed as a CSS var that
-    // globals.css turns into flex-basis.
+    // mirror of the creation overview. The ceiling mirrors the CSS cap
+    // (dock height - 280); the dragged height lives in the dock UI store and
+    // is exposed as a CSS var that globals.css turns into flex-basis.
     seed({
       authorizations: [],
       reviews: [textReview("review-1", "/description")],
@@ -583,7 +582,7 @@ describe("DecisionTray", () => {
     expect(section).not.toHaveAttribute("data-resized");
     expect(handle()).toHaveAttribute("role", "separator");
 
-    // Bounds: floor 120 (TRAY_MIN_HEIGHT), ceiling 160 + 300 slack - 120 = 340.
+    // Bounds: floor 120 (TRAY_MIN_HEIGHT), ceiling 340 (dock cap slack).
     fireEvent.pointerDown(handle()!, { button: 0, clientY: 500 });
     fireEvent.pointerMove(window, { clientY: 400 });
     expect(stored()).toBe(260);

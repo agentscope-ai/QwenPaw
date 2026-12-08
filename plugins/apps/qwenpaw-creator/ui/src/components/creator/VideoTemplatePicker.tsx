@@ -6,21 +6,17 @@ import type { VideoTemplateSummary } from "@/contracts/creator";
 import { deleteVideoTemplate, listVideoTemplates } from "@/api/creator";
 import thumbVlogDaily from "@/assets/design/style-thumbs/vlog_daily.jpg";
 import thumbDramaCinematic from "@/assets/design/style-thumbs/short_drama_cinematic.jpg";
-import thumbTutorialClean from "@/assets/design/style-thumbs/tutorial_clean.jpg";
-import thumbInterviewPro from "@/assets/design/style-thumbs/interview_pro.jpg";
 import thumbGamingNeon from "@/assets/design/style-thumbs/gaming_neon.jpg";
-import thumbTravelWarm from "@/assets/design/style-thumbs/travel_warm.jpg";
 import thumbProductShowcase from "@/assets/design/style-thumbs/product_showcase.jpg";
+import thumbCatSwap from "@/assets/design/style-thumbs/cat_swap.jpg";
 import { informalLaunchPresentation } from "../../../../templates/cat-launch/presentation";
 
 const BUILTIN_THUMBS: Record<string, string> = {
   vlog_daily: thumbVlogDaily,
   short_drama_cinematic: thumbDramaCinematic,
-  tutorial_clean: thumbTutorialClean,
-  interview_pro: thumbInterviewPro,
   gaming_neon: thumbGamingNeon,
-  travel_warm: thumbTravelWarm,
   product_showcase: thumbProductShowcase,
+  "builtin:cat_swap": thumbCatSwap,
 };
 
 interface VideoTemplatePickerProps {
@@ -99,11 +95,17 @@ export default function VideoTemplatePicker({
         type="button"
         data-style-card={tpl.templateId}
         data-style-selected={isSelected || undefined}
+        title={tpl.replica ? t("home.replicaHint") : undefined}
         onClick={() => choose(tpl.templateId)}
         className={`group ${CARD_BASE} ${cardBorder(isSelected)} ${
           thumb ? "" : "bg-[var(--color-bg-secondary)]"
         }`}
       >
+        {tpl.replica && (
+          <span className="absolute left-1 top-1 z-10 rounded bg-[var(--color-accent)] px-1 text-[10px] font-medium leading-4 text-white">
+            {t("home.replicaBadge")}
+          </span>
+        )}
         {thumb ? (
           <>
             <img

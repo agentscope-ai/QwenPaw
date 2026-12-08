@@ -367,7 +367,11 @@ def test_effective_name_derives_suffix_for_bare_wan_family() -> None:
     ("backend", "model_name", "expected"),
     [
         ("wan", "wan2.7", {"r2v", "t2v", "i2v"}),
-        ("wan", "wan3.0-video", {"r2v", "t2v", "i2v", "video_extend"}),
+        (
+            "wan",
+            "wan3.0-video",
+            {"r2v", "t2v", "i2v", "video_edit", "video_extend"},
+        ),
         ("wan", "happyhorse-1.1", {"r2v", "t2v", "i2v"}),
         ("seedance2", "doubao-seedance-2-5-260628", {"r2v", "t2v", "i2v"}),
         ("seedance2", "doubao-seedance-2-0-260128", {"r2v", "t2v", "i2v"}),

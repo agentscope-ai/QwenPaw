@@ -1274,7 +1274,15 @@ export default function AgentDock({
       ["RUNNING", "RESUMING", "INTERRUPT_REQUESTED"].includes(session.status),
   );
   const stoppable =
-    Object.values(subagentActivities).some((activity) => !activity.completed) ||
+    Object.values(subagentActivities).some((activity) => {
+      if (activity.completed) return false;
+      // Zombie guard: a crashed run never wrote its terminal subagent event,
+      // so the event replay resurrects the activity as "active" forever and
+      // the stop button never clears (project ac66 crash storm). Only trust
+      // activities whose backing specialist run is still live server-side.
+      const backing = runs.find((run) => run.id === activity.runId);
+      return backing ? ACTIVE_RUN_STATUSES.has(backing.status) : false;
+    }) ||
     runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status)) ||
     Boolean(session && STOPPABLE_SESSION_STATUSES.includes(session.status));
   const showWorkspace = tab === "activity";

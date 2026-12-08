@@ -390,6 +390,7 @@ async def list_projects(
                     "coverVersionId": item.cover_version_id,
                     "coverVersionSource": item.cover_version_source,
                     "finalVideoVersionId": item.final_video_version_id,
+                    "replicaTemplateId": item.replica_template_id,
                     "status": session_status,
                 },
             )
@@ -431,6 +432,7 @@ async def create_project(
         scenario=request.scenario,
         settings=_settings(request),
     )
+    replica_tpl = None
     if request.template_id:
         from services.media_files.video_templates import (
             apply_video_template_to_project,
@@ -440,18 +442,26 @@ async def create_project(
         template = get_video_template(request.template_id)
         if template is None:
             from services.media_files.user_templates import (
-                load_user_template,
+                resolve_template,
             )
             from services.media_files.video_templates import (
                 VideoTemplate,
                 VideoTemplateDesignFloor,
             )
 
-            user_tpl = load_user_template(request.template_id)
+            user_tpl = resolve_template(request.template_id)
             if user_tpl is None:
                 raise ValidationError(
                     f"未知的视频模板: {request.template_id}",
                 )
+            replica_tpl = user_tpl if user_tpl.replica is not None else None
+            if (
+                replica_tpl is not None
+                and not (
+                    request.initial_goal or request.description or ""
+                ).strip()
+            ):
+                raise ValidationError("选择复刻模板时必须填写目标描述（prompt）")
             template = VideoTemplate(
                 template_id=user_tpl.template_id,
                 name=user_tpl.name,
@@ -469,6 +479,7 @@ async def create_project(
                 energy=user_tpl.energy,
                 density=user_tpl.density,
                 decoration=user_tpl.decoration,
+                pacing=user_tpl.pacing,
                 design_floor=VideoTemplateDesignFloor(
                     opening=user_tpl.design_floor_opening,
                     transitions=user_tpl.design_floor_transitions,
@@ -481,6 +492,22 @@ async def create_project(
                 icon_emoji=user_tpl.icon_emoji,
             )
         project = apply_video_template_to_project(project, template)
+        project.settings.video_template_id = template.template_id
+        if replica_tpl is not None:
+            project.settings.replica_template_id = replica_tpl.template_id
+        logger.info(
+            "project create template | project=%s | requested=%s | "
+            "video_template=%s | replica_template=%s",
+            project_id,
+            request.template_id,
+            template.template_id,
+            replica_tpl.template_id if replica_tpl is not None else "-",
+        )
+    else:
+        logger.info(
+            "project create template | project=%s | requested=none",
+            project_id,
+        )
     initial_response = ProjectCreateResponse(
         projectId=project_id,
         creatorSessionId=session_id,
@@ -489,7 +516,13 @@ async def create_project(
         header=_header(project),
     )
 
+    # Replays return the durable receipt from the same code path; only a real
+    # creation may start the replica pipeline (an Idempotency-Key retry used
+    # to launch a second run on the existing project).
+    creation: list[bool] = []
+
     def operation() -> ProjectCreateResponse:
+        nonlocal creation
         # The global name lock only covers the uniqueness check.  The create
         # itself stages privately and publishes via an atomic rename that
         # refuses an existing Project id, so holding a global boundary across
@@ -557,6 +590,7 @@ async def create_project(
         if len(holder) != 1:
             raise StorageIntegrityError("Project Runtime 未随 Project 原子创建")
         services.poller.note_commit(snapshot)
+        creation.append(True)
         # Return the response from the durable creation receipt as well.  This
         # makes the first call and every later replay byte-for-byte stable even
         # if project.json is subsequently edited.
@@ -574,7 +608,39 @@ async def create_project(
         raise
     except (ProjectIntegrityError, ProjectStoreError, RuntimeFileError) as exc:
         raise StorageIntegrityError(str(exc)) from exc
-    notify_creator_agent_runtime(project_id)
+    if replica_tpl is None:
+        notify_creator_agent_runtime(project_id)
+    elif creation:
+        from services.media_files.video_replica import (
+            begin_replica_pending,
+            end_replica_pending,
+            run_replica,
+            spawn_replica_task,
+        )
+
+        replica_prompt = (
+            request.initial_goal or request.description or ""
+        ).strip()
+
+        async def _replica_background() -> None:
+            try:
+                await run_replica(
+                    services,
+                    replica_tpl,
+                    prompt=replica_prompt,
+                    project_id=project_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "replica background failed | project=%s | %s",
+                    project_id,
+                    exc,
+                )
+            finally:
+                end_replica_pending(project_id)
+
+        if begin_replica_pending(project_id):
+            spawn_replica_task(project_id, _replica_background())
     response.status_code = status.HTTP_201_CREATED
     return result
 
@@ -600,6 +666,191 @@ async def set_production_stage(
     )
     notify_creator_agent_runtime(project_id)
     return {"ok": True, "generation": result.snapshot.generation}
+
+
+class PersonSelectionItem(StrictModel):
+    person_id: str = Field(alias="personId")
+    subject_index: int = Field(default=0, alias="subjectIndex", ge=0)
+
+
+class PersonsSelectRequest(StrictModel):
+    selections: list[PersonSelectionItem] = Field(default_factory=list)
+
+
+class BackgroundSelectRequest(StrictModel):
+    version_id: str | None = Field(default=None, alias="versionId")
+
+
+class ReplicaRunRequest(StrictModel):
+    prompt: str = ""
+    resume: bool = False
+    # Optional source video: version id / logical id / latest_replica /
+    # latest_upload. Empty keeps the oldest-upload default.
+    source: str = ""
+
+
+@router.post("/{project_id}/replica-run")
+async def run_project_replica(
+    project_id: str,
+    request: ReplicaRunRequest,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    """Template-free replica: recipe synthesized from uploads/selections."""
+    from services.media_files.video_replica import start_adhoc_replica
+
+    return await start_adhoc_replica(
+        services,
+        project_id,
+        request.prompt,
+        request.resume,
+        interrupt_agent=True,
+        source_ref=request.source,
+    )
+
+
+@router.post("/{project_id}/persons/analyze")
+async def analyze_project_persons(
+    project_id: str,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    from services.media_files.person_extract import analyze_persons
+
+    # 是否提取由 Agent 调度（系统提示：自配对 prompt 时不调 persons_analyze）；
+    # 路由不做正则拦截，避免与管线内的 LLM 判定机制不一致。
+    persons = await analyze_persons(services, project_id)
+    return {"persons": persons}
+
+
+@router.post("/{project_id}/persons/select")
+async def select_project_persons(
+    project_id: str,
+    request: PersonsSelectRequest,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    snapshot = await asyncio.to_thread(services.projects.read, project_id)
+    known = {p.version_id for p in snapshot.project.settings.persons}
+    # 用户上传的参考图也可以作为“被替换方”的身份锚点：管线里定向人物图
+    # 接受任意图片字节，这里放开校验让面板能把上传图选进被替换列表。
+    known |= {
+        version.version_id
+        for version in snapshot.project.assets.source_versions_by_id.values()
+        if version.media_kind == "image"
+        and not version.logical_asset_id.startswith("person-")
+    }
+    for item in request.selections:
+        if item.person_id not in known:
+            raise ValidationError("选择的人物或参考图不在项目素材中，请先上传或提取人物。")
+    candidate = snapshot.project.model_dump(mode="json")
+    candidate["settings"]["replica_targets"] = [
+        {
+            "person_version_id": item.person_id,
+            "subject_index": item.subject_index,
+        }
+        for item in request.selections
+    ]
+    result = await services.commit_candidate(
+        base=snapshot,
+        candidate=candidate,
+        origin="frontend_edit",
+        review_policy="auto_fix",
+    )
+    return {"ok": True, "generation": result.snapshot.generation}
+
+
+@router.post("/{project_id}/background/select")
+async def select_project_background(
+    project_id: str,
+    request: BackgroundSelectRequest,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    snapshot = await asyncio.to_thread(services.projects.read, project_id)
+    if request.version_id is not None:
+        version = snapshot.project.assets.source_versions_by_id.get(
+            request.version_id,
+        )
+        if version is None or version.media_kind != "image":
+            raise ValidationError("背景必须是一张已入库的图片资产。")
+    candidate = snapshot.project.model_dump(mode="json")
+    candidate["settings"]["replica_background"] = request.version_id
+    if request.version_id is not None:
+        # Remember scene images: the background picker only ever offers
+        # images that were explicitly used as a background, never subjects.
+        scenes = candidate["settings"].setdefault(
+            "replica_scene_versions",
+            [],
+        )
+        if request.version_id not in scenes:
+            scenes.append(request.version_id)
+    result = await services.commit_candidate(
+        base=snapshot,
+        candidate=candidate,
+        origin="frontend_edit",
+        review_policy="auto_fix",
+    )
+    return {"ok": True, "generation": result.snapshot.generation}
+
+
+@router.get("/{project_id}/replica/background-candidates")
+async def replica_background_candidates(
+    project_id: str,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    """Images usable as a replica background.
+
+    Understanding already knows what each image is: a ``scene``-kind entity
+    with no ``character`` subject means the image can serve as a scene;
+    character references never enter the background picker. Explicit scene
+    history (``replica_scene_versions``) and the confirmed background are
+    always included, and images without understanding are simply skipped.
+    """
+    import json as _json
+
+    from services.source_analysis.entity_kind import normalize_entity_kind
+
+    snapshot = await asyncio.to_thread(services.projects.read, project_id)
+    project = snapshot.project
+    settings = project.settings
+    files = project.assets.files_by_id
+    latest: dict[str, Any] = {}
+    for record in project.assets.intelligence_versions_by_id.values():
+        current = latest.get(record.source_asset_version_id)
+        if current is None or record.created_at >= current.created_at:
+            latest[record.source_asset_version_id] = record
+    store = AssetFileStore(services.projects.project_root(project_id))
+    approved: list[str] = []
+    for version in project.assets.source_versions_by_id.values():
+        if version.media_kind != "image":
+            continue
+        if version.logical_asset_id.startswith("person-"):
+            continue
+        record = latest.get(version.version_id)
+        scene_like = False
+        if record is not None:
+            indexed = files.get(record.file_id)
+            if indexed is not None:
+                try:
+                    raw = _json.loads(
+                        store.read_verified(indexed).decode("utf-8"),
+                    )
+                    kinds = {
+                        normalize_entity_kind(
+                            str(entity.get("kind") or ""),
+                            str(entity.get("label") or ""),
+                            str(entity.get("description") or ""),
+                        )
+                        for entity in raw.get("entities") or ()
+                        if isinstance(entity, dict)
+                    }
+                    scene_like = "scene" in kinds and "character" not in kinds
+                except Exception:  # noqa: BLE001
+                    scene_like = False
+        if (
+            scene_like
+            or version.version_id in settings.replica_scene_versions
+            or version.version_id == settings.replica_background
+        ):
+            approved.append(version.version_id)
+    return {"versionIds": approved}
 
 
 class SubtitleToggleRequest(StrictModel):
@@ -1071,7 +1322,29 @@ async def get_recreate_params(
             if url and isinstance(url, str):
                 source_urls.append(url)
 
+        # Uploaded materials travel with a re-creation: the composer refetches
+        # them as attachment drafts. Replica-produced segments are outputs,
+        # and person crops are extraction artifacts (review-tray only) —
+        # neither is something the user uploaded, so both stay out.
+        source_files: list[dict[str, Any]] = []
+        for version in project.assets.source_versions_by_id.values():
+            if version.file_id is None:
+                continue
+            if version.logical_asset_id.startswith(("replica-", "person-")):
+                continue
+            if version.file_id not in project.assets.files_by_id:
+                continue
+            source_files.append(
+                {
+                    "name": version.name,
+                    "mediaKind": version.media_kind,
+                    "assetId": version.logical_asset_id,
+                    "versionId": version.version_id,
+                },
+            )
+
         return {
+            "projectId": project_id,
             "name": next_name,
             "description": project.description,
             "scenario": project.scenario,
@@ -1079,6 +1352,11 @@ async def get_recreate_params(
             "resolution": project.settings.resolution,
             "aspectRatio": project.settings.aspect_ratio,
             "sourceUrls": source_urls,
+            "templateId": (
+                project.settings.video_template_id
+                or project.settings.replica_template_id
+            ),
+            "sourceFiles": source_files,
         }
 
     try:

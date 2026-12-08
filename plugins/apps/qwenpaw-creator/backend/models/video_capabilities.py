@@ -363,6 +363,13 @@ _WAN_27_MODEL_PATTERN = re.compile(
     r"^wan2\.7(?:-(?:r2v|t2v|i2v))?(?:-20\d{2}-\d{2}-\d{2})?$",
     re.IGNORECASE,
 )
+# Dedicated edit model (instruction edit / motion replication). Kept separate
+# from the r2v family pattern so it is not granted a reference contract it
+# does not have; it only declares video_edit.
+_WAN_27_VIDEOEDIT_MODEL_PATTERN = re.compile(
+    r"^wan2\.7-videoedit$",
+    re.IGNORECASE,
+)
 _WAN_26_MODEL_PATTERN = re.compile(
     r"^wan2\.6(?:-(?:r2v(?:-flash)?|t2v|i2v))?(?:-20\d{2}-\d{2}-\d{2})?$",
     re.IGNORECASE,
@@ -891,8 +898,14 @@ def video_model_capability(
         documentation_url = _HAPPYHORSE_REFERENCE_DOCUMENTATION
     elif backend == "wan":
         if is_wan3_video_model(model):
-            modes = frozenset({"r2v", "t2v", "i2v", "video_extend"})
+            modes = frozenset(
+                {"r2v", "t2v", "i2v", "video_extend", "video_edit"},
+            )
             documentation_url = _WAN_30_REFERENCE_DOCUMENTATION
+        elif _WAN_27_VIDEOEDIT_MODEL_PATTERN.fullmatch(model):
+            modes = frozenset({"video_edit"})
+            derives = True
+            documentation_url = _DASHSCOPE_VIDEO_DOCUMENTATION
         elif _WAN_27_MODEL_PATTERN.fullmatch(
             model,
         ) or _WAN_26_MODEL_PATTERN.fullmatch(model):
@@ -955,6 +968,22 @@ def video_model_supported_modes(
         model_name,
         protocol_backend,
     ).supported_modes
+
+
+def video_edit_max_input_seconds(model_name: str) -> float:
+    """Upper bound of a single edit input clip, to minimise segment count.
+
+    wan3.0 edit accepts <=15s reference (input+output<=30s, output~input);
+    wan2.7-videoedit accepts 2-10s; happyhorse-1.0 keeps the first 15s.
+    """
+    normalized = model_name.strip()
+    if is_wan3_video_model(normalized):
+        return float(WAN_30_MAX_REFERENCE_VIDEO_SECONDS)
+    if _WAN_27_VIDEOEDIT_MODEL_PATTERN.fullmatch(normalized):
+        return 10.0
+    if _HAPPYHORSE_10_MODEL_PATTERN.fullmatch(normalized):
+        return float(HAPPYHORSE_VIDEO_EDIT_KEPT_SECONDS)
+    return 10.0
 
 
 def video_reference_capability(  # pylint: disable=too-many-return-statements
