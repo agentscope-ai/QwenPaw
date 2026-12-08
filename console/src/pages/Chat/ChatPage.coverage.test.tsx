@@ -2327,6 +2327,67 @@ describe("ChatPage coverage", () => {
     },
   );
 
+  it("pages append-newer by the stored id of a refreshed live user row", async () => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    // preserveLiveBubbleIds keeps the SDK render id after a refresh.
+    const refreshed = {
+      id: "5e7cf0d5-9f5c-49e5-8104-28624ff79e3a",
+      historyCursorId: "msg_refreshed",
+      role: "user",
+      history: true,
+    };
+    vi.mocked(sessionApi.loadHistoryAtAnchor).mockResolvedValueOnce({
+      messages: [refreshed],
+      noMore: true,
+    } as Awaited<ReturnType<typeof sessionApi.loadHistoryAtAnchor>>);
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+
+    const navigation = capturedOptions.theme.rightHeader.props.children.find(
+      (child: any) => typeof child?.props?.onNavigate === "function",
+    );
+    await act(async () => {
+      navigation.props.onNavigate({
+        messageId: "msg_refreshed",
+        preview: "Refreshed user",
+        createdAt: "2026-10-24T00:00:00Z",
+        anchor: "refreshed-anchor",
+      });
+    });
+
+    vi.mocked(sessionApi.loadHistoryAtAnchor).mockResolvedValueOnce({
+      messages: [],
+      noMore: true,
+    } as Awaited<ReturnType<typeof sessionApi.loadHistoryAtAnchor>>);
+    await act(async () => {
+      historyMessageWindow.getSnapshot()?.onNavigateToUserMessage(
+        {
+          messageId: refreshed.id,
+          preview: "",
+          createdAt: "",
+          anchor: "",
+        },
+        "append-newer",
+      );
+    });
+
+    await waitFor(() =>
+      expect(sessionApi.loadHistoryAtAnchor).toHaveBeenLastCalledWith(
+        "test-session",
+        "",
+        "msg_refreshed",
+        expect.anything(),
+        "append-newer",
+        expect.any(Boolean),
+      ),
+    );
+  });
+
   it("treats Invalid history cursor on append-newer as end of newer history", async () => {
     const { historyMessageWindow } = await import(
       "./historyMessageWindowStore"
@@ -2380,6 +2441,7 @@ describe("ChatPage coverage", () => {
 
   it("caps async reconnect failures that transition to disconnected and resets on online or streaming recovery", async () => {
     const setIntervalSpy = vi.spyOn(window, "setInterval");
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
     let runState = "disconnected";
     mockGetChatStatus.mockResolvedValue({ status: "running" });
     mockRuntimeGetActiveRun.mockImplementation(async () => ({
@@ -2446,15 +2508,135 @@ describe("ChatPage coverage", () => {
       expect(mockRuntimeResume).toHaveBeenCalledTimes(4);
     });
 
-    // Reaching "streaming" resets the failure counter so a later disconnect
-    // gets a fresh retry budget.
+    // A sustained "streaming" connection resets the failure counter so a
+    // later disconnect gets a fresh retry budget.
     act(() => emitExecution("streaming"));
-    act(() => emitExecution("disconnected"));
+    const stableCalls = setTimeoutSpy.mock.calls.filter(
+      ([, delay]) => delay === 5000,
+    );
+    const stable = stableCalls[stableCalls.length - 1]?.[0] as
+      | (() => void)
+      | undefined;
+    expect(stable).toBeTypeOf("function");
+    act(() => stable?.());
+    for (let attempt = 5; attempt <= 7; attempt += 1) {
+      act(() => emitExecution("disconnected"));
+      act(() => poll?.());
+      await waitFor(() => {
+        expect(mockRuntimeResume).toHaveBeenCalledTimes(attempt);
+      });
+    }
+
+    setIntervalSpy.mockRestore();
+    setTimeoutSpy.mockRestore();
+  });
+
+  it("counts short-lived streaming reconnects toward the retry cap", async () => {
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    let runState = "disconnected";
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockRuntimeGetActiveRun.mockImplementation(async () => ({
+      getState: () => runState,
+    }));
+    mockRuntimeResume.mockImplementation(async () => {
+      runState = "reconnecting";
+      return { getState: () => runState };
+    });
+    const emitExecution = (state: string) => {
+      runState = state;
+      for (const listener of executionListeners) {
+        listener({ sessionId: "test-session", state });
+      }
+    };
+
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    const poll = setIntervalSpy.mock.calls.find(
+      ([, delay]) => delay === 5000,
+    )?.[0] as (() => void) | undefined;
+    expect(poll).toBeTypeOf("function");
+
+    // The SDK reports "streaming" before it reads an SSE event. A connection
+    // that drops right after is still a failed attempt.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      act(() => poll?.());
+      await waitFor(() => {
+        expect(mockRuntimeResume).toHaveBeenCalledTimes(attempt);
+      });
+      act(() => emitExecution("streaming"));
+      // A poll during the brief stream must not refund the budget either.
+      const getActiveCalls = mockRuntimeGetActiveRun.mock.calls.length;
+      act(() => poll?.());
+      await waitFor(() => {
+        expect(mockRuntimeGetActiveRun).toHaveBeenCalledTimes(
+          getActiveCalls + 1,
+        );
+      });
+      act(() => emitExecution("disconnected"));
+    }
+
+    const callsAtCap = mockRuntimeGetActiveRun.mock.calls.length;
     act(() => poll?.());
     await waitFor(() => {
-      expect(mockRuntimeResume).toHaveBeenCalledTimes(5);
+      expect(mockRuntimeGetActiveRun).toHaveBeenCalledTimes(callsAtCap + 1);
+    });
+    expect(mockRuntimeResume).toHaveBeenCalledTimes(3);
+    setIntervalSpy.mockRestore();
+  });
+
+  it("resets an exhausted retry budget when the backend goes idle even if the history refresh fails", async () => {
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    let runState = "disconnected";
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockRuntimeGetActiveRun.mockImplementation(async () => ({
+      getState: () => runState,
+    }));
+    mockRuntimeResume.mockImplementation(async () => {
+      runState = "reconnecting";
+      return { getState: () => runState };
+    });
+    const emitExecution = (state: string) => {
+      runState = state;
+      for (const listener of executionListeners) {
+        listener({ sessionId: "test-session", state });
+      }
+    };
+
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    const poll = setIntervalSpy.mock.calls.find(
+      ([, delay]) => delay === 5000,
+    )?.[0] as (() => void) | undefined;
+    expect(poll).toBeTypeOf("function");
+
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      act(() => poll?.());
+      await waitFor(() => {
+        expect(mockRuntimeResume).toHaveBeenCalledTimes(attempt);
+      });
+      act(() => emitExecution("disconnected"));
+    }
+
+    // The run ends; the idle history refresh fails.
+    mockGetChatStatus.mockResolvedValueOnce({ status: "idle" });
+    vi.mocked(sessionApi.refreshSession).mockRejectedValueOnce(
+      new Error("refresh failed"),
+    );
+    const refreshCalls = vi.mocked(sessionApi.refreshSession).mock.calls.length;
+    act(() => poll?.());
+    await waitFor(() => {
+      expect(sessionApi.refreshSession).toHaveBeenCalledTimes(refreshCalls + 1);
     });
 
+    // A later run in the same chat gets a fresh retry budget.
+    act(() => poll?.());
+    await waitFor(() => {
+      expect(mockRuntimeResume).toHaveBeenCalledTimes(4);
+    });
     setIntervalSpy.mockRestore();
   });
 

@@ -748,4 +748,57 @@ describe("history message window store", () => {
 
     expect(onNavigateToUserMessage).not.toHaveBeenCalled();
   });
+
+  it("requests append-newer with the stored id of a refreshed live user row", () => {
+    const onNavigateToUserMessage = vi.fn();
+    historyMessageWindow.begin({
+      sessionId: "chat-1",
+      turnRows: [
+        [
+          { id: "msg_persisted", role: "user", history: true },
+          { id: "reply_persisted", role: "assistant", history: true },
+        ],
+        [
+          {
+            // preserveLiveBubbleIds keeps the SDK render id after refresh.
+            id: "5e7cf0d5-9f5c-49e5-8104-28624ff79e3a",
+            historyCursorId: "msg_refreshed",
+            role: "user",
+            history: true,
+          },
+        ],
+      ] as never[][],
+      canLoadOlder: true,
+      onLoadOlder: vi.fn(),
+      onFillOlder: vi.fn(),
+      onNavigateToUserMessage,
+    });
+    historyMessageWindow.setLoading("chat-1", false);
+
+    const { container } = render(
+      createElement(
+        "div",
+        { className: "qwenpaw-chat-anywhere-message-list" },
+        createElement(HistoryMessageWindowCard),
+      ),
+    );
+    const scroll = container.querySelector<HTMLElement>(
+      "[data-history-message-window]",
+    )!;
+    Object.defineProperties(scroll, {
+      clientHeight: { value: 500 },
+      scrollHeight: { value: 3000 },
+    });
+    scroll.scrollTop = 1250;
+    fireEvent.pointerDown(scroll);
+    scroll.scrollTop = 1600;
+    act(() => {
+      fireEvent.scroll(scroll);
+    });
+
+    expect(onNavigateToUserMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: "msg_refreshed" }),
+      "append-newer",
+    );
+  });
 });

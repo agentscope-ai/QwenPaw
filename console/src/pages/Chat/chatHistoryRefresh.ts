@@ -11,6 +11,28 @@ function userReceipt(bubble: Bubble): string | undefined {
   return extractClientMessageId(card?.data?.input?.[0]?.metadata);
 }
 
+/**
+ * Durable transcript ID kept beside a live render ID. A bubble keeps the SDK's
+ * visible ID after it becomes history, so its `id` is not a paging cursor.
+ */
+export const HISTORY_CURSOR_ID_KEY = "historyCursorId";
+
+type CursorBubble = { id?: string; history?: boolean } & {
+  [HISTORY_CURSOR_ID_KEY]?: string;
+};
+
+/**
+ * Return the ID the paging endpoints accept for this bubble, or undefined for
+ * an optimistic bubble that has no confirmed transcript identity yet.
+ */
+export function historyCursorId(bubble: unknown): string | undefined {
+  if (!bubble || typeof bubble !== "object") return undefined;
+  const row = bubble as CursorBubble;
+  const saved = row[HISTORY_CURSOR_ID_KEY];
+  if (typeof saved === "string" && saved) return saved;
+  return row.history === true && row.id ? row.id : undefined;
+}
+
 /** Keep the SDK's visible bubble IDs when a live turn becomes history. */
 export function preserveLiveBubbleIds(
   previous: Bubble[],
@@ -45,6 +67,13 @@ export function preserveLiveBubbleIds(
 
   return history.map((bubble, index) => {
     const id = replacements.get(index);
-    return id ? { ...bubble, id } : bubble;
+    // Render with the live ID; page with the stored transcript ID.
+    return id
+      ? {
+          ...bubble,
+          id,
+          [HISTORY_CURSOR_ID_KEY]: historyCursorId(bubble) ?? bubble.id,
+        }
+      : bubble;
   });
 }

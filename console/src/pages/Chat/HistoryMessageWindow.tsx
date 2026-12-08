@@ -18,6 +18,7 @@ import {
 import { ArrowDown, LocateFixed } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { FixedSizeList } from "react-window";
+import { historyCursorId } from "./chatHistoryRefresh";
 import { EagerHistoryContent } from "./HostBubbles";
 import {
   MeasuredMessageWindow,
@@ -548,9 +549,9 @@ export function HistoryMessageWindowCard() {
     const hasHistoryMessages = messages.some(
       (item) => (item as { history?: boolean }).history === true,
     );
-    const isOptimisticLastUser =
-      Boolean(lastUser) &&
-      (lastUser as { history?: boolean } | undefined)?.history !== true;
+    // A refreshed live turn keeps its SDK render ID; page by its stored ID.
+    const lastUserCursor = historyCursorId(lastUser);
+    const isOptimisticLastUser = Boolean(lastUser) && !lastUserCursor;
     const liveBoundary =
       isOptimisticLastUser &&
       (Boolean(current.onReturnToLatest) || hasHistoryMessages);
@@ -563,14 +564,15 @@ export function HistoryMessageWindowCard() {
         current.onReturnToLatest?.();
       return;
     }
-    if (lastUser?.id) {
+    const cursor = lastUserCursor ?? lastUser?.id;
+    if (cursor) {
       // A directory jump requests one following page. Further prefetching
       // follows the reader's next scroll gesture instead of evicting the
       // target before it can be read.
       scrollIntentRef.current = null;
       current.onNavigateToUserMessage(
         {
-          messageId: lastUser.id,
+          messageId: cursor,
           preview: "",
           createdAt: "",
           anchor: "",
