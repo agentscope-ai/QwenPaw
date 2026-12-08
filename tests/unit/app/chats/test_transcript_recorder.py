@@ -47,6 +47,33 @@ def _request() -> AgentRequest:
 
 
 @pytest.mark.asyncio
+async def test_failure_finalization_through_storage_wrapper(tmp_path):
+    """A non-SQLite consumer type must use the same full-identity calls."""
+    store = TranscriptStore(tmp_path / "session.db")
+
+    class WrappedStore:
+        def __getattr__(self, name):
+            return getattr(store, name)
+
+    recorder = TranscriptRecorder(store=WrappedStore(), request=_request())
+    try:
+        await recorder.start()
+        await recorder.finish_failed({"message": "execution failed"})
+        page = store.get_page(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+        )
+        assert recorder.finished
+        assert page is not None
+        assert page.messages[0].metadata["qwenpaw_turn_state"]["status"] == (
+            "failed"
+        )
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "user_id,channel,unknown",
     [
