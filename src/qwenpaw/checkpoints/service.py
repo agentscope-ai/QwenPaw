@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..utils.io_utils import run_sync_io
+from ..app.chats.storage_contracts import SessionStorageError
 
 from .policy import (
     DEFAULT_AUTO_DEBOUNCE_SECONDS,
@@ -541,7 +542,13 @@ class CheckpointService:
                 user_id=user_id,
                 channel=channel,
             )
-        except (KeyError, OSError, sqlite3.Error, ValueError) as exc:
+        except (
+            KeyError,
+            OSError,
+            sqlite3.Error,
+            SessionStorageError,
+            ValueError,
+        ) as exc:
             raise CheckpointError(
                 "Conversation database snapshot failed",
             ) from exc
@@ -566,7 +573,13 @@ class CheckpointService:
                 user_id=user_id,
                 channel=channel,
             )
-        except (KeyError, OSError, sqlite3.Error, ValueError) as exc:
+        except (
+            KeyError,
+            OSError,
+            sqlite3.Error,
+            SessionStorageError,
+            ValueError,
+        ) as exc:
             raise CheckpointError(
                 "Checkpoint session database is invalid",
             ) from exc

@@ -24,7 +24,7 @@ from .models import (
     SessionSource,
 )
 from .repo import BaseChatRepository
-from .transcript_catalog import resolve_session_database_path
+from .storage_factory import resolve_storage_id
 from ..channels.schema import DEFAULT_CHANNEL
 from ...constant import SECRET_DIR
 from ...providers.thinking import ThinkingPreference
@@ -220,15 +220,15 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 f"get_or_create_chat: Creating new chat for "
                 f"session_id={session_id}, source={source}",
             )
-            database = await run_sync_io(
-                resolve_session_database_path,
+            storage_id = await run_sync_io(
+                resolve_storage_id,
                 self._repo.path.parent,
                 session_id=session_id,
                 user_id=user_id,
                 channel=channel,
             )
             spec = ChatSpec(
-                **({"id": database.stem} if database is not None else {}),
+                **({"id": storage_id} if storage_id is not None else {}),
                 session_id=session_id,
                 user_id=user_id,
                 channel=channel,
@@ -265,15 +265,15 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                         and existing.id != spec.id
                     ):
                         return existing
-            database = await run_sync_io(
-                resolve_session_database_path,
+            storage_id = await run_sync_io(
+                resolve_storage_id,
                 self._repo.path.parent,
                 session_id=spec.session_id,
                 user_id=spec.user_id,
                 channel=spec.channel,
             )
-            if database is not None:
-                spec = spec.model_copy(update={"storage_id": database.stem})
+            if storage_id is not None:
+                spec = spec.model_copy(update={"storage_id": storage_id})
             if spec.group_id is None:
                 spec = spec.model_copy(
                     update={"group_id": _default_group_id(spec.source)},

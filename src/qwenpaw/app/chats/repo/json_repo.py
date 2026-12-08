@@ -95,6 +95,10 @@ class JsonChatRepository(BaseChatRepository):
 
     def _recover_catalog_bindings(self, chats: list) -> bool:
         """Restore lost bindings using verified, read-only database facts."""
+        from ..storage_factory import storage_config
+
+        if storage_config(self._path.parent).backend != "sqlite":
+            return False
         catalog = self._path.parent / "transcript_catalog.db"
         if not catalog.is_file():
             return False

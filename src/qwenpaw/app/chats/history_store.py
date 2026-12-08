@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from ...schemas import Message
-from .storage_contracts import TranscriptReader
+from .storage_contracts import SessionStorageError, TranscriptReader
 from .transcript_models import TranscriptCursor
 
 _CURSOR = struct.Struct(">QQQQQQ")
@@ -190,7 +190,7 @@ class TranscriptHistoryStore:
                 max_bytes=max_bytes,
                 max_content_blocks=max_content_blocks,
             )
-        except (OSError, sqlite3.Error, TypeError) as exc:
+        except (OSError, sqlite3.Error, SessionStorageError, TypeError) as exc:
             raise ConversationHistoryError("history read failed") from exc
         if page is None:
             return None
@@ -221,7 +221,7 @@ class TranscriptHistoryStore:
                 channel=channel,
                 message_id=message_id,
             )
-        except (OSError, sqlite3.Error, TypeError) as exc:
+        except (OSError, sqlite3.Error, SessionStorageError, TypeError) as exc:
             raise ConversationHistoryError("history read failed") from exc
 
     def get_user_message_page(
@@ -242,7 +242,7 @@ class TranscriptHistoryStore:
                 before=cursor,
                 limit=limit,
             )
-        except (OSError, sqlite3.Error, TypeError) as exc:
+        except (OSError, sqlite3.Error, SessionStorageError, TypeError) as exc:
             raise ConversationHistoryError("history read failed") from exc
         if page is None:
             return None
