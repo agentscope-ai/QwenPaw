@@ -30,7 +30,7 @@ QwenPaw Local runs models with one of two built-in inference engines. Choose the
 
 Only one local engine can serve a model at a time. Starting a model with one engine stops the other engine's server.
 
-Runtime auto-update is on by default. Turn off **Automatically update engine runtimes** in **Advanced local model settings** to disable it. When enabled, QwenPaw checks periodically and installs a newer llama.cpp runtime (from the QwenPaw runtime release) or a newer `mlx-lm` release from PyPI when no local server is running. A running server is left untouched and the update is deferred.
+Runtime auto-update is on by default. Turn off **Automatically update engine runtimes** in **Advanced Local Settings** to disable it. When enabled, QwenPaw checks periodically and installs a newer llama.cpp runtime (from the QwenPaw runtime release) or a newer `mlx-lm` release from PyPI when no local server is running. A running server is left untouched and the update is deferred.
 
 1. Open **Settings → Extension → Plugins → Official Plugins** and install **QwenPaw Local** (`local-llamacpp`). If it is already installed, check that it is enabled under **Installed Plugins**.
 2. Return to **Models → Local & Custom** and open the model manager on the **QwenPaw Local** card. Click **Install llama.cpp** if the inference engine is missing. Installing the plugin does not download the engine or a model.
@@ -41,11 +41,9 @@ When configuring QwenPaw Local for the first time, install the selected engine r
 
 ### GPU acceleration
 
-llama.cpp offloads model layers to the GPU automatically (`--gpu-layers auto`). To force CPU inference, open **Advanced local model settings** and turn off **GPU acceleration**; the setting applies the next time the local server starts. MLX always uses the Apple GPU.
+llama.cpp offloads model layers to the GPU automatically (`--gpu-layers auto`). To force CPU inference, open **Advanced Local Settings** and turn off **GPU acceleration**; the setting applies the next time the local server starts. MLX always uses the Apple GPU.
 
 When QwenPaw restarts, it tries to restore a previously started local model selected by an enabled agent. If you use only cloud models, llama.cpp stays stopped.
-
-Runtime auto-update is on by default. QwenPaw checks periodically and installs a newer llama.cpp runtime when no local server is running; a running server is left untouched and the update is deferred to the next idle check. Turn off **Automatically update engine runtimes** in **Advanced Local Settings** to disable it.
 
 ### Local Piccolo decision models
 

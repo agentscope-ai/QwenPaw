@@ -44,8 +44,6 @@ llama.cpp 会自动将模型层卸载到 GPU（`--gpu-layers auto`）。如需�
 
 重启 QwenPaw 时，如果启用的智能体仍选用已启动过的本地模型，QwenPaw 会尝试恢复该模型。只使用云模型时，llama.cpp 不会随 App 启动。
 
-运行库自动更新默认开启。QwenPaw 会定期检查，并在没有本地服务运行时安装较新的 llama.cpp 运行库；正在运行的服务不会被中断，更新会延后到下一次空闲检查。可在 **本地模型进阶配置** 中关闭 **自动更新引擎运行库**。
-
 ### 使用本地 Piccolo 决策模型
 
 在 QwenPaw Local 的 **决策模型** 列表中，按机器内存选择推荐的 BF16 或 Q8_0 版本，下载后点击 **启动**。如需 Q4_K_M，可在自定义下载中填写 GGUF 仓库 ID，例如 Hugging Face 的 `agentscope-ai/Piccolo-4B-Q4_K_M` 或 ModelScope 的 `AgentScope/Piccolo-4B-Q4_K_M`。
