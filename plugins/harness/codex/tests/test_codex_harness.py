@@ -745,9 +745,9 @@ async def test_prepared_turn_closes_owned_process_on_unmatched_lifecycle(
 async def test_quoted_history_is_written_as_thread_items(runtime, monkeypatch):
     backend, call = runtime.backend(), runtime.call()
     history = (
-        ("user", "[QwenPaw chat history · context only]"),
-        ("user", "[#1.0.0 · user]\nQ"),
-        ("assistant", "[#1.1.0 · assistant]\nA"),
+        ("user", "<system-info>\n[chat history] note\n</system-info>"),
+        ("user", "— seq=#1.0.0 role=user\nQ"),
+        ("assistant", "— seq=#1.1.0 role=assistant\nA"),
     )
     async with backend.prepare_turn(call, None) as prepared:
         assert await backend.inject_history(call, prepared, history) is True
