@@ -73,10 +73,7 @@ describe("ACP connection editor", () => {
   beforeEach(() => vi.clearAllMocks());
   it("renders the optional model field", () => {
     render(
-      <Fixture
-        onClose={vi.fn()}
-        onSubmit={vi.fn().mockResolvedValue(true)}
-      />,
+      <Fixture onClose={vi.fn()} onSubmit={vi.fn().mockResolvedValue(true)} />,
     );
     expect(screen.getByLabelText("acp.model")).toHaveValue("mock-model");
   });
