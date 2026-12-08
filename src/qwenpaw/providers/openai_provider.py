@@ -161,6 +161,28 @@ class OpenAIProvider(Provider):
         ),
     )
 
+    supports_openai_prompt_cache: bool = Field(
+        default=False,
+        description=(
+            "Declare that this endpoint accepts the OpenAI prompt cache "
+            "parameters (prompt_cache_key / prompt_cache_retention). Only "
+            "needed for OpenAI-compatible gateways other than "
+            "api.openai.com, and only when their documentation confirms "
+            "the parameters. Unset keeps the wire-level gate closed. "
+            "Backend-only configuration: the provider update API does not "
+            "carry this field, so it is set in the custom provider file "
+            "instead - a top-level key in "
+            "<QWENPAW_SECRET_DIR>/providers/custom/<provider-id>.json, "
+            "next to base_url, api_key and chat_model "
+            "(QWENPAW_SECRET_DIR defaults to <working dir>.secret). "
+            "Custom provider files are read at startup, so the change "
+            "takes effect on the next restart; changing base_url or "
+            "chat_model in the UI drops the declaration again, because "
+            "it describes the endpoint behind that URL and the request "
+            "protocol it was verified with."
+        ),
+    )
+
     def cache_capabilities(self, model_id: str) -> frozenset[str]:
         """Enable OpenAI cache controls only on the documented service."""
         if urlparse(self.base_url).hostname == f"api.openai.com":
@@ -168,6 +190,11 @@ class OpenAIProvider(Provider):
             if model_id == f"gpt-5.6" or model_id.startswith(f"gpt-5.6-"):
                 modes.add(f"openai_explicit")
             return frozenset(modes)
+        if self.supports_openai_prompt_cache:
+            # Opt-in override for a gateway the user has verified: expose
+            # only the explicit prompt cache parameters, not the
+            # breakpoint/TTL controls those still need the host model.
+            return super().cache_capabilities(model_id) | {f"openai"}
         return super().cache_capabilities(model_id)
 
     def request_headers(self) -> dict:
@@ -522,6 +549,12 @@ class OpenAIProvider(Provider):
             "provider connectivity instead of a chat probe",
         )
 
+    @staticmethod
+    def _create_chat_model(**kwargs) -> ChatModelBase:
+        from .openai_chat_model_compat import OpenAIChatModelCompat
+
+        return OpenAIChatModelCompat(**kwargs)
+
     def _apply_thinking_config(self, model_id: str, effective: dict) -> None:
         """Serialize configured model defaults before request overrides."""
         info = self.resolve_model_info(model_id)
@@ -551,8 +584,6 @@ class OpenAIProvider(Provider):
     def get_chat_model_instance(self, model_id: str) -> ChatModelBase:
         from agentscope.credential._openai import OpenAICredential
         from agentscope.model import OpenAIChatModel
-
-        from .openai_chat_model_compat import OpenAIChatModelCompat
 
         credential = OpenAICredential(
             id=f"qwenpaw-{self.id}",
@@ -587,7 +618,7 @@ class OpenAIProvider(Provider):
         disable_kwargs = self.get_agent_thinking_kwargs(model_id, "off")
         disable_kwargs.pop("disable_thinking", None)
 
-        return OpenAIChatModelCompat(
+        return self._create_chat_model(
             credential=credential,
             provider_id=self.id,
             disable_thinking_kwargs=disable_kwargs,

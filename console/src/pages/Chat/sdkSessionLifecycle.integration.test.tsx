@@ -1,6 +1,13 @@
+import { STEER_SUBMIT_QUEUE } from "./chatFeatures";
+import {
+  createEmptyInputQueueState,
+  enqueueInputQueueState,
+  getInputQueueStorageKey,
+} from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/InputQueue";
 import { ChatSessionActivation } from "./components/ChatSessionActivation";
 import { ChatSessionTransition } from "./components/ChatSessionTransition";
 import SdkRef from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Ref";
+import SdkInput from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/Input";
 /**
  * Installed-SDK protocol integration, NOT browser/backend/model E2E.
  *
@@ -18,7 +25,14 @@ import SdkRef from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Ref";
  * Run: npm run test:run -- src/pages/Chat/sdkSessionLifecycle.integration.test.tsx
  */
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,11 +63,28 @@ import i18n, { i18nReady } from "../../i18n";
 import { useMessageQueueStore } from "../../stores/messageQueueStore";
 import { useCreateNewSession } from "./hooks/useCreateNewSession";
 import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
+import { getDraftStorageKey, useChatInputDraft } from "./chatInputDraft";
 import { menuRegistry } from "../../plugins/registry/store";
 import sessionApi from "./sessionApi";
 import { createSdkSessionAdapter } from "./sdkSessionAdapter";
 import { cancelSdkChatRequest } from "./sdkCancellation";
 import { useChatAnywhereCommandDispatcher } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/useChatAnywhereEventEmitter";
+
+vi.mock("@agentscope-ai/design", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ConfigProvider: (await import("antd")).ConfigProvider,
+}));
+
+vi.mock("@agentscope-ai/icons", async (importOriginal) => {
+  const icons = await importOriginal<Record<string, unknown>>();
+  return new Proxy(icons, {
+    has: (target, key) =>
+      Reflect.has(target, key) || String(key).startsWith("Spark"),
+    get: (target, key) =>
+      Reflect.get(target, key) ??
+      (String(key).startsWith("Spark") ? () => null : undefined),
+  });
+});
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -92,7 +123,9 @@ function createFixture() {
     close: () => void;
     emit: (event: Record<string, unknown>) => void;
   }> = [];
-  const stop = vi.fn<(id: string) => Promise<void>>(async () => {});
+  const stop = vi
+    .fn<(id: string) => Promise<{ stopped: boolean }>>()
+    .mockResolvedValue({ stopped: true });
   const create = vi
     .spyOn(api, "createChat")
     .mockImplementation(async (draft) => {
@@ -172,6 +205,8 @@ function mountHost(
   creationGate?: ReturnType<typeof deferred>,
   observeIdle = false,
   withRetryTransition = false,
+  borrowQueueEntry = false,
+  composer?: { beforeSubmit?: (sessionId?: string) => Promise<boolean> },
 ) {
   let probe!: Probe;
   const sdkRef = {
@@ -258,6 +293,26 @@ function mountHost(
         controller,
       };
     });
+    if (composer) {
+      return (
+        <SdkInput
+          onSubmit={(data, options) => {
+            fixture.trace.push("composer-submit");
+            const submission = controller.handleSubmit(data, options);
+            pendingSubmissions.push(
+              Promise.resolve(submission).catch(() => {}),
+            );
+            return submission;
+          }}
+          onCancel={controller.handleCancel}
+          queue={{
+            items: [],
+            isOwner: true,
+            onEnqueue: controller.enqueueQueuedInput,
+          }}
+        />
+      );
+    }
     return withRetryTransition ? <div data-testid="sdk-loader-probe" /> : null;
   }
 
@@ -266,6 +321,12 @@ function mountHost(
     const navigate = useNavigate();
     const [refreshKey, setRefreshKey] = useState(0);
     const currentSessionId = pathname.split("/")[2] || undefined;
+    const { getSubmitScope, handoverComposerDraft } = useChatInputDraft(
+      Boolean(composer),
+      AGENT,
+      currentSessionId,
+    );
+    const beforeSubmit = composer?.beforeSubmit;
     useLayoutEffect(() => {
       sessionApi.invalidateSessionCreation();
       return () => sessionApi.invalidateSessionCreation();
@@ -275,12 +336,13 @@ function mountHost(
         fixture.trace.push(`onSessionCreated:${id}`);
         sessionApi.lastActiveChatId = id;
         useAgentStore.getState().setLastChatId(AGENT, id);
+        if (composer) handoverComposerDraft(AGENT, id);
         navigate(`/chat/${id}`, { replace: true });
       };
       return () => {
         sessionApi.onSessionCreated = null;
       };
-    }, [navigate]);
+    }, [handoverComposerDraft, navigate]);
     const options = useMemo<IAgentScopeRuntimeWebUIOptions>(
       () => ({
         session: {
@@ -289,19 +351,26 @@ function mountHost(
           api: adapter.api,
           onCurrentSessionChange: (id) => sessionApi.activateCreatedSession(id),
         },
-        sender: { queue: false },
+        sender: {
+          queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false,
+          beforeSubmit: beforeSubmit
+            ? () => beforeSubmit(currentSessionId)
+            : undefined,
+          getSubmitScope,
+        },
         api: {
           fetch: fixture.transport,
-          cancel: (data) =>
-            cancelSdkChatRequest(data, {
+          cancel: async (data) => {
+            await cancelSdkChatRequest(data, {
               resolveBackendSessionId: (id) =>
                 sessionApi.getRealIdForSession(id),
               stopChat: fixture.stop,
-            }),
+            });
+          },
           reconnect: (data) => fixture.transport({ ...data, input: [] }),
         },
       }),
-      [currentSessionId],
+      [beforeSubmit, currentSessionId, getSubmitScope],
     );
     return (
       <ComposedProvider options={options} cards={{}}>
@@ -606,13 +675,20 @@ describe("installed SDK activation after route ownership resolution", () => {
     const host = mountLinkedHost(`/chat/${B}`);
 
     expect(fixture.history).not.toHaveBeenCalled();
-    expect(screen.getByTestId("linked-messages")).not.toBeVisible();
+    expect(screen.getByTestId("linked-messages")).toBeVisible();
+    expect(screen.getByTestId("linked-messages").parentElement).toHaveProperty(
+      "inert",
+      true,
+    );
     await act(async () => resolveGate.resolve());
     await waitFor(() => {
       expect(screen.getByTestId("linked-messages")).toHaveTextContent(
         `linked-history-${B}`,
       );
       expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveProperty("inert", false);
     });
     expect(host.current().sessions.currentSessionId).toBe(B);
     expect(host.current().path).toBe(`/chat/${B}`);
@@ -690,7 +766,10 @@ describe("installed SDK activation after route ownership resolution", () => {
 
       await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
       expect(resolve).toHaveBeenCalledTimes(coldResolved ? 2 : 1);
-      expect(screen.getByTestId("linked-messages")).not.toBeVisible();
+      expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveProperty("inert", true);
       expect(host.current().path).toBe(`/chat/${B}`);
       expect(fixture.create).not.toHaveBeenCalled();
     },
@@ -740,7 +819,7 @@ describe("installed SDK activation after route ownership resolution", () => {
   );
 
   it.each([404, 409])(
-    "hides repeated-alias history while a new resolution awaits %s",
+    "keeps repeated-alias history inert while resolution awaits %s",
     async (status) => {
       const alias = `runtime-${B}`;
       const gate = deferred();
@@ -768,12 +847,18 @@ describe("installed SDK activation after route ownership resolution", () => {
       await act(async () => host.current().navigate(`/chat/${alias}`));
 
       expect(resolve).toHaveBeenCalledTimes(2);
-      expect(screen.getByRole("status")).toBeVisible();
-      expect(screen.getByTestId("linked-messages")).not.toBeVisible();
+      expect(screen.getByText(i18n.t("common.loading"))).toBeVisible();
+      expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveProperty("inert", true);
       expect(fixture.history).toHaveBeenCalledOnce();
       await act(async () => gate.resolve());
       await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
-      expect(screen.getByTestId("linked-messages")).not.toBeVisible();
+      expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveProperty("inert", true);
       expect(host.current().path).toBe(`/chat/${alias}`);
       expect(fixture.create).not.toHaveBeenCalled();
     },
@@ -859,13 +944,17 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
       fixture.records.push(record(B));
       sessionApi.preferredChatId = localId;
       await sessionApi.getSessionList();
-      sessionApi.setLastUserMessage(
-        [A, localId],
-        command,
-        undefined,
-        "reset-command",
-      );
-      fixture.history.mockResolvedValue({ status: "running", messages: [] });
+      fixture.history.mockResolvedValue({
+        status: "running",
+        messages: [
+          {
+            id: "reset-command",
+            role: "user",
+            type: "message",
+            content: [{ type: "text", text: command }],
+          },
+        ],
+      });
       const preloaded = await sessionApi.preloadSession(localId);
       expect(preloaded.realId).toBe(A);
       expect(preloaded.session.generating).toBe(true);
@@ -895,9 +984,10 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
 
   it.each(["/clear", "/new"])(
     "keeps cleared history empty after %s across navigation and remount",
-    async (command) => {
+    async () => {
       fixture.records.push(record(B));
-      sessionApi.setLastUserMessage(A, command, undefined, "reset-command");
+      // The server projection is authoritative after reset completion.
+      fixture.history.mockResolvedValue({ status: "idle", messages: [] });
       const host = mountHost(fixture);
       await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
       expect(host.current().messages.getMessages()).toEqual([]);
@@ -948,7 +1038,7 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
     let surface = screen.getByTestId("sdk-loader-probe").parentElement!;
     expect(surface.inert).toBe(true);
-    expect(surface).not.toBeVisible();
+    expect(surface).toBeVisible();
     expect(host.current().sessions.currentSessionId).toBe(A);
 
     await user.click(
@@ -958,7 +1048,7 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
     expect(screen.getByRole("alert")).toBeVisible();
     surface = screen.getByTestId("sdk-loader-probe").parentElement!;
     expect(surface.inert).toBe(true);
-    expect(surface).not.toBeVisible();
+    expect(surface).toBeVisible();
 
     await user.click(
       screen.getByRole("button", { name: i18n.t("common.retry") }),
@@ -1325,6 +1415,127 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
 });
 
 describe("late first-send creation with the published SDK", () => {
+  it("shows and sends one first message across rapid clicks and session creation", async () => {
+    const gate = deferred();
+    const response = deferred();
+    gates.push(gate, response);
+    const transport = fixture.transport.getMockImplementation()!;
+    fixture.transport.mockImplementationOnce(async (data) => {
+      await response.promise;
+      return transport(data);
+    });
+    const beforeSubmit = vi.fn().mockResolvedValue(true);
+    const host = mountHost(fixture, gate, true, false, true, { beforeSubmit });
+    await waitFor(() => expect(host.loaded.length).toBeGreaterThan(0));
+    await act(() => host.current().newChat());
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "First message" } });
+    const send = document.querySelector<HTMLButtonElement>(
+      'button[class*="-sender-actions-btn"]',
+    )!;
+    expect(send).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(send);
+      fireEvent.click(send);
+      fireEvent.click(send);
+    });
+    await waitFor(() => expect(fixture.create).toHaveBeenCalledOnce());
+    expect(input).toHaveValue("First message");
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    expect(host.current().path).toBe(`/chat/${B}`);
+    expect(input).toHaveValue("First message");
+    const sendAfterCreation = document.querySelector<HTMLButtonElement>(
+      'button[class*="-sender-actions-btn"]',
+    )!;
+    expect(sendAfterCreation).toBeEnabled();
+    await act(async () => fireEvent.click(sendAfterCreation));
+    expect(beforeSubmit).toHaveBeenCalledOnce();
+    await act(async () => response.resolve());
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(fixture.transport).toHaveBeenCalledOnce();
+    expect(
+      host
+        .current()
+        .messages.getSessionMessages(B)
+        .filter((m) => m.role === "user"),
+    ).toHaveLength(1);
+    expect(
+      fixture.trace.filter((event) => event === "composer-submit"),
+    ).toHaveLength(1);
+  });
+
+  it("submits an identical draft after switching to another conversation", async () => {
+    const gate = deferred();
+    gates.push(gate);
+    fixture.records.push(record(B));
+    const beforeSubmit = vi.fn(async (sessionId?: string) => {
+      if (sessionId !== A) return true;
+      await gate.promise;
+      return false;
+    });
+    const host = mountHost(fixture, undefined, true, false, false, {
+      beforeSubmit,
+    });
+    await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+
+    const text = "Identical drafts";
+    localStorage.setItem(
+      getDraftStorageKey(AGENT, B),
+      JSON.stringify({
+        value: text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      }),
+    );
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: text } });
+    const clickSend = () =>
+      fireEvent.click(
+        document.querySelector('button[class*="-sender-actions-btn"]')!,
+      );
+    await act(async () => clickSend());
+    expect(beforeSubmit.mock.calls).toEqual([[A]]);
+
+    await act(() => host.current().navigate(`/chat/${B}`));
+    await waitFor(() => expect(host.adapter.isReady(B)).toBe(true));
+    expect(screen.getByRole("textbox")).toBe(input);
+    expect(input).toHaveValue(text);
+    await act(async () => clickSend());
+
+    expect(beforeSubmit.mock.calls).toEqual([[A], [B]]);
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    expect(fixture.transport.mock.calls[0][0].session_id).toBe(B);
+  });
+
+  it("allows retrying the same draft after its request fails", async () => {
+    const host = mountHost(fixture, undefined, true, false, true, {});
+    await waitFor(() => expect(host.loaded.length).toBeGreaterThan(0));
+    await act(() => host.current().newChat());
+    fixture.transport.mockImplementationOnce(async () => {
+      throw new Error("Temporary network failure");
+    });
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "Retry this message" } });
+    const send = document.querySelector<HTMLButtonElement>(
+      'button[class*="-sender-actions-btn"]',
+    )!;
+
+    await act(async () => fireEvent.click(send));
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    await waitFor(() => expect(host.current().input.getLoading()).toBe(false));
+    expect(input).toHaveValue("Retry this message");
+
+    await act(async () => fireEvent.click(send));
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledTimes(2));
+    expect(
+      fixture.trace.filter((event) => event === "composer-submit"),
+    ).toHaveLength(2);
+    expect(JSON.stringify(fixture.transport.mock.calls[1][0].input)).toContain(
+      "Retry this message",
+    );
+  });
+
   it.each([false, true])(
     "does not steal selection after switching away (return to blank=%s)",
     async (backToBlank) => {
@@ -1425,4 +1636,72 @@ describe("published SDK cancellation with CoPaw adapter", () => {
       expect(host.current().input.getSessionLoading?.(A)).toBe(false);
     },
   );
+});
+
+it("borrows the queue entry without storing, restoring or draining queued inputs", async () => {
+  const stored = JSON.stringify(
+    enqueueInputQueueState(
+      createEmptyInputQueueState(),
+      { query: "old queued input", fileList: [] },
+      { ownerTabId: "old-tab" },
+    ).state,
+  );
+  const keys = [
+    getInputQueueStorageKey(A),
+    getInputQueueStorageKey(`default::${A}`),
+  ];
+  keys.forEach((key) => localStorage.setItem(key, stored));
+  const host = mountHost(fixture, undefined, false, false, true);
+  await waitFor(() =>
+    expect(host.loaded).toContainEqual({ id: A, generating: false }),
+  );
+  expect(host.current().controller.inputQueueEnabled).toBe(true);
+  expect(host.current().controller.inputQueue).toEqual([]);
+  await act(async () => {
+    const result = await host
+      .current()
+      .controller.enqueueQueuedInput({ query: "forced enqueue", fileList: [] });
+    expect(result).toMatchObject({ ok: false, reason: "session-not-ready" });
+  });
+  expect(fixture.transport).not.toHaveBeenCalled();
+  act(() => {
+    pendingSubmissions.push(
+      Promise.resolve(
+        host.current().controller.handleSubmit({
+          query: "ordinary attachment",
+          fileList: [
+            {
+              uid: "f1",
+              name: "probe.txt",
+              status: "done",
+              response: { url: "/media/probe.txt" },
+              type: "text/plain",
+            },
+          ],
+        }),
+      ),
+    );
+  });
+  await waitFor(() => expect(fixture.transport).toHaveBeenCalledTimes(1));
+  expect(JSON.stringify(fixture.streams[0].data.input)).toContain(
+    "/media/probe.txt",
+  );
+  await act(async () => {
+    const result = await host.current().controller.enqueueQueuedInput({
+      query: "busy forced enqueue",
+      fileList: [],
+    });
+    expect(result).toMatchObject({ ok: false, reason: "session-not-ready" });
+    fixture.streams[0].close();
+    await Promise.all(pendingSubmissions);
+  });
+  expect(host.current().controller.inputQueue).toEqual([]);
+  expect(fixture.transport).toHaveBeenCalledTimes(1);
+  keys.forEach((key) => expect(localStorage.getItem(key)).toBe(stored));
+  act(() => host.current().navigate(`/chat/${B}`));
+  await waitFor(() => expect(host.current().path).toBe(`/chat/${B}`));
+  expect(host.current().controller.inputQueue).toEqual([]);
+  expect(fixture.transport).toHaveBeenCalledTimes(1);
+  keys.forEach((key) => expect(localStorage.getItem(key)).toBe(stored));
+  host.unsubscribe();
 });

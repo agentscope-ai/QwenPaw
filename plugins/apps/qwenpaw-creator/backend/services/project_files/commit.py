@@ -70,7 +70,7 @@ from .json_pointer import (
 )
 from .locator_map import derive_ui_locator
 from .models import CURRENT_PROJECT_SCHEMA_VERSION, Project
-from .serialization import project_etag
+from .serialization import project_document_etag, project_etag
 from .review_bookkeeping import is_human_review_change
 from .store import ProjectSnapshot, ProjectStore
 
@@ -265,18 +265,19 @@ def _snapshot_document(snapshot: ProjectSnapshot) -> dict[str, Any]:
     Recovery recomputes ``touched_pointers`` the same way -- it normalizes
     ``base.json`` before diffing it against ``candidate.json``.
 
-    Only a source already at ``CURRENT_PROJECT_SCHEMA_VERSION`` is used
-    verbatim; a legacy source below it is not guaranteed to re-hash to its
-    stored ETag once migrated, so those keep the migrated ``model_dump``.
+    An older source also anchors its first migration when its historical
+    encoding reproduces the authority ETag. If it cannot, retain the previous
+    frozen-snapshot behavior.
     Snapshots built in memory (``source_document is None``) also keep the
     ``model_dump`` -- their model already is the authority ``project_etag``
     hashed.
     """
 
     source = snapshot.source_document
-    if (
-        source is not None
-        and source.get("schema_version") == CURRENT_PROJECT_SCHEMA_VERSION
+    if source is not None and (
+        source.get("schema_version") == CURRENT_PROJECT_SCHEMA_VERSION
+        or project_document_etag(source, project=snapshot.project)
+        == snapshot.etag
     ):
         return copy.deepcopy(dict(source))
     return _json(snapshot.project)
@@ -425,8 +426,9 @@ class ProjectCommitBoundary:
         ) = None,
         production_stage_confirmation: str | None = None,
         prompt_sync_expected_etag: str | None = None,
-        prompt_sync_context_validator: Callable[[dict[str, Any]], None]
-        | None = None,
+        prompt_sync_context_validator: (
+            Callable[[dict[str, Any]], None] | None
+        ) = None,
         _order_lock_held: bool = False,
         _lifecycle_lock_held: bool = False,
     ) -> ProjectCommitResult:
@@ -555,7 +557,13 @@ class ProjectCommitBoundary:
             # that blocks startup recovery or later commits.
             transactions_root = transaction_root.parent
             transactions_root.mkdir(parents=True, exist_ok=True)
-            staging_root = runtime_root / "temp" / "transactions"
+            staging_parent = runtime_root / "temp"
+            staging_parent.mkdir(mode=0o700, exist_ok=True)
+            if is_link_path(staging_parent) or not staging_parent.is_dir():
+                raise ProjectCommitError(
+                    "Project runtime temp path must be a real directory",
+                )
+            staging_root = staging_parent / "transactions"
             staging_root.mkdir(mode=0o700, exist_ok=True)
             if is_link_path(staging_root) or not staging_root.is_dir():
                 raise ProjectCommitError(
@@ -669,14 +677,18 @@ class ProjectCommitBoundary:
                 ):
                     from domain.errors import ConflictError
 
-                    raise ConflictError("剧本已更新，请查看最新内容后重新确认。")
+                    raise ConflictError(
+                        "剧本已更新，请查看最新内容后重新确认。",
+                    )
                 if (
                     prompt_sync_expected_etag is not None
                     and latest.etag != prompt_sync_expected_etag
                 ):
                     from domain.errors import ConflictError
 
-                    raise ConflictError("项目在保存同步结果时已更新，请按最新内容重新生成")
+                    raise ConflictError(
+                        "项目在保存同步结果时已更新，请按最新内容重新生成",
+                    )
                 latest_doc = _snapshot_document(latest)
                 latest_data = _json(latest.project)
                 if prompt_sync_context_validator is not None:
@@ -1532,9 +1544,11 @@ class ProjectCommitBoundary:
                     if live_hash != operation.after_hash:
                         operation = operation.model_copy(
                             update={
-                                "after": None
-                                if live_value is MISSING
-                                else live_value,
+                                "after": (
+                                    None
+                                    if live_value is MISSING
+                                    else live_value
+                                ),
                                 "after_hash": live_hash,
                             },
                         )

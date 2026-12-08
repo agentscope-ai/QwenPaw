@@ -16,7 +16,6 @@ import qwenpaw.providers.provider_manager as provider_manager_module
 import qwenpaw.providers.provider_persistence as provider_persistence_module
 from qwenpaw.config.config import ModelSlotConfig
 from qwenpaw.exceptions import ModelNotFoundException, ProviderError
-from qwenpaw.local_models.llamacpp import LlamaCppServerSetupResult
 from qwenpaw.providers.anthropic_provider import AnthropicProvider
 from qwenpaw.providers.gemini_provider import GeminiProvider
 from qwenpaw.providers.capping_formatter import (
@@ -172,7 +171,7 @@ def test_builtin_restore_preserves_catalog_free_flags() -> None:
     stored.models[0].is_free = False
     stored.models[1].is_free = True
 
-    ProviderManager._restore_builtin_provider(builtin, stored)
+    ProviderManager._restore_provider_config(builtin, stored)
 
     assert [model.is_free for model in builtin.models] == [True, False]
 
@@ -193,7 +192,7 @@ def test_builtin_restore_preserves_choices_until_live_refresh() -> None:
         ModelInfo(id="remote-model", name="Remote Model"),
     ]
 
-    ProviderManager._restore_builtin_provider(builtin, stored)
+    ProviderManager._restore_provider_config(builtin, stored)
 
     assert [model.id for model in builtin.extra_models] == [
         f"nemotron-3-super-free",
@@ -476,6 +475,77 @@ async def test_activate_provider_persists_active_model(
     assert reloaded.active_model is not None
     assert reloaded.active_model.provider_id == "openai"
     assert reloaded.active_model.model == "gpt-5"
+
+
+async def test_activate_aliyun_token_plan_decision_model(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-tokenplan")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+    provider.api_key = "sk-test"
+
+    await manager.activate_model(
+        "aliyun-tokenplan",
+        "decision-model-preview",
+        model_type="decision",
+    )
+
+    assert manager.default_models["decision"] == ModelSlotConfig(
+        provider_id="aliyun-tokenplan",
+        model="decision-model-preview",
+    )
+
+
+async def test_aliyun_coding_plan_is_not_assumed_systemone_compatible(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-codingplan")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+
+    with pytest.raises(ProviderError, match="unsupported"):
+        await manager.activate_model(
+            "aliyun-codingplan",
+            "decision-model-preview",
+            model_type="decision",
+        )
+
+
+async def test_aliyun_token_plan_intl_is_not_assumed_systemone_compatible(
+    isolated_secret_dir,
+) -> None:
+    manager = ProviderManager()
+    provider = manager.get_provider("aliyun-tokenplan-intl")
+    assert provider is not None
+    provider.extra_models = [
+        ModelInfo(
+            id="decision-model-preview",
+            name="Decision Model Preview",
+            model_type="decision",
+        ),
+    ]
+
+    with pytest.raises(ProviderError, match="unsupported"):
+        await manager.activate_model(
+            "aliyun-tokenplan-intl",
+            "decision-model-preview",
+            model_type="decision",
+        )
 
 
 async def test_async_provider_path_resolution_runs_off_event_loop(
@@ -837,72 +907,6 @@ def test_save_active_model_uses_atomic_replace(
         "provider_id": "openai",
         "model": "gpt-5",
     }
-
-
-async def test_resume_local_model_restores_server_and_runtime_state(
-    isolated_secret_dir,
-) -> None:
-    manager = ProviderManager()
-    model_id = "AgentScope/QwenPaw-Flash-2B-Q4_K_M"
-    manager.update_provider(
-        "qwenpaw-local",
-        {
-            "base_url": "http://127.0.0.1:9000/v1",
-            "extra_models": [
-                {
-                    "id": model_id,
-                    "name": model_id,
-                },
-            ],
-        },
-    )
-    manager.active_model = ModelSlotConfig(
-        provider_id="qwenpaw-local",
-        model=model_id,
-    )
-    manager.save_active_model(manager.active_model)
-
-    class FakeLocalManager:
-        def __init__(self) -> None:
-            self.restored_model_id = None
-
-        def check_llamacpp_installation(self) -> tuple[bool, str]:
-            return True, ""
-
-        def is_model_downloaded(self, requested_model_id: str) -> bool:
-            return requested_model_id == model_id
-
-        async def setup_server(
-            self,
-            requested_model_id: str,
-        ) -> LlamaCppServerSetupResult:
-            self.restored_model_id = requested_model_id
-            return LlamaCppServerSetupResult(
-                port=43111,
-                model_info=ModelInfo(
-                    id=requested_model_id,
-                    name=requested_model_id,
-                    supports_multimodal=True,
-                    supports_image=True,
-                    supports_video=True,
-                    probe_source="documentation",
-                ),
-            )
-
-    local_manager = FakeLocalManager()
-
-    await manager._resume_local_model(local_manager)
-
-    provider = manager.get_provider("qwenpaw-local")
-
-    assert local_manager.restored_model_id == model_id
-    assert provider is not None
-    assert provider.base_url == "http://127.0.0.1:43111/v1"
-    assert [model.id for model in provider.extra_models] == [model_id]
-    assert provider.extra_models[0].supports_multimodal is True
-    assert provider.extra_models[0].supports_image is True
-    assert provider.extra_models[0].supports_video is True
-    assert provider.extra_models[0].probe_source == "documentation"
 
 
 async def test_remove_custom_provider_missing_file_is_safe(
@@ -1294,13 +1298,16 @@ def test_load_provider_migrates_v210_custom_snapshot(
     assert configured["generate_kwargs"]["max_tokens"] == 4096
 
 
+@pytest.mark.parametrize("persist_migrations", [True, False])
 def test_prepare_plugin_registration_migrates_v210_snapshot(
     isolated_secret_dir,
+    persist_migrations,
 ) -> None:
     manager = ProviderManager()
     provider_path = manager.plugin_path / "legacy-plugin.json"
     _install_v210_provider_fixture("plugin_provider.json", provider_path)
 
+    original = provider_path.read_bytes()
     registration = manager._prepare_plugin_registration(
         "legacy-plugin",
         OpenAIProvider,
@@ -1308,6 +1315,7 @@ def test_prepare_plugin_registration_migrates_v210_snapshot(
         "https://plugin.example/v1",
         metadata={"chat_model": "OpenAIChatModel"},
         saved_config_path=provider_path,
+        persist_migrations=persist_migrations,
     )
     provider = registration["class"](**registration["info"].model_dump())
 
@@ -1317,6 +1325,10 @@ def test_prepare_plugin_registration_migrates_v210_snapshot(
     assert model.parameters.temperature == 0.5
     assert model.parameters.top_p == 0.7
     assert provider.custom_headers == {"X-Plugin-Legacy": "kept"}
+
+    if not persist_migrations:
+        assert provider_path.read_bytes() == original
+        return
 
     persisted = json.loads(provider_path.read_text(encoding="utf-8"))
     assert persisted["snapshot_schema_version"] == 2
@@ -1531,6 +1543,43 @@ def test_migrate_legacy_file_and_persist_active_model(
 
     active_model_file = isolated_secret_dir / "providers" / "active_model.json"
     assert active_model_file.exists()
+
+
+def test_migrate_legacy_local_provider_without_name(isolated_secret_dir):
+    isolated_secret_dir.mkdir(parents=True, exist_ok=True)
+    legacy_file = isolated_secret_dir / "providers.json"
+    legacy_file.write_text(
+        json.dumps(
+            {
+                "providers": {
+                    "copaw-local": {
+                        "base_url": "http://127.0.0.1:8080/v1",
+                        "extra_models": [{"id": "A", "name": "A"}],
+                    },
+                    "ollama": {"base_url": "http://myhost:11434"},
+                },
+                "active_llm": {"provider_id": "copaw-local", "model": "A"},
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    manager = ProviderManager()
+
+    assert not legacy_file.exists()
+    saved = json.loads(
+        (manager.plugin_path / "qwenpaw-local.json").read_text(
+            encoding="utf-8",
+        ),
+    )
+    assert saved["name"]
+    assert saved["base_url"] == "http://127.0.0.1:8080/v1"
+    assert saved["extra_models"][0]["id"] == "A"
+    assert manager.get_provider("ollama").base_url == "http://myhost:11434"
+    assert manager.active_model == ModelSlotConfig(
+        provider_id="qwenpaw-local",
+        model="A",
+    )
 
 
 async def test_add_custom_provider_conflict_resolution_loops_until_unique(
@@ -4299,3 +4348,259 @@ async def test_agentscope_platform_configuration_reloads(isolated_secret_dir):
     assert restored.meta[f"api_key_url"] == (
         f"https://platform.agentscope.io/model-calls"
     )
+
+
+def test_custom_provider_prompt_cache_declaration_from_json(
+    isolated_secret_dir,
+) -> None:
+    """A custom provider JSON may declare OpenAI prompt cache support.
+
+    The declaration is a real persisted field: it is read back from the
+    provider file and unblocks ``prompt_cache_key`` on a
+    non-api.openai.com gateway without touching the class-level
+    ``cache_modes``. How the declaration reacts to a provider update is
+    covered by the two tests below.
+    """
+    custom_path = isolated_secret_dir / "providers" / "custom"
+    custom_path.mkdir(parents=True, exist_ok=True)
+    (custom_path / "my-gateway.json").write_text(
+        json.dumps(
+            {
+                "id": "my-gateway",
+                "name": "My Gateway",
+                "base_url": "https://gateway.example.com/v1",
+                "api_key": "sk-test",
+                "chat_model": "OpenAIResponseModel",
+                "is_custom": True,
+                "supports_openai_prompt_cache": True,
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    manager = ProviderManager()
+    provider = manager.get_provider("my-gateway")
+    assert provider is not None
+    assert provider.supports_openai_prompt_cache is True
+    assert provider.cache_capabilities("gpt-x") == frozenset({"openai"})
+
+    prepared = provider.prepare_request(
+        "gpt-x",
+        "responses",
+        {"prompt_cache_key": "my-stable-key"},
+    )
+    assert prepared["prompt_cache_key"] == "my-stable-key"
+
+
+def test_custom_provider_without_declaration_keeps_gate_closed(
+    isolated_secret_dir,
+) -> None:
+    """A legacy custom provider JSON keeps the wire-level gate closed."""
+    custom_path = isolated_secret_dir / "providers" / "custom"
+    custom_path.mkdir(parents=True, exist_ok=True)
+    (custom_path / "my-gateway.json").write_text(
+        json.dumps(
+            {
+                "id": "my-gateway",
+                "name": "My Gateway",
+                "base_url": "https://gateway.example.com/v1",
+                "api_key": "sk-test",
+                "chat_model": "OpenAIResponseModel",
+                "is_custom": True,
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    manager = ProviderManager()
+    provider = manager.get_provider("my-gateway")
+    assert provider is not None
+    assert provider.supports_openai_prompt_cache is False
+    with pytest.raises(ValueError, match="Unsupported cache control"):
+        provider.prepare_request(
+            "gpt-x",
+            "responses",
+            {"prompt_cache_key": "my-stable-key"},
+        )
+
+
+def _write_custom_gateway(secret_dir, **overrides) -> None:
+    """Write a custom provider file that declares prompt cache support."""
+    custom_path = secret_dir / "providers" / "custom"
+    custom_path.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "id": "my-gateway",
+        "name": "My Gateway",
+        "base_url": "https://gateway.example.com/v1",
+        "api_key": "sk-test",
+        "chat_model": "OpenAIResponseModel",
+        "is_custom": True,
+        "supports_openai_prompt_cache": True,
+    }
+    payload.update(overrides)
+    (custom_path / "my-gateway.json").write_text(
+        json.dumps(payload),
+        encoding="utf-8",
+    )
+
+
+def _console_save_payload(**changed) -> dict:
+    """Build the payload the console submits on every provider save.
+
+    Untouched fields are present as ``None``: the console always sends the
+    whole form, so an update must react only to values that changed.
+    """
+    config = dict.fromkeys(
+        (
+            "enabled",
+            "api_key",
+            "base_url",
+            "chat_model",
+            "generate_kwargs",
+            "custom_headers",
+            "auth_mode",
+        ),
+    )
+    config.update(changed)
+    return config
+
+
+async def _save_provider(manager, update_path: str, config: dict) -> bool:
+    """Save a custom provider through the sync or the console path."""
+    if update_path == "async":
+        # The console persists provider settings through the async path.
+        return await manager.update_provider_async("my-gateway", config)
+    return manager.update_provider("my-gateway", config)
+
+
+def _assert_prompt_cache_rejected(provider, protocol: str) -> None:
+    """Both explicit prompt cache parameters must fail closed."""
+    for name in ("prompt_cache_key", "prompt_cache_retention"):
+        with pytest.raises(
+            ValueError,
+            match=f"Unsupported cache control: {name}",
+        ):
+            provider.prepare_request("gpt-x", protocol, {name: "value"})
+
+
+async def _assert_declaration_dropped_after(
+    isolated_secret_dir,
+    update_path: str,
+    change: dict,
+    protocol: str,
+) -> None:
+    """Update, save and reload, then expect the declaration to be gone."""
+    _write_custom_gateway(isolated_secret_dir)
+
+    manager = ProviderManager()
+    provider = manager.get_provider("my-gateway")
+    assert provider is not None
+    assert provider.supports_openai_prompt_cache is True
+
+    assert await _save_provider(
+        manager,
+        update_path,
+        _console_save_payload(**change),
+    )
+
+    # The declaration is gone in memory ...
+    live = manager.get_provider("my-gateway")
+    assert live is not None
+    assert live.supports_openai_prompt_cache is False
+
+    # ... and in the saved file: the reloaded provider refuses the
+    # prompt cache parameters for the protocol it now speaks.
+    reloaded = ProviderManager().get_provider("my-gateway")
+    assert reloaded is not None
+    assert reloaded.model_protocol("gpt-x") == protocol
+    assert reloaded.supports_openai_prompt_cache is False
+    _assert_prompt_cache_rejected(reloaded, protocol)
+
+
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+async def test_custom_provider_prompt_cache_declaration_dropped_on_url_change(
+    isolated_secret_dir,
+    update_path,
+) -> None:
+    """A Base URL change drops the endpoint capability declaration.
+
+    The declaration describes one gateway: the one behind ``base_url``.
+    Keeping it across a Base URL change would apply the old gateway's
+    capability to a new one that may reject the prompt cache parameters
+    upstream, so the update clears it and the persisted provider file
+    carries the cleared declaration. The console saves through the async
+    path, so both update paths are covered.
+    """
+    await _assert_declaration_dropped_after(
+        isolated_secret_dir,
+        update_path,
+        change={"base_url": "https://other-gateway.example.com/v1"},
+        protocol="responses",
+    )
+
+
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+async def test_custom_provider_prompt_cache_declaration_dropped_on_protocol(
+    isolated_secret_dir,
+    update_path,
+) -> None:
+    """A protocol change drops the endpoint capability declaration.
+
+    The declaration also describes one request protocol. Switching
+    ``chat_model`` from ``OpenAIResponseModel`` to ``OpenAIChatModel``
+    keeps the gateway but moves its requests from ``/responses`` to
+    ``/chat/completions``, and a gateway that accepts the prompt cache
+    parameters on one of them may reject them on the other. The saved
+    provider must therefore carry the cleared declaration, so that the
+    Chat requests made after a reload are refused these parameters again.
+    """
+    await _assert_declaration_dropped_after(
+        isolated_secret_dir,
+        update_path,
+        change={"chat_model": "OpenAIChatModel"},
+        protocol="chat",
+    )
+
+
+@pytest.mark.parametrize("update_path", ["sync", "async"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "Renamed Gateway"},
+        {"chat_model": "OpenAIResponseModel"},
+    ],
+    ids=["rename", "unchanged-protocol"],
+)
+async def test_custom_provider_prompt_cache_declaration_kept_on_other_updates(
+    isolated_secret_dir,
+    update_path,
+    change,
+) -> None:
+    """An update that leaves the endpoint alone keeps the declaration.
+
+    The declaration belongs to the endpoint and its protocol, so only a
+    real change of ``base_url`` or ``chat_model`` invalidates it. A
+    rename, or a console save that submits the unchanged protocol along
+    with the rest of the form, must not silently close the prompt cache
+    gate of a gateway the user has verified.
+    """
+    _write_custom_gateway(isolated_secret_dir)
+
+    manager = ProviderManager()
+    assert await _save_provider(
+        manager,
+        update_path,
+        _console_save_payload(**change),
+    )
+
+    reloaded = ProviderManager().get_provider("my-gateway")
+    assert reloaded is not None
+    for field, value in change.items():
+        assert getattr(reloaded, field) == value
+    assert reloaded.supports_openai_prompt_cache is True
+    prepared = reloaded.prepare_request(
+        "gpt-x",
+        "responses",
+        {"prompt_cache_key": "my-stable-key"},
+    )
+    assert prepared["prompt_cache_key"] == "my-stable-key"

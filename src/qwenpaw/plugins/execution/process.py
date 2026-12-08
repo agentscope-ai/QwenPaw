@@ -9,11 +9,13 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 import json
+import logging
 import math
 import os
 from pathlib import Path
 from typing import Any
 
+from ...process_ownership import managed_launch
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 
 from .bootstrap import (
@@ -22,6 +24,7 @@ from .bootstrap import (
     validate_private_environment,
 )
 from .dependencies import DependencyReadEvidence, DependencySnapshot
+from .diagnostics import StartupDiagnostics
 from .errors import FrameError, RpcClosedError, RpcTimeoutError
 from .framing import FramedTransport
 from .payloads import PayloadLimits, PayloadStore
@@ -29,7 +32,7 @@ from .models import PluginIdentity
 from .process_tree import ProcessTree
 from .rpc import RpcCallNotSent, RpcPeer
 from .runtime import validate_hello, _requirements
-from .worker_logs import WorkerLogs
+from .worker_logs import WorkerLogs, _submit
 
 
 @dataclass(frozen=True)
@@ -65,12 +68,17 @@ class PluginLaunchSpec:
 
 @dataclass(frozen=True)
 class StopResult:
-    """B-internal cleanup evidence, not the application StopReceipt."""
+    """Process cleanup evidence for one worker generation.
+
+    Acknowledgment is None until a component reaches readiness, False while
+    its stop reply is outstanding, and True once the reply is received.
+    """
 
     exited: bool
     returncode: int | None
     forced: bool
     residual: tuple[str, ...] = ()
+    acknowledged: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +179,7 @@ class PluginProcess:
         self._state = "idle"
         self._platform = self.initial_state
         self._last_error: str | None = None
+        self._diagnostics: StartupDiagnostics | None = None
         self._returncode: int | None = None
         self._restart_enabled = False
         self._restart_count = 0
@@ -178,6 +187,8 @@ class PluginProcess:
         self._counter = 0
         self._log_bytes = 0
         self._forced = False
+        self._stop_acknowledged: bool | None = None
+        self._stop_requested_while_live = False
         self._mode = "run"
         self.dependency_snapshot: (
             DependencySnapshot | DependencyReadEvidence | None
@@ -233,7 +244,7 @@ class PluginProcess:
         finally:
             cleanup = await _settle(
                 asyncio.create_task(
-                    self._cleanup(spec.shutdown_timeout, graceful=False),
+                    self._cleanup(graceful=False),
                 ),
             )
             self.last_cleanup = cleanup
@@ -278,6 +289,11 @@ class PluginProcess:
         ):
             raise self.error_type("DEPENDENCY_ORIGIN_INVALID")
         self.dependency_snapshot = snapshot
+        self.log_startup(
+            "dependencies_received",
+            executable=snapshot.executable,
+            sites=snapshot.sites,
+        )
         if self.dependency_observer is not None:
             self.dependency_observer(snapshot)
         return {"accepted": True}
@@ -327,6 +343,36 @@ class PluginProcess:
             "unknown_outcomes": [dict(item) for item in self._unknown],
         }
 
+    def log_startup(self, event, *, error=None, **fields):
+        """Observe a launch without altering health, protocol or exceptions."""
+        if self._diagnostics is None:
+            return
+        try:
+            self._diagnostics.phase = event
+            fields = {
+                "pid": self._process.pid if self._process else None,
+                "returncode": (
+                    self._process.returncode
+                    if self._process
+                    else self._returncode
+                ),
+                **fields,
+            }
+            if error is not None:
+                self._diagnostics.failure(error, event=event, **fields)
+            else:
+                self._diagnostics.emit(
+                    event,
+                    critical=(
+                        event == "connection_failed"
+                        or event == "worker_exited"
+                        and bool(fields["returncode"])
+                    ),
+                    **fields,
+                )
+        except Exception:
+            pass
+
     async def start(self, spec: PluginLaunchSpec) -> dict[str, Any]:
         """Handshake and bind a component before awaiting its external work."""
         return await self._start(spec, mode="run")
@@ -373,7 +419,7 @@ class PluginProcess:
                 pass
             await _settle(
                 asyncio.create_task(
-                    self._cleanup(spec.shutdown_timeout, graceful=False),
+                    self._cleanup(graceful=False),
                 ),
             )
             raise
@@ -551,39 +597,85 @@ class PluginProcess:
         self._state, self._platform = "starting", self.initial_state
         self._last_error = None
         self._forced = False
+        self._stop_acknowledged = None
+        self._stop_requested_while_live = False
         self._cleanup_task = None
         self._ready = None
         self.observed_hello = None
+        channel_key = getattr(spec, f"channel_key", None)
+        startup_logger = logging.getLogger(f"qwenpaw.plugins.startup")
+
+        def write_diagnostic(text, event, critical):
+            level = logging.INFO
+            if critical:
+                fatal = channel_key and event in {
+                    f"launch_failed",
+                    f"spawn_failed",
+                    f"connection_failed",
+                }
+                level = logging.ERROR if fatal else logging.WARNING
+            elif channel_key and (
+                self._mode not in {f"run", f"manage"}
+                or event not in {f"process_ready", f"worker_exited"}
+            ):
+                level = logging.DEBUG
+            if startup_logger.isEnabledFor(level):
+                _submit(text, logger_name=startup_logger.name, level=level)
+
+        self._diagnostics = StartupDiagnostics(
+            {
+                "plugin_id": spec.plugin_id,
+                "channel_key": channel_key,
+                "workspace_id": getattr(spec, "workspace_id", None),
+                "instance_id": spec.instance_id,
+                "generation": spec.generation,
+                "mode": self._mode,
+                "config": spec.config,
+                "private_env": getattr(spec, "private_env", {}),
+            },
+            write=write_diagnostic,
+        )
+        self.log_startup(
+            "launch",
+            executable=spec.python_executable,
+            support_root=str(spec.support_root),
+            code_root=str(spec.code_root),
+            dependency_paths=[str(path) for path in spec.dependency_paths],
+            source_revision=spec.source_revision,
+            budget=spec.startup_timeout,
+        )
         try:
 
             async def prepare_and_open():
+                self.log_startup("prepare_paths")
                 prepared = await run_sync_io(self._prepare_spec, spec)
                 self._spec = prepared
+                self.log_startup("open_transport")
                 await self._open(prepared)
 
             await asyncio.wait_for(prepare_and_open(), spec.startup_timeout)
             self._state = "ready"
+            self.log_startup("process_ready", platform_state=self._platform)
         except BaseException as exc:
             self._last_error = (
                 "STARTUP_TIMEOUT"
                 if isinstance(exc, asyncio.TimeoutError)
                 else getattr(exc, "reason_code", "STARTUP_FAILED")
             )
-            await self._cleanup(spec.shutdown_timeout, graceful=False)
+            self.log_startup(
+                "launch_failed",
+                error=exc,
+                reason=self._last_error,
+            )
+            await self._cleanup(graceful=False)
             if self._state != "residual":
                 self._state = "failed"
             if isinstance(exc, asyncio.CancelledError):
                 raise
             raise self.error_type(self._last_error) from None
 
-    async def _open(self, spec: PluginLaunchSpec) -> None:
-        async def create_payloads():
-            self._payloads = await PayloadStore.acreate(self._payload_limits)
-
-        await run_async_to_completion(create_payloads())
-        packet = self._packet(spec)
-        worker = self._worker_path(spec)
-        self._ready = asyncio.get_running_loop().create_future()
+    def _launch_environment(self) -> dict[str, str]:
+        """Build the trusted environment shared by ordinary plugin workers."""
         environment = {
             name: value
             for name, value in os.environ.items()
@@ -601,12 +693,24 @@ class PluginProcess:
                 "TMP",
                 "TMPDIR",
                 "SSL_CERT_FILE",
+                "SSL_CERT_DIR",
                 "QWENPAW_DEPENDENCY_MAINTENANCE",
             }
             or name in NETWORK_PROXY_ENVIRONMENT
         }
-        if ca_file := environment.get("SSL_CERT_FILE"):
-            environment["SSL_CERT_FILE"] = str(Path(ca_file).absolute())
+        for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+            # Only freeze inherited relative paths before the worker changes
+            # cwd. Absolute strings and later private_env overrides retain
+            # their spelling and existing interpretation.
+            value = environment.get(name)
+            if value and not Path(value).is_absolute():
+                absolute = Path(value).absolute()
+                if not absolute.is_absolute():
+                    raise BootstrapError(
+                        "LAUNCH_ENVIRONMENT_INVALID",
+                        "Inherited CA path could not be made absolute",
+                    )
+                environment[name] = str(absolute)
         if os.name == "nt":
             environment["USERPROFILE"] = str(Path.home().resolve())
         from ..dependency_maintenance import (
@@ -621,25 +725,47 @@ class PluginProcess:
         capability = current_capability()
         if capability:
             environment["QWENPAW_DEPENDENCY_MAINTENANCE"] = capability
+        return environment
+
+    async def _open(self, spec: PluginLaunchSpec) -> None:
+        async def create_payloads():
+            self._payloads = await PayloadStore.acreate(self._payload_limits)
+
+        await run_async_to_completion(create_payloads())
+        packet = self._packet(spec)
+        worker = self._worker_path(spec)
+        self._ready = asyncio.get_running_loop().create_future()
+        environment = self._launch_environment()
         options: dict[str, Any] = (
             {"start_new_session": True} if os.name != "nt" else {}
         )
-        logs = WorkerLogs(spec, self._mode)
-        spawn = asyncio.create_task(
-            asyncio.create_subprocess_exec(
-                spec.python_executable,
-                "-I",
-                "-B",
-                str(worker),
-                str(os.getpid()),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=environment,
-                cwd=str(spec.code_root),
-                **options,
-            ),
+        channel_key = getattr(spec, f"channel_key", None)
+        channel_clean = (
+            self._diagnostics.clean_log
+            if self._diagnostics is not None and channel_key
+            else None
         )
+        logs = WorkerLogs(spec, self._mode, channel_clean=channel_clean)
+        options["env"] = environment
+
+        async def launch():
+            with managed_launch(options) as started:
+                child = await asyncio.create_subprocess_exec(
+                    spec.python_executable,
+                    "-I",
+                    "-B",
+                    str(worker),
+                    str(os.getpid()),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(spec.code_root),
+                    **options,
+                )
+                started(child.pid)
+                return child
+
+        spawn = asyncio.create_task(launch())
         self._spawn_task = spawn
         self._spawn_error = None
         spawn.add_done_callback(lambda task: self._spawn_done(task, logs))
@@ -672,6 +798,7 @@ class PluginProcess:
         process.stdin.write(packet)
         await process.stdin.drain()
         await self._peer.start()
+        self.log_startup("await_ready")
         closed = asyncio.create_task(self._peer.wait_closed())
         self._closed_task = closed
         try:
@@ -696,18 +823,17 @@ class PluginProcess:
                 self._drain_logs(self._process, logs),
             )
             self._tree = ProcessTree(self._process.pid)
-        except (asyncio.CancelledError, Exception):
+            self.log_startup("worker_spawned")
+        except (asyncio.CancelledError, Exception) as exc:
             self._spawn_error = "PROCESS_TREE_UNAVAILABLE"
+            self.log_startup("spawn_failed", error=exc)
         if (
             self._state == "residual"
             and self._spec is not None
             and (self._cleanup_task is None or self._cleanup_task.done())
         ):
             self._cleanup_task = asyncio.create_task(
-                self._cleanup_owned(
-                    self._spec.shutdown_timeout,
-                    graceful=False,
-                ),
+                self._cleanup_owned(graceful=False),
             )
 
     async def _hello(self, hello: Any, _request: Any) -> dict[str, bool]:
@@ -718,6 +844,11 @@ class PluginProcess:
             expected_requirements=self._spec.requirements,
         )
         self.observed_hello = dict(hello)
+        self.log_startup(
+            "hello_received",
+            python_abi=hello.get("python_abi"),
+            platform_tag=hello.get("platform_tag"),
+        )
         return {"accepted": True}
 
     async def _control(self, params: Any, notification: Any) -> None:
@@ -728,9 +859,16 @@ class PluginProcess:
                 {name: params.get(name) for name in expected},
             )
             if received.to_mapping() != expected:
+                self.log_startup(
+                    "control_ignored",
+                    reason="identity_mismatch",
+                    received_generation=params.get("generation"),
+                )
                 return
         except (ValueError, AttributeError):
+            self.log_startup("control_ignored", reason="invalid_identity")
             return
+        previous = self._platform
         ready = "ready" if self._mode in {"run", "manage"} else "inspected"
         if notification.method == self.control_prefix + ready:
             if self._ready is not None and not self._ready.done():
@@ -741,6 +879,8 @@ class PluginProcess:
                     return
                 if self._mode == "run":
                     self._platform = self.connecting_state
+                if self._mode in {"run", "manage"}:
+                    self._stop_acknowledged = False
                 self._ready.set_result(None)
         elif (
             self._mode != "manage"
@@ -761,6 +901,18 @@ class PluginProcess:
                         else "WORKER_START_FAILED"
                     ),
                 ),
+            )
+        if previous != self._platform or notification.method.endswith(
+            ("ready", "inspected", "error"),
+        ):
+            self.log_startup(
+                "control",
+                method=notification.method,
+                previous_platform_state=previous,
+                platform_state=self._platform,
+                reported_state=params.get(self.state_key),
+                state=self._state,
+                reason_code=params.get("reason_code"),
             )
 
     async def _drain_logs(
@@ -842,6 +994,33 @@ class PluginProcess:
                 raise
             raise unknown from None
 
+    def _worker_exited(self) -> bool:
+        process = self._process
+        if process is None:
+            return self._returncode is not None
+        if process.returncode is not None:
+            return True
+        import psutil
+
+        # The worker can exit before asyncio dispatches its exit callback.
+        # Observe the PID without reaping the child out from under asyncio.
+        try:
+            status = psutil.Process(process.pid).status()
+        except psutil.NoSuchProcess:
+            return True
+        except (psutil.AccessDenied, OSError):
+            return False
+        return status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+
+    @property
+    def exited_before_stop(self) -> bool:
+        """Whether a ready worker exited before any stop of this generation."""
+        return (
+            self._stop_acknowledged is False
+            and not self._stop_requested_while_live
+            and self._worker_exited()
+        )
+
     async def stop(self, *, timeout: float | None = None) -> StopResult:
         """Disable restart before waiting, then finish bounded tree cleanup."""
         self._restart_enabled = False
@@ -852,12 +1031,14 @@ class PluginProcess:
         )
         if not math.isfinite(budget) or budget <= 0:
             raise ValueError("timeout must be positive")
+        if self._process is not None and not self._worker_exited():
+            self._stop_requested_while_live = True
         deadline = asyncio.get_running_loop().time() + budget
         if self._stop_task is None or self._stop_task.done():
-            self._stop_task = asyncio.create_task(self._stop(budget))
+            self._stop_task = asyncio.create_task(self._stop(deadline))
         elif self._state == "residual":
             self._stop_task = asyncio.create_task(
-                self._stop(budget, previous=self._stop_task),
+                self._stop(deadline, previous=self._stop_task),
             )
         wait = asyncio.create_task(self._wait_stop(self._stop_task, deadline))
         try:
@@ -894,14 +1075,13 @@ class PluginProcess:
             self._process.returncode if self._process else self._returncode,
             self._forced,
             tuple(residual) or ("STOP_PENDING",),
+            acknowledged=self._stop_acknowledged,
         )
 
-    async def _stop(self, budget: float, *, previous=None) -> StopResult:
+    async def _stop(self, deadline: float, *, previous=None) -> StopResult:
         if previous is not None:
-            deadline = asyncio.get_running_loop().time() + budget
             result = await asyncio.shield(previous)
-            budget = deadline - asyncio.get_running_loop().time()
-            if result.exited or budget <= 0:
+            if result.exited or asyncio.get_running_loop().time() >= deadline:
                 return result
         self._state = "stopping"
         if self._start_task is not None and not self._start_task.done():
@@ -910,7 +1090,7 @@ class PluginProcess:
                 await _settle(self._start_task)
             except (asyncio.CancelledError, Exception):
                 pass
-        result = await self._cleanup(budget, graceful=True)
+        result = await self._cleanup(graceful=True, deadline=deadline)
         if (
             self._monitor_task is not None
             and self._monitor_task is not asyncio.current_task()
@@ -921,7 +1101,12 @@ class PluginProcess:
             self._state = "stopped"
         return result
 
-    async def _cleanup(self, budget: float, *, graceful: bool) -> StopResult:
+    async def _cleanup(
+        self,
+        *,
+        graceful: bool,
+        deadline: float | None = None,
+    ) -> StopResult:
         if self._cleanup_task is None or (
             self._cleanup_task.done()
             and (
@@ -931,52 +1116,65 @@ class PluginProcess:
             )
         ):
             self._cleanup_task = asyncio.create_task(
-                self._cleanup_owned(budget, graceful=graceful),
+                self._cleanup_owned(graceful=graceful, deadline=deadline),
             )
         result = await asyncio.shield(self._cleanup_task)
         self.last_cleanup = result
         return result
 
-    async def _close_peer(self, budget: float, *, graceful: bool) -> bool:
-        """Request component shutdown and bound private transport closure."""
+    def _stop_rpc_budget(self, budget: float) -> float:
+        return budget / 3
+
+    async def _request_stop(self, deadline: float) -> bool:
+        """Read the stop acknowledgment from the current generation."""
         peer = self._peer
-        if (
-            graceful
-            and peer is not None
-            and not peer.is_closed
-            and self._spec is not None
-        ):
+        spec = self._spec
+        timeout = deadline - asyncio.get_running_loop().time()
+        if peer is None or peer.is_closed or spec is None or timeout <= 0:
+            return False
+
+        async def call():
             try:
-                result = await asyncio.wait_for(
-                    peer.call(
-                        self.control_prefix + "stop",
-                        self._identity(self._spec).to_mapping(),
-                        timeout=budget / 3,
-                    ),
-                    budget / 3,
+                result = await peer.call(
+                    self.control_prefix + "stop",
+                    self._identity(spec).to_mapping(),
+                    timeout=timeout,
                 )
             except Exception:
                 return False
-            if (
-                not isinstance(result, dict)
-                or result.get("stopped") is not True
-            ):
-                return False
-        elif graceful:
-            return False
+            return isinstance(result, dict) and result.get("stopped") is True
+
+        request = asyncio.create_task(call())
+        try:
+            done, _ = await asyncio.wait({request}, timeout=timeout)
+            return bool(done) and request.result()
+        finally:
+            # Cancellation can wait for a protocol write to a hung worker.
+            # Let process termination unblock the write.
+            request.cancel()
+
+    async def _close_peer(self, deadline: float) -> None:
+        peer = self._peer
         if peer is not None:
+            remaining = max(0.0, deadline - asyncio.get_running_loop().time())
             try:
-                await asyncio.wait_for(peer.aclose(), max(0.01, budget / 6))
+                await asyncio.wait_for(peer.aclose(), remaining / 6)
             except Exception:
                 pass
-        return True
 
     async def _cleanup_owned(
         self,
-        budget: float,
         *,
         graceful: bool,
+        deadline: float | None = None,
     ) -> StopResult:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        if deadline is None:
+            assert self._spec is not None
+            deadline = started + self._spec.shutdown_timeout
+        budget = max(0.0, deadline - started)
+        rpc_deadline = started + self._stop_rpc_budget(budget)
         if self._spawn_task is not None and not self._spawn_task.done():
             try:
                 await asyncio.wait_for(
@@ -993,7 +1191,7 @@ class PluginProcess:
             if (
                 self._payloads is not None
                 and not await self._payloads.cleanup(
-                    deadline=asyncio.get_running_loop().time() + budget,
+                    deadline=deadline,
                 )
             ):
                 self._state = "residual"
@@ -1002,22 +1200,28 @@ class PluginProcess:
                     self._returncode,
                     False,
                     ("PAYLOAD_STORE_REMAINING",),
+                    acknowledged=self._stop_acknowledged,
                 )
             self._payloads = None
-            return StopResult(True, self._returncode, False)
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + budget
-        confirmed = await self._close_peer(budget, graceful=graceful)
-        if graceful and confirmed:
-            until = min(deadline, loop.time() + budget / 6)
-            while process.returncode is None and loop.time() < until:
-                await asyncio.sleep(0.01)
-        forced = await self._terminate_tree(process, tree, deadline, budget)
-        if graceful and not confirmed:
-            await self._close_peer(
-                max(0.0, deadline - loop.time()),
-                graceful=False,
+            return StopResult(
+                True,
+                self._returncode,
+                False,
+                acknowledged=self._stop_acknowledged,
             )
+        confirmed = graceful and await self._request_stop(rpc_deadline)
+        if confirmed:
+            self._stop_acknowledged = True
+        if confirmed or not graceful:
+            await self._close_peer(deadline)
+        if confirmed:
+            now = loop.time()
+            until = now + (deadline - now) / 6
+            while process.returncode is None and loop.time() < until:
+                await asyncio.sleep(min(0.01, until - loop.time()))
+        forced = await self._terminate_tree(process, tree, deadline)
+        if graceful and not confirmed:
+            await self._close_peer(deadline)
         residual = []
         if process.returncode is None:
             residual.append("PROCESS_RUNNING")
@@ -1034,15 +1238,20 @@ class PluginProcess:
         if residual:
             self._state = "residual"
         else:
-            await self._release_tree(tree)
+            await self._release_tree(tree, deadline)
         return StopResult(
             not residual,
             process.returncode,
             forced,
             tuple(residual),
+            acknowledged=self._stop_acknowledged,
         )
 
-    async def _release_tree(self, tree: ProcessTree | None) -> None:
+    async def _release_tree(
+        self,
+        tree: ProcessTree | None,
+        deadline: float,
+    ) -> None:
         """Release transport/log handles only after the entire tree exits."""
         if tree is not None:
             tree.close()
@@ -1051,7 +1260,8 @@ class PluginProcess:
         self._spawn_task = None
         if self._log_task is not None:
             try:
-                await asyncio.wait_for(self._log_task, 0.1)
+                remaining = deadline - asyncio.get_running_loop().time()
+                await asyncio.wait_for(self._log_task, min(0.1, remaining))
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 self._log_task.cancel()
         if self._state == "residual":
@@ -1062,7 +1272,6 @@ class PluginProcess:
         process: asyncio.subprocess.Process,
         tree: ProcessTree | None,
         deadline: float,
-        budget: float,
     ) -> bool:
         """Escalate against the owned group/job within the cleanup budget."""
         loop = asyncio.get_running_loop()
@@ -1084,9 +1293,8 @@ class PluginProcess:
                         process.terminate()
             except OSError:
                 pass
-            until = (
-                deadline if force else min(deadline, loop.time() + budget / 3)
-            )
+            now = loop.time()
+            until = deadline if force else now + (deadline - now) / 3
             while loop.time() < until:
                 if process.returncode is not None and (
                     tree is None or not tree.alive()
@@ -1099,11 +1307,25 @@ class PluginProcess:
         while self._peer is not None:
             assert self._closed_task is not None
             await asyncio.shield(self._closed_task)
+            pid = self._process.pid if self._process else None
+            self.log_startup(
+                "worker_transport_closed",
+                state=self._state,
+                platform_state=self._platform,
+            )
             if self._state == "ready":
                 self._state = "stopping"
             assert self._spec is not None
             spec = self._spec
-            result = await self._cleanup(spec.shutdown_timeout, graceful=False)
+            result = await self._cleanup(graceful=False)
+            self.log_startup(
+                "worker_exited",
+                pid=pid,
+                returncode=result.returncode,
+                exited=result.exited,
+                residual=result.residual,
+                forced=result.forced,
+            )
             if not result.exited:
                 return
             if (

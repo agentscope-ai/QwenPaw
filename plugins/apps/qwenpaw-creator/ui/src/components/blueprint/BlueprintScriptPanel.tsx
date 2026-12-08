@@ -65,6 +65,10 @@ export function parseScriptMarkdown(markdown: string): ScriptBlock[] {
 const MD_LINK = /\[([^\]]+)\]\(([^)\s]+)\)/g;
 const MD_BOLD = /\*\*([^*]+)\*\*/g;
 
+// One keyed toast per stale-script action: repeated clicks refresh a single
+// message instead of stacking a wall of identical toasts.
+const STALE_SCRIPT_ACTION_TOAST_KEY = "blueprint-stale-script-action";
+
 function renderInlineBold(text: string, keyBase: number): ReactNode[] {
   MD_BOLD.lastIndex = 0;
   if (!MD_BOLD.test(text)) return [text];
@@ -377,10 +381,10 @@ export default function BlueprintScriptPanel({
     }
   };
 
-  const requestChanges = () => {
-    // Prefill the assistant composer instead of firing a message: the
-    // script rides along as a selection attachment and the user adds
-    // concrete feedback before sending.
+  // Prefill the assistant composer instead of firing a message: the script
+  // rides along as a selection attachment and the user edits the draft
+  // before sending.
+  const prefillComposer = (draft: string) => {
     const dock = useAgentDockUiStore.getState();
     dock.setSelection({
       text: timeline.synopsis || title,
@@ -395,9 +399,50 @@ export default function BlueprintScriptPanel({
       label: t("blueprint.scriptAttachmentLabel", { title }),
       kind: "text",
     });
-    dock.setDraft(t("blueprint.requestChangesDraft", { title }));
+    dock.setDraft(draft);
     dock.setSidebarTab("assistant");
+  };
+  const requestChanges = () => {
+    prefillComposer(t("blueprint.requestChangesDraft", { title }));
     message.success(t("blueprint.requestChangesPrefilled"));
+  };
+
+  // D3: 剧本过期时只看到一个「待更新」小标会让用户卡住——提供一个
+  // 直接可执行的动作：关掉剧本面板并定位到「确认剧本并继续」。
+  const focusProductionStageConfirm = () => {
+    const findButton = () =>
+      document.querySelector<HTMLButtonElement>(
+        "[data-production-stage-confirm]",
+      );
+    const run = () => {
+      const button = findButton();
+      if (!button) {
+        message.info({
+          key: STALE_SCRIPT_ACTION_TOAST_KEY,
+          content: t("blueprint.staleScriptConfirmMissing"),
+        });
+        return;
+      }
+      button.scrollIntoView({ block: "center", behavior: "smooth" });
+      button.focus({ preventScroll: true });
+      message.success(t("blueprint.staleScriptConfirmFocused"));
+    };
+    if (!inline) onClose();
+    window.setTimeout(run, inline ? 0 : 220);
+  };
+
+  // The confirm button this shortcut targets only renders while the project
+  // still waits for script approval. Once media production is approved a
+  // stale script needs a redraft instead; probing for a button that cannot
+  // exist left users clicking into a dead end (field report 2026-11-24:
+  // stacked "confirm button not found" toasts on a media-stage project).
+  const stageAwaitingConfirm = project.settings.production_stage === "script";
+  const requestScriptRedraft = () => {
+    prefillComposer(t("blueprint.staleScriptRedraftDraft", { title }));
+    message.info({
+      key: STALE_SCRIPT_ACTION_TOAST_KEY,
+      content: t("blueprint.staleScriptNotBlocking"),
+    });
   };
 
   return (
@@ -435,11 +480,31 @@ export default function BlueprintScriptPanel({
                 })}
               </span>
               {script.selected.stale && (
-                <span
-                  className={`shrink-0 rounded px-1.5 text-[10px] font-semibold leading-[18px] ${TONE_CHIP.wait}`}
-                >
-                  {t("blueprint.scriptStaleChip")}
-                </span>
+                <>
+                  <span
+                    className={`shrink-0 rounded px-1.5 text-[10px] font-semibold leading-[18px] ${TONE_CHIP.wait}`}
+                  >
+                    {t("blueprint.scriptStaleChip")}
+                  </span>
+                  <button
+                    type="button"
+                    data-stale-script-action={
+                      stageAwaitingConfirm
+                        ? "confirm-production-stage"
+                        : "request-script-redraft"
+                    }
+                    className="shrink-0 cursor-pointer text-[11px] font-semibold text-[var(--color-accent)] underline-offset-2 hover:underline"
+                    onClick={
+                      stageAwaitingConfirm
+                        ? focusProductionStageConfirm
+                        : requestScriptRedraft
+                    }
+                  >
+                    {stageAwaitingConfirm
+                      ? t("blueprint.staleScriptAction")
+                      : t("blueprint.staleScriptRedraftAction")}
+                  </button>
+                </>
               )}
             </>
           ) : !visibleScriptText && elements.length > 0 ? (
