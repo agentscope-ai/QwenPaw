@@ -38,6 +38,10 @@ import {
   syncSessionsGlobal,
   useSessionListStore,
 } from "../../../stores/sessionListStore";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../../../stores/sessionSwitchStore";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1560,7 +1564,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       // A stale completion must look like an abort on the error path too:
       // a plain network/backend rejection would otherwise be handled as a
       // failure of the CURRENT switch and select the old agent's session.
-      if (!this.isActiveOwner(owner)) {
+      if (signal?.aborted || !this.isActiveOwner(owner)) {
         throw new DOMException("Aborted", "AbortError");
       }
       // Don't reset switching state on abort — the new switch owns the lock
@@ -1573,7 +1577,8 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   }
 
   /** Called when a switch completes (or is superseded). */
-  finishSessionSwitch(): void {
+  finishSessionSwitch(controller?: AbortController): void {
+    if (controller && this.switchAbortController !== controller) return;
     this.switchAbortController?.abort();
     this.isSessionSwitching = false;
     this.switchAbortController = null;
@@ -1701,6 +1706,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   /** Share only pending creation within an owner epoch, never a completed Chat. */
   private sessionCreationRequest: {
     owner: SessionOwnerToken;
+    switchVersion: number;
     promise: Promise<IAgentScopeRuntimeWebUICreateSessionResult>;
   } | null = null;
 
@@ -1713,6 +1719,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
    */
   setActiveAgent(agentId: string): SessionOwnerToken {
     if (this.activeOwner.agentId === agentId) return this.activeOwner;
+    sessionSwitch.cancel();
     this.activeOwner = { agentId, generation: this.activeOwner.generation + 1 };
     // Drop shared in-flight work and short-lived caches from the previous
     // epoch so the new agent never awaits or reuses them. The underlying
@@ -1832,6 +1839,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
    * pristine page-load state so tests cannot leak state into each other.
    */
   resetForTests(): void {
+    sessionSwitch.cancel();
     this.visibleSessionId = undefined;
     this.activeOwner = { agentId: "", generation: 0 };
     this.setResolvedRouteSession(null);
@@ -2631,8 +2639,13 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   ): Promise<IAgentScopeRuntimeWebUICreateSessionResult> {
     const owner = this.getActiveOwner();
     const visit = this.creationVisit;
+    const switchVersion = useSessionSwitchStore.getState().version;
+    if (!sessionSwitch.canSubmit(switchVersion)) {
+      throw new DOMException("Session creation superseded", "AbortError");
+    }
     if (
       this.sessionCreationRequest &&
+      this.sessionCreationRequest.switchVersion === switchVersion &&
       this.isActiveOwner(this.sessionCreationRequest.owner)
     ) {
       return this.sessionCreationRequest.promise;
@@ -2650,6 +2663,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
 
     const entry = {
       owner,
+      switchVersion,
       promise:
         (async (): Promise<IAgentScopeRuntimeWebUICreateSessionResult> => {
           const runtimeSessionId = `${Date.now()}-${randomBase36(7)}`;
@@ -2675,6 +2689,13 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
             sessionId: chat.session_id || runtimeSessionId,
           };
           this.sessionList.unshift(extended);
+          if (!sessionSwitch.canSubmit(switchVersion)) {
+            // The Chat exists on the server, but the SDK must not select it.
+            this.sessionListRequest = null;
+            this._prevReturnedList = [...this.sessionList];
+            syncSessionsGlobal(this._prevReturnedList);
+            throw new DOMException("Session creation superseded", "AbortError");
+          }
           this.pendingCreatedSessions.add(chat.id);
           return { sessions: [...this.sessionList], session: extended };
         })(),

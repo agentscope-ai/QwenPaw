@@ -7,6 +7,7 @@ import {
 import { ChatSessionActivation } from "./components/ChatSessionActivation";
 import { ChatSessionTransition } from "./components/ChatSessionTransition";
 import SdkRef from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Ref";
+import SdkInput from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/Input";
 /**
  * Installed-SDK protocol integration, NOT browser/backend/model E2E.
  *
@@ -24,7 +25,14 @@ import SdkRef from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Ref";
  * Run: npm run test:run -- src/pages/Chat/sdkSessionLifecycle.integration.test.tsx
  */
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -55,11 +63,28 @@ import i18n, { i18nReady } from "../../i18n";
 import { useMessageQueueStore } from "../../stores/messageQueueStore";
 import { useCreateNewSession } from "./hooks/useCreateNewSession";
 import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
+import { getDraftStorageKey, useChatInputDraft } from "./chatInputDraft";
 import { menuRegistry } from "../../plugins/registry/store";
 import sessionApi from "./sessionApi";
 import { createSdkSessionAdapter } from "./sdkSessionAdapter";
 import { cancelSdkChatRequest } from "./sdkCancellation";
 import { useChatAnywhereCommandDispatcher } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/useChatAnywhereEventEmitter";
+
+vi.mock("@agentscope-ai/design", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ConfigProvider: (await import("antd")).ConfigProvider,
+}));
+
+vi.mock("@agentscope-ai/icons", async (importOriginal) => {
+  const icons = await importOriginal<Record<string, unknown>>();
+  return new Proxy(icons, {
+    has: (target, key) =>
+      Reflect.has(target, key) || String(key).startsWith("Spark"),
+    get: (target, key) =>
+      Reflect.get(target, key) ??
+      (String(key).startsWith("Spark") ? () => null : undefined),
+  });
+});
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -181,6 +206,7 @@ function mountHost(
   observeIdle = false,
   withRetryTransition = false,
   borrowQueueEntry = false,
+  composer?: { beforeSubmit?: (sessionId?: string) => Promise<boolean> },
 ) {
   let probe!: Probe;
   const sdkRef = {
@@ -267,6 +293,26 @@ function mountHost(
         controller,
       };
     });
+    if (composer) {
+      return (
+        <SdkInput
+          onSubmit={(data, options) => {
+            fixture.trace.push("composer-submit");
+            const submission = controller.handleSubmit(data, options);
+            pendingSubmissions.push(
+              Promise.resolve(submission).catch(() => {}),
+            );
+            return submission;
+          }}
+          onCancel={controller.handleCancel}
+          queue={{
+            items: [],
+            isOwner: true,
+            onEnqueue: controller.enqueueQueuedInput,
+          }}
+        />
+      );
+    }
     return withRetryTransition ? <div data-testid="sdk-loader-probe" /> : null;
   }
 
@@ -275,6 +321,12 @@ function mountHost(
     const navigate = useNavigate();
     const [refreshKey, setRefreshKey] = useState(0);
     const currentSessionId = pathname.split("/")[2] || undefined;
+    const { getSubmitScope, handoverComposerDraft } = useChatInputDraft(
+      Boolean(composer),
+      AGENT,
+      currentSessionId,
+    );
+    const beforeSubmit = composer?.beforeSubmit;
     useLayoutEffect(() => {
       sessionApi.invalidateSessionCreation();
       return () => sessionApi.invalidateSessionCreation();
@@ -284,12 +336,13 @@ function mountHost(
         fixture.trace.push(`onSessionCreated:${id}`);
         sessionApi.lastActiveChatId = id;
         useAgentStore.getState().setLastChatId(AGENT, id);
+        if (composer) handoverComposerDraft(AGENT, id);
         navigate(`/chat/${id}`, { replace: true });
       };
       return () => {
         sessionApi.onSessionCreated = null;
       };
-    }, [navigate]);
+    }, [handoverComposerDraft, navigate]);
     const options = useMemo<IAgentScopeRuntimeWebUIOptions>(
       () => ({
         session: {
@@ -298,7 +351,13 @@ function mountHost(
           api: adapter.api,
           onCurrentSessionChange: (id) => sessionApi.activateCreatedSession(id),
         },
-        sender: { queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false },
+        sender: {
+          queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false,
+          beforeSubmit: beforeSubmit
+            ? () => beforeSubmit(currentSessionId)
+            : undefined,
+          getSubmitScope,
+        },
         api: {
           fetch: fixture.transport,
           cancel: async (data) => {
@@ -311,7 +370,7 @@ function mountHost(
           reconnect: (data) => fixture.transport({ ...data, input: [] }),
         },
       }),
-      [currentSessionId],
+      [beforeSubmit, currentSessionId, getSubmitScope],
     );
     return (
       <ComposedProvider options={options} cards={{}}>
@@ -1356,6 +1415,127 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
 });
 
 describe("late first-send creation with the published SDK", () => {
+  it("shows and sends one first message across rapid clicks and session creation", async () => {
+    const gate = deferred();
+    const response = deferred();
+    gates.push(gate, response);
+    const transport = fixture.transport.getMockImplementation()!;
+    fixture.transport.mockImplementationOnce(async (data) => {
+      await response.promise;
+      return transport(data);
+    });
+    const beforeSubmit = vi.fn().mockResolvedValue(true);
+    const host = mountHost(fixture, gate, true, false, true, { beforeSubmit });
+    await waitFor(() => expect(host.loaded.length).toBeGreaterThan(0));
+    await act(() => host.current().newChat());
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "First message" } });
+    const send = document.querySelector<HTMLButtonElement>(
+      'button[class*="-sender-actions-btn"]',
+    )!;
+    expect(send).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(send);
+      fireEvent.click(send);
+      fireEvent.click(send);
+    });
+    await waitFor(() => expect(fixture.create).toHaveBeenCalledOnce());
+    expect(input).toHaveValue("First message");
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    expect(host.current().path).toBe(`/chat/${B}`);
+    expect(input).toHaveValue("First message");
+    const sendAfterCreation = document.querySelector<HTMLButtonElement>(
+      'button[class*="-sender-actions-btn"]',
+    )!;
+    expect(sendAfterCreation).toBeEnabled();
+    await act(async () => fireEvent.click(sendAfterCreation));
+    expect(beforeSubmit).toHaveBeenCalledOnce();
+    await act(async () => response.resolve());
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(fixture.transport).toHaveBeenCalledOnce();
+    expect(
+      host
+        .current()
+        .messages.getSessionMessages(B)
+        .filter((m) => m.role === "user"),
+    ).toHaveLength(1);
+    expect(
+      fixture.trace.filter((event) => event === "composer-submit"),
+    ).toHaveLength(1);
+  });
+
+  it("submits an identical draft after switching to another conversation", async () => {
+    const gate = deferred();
+    gates.push(gate);
+    fixture.records.push(record(B));
+    const beforeSubmit = vi.fn(async (sessionId?: string) => {
+      if (sessionId !== A) return true;
+      await gate.promise;
+      return false;
+    });
+    const host = mountHost(fixture, undefined, true, false, false, {
+      beforeSubmit,
+    });
+    await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+
+    const text = "Identical drafts";
+    localStorage.setItem(
+      getDraftStorageKey(AGENT, B),
+      JSON.stringify({
+        value: text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      }),
+    );
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: text } });
+    const clickSend = () =>
+      fireEvent.click(
+        document.querySelector('button[class*="-sender-actions-btn"]')!,
+      );
+    await act(async () => clickSend());
+    expect(beforeSubmit.mock.calls).toEqual([[A]]);
+
+    await act(() => host.current().navigate(`/chat/${B}`));
+    await waitFor(() => expect(host.adapter.isReady(B)).toBe(true));
+    expect(screen.getByRole("textbox")).toBe(input);
+    expect(input).toHaveValue(text);
+    await act(async () => clickSend());
+
+    expect(beforeSubmit.mock.calls).toEqual([[A], [B]]);
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    expect(fixture.transport.mock.calls[0][0].session_id).toBe(B);
+  });
+
+  it("allows retrying the same draft after its request fails", async () => {
+    const host = mountHost(fixture, undefined, true, false, true, {});
+    await waitFor(() => expect(host.loaded.length).toBeGreaterThan(0));
+    await act(() => host.current().newChat());
+    fixture.transport.mockImplementationOnce(async () => {
+      throw new Error("Temporary network failure");
+    });
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "Retry this message" } });
+    const send = document.querySelector<HTMLButtonElement>(
+      'button[class*="-sender-actions-btn"]',
+    )!;
+
+    await act(async () => fireEvent.click(send));
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    await waitFor(() => expect(host.current().input.getLoading()).toBe(false));
+    expect(input).toHaveValue("Retry this message");
+
+    await act(async () => fireEvent.click(send));
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledTimes(2));
+    expect(
+      fixture.trace.filter((event) => event === "composer-submit"),
+    ).toHaveLength(2);
+    expect(JSON.stringify(fixture.transport.mock.calls[1][0].input)).toContain(
+      "Retry this message",
+    );
+  });
+
   it.each([false, true])(
     "does not steal selection after switching away (return to blank=%s)",
     async (backToBlank) => {

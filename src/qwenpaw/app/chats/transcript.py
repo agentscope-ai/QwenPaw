@@ -240,6 +240,16 @@ class TranscriptStore(SteerStoreMixin):
         )
         return event_seq
 
+    @staticmethod
+    def _legacy_anchor_turn_seq(connection, session_id: str) -> int:
+        return connection.execute(
+            "SELECT COALESCE(MAX(t.turn_seq), 0) FROM context_revisions r "
+            "JOIN transcript_turns t ON t.session_id = r.session_id "
+            "AND t.turn_id = r.anchor_turn_id "
+            "WHERE r.session_id = ? AND r.kind = 'migration_anchor'",
+            (session_id,),
+        ).fetchone()[0]
+
     def read_provider_state(self, *, session_id: str) -> dict[str, Any]:
         """Read external identities directly from immutable provider facts."""
         with self._read_connection() as connection:
@@ -265,6 +275,20 @@ class TranscriptStore(SteerStoreMixin):
                 ).fetchone()
                 is not None
             )
+            legacy_anchor = self._legacy_anchor_turn_seq(
+                connection,
+                session_id,
+            )
+            if legacy_anchor:
+                completed.difference_update(
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT turn_id FROM transcript_turns "
+                        "WHERE session_id = ? AND turn_seq < ? "
+                        "AND turn_id LIKE 'legacy:%'",
+                        (session_id, legacy_anchor),
+                    )
+                )
         binding = None
         boundaries = {}
         for row in rows:
@@ -291,9 +315,16 @@ class TranscriptStore(SteerStoreMixin):
                 "AND b.message_id=m.message_id "
                 "WHERE t.session_id=? AND t.status='completed' "
                 "AND t.turn_id LIKE 'legacy:%' "
+                "AND t.turn_seq >= ? "
                 "AND m.superseded_at IS NULL "
                 "ORDER BY t.turn_seq, m.ordinal, b.ordinal",
-                (session_id,),
+                (
+                    session_id,
+                    self._legacy_anchor_turn_seq(
+                        connection,
+                        session_id,
+                    ),
+                ),
             ).fetchall()
         turns = {}
         for row in rows:
