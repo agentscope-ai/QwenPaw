@@ -41,7 +41,6 @@ from ...services.project_directory import (
 )
 from ...providers.thinking import ThinkingPreference
 from ...services.session_thinking import (
-    session_model,
     thinking_view,
 )
 from ...config.config import ModelSlotConfig
@@ -755,11 +754,7 @@ async def get_chat_thinking(
     chat = await mgr.get_chat(chat_id)
     if chat is None:
         raise HTTPException(404, f"Chat not found")
-    return await thinking_view(
-        workspace,
-        model_override=session_model(chat.meta),
-        meta=chat.meta,
-    )
+    return await thinking_view(workspace, meta=chat.meta)
 
 
 @router.put(f"/{{chat_id}}/thinking")
@@ -774,7 +769,7 @@ async def set_chat_thinking(
     chat = await mgr.get_chat(chat_id)
     if chat is None:
         raise HTTPException(404, f"Chat not found")
-    view = await thinking_view(workspace, preference, session_model(chat.meta))
+    view = await thinking_view(workspace, preference, meta=chat.meta)
     if model_key is not None and model_key != view[f"model_key"]:
         raise HTTPException(409, f"Session model changed; reload its settings")
     if preference.level != f"inherit" and view[f"reason"] is not None:
@@ -786,11 +781,7 @@ async def set_chat_thinking(
     )
     if chat is None:
         raise HTTPException(404, f"Chat not found")
-    return await thinking_view(
-        workspace,
-        model_override=session_model(chat.meta),
-        meta=chat.meta,
-    )
+    return await thinking_view(workspace, meta=chat.meta)
 
 
 @router.put(f"/{{chat_id}}/model")
@@ -813,11 +804,7 @@ async def set_chat_model(
     )
     if chat is None:
         raise HTTPException(404, f"Chat not found")
-    return await thinking_view(
-        workspace,
-        model_override=session_model(chat.meta),
-        meta=chat.meta,
-    )
+    return await thinking_view(workspace, meta=chat.meta)
 
 
 # ----- Existing CRUD endpoints -----

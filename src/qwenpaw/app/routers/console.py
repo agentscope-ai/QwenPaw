@@ -170,11 +170,7 @@ async def _persist_pending_model_settings(workspace, chat, request_context):
             preference = ThinkingPreference.model_validate(pending_thinking)
         except ValueError as exc:
             raise HTTPException(422, f"Invalid thinking preference") from exc
-        view = await thinking_view(
-            workspace,
-            preference,
-            session_model(chat.meta),
-        )
+        view = await thinking_view(workspace, preference, meta=chat.meta)
         if preference.level != f"inherit" and view[f"reason"] is not None:
             raise HTTPException(422, f"Invalid session thinking setting")
         if session_preference(chat.meta, view[f"model_key"]) is None:
