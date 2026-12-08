@@ -4253,6 +4253,7 @@
     "configSaveError": "Failed to save configuration",
     "webSearchProviderLabel": "Provider",
     "webSearchApiKeyLabel": "API Key (optional)",
+    "webSearchRequiredApiKeyLabel": "API Key (required)",
     "webSearchQuotaHintBefore": "Free: 100 calls/day. Register at ",
     "webSearchQuotaHintAfter": " for 1,000/day.",
     "webSearchTavilyKeyHintBefore": "Optional. If unconfigured or authentication fails, free search will be used. Get a key at ",

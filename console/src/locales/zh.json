@@ -4079,6 +4079,7 @@
     "configSaveError": "配置保存失败",
     "webSearchProviderLabel": "搜索服务商",
     "webSearchApiKeyLabel": "API 密钥（可选）",
+    "webSearchRequiredApiKeyLabel": "API 密钥（必填）",
     "webSearchQuotaHintBefore": "未注册每日限 100 次，前往 ",
     "webSearchQuotaHintAfter": " 注册可享每日 1000 次免费额度。",
     "webSearchTavilyKeyHintBefore": "可选。未配置或鉴权失败时将使用免费搜索。前往 ",

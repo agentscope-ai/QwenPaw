@@ -203,6 +203,28 @@ describe("WebSearchConfigModal", () => {
     });
   });
 
+  it("loads the Desearch credential slot and labels the key as required", async () => {
+    hoisted.getToolConfig
+      .mockResolvedValueOnce({ provider: "tavily", api_key: "***tavily***" })
+      .mockResolvedValueOnce({ api_key: "***desearch***" });
+    renderModal();
+
+    await waitFor(() => {
+      expect(selectedProvider()).toBe("tavily");
+    });
+    await switchProvider("Desearch");
+
+    await waitFor(() => {
+      expect(hoisted.getToolConfig).toHaveBeenLastCalledWith("web_search", {
+        provider: "desearch",
+      });
+      expect(passwordInput()).toHaveValue("***desearch***");
+    });
+    expect(screen.getByLabelText("tools.webSearchRequiredApiKeyLabel")).toBe(
+      passwordInput(),
+    );
+  });
+
   it("re-fetches with the selected provider when switching inside the modal", async () => {
     hoisted.getToolConfig.mockResolvedValueOnce({ provider: "tavily" });
     renderModal();

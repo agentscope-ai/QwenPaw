@@ -3115,6 +3115,7 @@
     "configSaveError": "設定の保存に失敗しました",
     "webSearchProviderLabel": "プロバイダー",
     "webSearchApiKeyLabel": "APIキー（任意）",
+    "webSearchRequiredApiKeyLabel": "APIキー（必須）",
     "webSearchQuotaHintBefore": "未登録時は1日100回まで。",
     "webSearchQuotaHintAfter": "で登録すると1日1,000回無料に。",
     "webSearchTavilyKeyHintBefore": "任意。未設定または認証に失敗した場合は無料検索を使用します。キーは ",
