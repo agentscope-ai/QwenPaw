@@ -253,6 +253,9 @@ _OWN_READS = (
 )
 _OUTPUTS = "('plugin_call_output','function_call_output','mcp_tool_call_output')"
 
+# How much quoted history one turn may carry, for every Harness. A plugin can
+# ask for less through ``max_handoff_bytes``.
+HANDOFF_BUDGET_BYTES = 16 * 1024
 HANDOFF_HEADER_LIMIT = 1024
 HANDOFF_ITEM_HEAD_LIMIT = 96
 # Quoted history is written the way the built-in agent already reads history:
