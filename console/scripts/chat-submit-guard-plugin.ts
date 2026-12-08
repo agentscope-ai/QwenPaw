@@ -25,6 +25,7 @@ function loadSdkSubmitGuard(id: string) {
       `  var pendingSubmissions = useRef(new Set());
   var handleSubmit = useCallback(async function () {
     var key = JSON.stringify([
+      senderOptions?.getSubmitScope?.(),
       contentRevisionRef.current,
       mentionControllerRef.current.getRevision(),
       getFileList().map(function (file) { return file.uid; })
@@ -37,13 +38,14 @@ function loadSdkSubmitGuard(id: string) {
     } finally {
       pending.delete(key);
     }
-  }, [getFileList, submitPreparedInput]);
+  }, [getFileList, senderOptions, submitPreparedInput]);
 ${keyDown}`,
     );
 }
 
 export const chatSubmitGuardPlugin: Plugin = {
-  name: "qwenpaw-chat-submit-guard",
+  // Vite uses the plugin name in its dependency optimizer cache key.
+  name: "qwenpaw-chat-submit-guard-v2",
   enforce: "pre",
   load: loadSdkSubmitGuard,
 };

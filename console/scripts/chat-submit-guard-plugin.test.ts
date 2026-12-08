@@ -45,6 +45,7 @@ describe("chat composer SDK submit guard", () => {
 
     expect(source).toContain("var submitPreparedInput = useCallback(");
     expect(source).toContain("var pendingSubmissions = useRef(new Set());");
+    expect(source).toContain("senderOptions?.getSubmitScope?.(),");
     expect(source).toContain("if (pending.has(key)) return;");
     expect(source).toContain("pending.delete(key);");
   });
