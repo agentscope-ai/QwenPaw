@@ -3,23 +3,33 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
+
+from agentscope.message import TextBlock
+from agentscope.tool import ToolChunk
+
+from ..security.secret_redaction import SecretTextStream, redact_tool_data
 
 _SENTINEL = object()
 
 
 @dataclass
 class ToolStream:
-    """Pure fan-out notifier. Holds no chunk storage of its own.
+    """Send tool chunks to the agent and mask text for output subscribers.
 
-    Uses copy-on-write for ``_subscribers`` to avoid mutation during
-    concurrent ``asyncio.gather`` in ``append``/``close``.
+    Copy-on-write subscriber tuples stay stable during notification.
     """
 
     tool_call_id: str
     session_id: str
     _subscribers: tuple[asyncio.Queue[Any], ...] = ()
+    _public_subscribers: tuple[asyncio.Queue[Any], ...] = ()
+    _public_text: SecretTextStream = field(
+        default_factory=SecretTextStream,
+        init=False,
+        repr=False,
+    )
     _is_closed: bool = False
 
     @property
@@ -34,21 +44,49 @@ class ToolStream:
             q for q in self._subscribers if q is not queue
         )
 
-    async def append(self, chunk: Any) -> None:
+    async def append(self, chunk: ToolChunk) -> None:
         if self._is_closed:
             return
-        subs = self._subscribers
-        if subs:
-            await asyncio.gather(
-                *(q.put(chunk) for q in subs),
-                return_exceptions=True,
+        # Track partial words even before the Console subscribes. A late
+        # subscriber may otherwise get the suffix of an unfinished key.
+        blocks = [
+            block.model_copy(
+                update={"text": self._public_text.push(block.text)},
             )
+            if isinstance(block, TextBlock)
+            else block
+            for block in chunk.content
+        ]
+        if chunk.is_last and (tail := self._public_text.finish()):
+            if blocks and isinstance(blocks[-1], TextBlock):
+                blocks[-1].text += tail
+            else:
+                blocks.append(TextBlock(text=tail))
+        deliveries = [queue.put(chunk) for queue in self._subscribers]
+        if self._public_subscribers:
+            public_chunk = chunk.model_copy(
+                update={
+                    "content": blocks,
+                    "metadata": redact_tool_data(chunk.metadata),
+                },
+            )
+            deliveries.extend(
+                queue.put(public_chunk) for queue in self._public_subscribers
+            )
+        if deliveries:
+            await asyncio.gather(*deliveries, return_exceptions=True)
 
     async def close(self) -> None:
         if self._is_closed:
             return
         self._is_closed = True
-        subs = self._subscribers
+        public = self._public_subscribers
+        tail = self._public_text.finish()
+        if public and tail:
+            final_chunk = ToolChunk(content=[TextBlock(text=tail)])
+            for queue in public:
+                queue.put_nowait(final_chunk)
+        subs = self._subscribers + public
         if subs:
             await asyncio.gather(
                 *(q.put(_SENTINEL) for q in subs),
@@ -57,7 +95,7 @@ class ToolStream:
 
     async def subscribe(self) -> AsyncIterator[Any]:
         queue: asyncio.Queue[Any] = asyncio.Queue()
-        self.add_subscriber(queue)
+        self._public_subscribers = (*self._public_subscribers, queue)
         if self._is_closed:
             await queue.put(_SENTINEL)
         try:
@@ -67,4 +105,6 @@ class ToolStream:
                     return
                 yield item
         finally:
-            self.remove_subscriber(queue)
+            self._public_subscribers = tuple(
+                q for q in self._public_subscribers if q is not queue
+            )
