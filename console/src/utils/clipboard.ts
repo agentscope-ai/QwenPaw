@@ -9,6 +9,7 @@ export async function copyText(text: string): Promise<void> {
     }
   }
 
+  const previousFocus = document.activeElement;
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.readOnly = true;
@@ -26,6 +27,10 @@ export async function copyText(text: string): Promise<void> {
       throw new Error("Failed to copy text");
     }
   } finally {
+    const shouldRestoreFocus = document.activeElement === textarea;
     textarea.remove();
+    if (shouldRestoreFocus && previousFocus instanceof HTMLElement) {
+      previousFocus.focus({ preventScroll: true });
+    }
   }
 }

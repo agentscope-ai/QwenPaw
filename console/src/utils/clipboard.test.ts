@@ -75,22 +75,32 @@ describe("copyText", () => {
     expect(document.querySelector("textarea")).toBeNull();
   });
 
-  it("falls back to execCommand when clipboard writing is denied", async () => {
-    writeText.mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
+  it.each([true, false])(
+    "restores focus after a denied clipboard write (fallback succeeds: %s)",
+    async (copied) => {
+      const button = document.createElement("button");
+      document.body.appendChild(button);
+      try {
+        button.focus();
+        writeText.mockRejectedValue(
+          new DOMException("Denied", "NotAllowedError"),
+        );
+        execCommand.mockReturnValue(copied);
 
-    await expect(copyText("fallback content")).resolves.toBeUndefined();
+        const result = copyText("fallback content");
+        if (copied) {
+          await expect(result).resolves.toBeUndefined();
+        } else {
+          await expect(result).rejects.toThrow("Failed to copy text");
+        }
 
-    expect(writeText).toHaveBeenCalledWith("fallback content");
-    expect(execCommand).toHaveBeenCalledWith("copy");
-  });
-
-  it("reports failure and cleans up when neither method can copy", async () => {
-    writeText.mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
-    execCommand.mockReturnValue(false);
-
-    await expect(copyText("blocked")).rejects.toThrow("Failed to copy text");
-
-    expect(execCommand).toHaveBeenCalledWith("copy");
-    expect(document.querySelector("textarea")).toBeNull();
-  });
+        expect(writeText).toHaveBeenCalledWith("fallback content");
+        expect(execCommand).toHaveBeenCalledWith("copy");
+        expect(document.querySelector("textarea")).toBeNull();
+        expect(document.activeElement).toBe(button);
+      } finally {
+        button.remove();
+      }
+    },
+  );
 });
