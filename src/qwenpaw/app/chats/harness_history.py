@@ -253,9 +253,24 @@ _OWN_READS = (
 )
 _OUTPUTS = "('plugin_call_output','function_call_output','mcp_tool_call_output')"
 
-# How much quoted history one turn may carry, for every Harness. A plugin can
-# ask for less through ``max_handoff_bytes``.
-HANDOFF_BUDGET_BYTES = 16 * 1024
+# How much quoted history one turn may carry. A plugin can ask for less
+# through ``max_handoff_bytes``; the built-in agent gets at most half of its
+# model's window, counted pessimistically as one byte per token.
+#
+# In a 20-turn chat whose early turns read five 8 KB files, a reader given
+# 16 KiB saw only the newest result and the built-in model (qwen-plus) then
+# answered 30 questions about the older ones with "not recorded", with or
+# without fold pointers. With 128 KiB everything fitted and it answered as
+# well as a chat that never switched (40 of 40).
+HANDOFF_BUDGET_BYTES = 128 * 1024
+_MIN_BUDGET_BYTES = 16 * 1024
+
+
+def budget_for_window(window_tokens):
+    """Quoted-history budget for a reader whose model has this window."""
+    if not isinstance(window_tokens, int) or window_tokens <= 0:
+        return HANDOFF_BUDGET_BYTES
+    return max(_MIN_BUDGET_BYTES, min(HANDOFF_BUDGET_BYTES, window_tokens // 2))
 HANDOFF_HEADER_LIMIT = 1024
 HANDOFF_ITEM_HEAD_LIMIT = 96
 # Quoted history is written the way the built-in agent already reads history:
@@ -271,6 +286,9 @@ _LIVE_TURN = (
 )
 _LISTED_OMITTED = 20
 _SCAN_LIMIT = 128
+# Room kept for tool results that did not fit: each stays in place as its call
+# plus one line that says how to read the result.
+_FOLD_SHARE, _FOLD_LIMIT = 8, 2048
 
 
 def _handle(row):
@@ -336,6 +354,7 @@ def _compact(value, limit=400):
 
 def _handoff_header(
     *, scope, included, omitted, listed, unconfirmed, recall_tool, attachments,
+    folded=0,
 ):
     if not included and not omitted and not unconfirmed:
         note = (
@@ -387,6 +406,14 @@ def _handoff_header(
                     left += "; older ones are not listed"
                 left += ")"
             lines.append(left + ".")
+        if recall_tool and (omitted or folded):
+            # The scroll strategy tells the built-in agent the same thing
+            # about its own evicted turns.
+            lines.append(
+                "A record that is folded or not shown still exists. When an "
+                "answer depends on one, read it first; do not answer from a "
+                "partial view or say it is absent before reading."
+            )
         if unconfirmed:
             shown = ", ".join(map(str, unconfirmed[:5]))
             if len(unconfirmed) > 5:
@@ -481,6 +508,8 @@ def public_handoff(
         raise ValueError(
             "The Harness input budget cannot fit the history header."
         )
+    fold_room = min(remaining // _FOLD_SHARE, _FOLD_LIMIT)
+    remaining -= fold_room
     chosen = {}  # position -> (wire role, text)
     covered = set()  # positions shown, including calls folded into a result
     current = set()  # positions from the message being sent now
@@ -668,6 +697,77 @@ def public_handoff(
         if remaining < 64:
             break
         take(row)
+    # 6. A tool result that did not fit keeps its place: the call and its
+    #    arguments stay and the result becomes one line that says how to read
+    #    it. The built-in agent already sees old tool results this way under
+    #    the scroll strategy. With such results only listed by handle, a
+    #    weaker model answered that the value was never recorded (0 of 30).
+    remaining += fold_room
+    folded = set()
+    outputs = (
+        f"SELECT {_FIELDS},{_POSITION},b.byte_length,"
+        "json_extract(b.payload_json,'$.data.name') AS tool_name,"
+        "json_extract(b.payload_json,'$.data.call_id') AS call_id,"
+        "json_extract(b.payload_json,'$.data.is_error') AS is_error,"
+        "json_extract(b.payload_json,'$.data.state') AS state,"
+        "json_extract(b.payload_json,'$.data.status') AS status,"
+        "json_extract(b.payload_json,'$.data.output_evidence') AS output_evidence "
+        + visible
+        + " AND b.kind='data' AND "
+        f"json_extract(m.envelope_json,'$.type') IN {_OUTPUTS}"
+        + _ORDER
+        + f"LIMIT {_SCAN_LIMIT}"
+    )
+    for row in db.execute(outputs, args).fetchall():
+        if remaining < 64:
+            break
+        if position(row) in covered:
+            continue
+        handle = _handle(row)
+        name = row["tool_name"]
+        lines = [
+            _item_head(
+                handle,
+                "assistant",
+                "status=unconfirmed"
+                if row["turn_status"] in ("failed", "cancelled")
+                else None,
+            )
+        ]
+        call = None
+        if isinstance(row["call_id"], str):
+            call = db.execute(
+                query
+                + " AND t.turn_id=? AND b.kind='data' AND "
+                f"json_extract(m.envelope_json,'$.type') IN {_CALLS} "
+                "AND json_extract(b.payload_json,'$.data.call_id')=? "
+                + _ORDER + "LIMIT 1",
+                (*params, row["turn_id"], row["call_id"]),
+            ).fetchone()
+        if call is not None and call["body"] is not None:
+            asked = _public_value(call["body"], call["role"]).get("tool", {})
+            name = name or asked.get("name")
+            if asked.get("arguments") not in (None, "", {}):
+                lines.append(_tool_tag("tool_call", name))
+                lines.append("input=" + _compact(asked["arguments"]))
+        lines.append(_tool_tag("tool_result", name, _tool_status(dict(row))))
+        stub = (
+            "[folded] tool result content not shown "
+            f"({_size(row['byte_length'])})"
+        )
+        if recall_tool:
+            stub += f'; recover with {recall_tool}(ref="{handle}")'
+        lines.append(stub)
+        text = "\n".join(lines)
+        if len(text.encode()) + 2 > remaining:
+            continue
+        keep(row, text, position(call) if call is not None else None)
+        folded.add(position(row))
+    # Whatever the folds left over goes to whole records again.
+    for row in db.execute(query + _ORDER + f"LIMIT {_SCAN_LIMIT}", params):
+        if remaining < 64:
+            break
+        take(row)
 
     included = len(covered - current)
     omitted = max(0, total - included)
@@ -687,6 +787,7 @@ def public_handoff(
         included=included,
         omitted=omitted,
         listed=listed,
+        folded=len(folded),
         unconfirmed=unconfirmed,
         recall_tool=recall_tool,
         attachments=bool(attachment_workspace),
