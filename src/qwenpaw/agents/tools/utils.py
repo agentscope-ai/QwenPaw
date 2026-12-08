@@ -449,8 +449,6 @@ def _retruncate(
         return text, {}
 
     # Re-slice to the new byte limit.
-    # Because every line is assumed to be shorter than DEFAULT_MAX_BYTES, the cut
-    # always falls somewhere mid-line, so at least one complete line is preserved.
     truncated_bytes = text_bytes[:max_bytes]
     # errors="ignore" silently drops any incomplete multi-byte character at the cut boundary.
     result = truncated_bytes.decode(encoding, errors="ignore")
@@ -458,9 +456,11 @@ def _retruncate(
     # anything after the last '\n' is a partial line that was cut off.
     newline_count = result.count("\n")
 
-    # The next read should start at the line immediately after all complete lines.
-    # max(1, ...) guards against a zero-newline preview.
-    next_line = start_line + max(1, newline_count)
+    # The next read should start at the first line not fully included. When
+    # the smaller limit cuts inside the first line, that is start_line itself;
+    # start_line + 1 would skip its unseen remainder. If the line no longer
+    # fits read_file's limit, the fresh read falls back to the artifact.
+    next_line = start_line + newline_count
     read_from = (
         None if info.get("continuation_mode") == "artifact" else next_line
     )

@@ -20,6 +20,7 @@ from agentscope.tool import ToolChunk, ToolResponse
 from qwenpaw.agents.middlewares import (  # noqa: E402
     ToolResultPruningMiddleware,
 )
+from qwenpaw.agents.tools.file_io import read_file  # noqa: E402
 from qwenpaw.agents.tools.utils import (  # noqa: E402
     build_truncation_metadata,
     MAX_TRUNCATION_NOTICE_BYTES,
@@ -279,6 +280,51 @@ def test_oversized_non_final_line_stays_artifact_backed(tmp_path):
     assert info["continuation_mode"] == "artifact"
     assert info["read_from"] is None
     assert Path(info["file_path"]).read_text(encoding="utf-8") == text
+
+
+def test_retruncate_inside_first_line_does_not_skip_its_remainder(tmp_path):
+    """A smaller historical cap may cut a line that fit the recent cap."""
+    pruner = ToolResultPruner(tmp_path)
+    text = "".join(f"{i:03d}" + "x" * 196 + "\n" for i in range(20))
+
+    first, metadata = pruner.prune_text(text, max_bytes=1000)
+    assert metadata[TRUNCATION_METADATA_KEY]["0"]["read_from"] == 6
+
+    second, updated = pruner.prune_text(
+        first,
+        max_bytes=100,
+        metadata=metadata,
+    )
+
+    info = updated[TRUNCATION_METADATA_KEY]["0"]
+    assert second.split(TRUNCATION_NOTICE_MARKER, 1)[0] == text[:100]
+    # Only part of line 1 is left, so continuing must start at line 1.
+    assert info["read_from"] == 1
+    assert "start_line=1 to read more" in second
+
+
+@pytest.mark.asyncio
+async def test_aged_read_file_result_continues_at_the_cut_line(tmp_path):
+    """Rows over the historical cap stay readable after a partial read."""
+    rows = [f'{{"id": {i}, "data": "' + "x" * 4000 + '"}' for i in range(6)]
+    path = tmp_path / "events.jsonl"
+    path.write_text("\n".join(rows), encoding="utf-8")
+
+    chunk = await read_file(str(path), start_line=3, end_line=4)
+    metadata = dict(chunk.metadata or {})
+    assert metadata[TRUNCATION_METADATA_KEY]["0"]["read_from"] == 5
+
+    aged, updated = ToolResultPruner(tmp_path / "results").prune_text(
+        chunk.content[0].text,
+        max_bytes=3000,
+        metadata=metadata,
+    )
+
+    info = updated[TRUNCATION_METADATA_KEY]["0"]
+    assert aged.split(TRUNCATION_NOTICE_MARKER, 1)[0] == rows[2][:3000]
+    assert info["read_from"] == 3
+    follow_up = await read_file(str(path), start_line=info["read_from"])
+    assert follow_up.content[0].text.startswith(rows[2] + "\n")
 
 
 @pytest.mark.asyncio
