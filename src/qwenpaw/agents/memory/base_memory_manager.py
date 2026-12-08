@@ -438,7 +438,11 @@ class BaseMemoryManager(ABC):
                 except asyncio.CancelledError:
                     info["status"] = "cancelled"
                     logger.info("Auto-memory task %s cancelled", task_id)
-                    raise
+                    # A cancelled backend operation also raises here. Only
+                    # stop draining the queue if the worker was cancelled.
+                    worker = asyncio.current_task()
+                    if worker is not None and worker.cancelling():
+                        raise
                 except Exception as e:
                     info["status"] = "failed"
                     info["error"] = str(e)
