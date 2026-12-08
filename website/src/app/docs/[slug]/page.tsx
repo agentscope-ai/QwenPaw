@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import Docs from "@/views/Docs";
 import { getAllDocSlugs, getDocMarkdown, getDocTitle } from "@/lib/content";
 import { absoluteUrl, SITE_NAME, SITE_URL } from "@/lib/site";
+import { buildPageMetadata } from "@/lib/metadata";
 
 type Params = { slug: string };
 
@@ -17,24 +18,12 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   const title = getDocTitle(slug) || "Documentation";
-  const url = absoluteUrl(`/docs/${slug}/`);
-  const description = `${title} — QwenPaw documentation.`;
-  return {
+  return buildPageMetadata({
     title,
-    description,
-    alternates: {
-      canonical: url,
-      languages: { en: url, "x-default": url },
-    },
-    openGraph: {
-      type: "article",
-      siteName: SITE_NAME,
-      title,
-      description,
-      url,
-    },
-    twitter: { card: "summary", title, description },
-  };
+    description: `${title} — QwenPaw documentation.`,
+    path: `/docs/${slug}/`,
+    type: "article",
+  });
 }
 
 export default async function DocsSlugPage({

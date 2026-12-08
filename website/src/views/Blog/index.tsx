@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Link } from "@/components/Link";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, Eye } from "lucide-react";
-import { BLOG_POSTS } from "./blogData";
+import { BLOG_POSTS, resolveBlogCover } from "./blogData";
 import { BASE_URL } from "@/lib/base-path";
 import {
   compareBlogPostsByDateDesc,
@@ -112,12 +112,12 @@ export default function Blog({ initialPosts }: BlogProps) {
 
     setLoading(true);
     Promise.all(
-      BLOG_POSTS.map(async ({ slug, cover }) => {
+      BLOG_POSTS.map(async ({ slug }) => {
         const parsed = await fetchBlogPost(slug, isZh);
         if (!parsed) return null;
         return {
           slug,
-          cover: cover ?? parsed.frontmatter.cover,
+          cover: resolveBlogCover(slug, parsed.frontmatter),
           frontmatter: parsed.frontmatter,
           readMinutes: parsed.readMinutes,
           sessionCount: parsed.sessionCount,

@@ -1,19 +1,13 @@
 import type { Metadata } from "next";
 import Downloads from "@/views/Downloads";
-import { absoluteUrl } from "@/lib/site";
+import { buildPageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Downloads",
   description:
     "Download QwenPaw for desktop and explore one-click cloud deployment options.",
-  alternates: {
-    canonical: absoluteUrl("/downloads/"),
-    languages: {
-      en: absoluteUrl("/downloads/"),
-      "x-default": absoluteUrl("/downloads/"),
-    },
-  },
-};
+  path: "/downloads/",
+});
 
 export default function DownloadsPage() {
   return <Downloads />;

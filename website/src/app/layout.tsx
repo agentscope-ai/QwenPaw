@@ -5,6 +5,7 @@ import { Nav } from "@/components/Nav";
 import { SiteFooter } from "@/components/SiteFooter";
 import { getSiteConfig } from "@/lib/content";
 import { SITE_NAME, SITE_URL } from "@/lib/site";
+import { SITE_SHARE_IMAGE } from "@/lib/metadata";
 import "./globals.css";
 
 const DEFAULT_TITLE = "QwenPaw — Works for you, grows with you.";
@@ -41,9 +42,9 @@ export const metadata: Metadata = {
     alternateLocale: ["zh_CN"],
     images: [
       {
-        url: `${SITE_URL}/qwenpaw_ip.png`,
-        width: 804,
-        height: 804,
+        url: SITE_SHARE_IMAGE.url,
+        width: SITE_SHARE_IMAGE.width,
+        height: SITE_SHARE_IMAGE.height,
         alt: `${SITE_NAME} — your personal AI agent workstation`,
       },
     ],
@@ -52,7 +53,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: DEFAULT_TITLE,
     description: OG_DESCRIPTION,
-    images: [`${SITE_URL}/qwenpaw_ip.png`],
+    images: [SITE_SHARE_IMAGE.url],
   },
 };
 

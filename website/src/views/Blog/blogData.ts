@@ -1,3 +1,5 @@
+import type { BlogFrontmatter } from "@/lib/parseBlogMarkdown";
+
 export type BlogPostMeta = {
   slug: string;
   /** Optional hero/thumbnail; falls back to a themed placeholder. */
@@ -129,4 +131,18 @@ export function getNextBlogSlug(
   const index = sortedSlugs.indexOf(currentSlug);
   if (index < 0 || index >= sortedSlugs.length - 1) return undefined;
   return sortedSlugs[index + 1];
+}
+
+/**
+ * Cover of a post as the /blog index shows it: blogData first, then the
+ * markdown frontmatter. Lives here (pure data, no IO) so the client list and
+ * the server post page resolve it the same way.
+ */
+export function resolveBlogCover(
+  slug: string,
+  frontmatter: BlogFrontmatter,
+): string | undefined {
+  return (
+    BLOG_POSTS.find((post) => post.slug === slug)?.cover ?? frontmatter.cover
+  );
 }

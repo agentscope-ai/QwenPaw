@@ -13,6 +13,7 @@ import {
   BLOG_POSTS,
   getNextBlogSlug,
   getPrevBlogSlug,
+  resolveBlogCover,
 } from "@/views/Blog/blogData";
 import {
   parseBlogMarkdown,
@@ -22,6 +23,9 @@ import {
 } from "@/lib/parseBlogMarkdown";
 import { defaultConfig, type SiteConfig } from "@/config";
 import enLocale from "@/i18n/locales/en.json";
+
+/** Re-exported so server pages resolve covers like the /blog list does. */
+export { resolveBlogCover };
 
 const ROOT = process.cwd();
 const DOCS_DIR = join(ROOT, "public", "docs");
@@ -115,12 +119,12 @@ export type BlogListItem = {
 /** All blog posts parsed + sorted newest-first, with cover from blogData. */
 export function getBlogList(lang: Lang = "en"): BlogListItem[] {
   const items: BlogListItem[] = [];
-  for (const { slug, cover } of BLOG_POSTS) {
+  for (const { slug } of BLOG_POSTS) {
     const parsed = getBlogPost(slug, lang);
     if (!parsed) continue;
     items.push({
       slug,
-      cover: cover ?? parsed.frontmatter.cover,
+      cover: resolveBlogCover(slug, parsed.frontmatter),
       frontmatter: parsed.frontmatter,
       readMinutes: parsed.readMinutes,
       sessionCount: parsed.sessionCount,

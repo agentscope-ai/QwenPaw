@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Evaluation from "@/views/Evaluation";
 import { getEvaluationIndex } from "@/lib/content";
 import { absoluteUrl } from "@/lib/site";
+import { buildPageMetadata } from "@/lib/metadata";
 
 type Params = { id: string };
 
@@ -15,13 +16,17 @@ export async function generateMetadata({
   params: Promise<Params>;
 }): Promise<Metadata> {
   const { id } = await params;
-  const url = absoluteUrl(`/evaluation/runs/${id}/`);
+  const path = `/evaluation/runs/${id}/`;
   return {
-    title: `Run ${id}`,
-    description: `QwenPaw evaluation run ${id}.`,
+    ...buildPageMetadata({
+      title: `Run ${id}`,
+      description: `QwenPaw evaluation run ${id}.`,
+      path,
+    }),
     // Individual runs are deep links; keep them out of the index.
     robots: { index: false, follow: true },
-    alternates: { canonical: url },
+    // No hreflang alternates on a page that is not indexed.
+    alternates: { canonical: absoluteUrl(path) },
   };
 }
 

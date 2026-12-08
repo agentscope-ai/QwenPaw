@@ -1,20 +1,14 @@
 import type { Metadata } from "next";
 import Blog from "@/views/Blog";
 import { getBlogList } from "@/lib/content";
-import { absoluteUrl } from "@/lib/site";
+import { buildPageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Blog",
   description:
     "QwenPaw engineering blog: product updates, architecture deep-dives and hands-on guides.",
-  alternates: {
-    canonical: absoluteUrl("/blog/"),
-    languages: {
-      en: absoluteUrl("/blog/"),
-      "x-default": absoluteUrl("/blog/"),
-    },
-  },
-};
+  path: "/blog/",
+});
 
 export default function BlogPage() {
   // English list is read at build time and baked into the exported HTML.

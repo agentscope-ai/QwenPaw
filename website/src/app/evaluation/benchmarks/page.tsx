@@ -1,19 +1,13 @@
 import type { Metadata } from "next";
 import Benchmarks from "@/views/Evaluation/Benchmarks";
-import { absoluteUrl } from "@/lib/site";
+import { buildPageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Benchmarks",
   description:
     "Benchmark definitions and methodology behind QwenPaw evaluation.",
-  alternates: {
-    canonical: absoluteUrl("/evaluation/benchmarks/"),
-    languages: {
-      en: absoluteUrl("/evaluation/benchmarks/"),
-      "x-default": absoluteUrl("/evaluation/benchmarks/"),
-    },
-  },
-};
+  path: "/evaluation/benchmarks/",
+});
 
 export default function BenchmarksPage() {
   return <Benchmarks />;

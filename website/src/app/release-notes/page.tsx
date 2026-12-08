@@ -1,18 +1,12 @@
 import type { Metadata } from "next";
 import ReleaseNotes from "@/views/ReleaseNotes";
-import { absoluteUrl } from "@/lib/site";
+import { buildPageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Release Notes",
   description: "QwenPaw release notes and changelog.",
-  alternates: {
-    canonical: absoluteUrl("/release-notes/"),
-    languages: {
-      en: absoluteUrl("/release-notes/"),
-      "x-default": absoluteUrl("/release-notes/"),
-    },
-  },
-};
+  path: "/release-notes/",
+});
 
 export default function ReleaseNotesPage() {
   return <ReleaseNotes />;

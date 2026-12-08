@@ -1,8 +1,14 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import BlogPost from "@/views/Blog/Post";
-import { getAllBlogSlugs, getBlogAdjacent, getBlogPost } from "@/lib/content";
+import {
+  getAllBlogSlugs,
+  getBlogAdjacent,
+  getBlogPost,
+  resolveBlogCover,
+} from "@/lib/content";
 import { absoluteUrl, SITE_NAME, SITE_URL } from "@/lib/site";
+import { buildPageMetadata } from "@/lib/metadata";
 
 type Params = { slug: string };
 
@@ -17,45 +23,17 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   const post = getBlogPost(slug, "en");
-  const url = absoluteUrl(`/blog/${slug}/`);
   const title = post?.frontmatter.title ?? "Blog";
   const description =
     post?.frontmatter.excerpt ?? "A QwenPaw engineering blog post.";
-  const image = post?.frontmatter.cover;
-  // Page-level openGraph replaces the root one, so posts without a cover
-  // must fall back to the site share image explicitly.
-  const ogImages = image
-    ? [{ url: image }]
-    : [
-        {
-          url: `${SITE_URL}/qwenpaw_ip.png`,
-          width: 804,
-          height: 804,
-          alt: title,
-        },
-      ];
-  return {
+  return buildPageMetadata({
     title,
     description,
-    alternates: {
-      canonical: url,
-      languages: { en: url, "x-default": url },
-    },
-    openGraph: {
-      type: "article",
-      siteName: SITE_NAME,
-      title,
-      description,
-      url,
-      images: ogImages,
-    },
-    twitter: {
-      card: "summary_large_image",
-      title,
-      description,
-      images: ogImages,
-    },
-  };
+    path: `/blog/${slug}/`,
+    type: "article",
+    // Posts without a cover fall back to the site share image.
+    image: post ? resolveBlogCover(slug, post.frontmatter) : undefined,
+  });
 }
 
 export default async function BlogPostPage({
@@ -69,6 +47,9 @@ export default async function BlogPostPage({
   const initialPost = getBlogPost(slug, "en");
   const initialAdjacent = getBlogAdjacent(slug, "en");
   const url = absoluteUrl(`/blog/${slug}/`);
+  const cover = initialPost
+    ? resolveBlogCover(slug, initialPost.frontmatter)
+    : undefined;
 
   const jsonLd = initialPost
     ? [
@@ -94,9 +75,7 @@ export default async function BlogPostPage({
             url: SITE_URL,
           },
           mainEntityOfPage: { "@type": "WebPage", "@id": url },
-          ...(initialPost.frontmatter.cover
-            ? { image: initialPost.frontmatter.cover }
-            : {}),
+          ...(cover ? { image: cover } : {}),
         },
         {
           "@context": "https://schema.org",
