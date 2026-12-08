@@ -187,16 +187,19 @@ async def thinking_view(
     *,
     meta=None,
 ) -> dict:
-    """Return requested and effective values plus model-owned constraints."""
+    """Describe a saved model or preview a new, pool-only model selection."""
+    selected = (
+        model_override if model_override is not None else session_model(meta)
+    )
     config = await run_sync_io(load_agent_config, workspace.agent_id)
     model_source = (
         f"session"
-        if model_override
+        if selected is not None
         else f"agent"
         if config.active_model
         else f"global"
     )
-    config = await run_sync_io(_with_session_model, config, model_override)
+    config = await run_sync_io(_with_session_model, config, selected)
     inherited = ThinkingPreference(
         level=config.thinking_level,
         budget_tokens=config.thinking_budget,
@@ -219,6 +222,10 @@ async def thinking_view(
             if provider is None or not provider.enabled:
                 return None, None, ThinkingControl(), None, None, None
         info = provider.get_model_info(slot.model)
+        if info is None and model_override is None:
+            # A saved chat or default can still refer to a discovered model
+            # after it has been removed from the pool of selectable models.
+            info = provider.get_discovered_model_info(slot.model)
         if info is None or getattr(info, "model_type", "chat") == "decision":
             return None, None, ThinkingControl(), None, None, None
         name = info.name

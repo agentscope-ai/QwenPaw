@@ -17,6 +17,7 @@ from qwenpaw.app.chats.api import (
 from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.routers.console import (
     _extract_session_and_payload,
+    _persist_pending_model_settings,
     _persist_pending_project_dirs,
 )
 
@@ -27,12 +28,15 @@ from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.services.aliyun import AliyunTokenPlanProvider
 from qwenpaw.providers.thinking import ThinkingControl, ThinkingPreference
+from qwenpaw.providers import model_info
+from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.schemas import AgentRequest
 from qwenpaw.services.session_thinking import (
     apply_session_thinking,
     decision_model_configured,
     session_preference,
     thinking_view,
+    session_model,
 )
 
 
@@ -545,7 +549,7 @@ async def test_first_message_persists_model_before_thinking(tmp_path):
         )
     assert updated.meta[f"runtime_context"][f"model"] == selected
     assert session_preference(updated.meta, f"p:b").level == f"low"
-    assert view.call_args.args[2].model == f"b"
+    assert session_model(view.call_args.kwargs["meta"]).model == "b"
     assert body[f"meta"][f"request_context"] == {}
 
 
@@ -638,6 +642,78 @@ async def test_session_routes_use_selected_model_constraints(tmp_path):
         assert config.thinking_level == f"high"
 
 
+async def test_saved_model_survives_pool_deselection(tmp_path):
+    providers = ProviderManager.get_instance()
+    selected = ModelSlotConfig(provider_id="deepseek", model="fixture-x")
+    await providers.add_model_to_provider(
+        selected.provider_id,
+        model_info.ModelInfo(
+            id=selected.model,
+            name="Fixture X",
+            thinking_param_style="effort",
+            reasoning_effort_options=["low", "high"],
+        ),
+    )
+    providers.get_provider(selected.provider_id).enabled = True
+    config = AgentProfileConfig(id="agent", name="Agent")
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))
+    workspace = SimpleNamespace(agent_id=config.id, chat_manager=manager)
+    saved = await manager.create_chat(
+        ChatSpec(session_id="saved", user_id="user")
+    )
+    fresh = await manager.create_chat(
+        ChatSpec(session_id="fresh", user_id="user")
+    )
+    with patch(
+        "qwenpaw.services.session_thinking.load_agent_config",
+        return_value=config,
+    ):
+        await set_chat_model(saved.id, selected, manager, workspace)
+        await providers.update_model_pool(
+            selected.provider_id,
+            selected.model,
+            selected=False,
+        )
+        provider = providers.get_provider(selected.provider_id)
+        provider.enabled = True
+        assert provider.get_model_info(selected.model) is None
+
+        view = await get_chat_thinking(saved.id, manager, workspace)
+        model_key = f"{selected.provider_id}:{selected.model}"
+        assert (view["model_key"], view["model_source"]) == (
+            model_key,
+            "session",
+        )
+        assert view["model_name"] == "Fixture X"
+        view = await set_chat_thinking(
+            saved.id,
+            ThinkingPreference(level="low"),
+            manager,
+            workspace,
+            model_key=model_key,
+        )
+        assert view["value"]["level"] == "low"
+
+        with pytest.raises(HTTPException) as rejected:
+            await _persist_pending_model_settings(
+                workspace,
+                fresh,
+                {"session_model": selected.model_dump()},
+            )
+        assert rejected.value.status_code == 422
+        assert session_model((await manager.get_chat(fresh.id)).meta) is None
+
+        info = provider.get_discovered_model_info(selected.model)
+        assert info is not None
+        for blocked in ("decision", "disabled", "deleted"):
+            info.model_type = "decision" if blocked == "decision" else "chat"
+            provider.enabled = blocked != "disabled"
+            if blocked == "deleted":
+                provider.removed_model_ids = [selected.model]
+            view = await get_chat_thinking(saved.id, manager, workspace)
+            assert view["model"] is None, blocked
+
+
 @pytest.mark.asyncio
 async def test_hub_view_separates_display_name_from_routing_id(monkeypatch):
     model_id = f"ddfc504d910c40d5afb25250933df0000"
@@ -678,6 +754,72 @@ async def test_hub_view_separates_display_name_from_routing_id(monkeypatch):
     assert view[f"model_name"] == f"Organization Qwen"
     assert view[f"model"] == model_id
     assert view[f"model_key"] == f"hub-managed:{model_id}"
+
+
+@pytest.mark.asyncio
+async def test_agent_model_outside_pool_still_renders():
+    """A discovered-only model pinned by the agent must not read as unset."""
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=ModelSlotConfig(provider_id=f"p", model=f"m"),
+        thinking_level=f"high",
+    )
+    info = model_info.ModelInfo(id=f"m", name=f"Discovered Model")
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+        ) as factory,
+    ):
+        provider = factory.return_value.get_provider.return_value
+        provider.get_model_info.return_value = None
+        provider.get_discovered_model_info.return_value = info
+        provider.thinking_control.return_value = ThinkingControl()
+        provider.get_context_size.return_value = 32000
+        view = await thinking_view(SimpleNamespace(agent_id=f"agent"))
+    assert view[f"provider_id"] == f"p"
+    assert view[f"model"] == f"m"
+    assert view[f"model_name"] == f"Discovered Model"
+    assert view[f"effective_max_input_length"] == 32000
+
+
+@pytest.mark.asyncio
+async def test_discovered_only_model_cannot_be_pinned_to_a_session(tmp_path):
+    """The display fallback must not relax explicit session validation."""
+    config = AgentProfileConfig(id=f"agent", name=f"Agent")
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
+    chat = await manager.create_chat(
+        ChatSpec(session_id=f"s", user_id=f"u"),
+    )
+    with (
+        patch(
+            f"qwenpaw.services.session_thinking.load_agent_config",
+            return_value=config,
+        ),
+        patch(
+            f"qwenpaw.services.session_thinking.ProviderManager.get_instance",
+        ) as factory,
+    ):
+        provider = factory.return_value.get_provider.return_value
+        provider.get_model_info.return_value = None
+        provider.get_discovered_model_info.return_value = model_info.ModelInfo(
+            id=f"m",
+            name=f"Discovered Model",
+        )
+        with pytest.raises(HTTPException) as failure:
+            await set_chat_model(
+                chat.id,
+                ModelSlotConfig(provider_id=f"p", model=f"m"),
+                manager,
+                SimpleNamespace(agent_id=f"agent"),
+            )
+    assert failure.value.status_code == 422
+    persisted = await manager.get_chat(chat.id)
+    assert not persisted.meta.get(f"runtime_context")
 
 
 @pytest.mark.asyncio
