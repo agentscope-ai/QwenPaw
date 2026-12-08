@@ -6,7 +6,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import React from "react";
 
 import { renderWithProviders } from "@/test/common_setup";
 import type { ProviderInfo } from "../../../../../api/types/provider";
@@ -106,7 +105,7 @@ describe("QuickAddModelModal", () => {
 
   it("warns on duplicate model ID", async () => {
     const provider = makeProvider({
-      models: [{ id: "gpt-4o", name: "GPT-4o" }],
+      models: [{ id: "gpt-4o", name: "GPT-4o" } as any],
     });
     renderWithProviders(
       <QuickAddModelModal open providers={[provider]} onClose={onClose} onSaved={onSaved} />,
