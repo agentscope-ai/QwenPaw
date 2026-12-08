@@ -13,6 +13,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
+from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -371,3 +372,119 @@ def parse_tool_calls_from_text(text: str) -> TextWithToolCalls:
         has_open_tag=has_open_tag,
         partial_tool_text=partial_tool_text,
     )
+
+
+# ---------------------------------------------------------------------------
+# Streaming state machine
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class StreamingToolCallEvent:
+    """One item emitted by :class:`StreamingToolCallParser`.
+
+    ``kind == "text"`` carries confirmed reply text in *text*; an
+    ``open_tag`` event means an opening ``<tool_call>`` has been consumed
+    and the caller must stop streaming text until further notice;
+    ``kind == "tool_call"`` carries the raw body between the tags in
+    *body*, to be validated by :func:`_parse_single_tool_call`.
+    """
+
+    kind: Literal["text", "tool_call", "open_tag"]
+    text: str = ""
+    body: str = ""
+
+
+def _longest_tool_call_prefix_suffix(text: str) -> str:
+    """Longest suffix of *text* that is a proper prefix of ``<tool_call>``.
+
+    Streaming deltas can split the opening tag anywhere (down to one
+    character per delta); a suffix that starts the tag must be held back
+    from the visible reply until the next delta resolves it.
+    """
+    best = ""
+    for length in range(1, len(TOOL_CALL_START)):
+        candidate = TOOL_CALL_START[:length]
+        if text.endswith(candidate):
+            best = candidate
+    return best
+
+
+class StreamingToolCallParser:
+    """Incremental splitter for reply text interleaved with tool calls.
+
+    ``feed`` consumes one delta and may emit several events while retaining
+    incomplete tails internally: a trailing partial opening tag is held
+    until the next feed resolves it, and everything between an opening and
+    its closing tag is held until the close arrives. ``finalize`` runs once
+    at stream end: a still-held partial prefix is flushed as text (a reply
+    may legitimately end with ``<``), while an unterminated tool call is
+    dropped — incomplete calls must not execute.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._in_tool = False
+
+    def feed(self, chunk: str) -> list[StreamingToolCallEvent]:
+        events: list[StreamingToolCallEvent] = []
+        self._buffer += chunk
+        while self._buffer:
+            if not self._in_tool:
+                start = self._buffer.find(TOOL_CALL_START)
+                if start == -1:
+                    held = _longest_tool_call_prefix_suffix(self._buffer)
+                    if held:
+                        if len(held) < len(self._buffer):
+                            events.append(
+                                StreamingToolCallEvent(
+                                    kind="text",
+                                    text=self._buffer[: -len(held)],
+                                ),
+                            )
+                        self._buffer = held
+                    else:
+                        events.append(
+                            StreamingToolCallEvent(
+                                kind="text",
+                                text=self._buffer,
+                            ),
+                        )
+                        self._buffer = ""
+                    break
+                if start > 0:
+                    # Parity with parse_tool_calls_from_text: the text
+                    # directly before an opening tag loses its trailing
+                    # whitespace.
+                    events.append(
+                        StreamingToolCallEvent(
+                            kind="text",
+                            text=self._buffer[:start].rstrip(),
+                        ),
+                    )
+                events.append(StreamingToolCallEvent(kind="open_tag"))
+                self._buffer = self._buffer[start + len(TOOL_CALL_START) :]
+                self._in_tool = True
+            else:
+                end = self._buffer.find(TOOL_CALL_END)
+                if end == -1:
+                    break
+                events.append(
+                    StreamingToolCallEvent(
+                        kind="tool_call",
+                        body=self._buffer[:end],
+                    ),
+                )
+                self._buffer = self._buffer[end + len(TOOL_CALL_END) :]
+                self._in_tool = False
+        return events
+
+    def finalize(self) -> list[StreamingToolCallEvent]:
+        events: list[StreamingToolCallEvent] = []
+        if self._buffer and not self._in_tool:
+            events.append(
+                StreamingToolCallEvent(kind="text", text=self._buffer),
+            )
+        self._buffer = ""
+        self._in_tool = False
+        return events
