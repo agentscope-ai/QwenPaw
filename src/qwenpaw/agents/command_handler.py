@@ -17,7 +17,7 @@ from reme.config import parse_action, parse_kwargs
 
 from .._session_request import is_ephemeral_request
 from ..config.config import get_model_max_input_length, load_agent_config
-from ..app.chats.transcript_catalog import resolve_session_database_path
+from ..app.chats.storage_factory import resolve_recall_path
 from ..constant import DEBUG_HISTORY_FILE, MAX_LOAD_HISTORY_COUNT
 from ..exceptions import SystemCommandException
 from ..loop.gates.runner import clear_pending_gate_state
@@ -697,7 +697,7 @@ class CommandHandler(ConversationCommandHandlerMixin):
                 )
             else:
                 db_path = await run_sync_io(
-                    resolve_session_database_path,
+                    resolve_recall_path,
                     self._workspace_dir,
                     session_id=session_id,
                     user_id=getattr(request, "user_id", "") or session_id,
