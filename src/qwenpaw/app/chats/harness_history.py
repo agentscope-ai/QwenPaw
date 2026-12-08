@@ -264,6 +264,8 @@ _OUTPUTS = "('plugin_call_output','function_call_output','mcp_tool_call_output')
 # well as a chat that never switched (40 of 40).
 HANDOFF_BUDGET_BYTES = 128 * 1024
 _MIN_BUDGET_BYTES = 16 * 1024
+# ``after_turn`` beyond every turn: only files on the message being sent.
+UPLOADS_ONLY = 1 << 31
 
 
 def budget_for_window(window_tokens):
@@ -783,7 +785,7 @@ def public_handoff(
             ):
                 break
     header = _handoff_header(
-        scope="delta" if after_turn and not foreign_only else "full",
+        scope="delta" if after_turn and after_turn < UPLOADS_ONLY else "full",
         included=included,
         omitted=omitted,
         listed=listed,

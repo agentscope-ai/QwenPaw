@@ -465,9 +465,10 @@ class AgentBuilder:
             request_context,
             governor,
         )
+        extras = getattr(ctx, "extras", {}) or {}
         if (
-            getattr(ctx, "extras", {}).get("harness_public_history")
-            is not None
+            extras.get("harness_public_history") is not None
+            or extras.get("harness_handoff") is not None
         ):
             from .._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
             from ..app.chats.harness_history import (
@@ -607,6 +608,9 @@ class AgentBuilder:
             offloader=offloader,
             harness_public_history=getattr(ctx, "extras", {}).get(
                 "harness_public_history"
+            ),
+            harness_handoff=getattr(ctx, "extras", {}).get(
+                "harness_handoff"
             ),
             context_config=self._build_context_config(agent_config),
             context_manager=(
