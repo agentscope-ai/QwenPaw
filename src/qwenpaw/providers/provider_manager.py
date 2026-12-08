@@ -86,6 +86,11 @@ PROVIDER_VOLCENGINE_CN_CODINGPLAN = (
 VOLCENGINE_CODINGPLAN_MODELS = _provider_catalog.VOLCENGINE_CODINGPLAN_MODELS
 VOLCENGINE_MODELS = _provider_catalog.VOLCENGINE_MODELS
 
+# The fields that identify the endpoint a capability declaration was
+# verified against: the gateway behind the URL, and the request protocol
+# the chat model class selects.
+_ENDPOINT_CHANGE_FIELDS = frozenset({"base_url", "chat_model"})
+
 
 class ProviderManager(
     ProviderManagerDiscoveryMixin,
@@ -396,6 +401,7 @@ class ProviderManager(
             if field in candidate.__class__.model_fields
             and before_update.get(field) != getattr(candidate, field)
         }
+        self._reset_endpoint_capability_declarations(candidate, changed_fields)
         if candidate.is_custom:
             candidate = self._provider_from_data(candidate.model_dump())
         if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
@@ -460,6 +466,10 @@ class ProviderManager(
                 and before_update.get(field) != getattr(candidate, field)
             }
             snapshot = candidate
+            self._reset_endpoint_capability_declarations(
+                candidate,
+                changed_fields,
+            )
             if candidate.is_custom:
                 snapshot = self._provider_from_data(
                     candidate.model_dump(),
@@ -532,6 +542,30 @@ class ProviderManager(
         if provider_id in self.plugin_providers:
             return True
         return self.get_provider(provider_id) is provider
+
+    @staticmethod
+    def _reset_endpoint_capability_declarations(
+        provider: Provider,
+        changed_fields: set[str],
+    ) -> None:
+        """Drop gateway capability declarations when the endpoint changes.
+
+        ``supports_openai_prompt_cache`` describes one specific endpoint
+        reached over one request protocol: it says the gateway behind
+        ``base_url`` accepts the OpenAI prompt cache parameters on the
+        API that ``chat_model`` selects. Carrying the declaration over to
+        a different gateway, or to the other protocol of the same one
+        (``OpenAIResponseModel`` posts to ``/responses``,
+        ``OpenAIChatModel`` to ``/chat/completions``), would apply the
+        verified capability where the parameters may be rejected
+        upstream, so the declaration is dropped when ``base_url`` or
+        ``chat_model`` actually changes and kept for every other update
+        (a name, an API key, or resubmitting the current values).
+        """
+        if not _ENDPOINT_CHANGE_FIELDS.intersection(changed_fields):
+            return
+        if getattr(provider, "supports_openai_prompt_cache", None):
+            provider.supports_openai_prompt_cache = False
 
     @staticmethod
     def _reset_model_availability(provider: ProviderInfo) -> None:
