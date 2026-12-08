@@ -588,7 +588,12 @@ class Workspace:  # pylint: disable=too-many-public-methods
             request=request,
             legacy_messages=legacy_messages,
         )
-        redactor = OutputRedactor()
+        channel = getattr(request, "channel_instance", None)
+        redactor = OutputRedactor(
+            retain_text_tail=bool(
+                getattr(channel, "streaming_enabled", False),
+            ),
+        )
         del legacy_messages
         control = None
         token = None

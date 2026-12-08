@@ -7,7 +7,7 @@ import json
 import re
 from collections import Counter
 from math import log2
-from typing import Any
+from typing import Any, Callable
 
 REDACTED = "[REDACTED]"
 
@@ -26,13 +26,13 @@ _VALUE_CONTEXT = re.compile(
     r"(?:\s*(?:Bearer|Basic)\s+)?|\bBearer\s+)\Z",
     re.IGNORECASE,
 )
+_KEY_PREFIX = r"(?:sk-|nvapi-|as_sk_|gh[pousr]_|github_pat_|xox[baprs]-|AIza)"
 _KNOWN_SECRET = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:"
-    r"(?:sk-|nvapi-|as_sk_|gh[pousr]_|github_pat_|xox[baprs]-|AIza)"
-    r"[A-Za-z0-9_-]{8,}"
+    rf"(?<![A-Za-z0-9_-])(?:{_KEY_PREFIX}[A-Za-z0-9_-]{{8,}}"
     r"|(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_-])"
     r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)",
 )
+_INCOMPLETE_KEY = re.compile(rf"(?<![A-Za-z0-9_-]){_KEY_PREFIX}[A-Za-z0-9_-]*")
 _OPAQUE_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}")
 _HEX_ID = re.compile(r"[A-Fa-f0-9-]+")
 
@@ -106,9 +106,25 @@ class SecretTextStream:
 
     def finish(self) -> str:
         result = _redact_text("".join(self._pending), self._context)
-        self._pending.clear()
+        self._pending = []
         self._context = ""
         return result
+
+    def pending_text(self) -> Callable[[], str] | None:
+        """Capture the unfinished word for a channel that closes early."""
+        if not self._pending:
+            return None
+        fragments, end, context = (
+            self._pending,
+            len(self._pending),
+            self._context,
+        )
+
+        def render() -> str:
+            partial = _INCOMPLETE_KEY.sub(REDACTED, "".join(fragments[:end]))
+            return _redact_text(partial, context)
+
+        return render
 
 
 def redact_tool_data(value: Any, *, partial: bool = False) -> Any:

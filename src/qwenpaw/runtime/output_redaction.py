@@ -24,7 +24,8 @@ from ..security.secret_redaction import (
 class OutputRedactor:
     """Redact the published chat events for one turn."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, retain_text_tail: bool = False) -> None:
+        self._retain_text_tail = retain_text_tail
         self._streams: dict[
             tuple[str | None, int | None],
             SecretTextStream,
@@ -64,7 +65,11 @@ class OutputRedactor:
                 text = self._redact_text_delta(part, part.text)
             else:
                 text = redact_text(part.text)
-            return part.model_copy(update={"text": text})
+            output = part.model_copy(update={"text": text})
+            if self._retain_text_tail and streaming and part.delta:
+                stream = self._streams[(part.msg_id, part.index)]
+                output._redacted_tail = stream.pending_text()
+            return output
         if isinstance(part, RefusalContent):
             refusal = (
                 self._redact_text_delta(part, part.refusal)

@@ -1021,7 +1021,7 @@ def register(plugin, spec):
                     {"object": "response", "status": status, "output": []},
                     meta,
                     kind,
-                    text,
+                    self._finish_stream_text(meta, kind, text),
                 )
 
         async def on_event_response(self, request, event):
