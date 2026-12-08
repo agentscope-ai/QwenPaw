@@ -38,7 +38,7 @@ import httpx
 
 from models import config as model_config
 from models.concurrency import model_slot
-from models.media_transport import upload_file_to_oss
+from models.media_transport import upload_reference_file_for_provider
 from models.video_capabilities import video_edit_max_input_seconds
 from domain.enums import CreatorGoalStatus
 from domain.errors import ValidationError
@@ -59,7 +59,6 @@ from utils.logger import setup_logger
 
 logger = setup_logger("services.media_files.video_replica")
 
-_OSS_POLICY_URL = "https://dashscope.aliyuncs.com/api/v1/uploads"
 _RUNNING: dict[str, asyncio.Task] = {}
 # Projects that passed the entry guard and are still in their pre-registration
 # window (upload polling + up to three LLM calls). Without this a second start
@@ -1052,20 +1051,25 @@ def _remux_original(
 
 
 async def _upload(
-    content: bytes,
-    filename: str,
+    path: Path,
     model: str,
     api_key: str,
 ) -> str:
-    async with httpx.AsyncClient(timeout=60) as client:
-        resp = await client.get(
-            _OSS_POLICY_URL,
-            params={"action": "getPolicy", "model": model},
-            headers={"Authorization": f"Bearer {api_key}"},
-        )
-        resp.raise_for_status()
-        policy = resp.json()["data"]
-    return await upload_file_to_oss(content, filename, policy)
+    """Upload a reference video through the provider's own transport.
+
+    A gateway (AgentScope model-proxy) key has no identity on the Bailian
+    temp-upload API, so the hardcoded getPolicy call failed with 401. The
+    provider-aware helper picks the platform media channel for gateways,
+    the 1GB temp OSS route for DashScope/MaaS, and inline Base64 otherwise.
+    """
+    return await upload_reference_file_for_provider(
+        path,
+        api_key=api_key,
+        model_name=model,
+        media_type="video/mp4",
+        base_url=model_config.get_video_base_url(),
+        protocol=model_config.get_video_protocol(),
+    )
 
 
 _INSTRUCTION_SYSTEM_PROMPT = (
@@ -1326,7 +1330,15 @@ def _default_instruction(
         parts.append(f"用户意图：{user_prompt}")
     parts.append("保持原视频的动作、节奏、运镜与画面其余部分完全不变")
     parts.append(_STYLE_PRIORITY_CLAUSE)
-    return "。".join(parts) + "。"
+    # Each clause may already end with its own stop mark (base prompts and
+    # user intents usually do), so normalize before joining or the composed
+    # instruction shows "。。".
+    cleaned = [
+        part.strip().rstrip("。；;.！!？? ")
+        for part in parts
+        if part and part.strip()
+    ]
+    return "。".join(cleaned) + "。"
 
 
 # Retired plush-only anatomy wording. Old replica_last_prompt / template
@@ -1395,7 +1407,8 @@ async def _compose_instruction(
         )
         composed = raw.strip() or fallback
         if _STYLE_PRIORITY_CLAUSE not in composed:
-            composed = f"{composed}。{_STYLE_PRIORITY_CLAUSE}"
+            # The model usually closes with "。"; avoid "。。" at the seam.
+            composed = f"{composed.rstrip('。；;. ')}。{_STYLE_PRIORITY_CLAUSE}"
         return composed
     except Exception as exc:  # noqa: BLE001
         logger.warning("replica instruction llm failed, fallback | %s", exc)
@@ -1746,8 +1759,7 @@ async def _generate_segment(
     model = recipe.edit_model
     if recipe.mode == "subject_swap":
         seg_url = await _upload(
-            seg["path"].read_bytes(),
-            seg["path"].name,
+            seg["path"],
             model,
             api_key,
         )

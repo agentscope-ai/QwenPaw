@@ -121,6 +121,7 @@ export const IMAGE_PROTOCOLS = [
 // official APIs, and the protocol choice is what selects the channel.
 export const VIDEO_PROTOCOLS = [
   "DashScope（百炼）",
+  "AgentScope（网关）",
   "Volcano Engine（火山引擎）",
   "Google Gemini（Veo）",
   "MiniMax（海螺）",
@@ -143,6 +144,7 @@ export const KEY_OPTIONAL_VIDEO_PROTOCOLS = new Set([
 export const PROTOCOL_LABEL_KEYS: Record<string, string> = {
   "Anthropic Claude": "modelConfig.protocols.anthropicClaude",
   "DashScope（百炼）": "modelConfig.protocols.dashscope",
+  "AgentScope（网关）": "modelConfig.protocols.agentscopeGateway",
   "Aliyun Token Plan": "modelConfig.protocols.aliyunTokenPlan",
   "Aliyun Coding Plan": "modelConfig.protocols.aliyunCodingPlan",
   DeepSeek: "modelConfig.protocols.deepseek",
@@ -202,6 +204,18 @@ const LLM_PROTOCOL_FALLBACK_BASE_URLS: Record<string, string> = {
 // roster is the plan's published text-generation list. The field stays an
 // AutoComplete, so anything unlisted can still be typed.
 const LLM_PROTOCOL_FALLBACK_MODELS: Record<string, string[]> = {
+  // The host only lists models the operator configured; a fresh DashScope
+  // entry often carries a single model (e.g. qwen3.8-flash). Merge the
+  // documented text roster so qwen4-max stays selectable and default.
+  "DashScope（百炼）": [
+    "qwen4-max",
+    "qwen3.8-max",
+    "qwen3.8-flash",
+    "qwen3.7-max",
+    "qwen3.7-plus",
+    "qwen3.6-plus",
+    "qwen3.6-flash",
+  ],
   "Aliyun Token Plan": [
     "qwen4-max",
     "qwen3.8-max",
@@ -228,6 +242,18 @@ const LLM_PROTOCOL_FALLBACK_MODELS: Record<string, string[]> = {
 
 // Presets seed a default endpoint when the user picks a protocol/model;
 // the URL always stays editable for self-hosted or proxied deployments.
+// Text sections default to the flagship Qwen model whenever the protocol
+// speaks DashScope's API family (the AgentScope gateway does), so a fresh
+// LLM/VLM card starts from qwen4-max instead of an empty field.
+const TEXT_DEFAULT_MODEL = "qwen4-max";
+
+function textDefaultModel(protocol: string): string {
+  const lowered = (protocol || "").casefold();
+  if (lowered.includes("dashscope") || lowered.includes("agentscope")) {
+    return TEXT_DEFAULT_MODEL;
+  }
+  return "";
+}
 interface ProtocolPreset {
   base_url: string;
   models: string[];
@@ -452,9 +478,12 @@ const VIDEO_PRESETS: Record<string, ProtocolPreset> = {
     // video-synthesis endpoint (kling v3: t2v/i2v/refer≤7; vidu:
     // reference-to-video only, 1-7 images).
     models: [
-      "wan2.7",
+      // 视频模型默认选 HappyWan（首个即默认），其余模型随后。
+      "happywan",
+      "happywan-prime",
       "wan3.0-video",
       "wan3.0-video-prime",
+      "wan2.7",
       "happyhorse-1.1",
       "kling/kling-v3-omni-video-generation",
       "kling/kling-v3-video-generation",
@@ -465,6 +494,21 @@ const VIDEO_PRESETS: Record<string, ProtocolPreset> = {
       "vidu/viduq3-drama_reference2video",
       "vidu/viduq2-pro_reference2video",
       "vidu/viduq2_reference2video",
+    ],
+  },
+  "AgentScope（网关）": {
+    // AgentScope model-proxy gateway: model IDs keep the DashScope wire
+    // format, but the key has no Bailian temp-upload identity, so local
+    // media must ride the gateway's POST {origin}/v1/media/uploads channel
+    // (provider-aware transport) instead of getPolicy + oss://.
+    base_url: "https://{GatewayOrigin}/v1",
+    models: [
+      "happywan",
+      "happywan-prime",
+      "wan3.0-video",
+      "wan3.0-video-prime",
+      "wan2.7",
+      "happyhorse-1.1",
     ],
   },
   "Volcano Engine（火山引擎）": {
@@ -2095,6 +2139,33 @@ export default function ModelConfigModal({ open, onClose }: Props) {
       }
 
       const dirtySections: TabType[] = [];
+      const unresolvedPlaceholder = (
+        [
+          "llm",
+          "vlm",
+          "grounding",
+          "asr",
+          "tts",
+          "s2v",
+          "embedding",
+          "image",
+          "video",
+        ] as TabType[]
+      ).filter((section) => {
+        const baseUrl = (config[section] as { base_url?: string } | undefined)
+          ?.base_url;
+        return typeof baseUrl === "string" && /\{[A-Za-z0-9_]+\}/.test(baseUrl);
+      });
+      if (unresolvedPlaceholder.length > 0) {
+        // Presets like the HappyWan workspace domain ship a literal
+        // {WorkspaceId}; saving it unresolved only fails later at DNS lookup.
+        message.warning(
+          t("modelConfig.unresolvedBaseUrlPlaceholder", {
+            sections: unresolvedPlaceholder.join(", "),
+          }),
+        );
+        return;
+      }
       for (const section of [
         "llm",
         "vlm",
@@ -2248,19 +2319,32 @@ export default function ModelConfigModal({ open, onClose }: Props) {
       const providerId = mergedProviderMap[protocol];
       if (!providerId) return [];
       const provider = hostProviders.find((p) => p.id === providerId);
-      const options = provider
-        ? [
-            ...provider.models.map((m) => ({
-              value: m.id,
-              label: m.is_free ? `${m.id} (免费)` : m.id,
-            })),
-            ...provider.extra_models.map((m) => ({ value: m.id, label: m.id })),
-          ]
-        : [];
+      // The documented roster defines the display order (qwen4-max first for
+      // DashScope); host-registered models that are not in it are appended
+      // as extras instead of leading the list.
+      const options = (LLM_PROTOCOL_FALLBACK_MODELS[protocol] ?? []).map(
+        (model) => ({ value: model, label: model }),
+      );
+      const seen = new Set(options.map((option) => option.value));
+      if (provider) {
+        for (const model of provider.models) {
+          if (seen.has(model.id)) continue;
+          seen.add(model.id);
+          options.push({
+            value: model.id,
+            label: model.is_free ? `${model.id} (免费)` : model.id,
+          });
+        }
+        for (const model of provider.extra_models) {
+          if (seen.has(model.id)) continue;
+          seen.add(model.id);
+          options.push({ value: model.id, label: model.id });
+        }
+      }
       if (providerId === "opencode") {
-        const seen = new Set(options.map((o) => o.value));
         for (const m of OPENCODE_MODELS) {
           if (seen.has(m.id)) continue;
+          seen.add(m.id);
           options.push({
             value: m.id,
             label: m.free ? `${m.id} (免费)` : m.id,
@@ -2274,11 +2358,7 @@ export default function ModelConfigModal({ open, onClose }: Props) {
             true,
         );
       }
-      if (options.length) return options;
-      return (LLM_PROTOCOL_FALLBACK_MODELS[protocol] ?? []).map((m) => ({
-        value: m,
-        label: m,
-      }));
+      return options;
     }
     if (type === "tts") {
       // Label each speech model with what it can do, so the choice between
@@ -2313,6 +2393,10 @@ export default function ModelConfigModal({ open, onClose }: Props) {
     // sync the API key from the host.
     if ((type === "llm" || type === "vlm") && protocol !== "自定义") {
       const currentItem = config[type] as ModelConfigItem;
+      if (!currentItem.model_name) {
+        const fallback = textDefaultModel(protocol);
+        if (fallback) updateItem(type, "model_name", fallback);
+      }
       if (
         !currentItem.api_key ||
         currentItem.api_key === "__CREATOR_SECRET__"

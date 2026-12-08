@@ -9,6 +9,7 @@ import thumbDramaCinematic from "@/assets/design/style-thumbs/short_drama_cinema
 import thumbGamingNeon from "@/assets/design/style-thumbs/gaming_neon.jpg";
 import thumbProductShowcase from "@/assets/design/style-thumbs/product_showcase.jpg";
 import thumbCatSwap from "@/assets/design/style-thumbs/cat_swap.jpg";
+import thumbLiangjian from "@/assets/design/style-thumbs/liangjian.jpg";
 import { informalLaunchPresentation } from "../../../../templates/cat-launch/presentation";
 
 const BUILTIN_THUMBS: Record<string, string> = {
@@ -17,6 +18,7 @@ const BUILTIN_THUMBS: Record<string, string> = {
   gaming_neon: thumbGamingNeon,
   product_showcase: thumbProductShowcase,
   "builtin:cat_swap": thumbCatSwap,
+  "builtin:liangjian_swap": thumbLiangjian,
 };
 
 interface VideoTemplatePickerProps {
@@ -193,14 +195,16 @@ export default function VideoTemplatePicker({
       <button
         type="button"
         data-style-entry
-        className={`flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-4 py-1 text-sm font-medium leading-6 text-[#656563] transition-colors hover:bg-[rgba(43,27,0,0.08)] hover:text-[var(--color-text-primary)] dark:text-[var(--color-text-secondary)] dark:hover:bg-white/10 ${
+        className={`flex w-[176px] min-w-[128px] shrink cursor-pointer items-center gap-1 overflow-hidden rounded-full px-4 py-1 text-sm font-medium leading-6 text-[#656563] transition-colors hover:bg-[rgba(43,27,0,0.08)] hover:text-[var(--color-text-primary)] dark:text-[var(--color-text-secondary)] dark:hover:bg-white/10 ${
           open
             ? "bg-[rgba(43,27,0,0.08)] dark:bg-white/10"
             : "bg-[rgba(43,27,0,0.04)] dark:bg-white/5"
         }`}
       >
-        {t("home.stylePillLabel")}: {pillValue}
-        <ChevronDown className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]" />
+        <span className="min-w-0 flex-1 truncate">
+          {t("home.stylePillLabel")}: {pillValue}
+        </span>
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
       </button>
     </Popover>
   );

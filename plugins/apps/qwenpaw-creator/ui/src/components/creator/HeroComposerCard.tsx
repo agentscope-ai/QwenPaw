@@ -304,11 +304,11 @@ export default function HeroComposerCard() {
         </div>
       </div>
 
-      <div className="mt-4 flex items-center gap-3 px-5 py-4">
+      <div className="mt-4 flex flex-wrap items-center gap-3 px-5 py-4 whitespace-nowrap">
         <div
           role="radiogroup"
           aria-label={t("home.projectScenario")}
-          className="flex items-center rounded-full bg-[rgba(43,27,0,0.04)] p-1 dark:bg-white/5"
+          className="flex shrink-0 items-center rounded-full bg-[rgba(43,27,0,0.04)] p-1 dark:bg-white/5"
         >
           {SCENARIO_OPTIONS.map((option) => (
             <button
@@ -317,7 +317,7 @@ export default function HeroComposerCard() {
               role="radio"
               aria-checked={scenario === option.key}
               onClick={() => handleScenarioChange(option.key)}
-              className={`cursor-pointer rounded-full px-3 py-1 text-sm font-medium leading-6 transition-colors ${
+              className={`min-w-[48px] shrink-0 cursor-pointer truncate whitespace-nowrap rounded-full px-3 py-1 text-center text-sm font-medium leading-6 transition-colors ${
                 scenario === option.key
                   ? "bg-white text-[#332F2E] shadow-sm dark:bg-[var(--color-bg-elevated)] dark:text-[var(--color-text-primary)]"
                   : "text-[#656563] hover:text-[var(--color-text-primary)] dark:text-[var(--color-text-secondary)]"
@@ -335,8 +335,8 @@ export default function HeroComposerCard() {
 
         {/* Content type is only meaningful for the video_edit scenario. */}
         {isVideoEdit && (
-          <div className="flex items-center gap-1 rounded-full bg-[rgba(43,27,0,0.04)] py-1 pl-4 pr-2 dark:bg-white/5">
-            <span className="text-sm font-medium leading-6 text-[#656563] dark:text-[var(--color-text-secondary)]">
+          <div className="flex shrink-0 items-center gap-1 rounded-full bg-[rgba(43,27,0,0.04)] py-1 pl-4 pr-2 dark:bg-white/5">
+            <span className="shrink-0 text-sm font-medium leading-6 text-[#656563] dark:text-[var(--color-text-secondary)]">
               {t("home.contentType")}
               <sup className="text-[var(--color-accent)]">*</sup>:
             </span>
@@ -352,7 +352,7 @@ export default function HeroComposerCard() {
               }))}
               popupMatchSelectWidth={false}
               variant="borderless"
-              className="!h-6 !w-auto min-w-[76px]"
+              className="!h-6 !w-auto min-w-[76px] shrink-0"
               classNames={contentTypeSelectClassNames}
             />
           </div>
@@ -371,7 +371,7 @@ export default function HeroComposerCard() {
               ]}
               popupMatchSelectWidth={false}
               variant="borderless"
-              className="!h-8 !w-auto min-w-[84px] !rounded-full !bg-[rgba(43,27,0,0.04)] dark:!bg-white/5"
+              className="!h-8 !w-[78px] shrink-0 !rounded-full !bg-[rgba(43,27,0,0.04)] dark:!bg-white/5"
               classNames={pillSelectClassNames}
             />
             <Select
@@ -388,7 +388,7 @@ export default function HeroComposerCard() {
               ]}
               popupMatchSelectWidth={false}
               variant="borderless"
-              className="!h-8 !w-auto min-w-[84px] !rounded-full !bg-[rgba(43,27,0,0.04)] dark:!bg-white/5"
+              className="!h-8 !w-[78px] shrink-0 !rounded-full !bg-[rgba(43,27,0,0.04)] dark:!bg-white/5"
               classNames={pillSelectClassNames}
             />
             <SubtitleSettingsPicker
@@ -410,10 +410,17 @@ export default function HeroComposerCard() {
             type="button"
             data-onboarding-id="model-config"
             onClick={() => setModelConfigModalOpen(true)}
-            className="flex cursor-pointer items-center gap-1 rounded-full bg-[rgba(43,27,0,0.04)] px-4 py-1 text-sm font-medium leading-6 text-[#656563] transition-colors hover:bg-[rgba(43,27,0,0.08)] hover:text-[var(--color-text-primary)] dark:bg-white/5 dark:text-[var(--color-text-secondary)] dark:hover:bg-white/10"
+            title={t("home.modelConfig")}
+            className="flex min-w-[104px] shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-full bg-[rgba(43,27,0,0.04)] px-4 py-1 text-sm font-medium leading-6 text-[#656563] transition-colors hover:bg-[rgba(43,27,0,0.08)] hover:text-[var(--color-text-primary)] dark:bg-white/5 dark:text-[var(--color-text-secondary)] dark:hover:bg-white/10"
           >
-            <img src={modelConfigIcon} alt="" width={20} height={20} />
-            {t("home.modelConfig")}
+            <img
+              src={modelConfigIcon}
+              alt=""
+              width={20}
+              height={20}
+              className="shrink-0"
+            />
+            <span className="whitespace-nowrap">{t("home.modelConfig")}</span>
           </button>
           <Tooltip title={canLaunch ? undefined : launchHint()}>
             <button

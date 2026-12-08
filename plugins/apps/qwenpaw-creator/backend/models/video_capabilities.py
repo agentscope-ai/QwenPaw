@@ -52,6 +52,24 @@ WAN_30_MIN_DURATION_SECONDS = 2
 WAN_30_MAX_DURATION_SECONDS = 30
 WAN_30_MAX_REFERENCE_VIDEO_SECONDS = 15
 
+# HappyWan (standard / prime) speaks the same All-in-One wire contract but
+# documents much wider limits: 2-45s output, one reference video of 2-45s
+# (total 45s), up to 50 images / 10 videos / 10 audios / 70 media, and
+# 21:9 is a first-class ratio. Replica segmentation must use 45s here or it
+# cuts twice as many edit calls as the provider requires.
+HAPPYWAN_MODEL_PATTERN = re.compile(r"^happywan(?:-prime)?$", re.IGNORECASE)
+HAPPYWAN_RESOLUTIONS = frozenset({"480P", "720P", "1080P"})
+HAPPYWAN_RATIOS = frozenset(
+    {"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"},
+)
+HAPPYWAN_MIN_DURATION_SECONDS = 2
+HAPPYWAN_MAX_DURATION_SECONDS = 45
+HAPPYWAN_MAX_REFERENCE_IMAGES = 50
+HAPPYWAN_MAX_REFERENCE_VIDEOS = 10
+HAPPYWAN_MAX_REFERENCE_AUDIOS = 10
+HAPPYWAN_MAX_REFERENCE_MEDIA = 70
+HAPPYWAN_MAX_REFERENCE_VIDEO_SECONDS = 45
+
 
 @dataclass(frozen=True, slots=True)
 class VideoReferenceCapability:
@@ -93,6 +111,10 @@ _WAN_27_REFERENCE_DOCUMENTATION = (
 _WAN_30_REFERENCE_DOCUMENTATION = (
     "https://help.aliyun.com/zh/model-studio/"
     "wan3-video-generation-api-reference"
+)
+_HAPPYWAN_REFERENCE_DOCUMENTATION = (
+    "https://help.aliyun.com/zh/model-studio/"
+    "happywan-video-generation-api-reference"
 )
 _WAN_26_REFERENCE_DOCUMENTATION = (
     "https://help.aliyun.com/zh/model-studio/"
@@ -210,6 +232,18 @@ _WAN_30_REFERENCE_CAPABILITY = VideoReferenceCapability(
     documentation_url=_WAN_30_REFERENCE_DOCUMENTATION,
     max_reference_video_duration_seconds=WAN_30_MAX_REFERENCE_VIDEO_SECONDS,
     max_input_output_duration_seconds=WAN_30_MAX_DURATION_SECONDS,
+)
+_HAPPYWAN_REFERENCE_CAPABILITY = VideoReferenceCapability(
+    family="happywan",
+    max_reference_images=HAPPYWAN_MAX_REFERENCE_IMAGES,
+    max_reference_videos=HAPPYWAN_MAX_REFERENCE_VIDEOS,
+    # 50 images + 10 videos + 10 audios, combined ceiling 70 media.
+    max_reference_media=HAPPYWAN_MAX_REFERENCE_MEDIA,
+    documentation_url=_HAPPYWAN_REFERENCE_DOCUMENTATION,
+    max_reference_video_duration_seconds=(
+        HAPPYWAN_MAX_REFERENCE_VIDEO_SECONDS
+    ),
+    max_input_output_duration_seconds=HAPPYWAN_MAX_DURATION_SECONDS,
 )
 _WAN_26_REFERENCE_CAPABILITY = VideoReferenceCapability(
     family="wan2.6-r2v",
@@ -733,6 +767,8 @@ def video_reference_voice_support(  # pylint: disable=too-many-return-statements
         return (REFERENCE_VOICE_STANDALONE, MINIMAX_H3_MAX_REFERENCE_AUDIO)
     if _WAN_27_MODEL_PATTERN.match(name):
         return (REFERENCE_VOICE_PER_MEDIA, 5)
+    if is_happywan_model(name):
+        return (REFERENCE_VOICE_STANDALONE, HAPPYWAN_MAX_REFERENCE_AUDIOS)
     if is_wan3_video_model(name):
         return (REFERENCE_VOICE_STANDALONE, 5)
     seedance_family = seedance_video_generation(name)
@@ -757,6 +793,23 @@ def is_wan3_video_model(model_name: str) -> bool:
     return _WAN_30_REFERENCE_PATTERN.fullmatch(model_name.strip()) is not None
 
 
+def is_happywan_model(model_name: str) -> bool:
+    """True for HappyWan standard/prime All-in-One model IDs."""
+
+    return HAPPYWAN_MODEL_PATTERN.fullmatch(model_name.strip()) is not None
+
+
+def uses_wan3_contract(model_name: str) -> bool:
+    """True when the model shares the Wan3-style All-in-One wire body.
+
+    HappyWan keeps that body (reference_task_type, media array, ratio,
+    duration) but documents its own duration/media ceilings, which callers
+    read from :func:`video_model_capability` / reference capability.
+    """
+
+    return is_wan3_video_model(model_name) or is_happywan_model(model_name)
+
+
 def supports_last_frame(
     model_name: str,
     protocol_backend: str = "",
@@ -770,7 +823,7 @@ def supports_last_frame(
 
     del protocol_backend  # reserved: gateway aliases keep the contract.
 
-    return _WAN_30_REFERENCE_PATTERN.fullmatch(model_name.strip()) is not None
+    return uses_wan3_contract(model_name)
 
 
 def supports_video_continuation(
@@ -792,7 +845,7 @@ def supports_video_continuation(
 
     del protocol_backend  # reserved: any Wan3-compatible gateway alias keeps
     # the same model_id contract, so backend key never overrides the answer.
-    return is_wan3_video_model(model_name)
+    return uses_wan3_contract(model_name)
 
 
 def is_vidu_model(model_name: str) -> bool:
@@ -897,7 +950,12 @@ def video_model_capability(
         derives = modes is not None
         documentation_url = _HAPPYHORSE_REFERENCE_DOCUMENTATION
     elif backend == "wan":
-        if is_wan3_video_model(model):
+        if is_happywan_model(model):
+            modes = frozenset(
+                {"r2v", "t2v", "i2v", "video_extend", "video_edit"},
+            )
+            documentation_url = _HAPPYWAN_REFERENCE_DOCUMENTATION
+        elif is_wan3_video_model(model):
             modes = frozenset(
                 {"r2v", "t2v", "i2v", "video_extend", "video_edit"},
             )
@@ -977,6 +1035,8 @@ def video_edit_max_input_seconds(model_name: str) -> float:
     wan2.7-videoedit accepts 2-10s; happyhorse-1.0 keeps the first 15s.
     """
     normalized = model_name.strip()
+    if is_happywan_model(normalized):
+        return float(HAPPYWAN_MAX_REFERENCE_VIDEO_SECONDS)
     if is_wan3_video_model(normalized):
         return float(WAN_30_MAX_REFERENCE_VIDEO_SECONDS)
     if _WAN_27_VIDEOEDIT_MODEL_PATTERN.fullmatch(normalized):
@@ -996,6 +1056,8 @@ def video_reference_capability(  # pylint: disable=too-many-return-statements
         return None
     if _HAPPYHORSE_REFERENCE_PATTERN.fullmatch(normalized):
         return _HAPPYHORSE_REFERENCE_CAPABILITY
+    if is_happywan_model(normalized):
+        return _HAPPYWAN_REFERENCE_CAPABILITY
     if _WAN_30_REFERENCE_PATTERN.fullmatch(normalized):
         return _WAN_30_REFERENCE_CAPABILITY
     # These exact model IDs advertise a family reference contract even when
@@ -1134,7 +1196,7 @@ def derive_video_model_name(model_name: str, mode: str) -> str:
     if suffix is None:
         raise ValueError(f"未知的视频生成 mode {mode!r}")
     base = model_name.strip()
-    if is_wan3_video_model(base):
+    if uses_wan3_contract(base):
         return base
     lowered = base.casefold()
     for segment in _KNOWN_SUFFIX_SEGMENTS:
@@ -1192,7 +1254,7 @@ def effective_video_model_name(
 
     configured = model_name.strip()
     backend = backend_key.strip().casefold()
-    if is_wan3_video_model(configured):
+    if uses_wan3_contract(configured):
         return configured
     if backend in _CONFIGURED_NAME_BACKENDS:
         return configured
@@ -1303,6 +1365,21 @@ def _family_constraint_guidance(
                 "- 分辨率仅支持 720P/1080P；画幅仅支持 "
                 + "/".join(sorted(HAPPYHORSE_RATIOS))
                 + "。",
+            ],
+        )
+    if is_happywan_model(model_name):
+        return "\n".join(
+            [
+                "- HappyWan 是 All-in-One 模型，t2v/i2v/r2v/video_edit/video_extend "
+                "均提交同一个模型名，不派生模式后缀。",
+                f"- 时长 duration 为 {HAPPYWAN_MIN_DURATION_SECONDS}–"
+                f"{HAPPYWAN_MAX_DURATION_SECONDS} 秒的整数（或 -1 智能时长）；"
+                "分辨率仅支持 480P/720P/1080P；画幅支持 "
+                + "/".join(sorted(HAPPYWAN_RATIOS))
+                + "。",
+                "- video_edit 的参考视频单段最长 45 秒（ratio=adaptive、"
+                "duration=-1）；video_extend 同样只以 reference_video 输入。",
+                "- 默认生成有声视频；不需要声音时设置 generateAudio=false。",
             ],
         )
     if is_wan3_video_model(model_name):
@@ -1432,6 +1509,13 @@ def _model_reference_syntax_guidance(
 
     normalized = model_name.strip()
     backend = video_backend_key(normalized, protocol_backend)
+    if is_happywan_model(normalized):
+        return (
+            "- HappyWan All-in-One：中文 Prompt 用“图1、图2 …”、“视频1、"
+            "视频2 …”和“音频1、音频2 …”；图片/视频/音频按 media 中各自"
+            "类型的出现顺序分别计数；storyboard 是第一张参考图，因此为“图1”。"
+            "每次引用同时说明素材中的具体主体、动作或用途。"
+        )
     if is_wan3_video_model(normalized):
         return (
             "- Wan3.0 All-in-One：中文 Prompt 用“图1、图2 …”和“视频1、"
@@ -1554,7 +1638,7 @@ def _image_reference_marker_spec(
     is_chinese = language.strip().casefold().startswith("zh")
     if is_happyhorse_model(normalized):
         return (re.compile(r"\[Image\s+(\d+)\]"), "[Image {index}]")
-    if is_wan3_video_model(normalized) or (
+    if uses_wan3_contract(normalized) or (
         backend == "wan" and _WAN_27_MODEL_PATTERN.fullmatch(normalized)
     ):
         return (
@@ -1812,6 +1896,13 @@ def video_model_duration_guidance(
 
     normalized = model_name.strip() or "未配置"
     backend = video_backend_key(normalized, protocol_backend)
+    if is_happywan_model(normalized):
+        return (
+            f"当前视频模型 `{normalized}`（HappyWan All-in-One）支持 "
+            f"{HAPPYWAN_MIN_DURATION_SECONDS}–{HAPPYWAN_MAX_DURATION_SECONDS} "
+            "秒整数；video_edit 参考视频单段可到 45 秒，分段规划按 45 秒上"
+            "限切分（不要套用 wan3 的 15 秒），t2v/i2v/r2v 保持同一模型 ID。"
+        )
     if is_wan3_video_model(normalized):
         return (
             f"当前视频模型 `{normalized}`（Wan3.0 All-in-One）支持 "
@@ -2009,6 +2100,8 @@ __all__ = [
     "is_minimax_video_model",
     "is_vidu_model",
     "is_wan3_video_model",
+    "is_happywan_model",
+    "uses_wan3_contract",
     "seedance_video_generation",
     "supports_video_continuation",
     "validate_video_mode",
