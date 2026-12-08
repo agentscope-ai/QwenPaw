@@ -56,9 +56,18 @@ describe("QuickAddModelModal", () => {
 
   it("filters out unconfigured providers via getIsConfigured", () => {
     // Provider with no api_key, requires key, not OAuth → excluded
-    const unconfigured = makeProvider({ id: "nokey", api_key: undefined, require_api_key: true });
+    const unconfigured = makeProvider({
+      id: "nokey",
+      api_key: undefined,
+      require_api_key: true,
+    });
     const configured = makeProvider();
-    const oauth = makeProvider({ id: "oauth", api_key: undefined, require_api_key: true, oauth_connected: true });
+    const oauth = makeProvider({
+      id: "oauth",
+      api_key: undefined,
+      require_api_key: true,
+      oauth_connected: true,
+    });
     const disabled = makeProvider({ id: "disabled", enabled: false });
 
     renderWithProviders(
@@ -82,7 +91,12 @@ describe("QuickAddModelModal", () => {
   it("rejects whitespace-only model ID on submit", async () => {
     const provider = makeProvider();
     renderWithProviders(
-      <QuickAddModelModal open providers={[provider]} onClose={onClose} onSaved={onSaved} />,
+      <QuickAddModelModal
+        open
+        providers={[provider]}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
     );
 
     // Select the provider
@@ -108,7 +122,12 @@ describe("QuickAddModelModal", () => {
       models: [{ id: "gpt-4o", name: "GPT-4o" } as any],
     });
     renderWithProviders(
-      <QuickAddModelModal open providers={[provider]} onClose={onClose} onSaved={onSaved} />,
+      <QuickAddModelModal
+        open
+        providers={[provider]}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
     );
 
     const select = screen.getByRole("combobox");
@@ -128,7 +147,12 @@ describe("QuickAddModelModal", () => {
   it("calls api.addModel and triggers onSaved on success", async () => {
     const provider = makeProvider();
     renderWithProviders(
-      <QuickAddModelModal open providers={[provider]} onClose={onClose} onSaved={onSaved} />,
+      <QuickAddModelModal
+        open
+        providers={[provider]}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
     );
 
     const select = screen.getByRole("combobox");
@@ -154,7 +178,12 @@ describe("QuickAddModelModal", () => {
     vi.mocked(api.addModel).mockRejectedValueOnce(new Error("save failed"));
     const provider = makeProvider();
     renderWithProviders(
-      <QuickAddModelModal open providers={[provider]} onClose={onClose} onSaved={onSaved} />,
+      <QuickAddModelModal
+        open
+        providers={[provider]}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
     );
 
     const select = screen.getByRole("combobox");
