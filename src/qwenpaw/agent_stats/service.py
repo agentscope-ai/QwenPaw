@@ -11,6 +11,7 @@ from pathlib import Path
 from ..app.chats.repo import JsonChatRepository
 from ..app.chats.session import DatabaseSession
 from ..app.chats.transcript_catalog import TranscriptCatalog
+from ..app.chats.storage_factory import create_transcript_catalog
 from ..config.utils import get_agent_dirs
 from ..token_usage import get_token_usage_manager
 from ..token_usage.turn_usage import TURN_USAGE_META_KEY
@@ -303,7 +304,7 @@ class AgentStatsService:
         ):
             try:
                 catalog = await run_sync_io(
-                    TranscriptCatalog,
+                    create_transcript_catalog,
                     workspace_dir,
                     recover_orphaned_turns=False,
                     recover_on_open=False,

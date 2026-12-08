@@ -612,14 +612,14 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
             from ..app.chats.manager import ChatManager
             from ..app.chats.repo.json_repo import JsonChatRepository
             from ..app.chats.session import DatabaseSession
-            from ..app.chats.transcript_catalog import TranscriptCatalog
+            from ..app.chats.storage_factory import create_transcript_catalog
 
             workspace._service_manager.services["chat_manager"] = ChatManager(
                 repo=JsonChatRepository(path / "chats.json"),
                 shell_workspace_id=workspace_id,
                 shell_targets_dir=self.root / "shell-targets",
             )
-            catalog = TranscriptCatalog(path)
+            catalog = create_transcript_catalog(path)
             workspace._service_manager.services["transcript_store"] = catalog
             workspace._service_manager.services["session"] = DatabaseSession(
                 catalog=catalog,
