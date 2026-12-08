@@ -181,6 +181,12 @@ class _ContributionReference:
         with self.entry.context._instance.activity.invocation():
             yield spec
 
+    @contextmanager
+    def sync_invocation(self):
+        """Admit a worker-thread factory before invoking plugin code."""
+        with self.entry.context._instance.activity.sync_invocation():
+            yield self.spec
+
 
 def get_cli(registry, plugin_id, contribution_id):
     """Resolve a registered command without importing its implementation."""

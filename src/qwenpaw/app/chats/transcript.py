@@ -752,6 +752,17 @@ class TranscriptStore(SteerStoreMixin):
                 )
             return self._migration_incomplete(connection, session_id)
 
+    def legacy_migration_complete(self, *, session_id: str) -> bool:
+        """Read the completion event without exposing a database connection."""
+        with self._read_connection() as connection:
+            return (
+                connection.execute(
+                    "SELECT 1 FROM event_log WHERE idempotency_key = ?",
+                    (f"migration:completed:{session_id}",),
+                ).fetchone()
+                is not None
+            )
+
     @staticmethod
     def _migration_incomplete(connection, session_id: str) -> bool:
         keys = {

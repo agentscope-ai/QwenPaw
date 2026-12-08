@@ -2473,6 +2473,24 @@ def hydrate_agent_mail_credentials(
     return mail
 
 
+class SessionStorageConfig(BaseModel):
+    """Workspace session storage; backend changes require a restart."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: str = Field(
+        default="sqlite",
+        pattern=r"^(sqlite|[^/\s]+/[^/\s]+)$",
+    )
+    options: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_builtin(self):
+        if self.backend == "sqlite" and self.options:
+            raise ValueError("The built-in SQLite backend has no options")
+        return self
+
+
 class AgentProfileConfig(BaseModel):
     """Complete Agent Profile configuration (stored in workspace/agent.json).
 
@@ -2522,6 +2540,9 @@ class AgentProfileConfig(BaseModel):
     backend_settings: dict[str, Any] = Field(
         default_factory=dict,
         description="Configuration validated and consumed by the backend",
+    )
+    session_storage: SessionStorageConfig = Field(
+        default_factory=SessionStorageConfig,
     )
     template_id: Optional[str] = Field(
         default=None,

@@ -1172,6 +1172,7 @@ async def prepare_startup_plugins(
         configs=_root_plugins(root),
         types=["channel", "memory", "hub"],
         capabilities=["drivers"],
+        extension_points=("qwenpaw.session_storage",),
         activate=False,
     )
     record = loader.get_loaded_plugin(PLUGIN_ID)
