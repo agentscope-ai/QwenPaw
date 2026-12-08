@@ -470,6 +470,64 @@ class TestReadFile:
         assert "exceeds file length" in result.content[0].text
 
     @pytest.mark.asyncio
+    async def test_trailing_newline_does_not_add_a_line(self, tmp_path):
+        f = tmp_path / "lines.txt"
+        f.write_text("line1\nline2\nline3\n", encoding="utf-8")
+
+        partial = await read_file(str(f), start_line=1, end_line=2)
+        info = partial.metadata[TRUNCATION_METADATA_KEY]["0"]
+        assert info["total_lines"] == 3
+        assert info["read_from"] == 3
+
+        # Reading through the last line is complete: no resume hint.
+        tail = await read_file(str(f), start_line=2, end_line=3)
+        assert tail.content[0].text == "line2\nline3"
+        assert TRUNCATION_METADATA_KEY not in (tail.metadata or {})
+
+    @pytest.mark.asyncio
+    async def test_start_line_after_trailing_newline_exceeds_file(
+        self,
+        tmp_path,
+    ):
+        f = tmp_path / "lines.txt"
+        f.write_text("line1\nline2\nline3\n", encoding="utf-8")
+
+        result = await read_file(str(f), start_line=4)
+
+        assert result.content[0].text == (
+            "Error: start_line 4 exceeds file length (3 lines)."
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("content", "lines", "last_line"),
+        [
+            ("", 1, ""),
+            ("\n", 1, ""),
+            ("line1\nline2", 2, "line2"),
+            ("line1\n\n", 2, ""),
+        ],
+    )
+    async def test_line_count_edge_cases(
+        self,
+        tmp_path,
+        content,
+        lines,
+        last_line,
+    ):
+        f = tmp_path / "edge.txt"
+        f.write_text(content, encoding="utf-8")
+
+        last = await read_file(str(f), start_line=lines)
+        assert last.content[0].text == last_line
+
+        past_end = await read_file(str(f), start_line=lines + 1)
+        assert past_end.content[0].text == (
+            f"Error: start_line {lines + 1} exceeds file length "
+            f"({lines} lines)."
+        )
+
+    @pytest.mark.asyncio
     async def test_read_invalid_start_line(self, tmp_path):
         f = tmp_path / "data.txt"
         f.write_text("data\n", encoding="utf-8")
