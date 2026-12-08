@@ -328,16 +328,74 @@ def test_lookups_and_calls_without_a_shown_result_are_not_quoted(catalog):
     )
     packet = catalog.public_handoff(**CHAT, budget=2048)
     header, records, _ = parse(packet)
-    # The oversized result and its call are left out as a pair. Reading
+    # The oversized result keeps its place as its call and a pointer. Reading
     # history is not counted as history at all.
-    assert [ref for ref, _, _ in records] == ["#1.0.0", "#1.7.0"]
+    assert [ref for ref, _, _ in records] == ["#1.0.0", "#1.2.0", "#1.7.0"]
+    assert records[1][2] == (
+        '[tool_call name=read]\ninput={"path":"big.log"}\n'
+        "[tool_result name=read state=ok]\n"
+        '[folded] tool result content not shown (6 KB); recover with recall_history(ref="#1.2.0")'
+    )
+    assert "not shown below" not in header and "LOG zzz" not in packet
+    assert "QUOTED-AGAIN" not in packet and "recall_history(ref" in header
+    # Without a recall tool there is nothing to point at, and no room to fold
+    # leaves the pair listed by handle as before.
+    bare = catalog.public_handoff(**CHAT, budget=2048, recall_tool=None)
+    assert "[folded] tool result content not shown (6 KB)\n" in bare
+    assert "recover with" not in bare and "read it first" not in bare
+    tight = catalog.public_handoff(**CHAT, budget=1536)
+    assert "[folded]" not in tight
     assert (
         "2 more records of these turns are not shown below (newest first: #1.2.0, #1.1.0)."
-        in header
+        in tight
     )
-    assert "QUOTED-AGAIN" not in packet and "recall_history(ref" in header
     assert catalog.read_public_history(**CHAT, ref="#1.2.0")["text"].startswith("LOG ")
     assert catalog.read_public_history(**CHAT, ref="#1.4.0")["text"] == "QUOTED-AGAIN"
+
+
+def test_tool_results_that_do_not_fit_are_folded_in_place(catalog):
+    for n in range(1, 6):
+        write(
+            catalog,
+            f"t{n}",
+            "claude-code",
+            [
+                said(f"u{n}", f"读一下 records/batch-{n}.log，告诉我校验码。"),
+                called(f"c{n}", "Read", {"file_path": f"records/batch-{n}.log"}, f"k{n}"),
+                returned(f"r{n}", "Read", f"校验码 C{n}\n" + "entry\n" * 900 + f"操作员 op-{n}", f"k{n}"),
+                said(f"a{n}", f"batch-{n} 的校验码是 C{n}。", "assistant"),
+            ],
+        )
+    budget = 16 * 1024
+    packet = catalog.public_handoff(**CHAT, budget=budget, recall_tool="read_chat_history")
+    header, records, _ = parse(packet)
+    assert len(packet.encode()) <= budget
+    by_ref = {ref: text for ref, _, text in records}
+    # The newest results that fit are whole. Each older one keeps its call and
+    # arguments, and says where the result can be read.
+    whole = [ref for ref, text in by_ref.items() if "操作员 op-" in text]
+    assert whole == ["#4.2.0", "#5.2.0"]
+    for n in (1, 2, 3):
+        assert by_ref[f"#{n}.2.0"] == (
+            f'[tool_call name=Read]\ninput={{"file_path":"records/batch-{n}.log"}}\n'
+            "[tool_result name=Read state=ok]\n"
+            "[folded] tool result content not shown (6 KB); "
+            f'recover with read_chat_history(ref="#{n}.2.0")'
+        )
+        page = catalog.read_public_history(**CHAT, ref=f"#{n}.2.0", query=f"op-{n}")
+        assert page["match_offset"] is not None
+    # A folded record is in view, so it is not listed as left out. The note
+    # says that such records still exist and must be read before answering.
+    assert "not shown below" not in header
+    assert (
+        "A record that is folded or not shown still exists. When an answer "
+        "depends on one, read it first; do not answer from a partial view or "
+        "say it is absent before reading."
+    ) in header
+    assert [ref for ref, _, _ in records] == sorted(by_ref, key=order)
+    # When everything fits, nothing is folded and the note stays as it was.
+    everything = catalog.public_handoff(**CHAT, budget=64 * 1024, recall_tool="read_chat_history")
+    assert "[folded]" not in everything and "read it first" not in everything
 
 
 def test_built_in_agent_gets_history_under_the_original_roles(catalog, tmp_path):
@@ -570,3 +628,17 @@ def test_requirement_events_from_the_earlier_candidate_are_left_alone(tmp_path):
         ).fetchone()[0]
     assert after[: len(before)] == before and mark == 1
     assert sum(kind == "continuity.requirement" for _, kind, _ in after) == 1
+
+
+def test_budget_follows_the_reader_window():
+    from qwenpaw.app.chats.harness_history import (
+        HANDOFF_BUDGET_BYTES,
+        budget_for_window,
+    )
+
+    assert HANDOFF_BUDGET_BYTES == 128 * 1024
+    # Half the window, one byte per token, between 16 KiB and 128 KiB.
+    assert budget_for_window(131072) == 64 * 1024
+    assert budget_for_window(1_000_000) == HANDOFF_BUDGET_BYTES
+    assert budget_for_window(8192) == 16 * 1024
+    assert budget_for_window(None) == budget_for_window(0) == HANDOFF_BUDGET_BYTES

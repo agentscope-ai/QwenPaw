@@ -107,10 +107,27 @@ class Runtime:
                 channel=request.channel,
             )
             current = request.input[-1] if request.input else None
+
+            def window():
+                from ..config.config import (
+                    get_model_max_input_length,
+                    load_agent_config,
+                )
+
+                try:
+                    return get_model_max_input_length(
+                        load_agent_config(ctx.agent_id)
+                    )
+                except Exception:  # pylint: disable=broad-except
+                    return None
+
+            budget = harness_history.budget_for_window(
+                await asyncio.to_thread(window)
+            )
             ctx.extras["harness_public_history"] = await asyncio.to_thread(
                 self.workspace.transcript_store.public_handoff,
                 **identity,
-                budget=harness_history.HANDOFF_BUDGET_BYTES,
+                budget=budget,
                 foreign_only=True,
                 native_messages=True,
                 recall_tool="read_chat_history",
