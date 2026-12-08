@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from ...schemas import Message
-from .transcript import TranscriptCursor
+from .storage_contracts import TranscriptReader
+from .transcript_models import TranscriptCursor
 
 _CURSOR = struct.Struct(">QQQQQQ")
 _SNAPSHOT = struct.Struct(">QQ")
@@ -160,7 +161,7 @@ def _decode_cursor(value: str | None) -> TranscriptCursor | None:
 class TranscriptHistoryStore:
     """Adapt the current transcript catalog to the public read contract."""
 
-    def __init__(self, transcript_store) -> None:
+    def __init__(self, transcript_store: TranscriptReader) -> None:
         self._transcript_store = transcript_store
 
     def get_page(

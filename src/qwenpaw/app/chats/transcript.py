@@ -11,7 +11,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Literal, cast
+from typing import Any, Iterator, cast
 from uuid import uuid4
 
 from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
@@ -40,12 +40,12 @@ from .transcript_models import (
     TranscriptPage,
     TranscriptUserMessage,
     TranscriptUserMessagePage,
+    TurnStatus,
 )
 from .transcript_paging import TranscriptPageBuilder
 from .projection_rebuild import rebuild_projections
 
 _BUSY_TIMEOUT_MS = 5000
-TurnStatus = Literal["running", "completed", "failed", "cancelled"]
 _DEFAULT_PAGE_MAX_BYTES = 2 * 1024 * 1024
 _DEFAULT_PAGE_MAX_CONTENT_BLOCKS = 40
 _VISIBLE_TURN_AT_SNAPSHOT = (
@@ -2418,10 +2418,13 @@ class TranscriptStore(SteerStoreMixin):
         self,
         *,
         session_id: str,
+        user_id: str | None = None,
+        channel: str | None = None,
         turn_id: str,
         error: dict[str, Any],
     ) -> bool:
         """Atomically fail an unsettled turn and its unapplied inputs."""
+        del user_id, channel
         with self._transaction():
             row = self._conn.execute(
                 "SELECT status FROM transcript_turns "
