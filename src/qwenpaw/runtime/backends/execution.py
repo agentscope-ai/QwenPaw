@@ -357,7 +357,9 @@ class BackendExecution:
             inject = getattr(backend, "inject_history", None)
 
             async def quoted(**shape):
-                budget = 16 * 1024
+                from ...app.chats import harness_history
+
+                budget = harness_history.HANDOFF_BUDGET_BYTES
                 if prepared.max_handoff_bytes is not None:
                     budget = min(budget, prepared.max_handoff_bytes)
                 return await run_sync_io(

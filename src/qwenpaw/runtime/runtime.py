@@ -99,6 +99,7 @@ class Runtime:
         ctx = self._build_context(request)
         if self.project_harness_history:
             from .._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
+            from ..app.chats import harness_history
 
             identity = dict(
                 session_id=request.session_id,
@@ -109,7 +110,7 @@ class Runtime:
             ctx.extras["harness_public_history"] = await asyncio.to_thread(
                 self.workspace.transcript_store.public_handoff,
                 **identity,
-                budget=16 * 1024,
+                budget=harness_history.HANDOFF_BUDGET_BYTES,
                 foreign_only=True,
                 native_messages=True,
                 recall_tool="read_chat_history",
