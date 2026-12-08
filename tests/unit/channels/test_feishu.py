@@ -482,6 +482,35 @@ async def test_direct_mention_followed_by_literal_broadcast_token(native):
     assert event["content_parts"] == [{"type": "text", "text": "@_all"}]
 
 
+@pytest.mark.parametrize(
+    (f"name", f"latitude", f"longitude"),
+    [
+        (f"示例公园", f"31.2304", f"121.4737"),
+        (f"Greenwich", f"51.48", f"0"),
+        (f"Equator", f"0", f"36.8"),
+    ],
+)
+async def test_location_message_is_parsed(native, name, latitude, longitude):
+    event = await ingress(
+        native,
+        message(
+            f"location",
+            kind=f"location",
+            content={
+                f"name": name,
+                f"latitude": latitude,
+                f"longitude": longitude,
+            },
+        ),
+    )
+    assert event[f"content_parts"] == [
+        {
+            f"type": f"text",
+            f"text": f"[location] {name} ({latitude},{longitude})",
+        },
+    ]
+
+
 async def test_image_download_and_upload_preserve_bytes(native, tmp_path):
     rt = native
     event = await ingress(
