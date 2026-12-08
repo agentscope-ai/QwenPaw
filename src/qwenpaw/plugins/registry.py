@@ -10,6 +10,7 @@ from fastapi import APIRouter
 
 from ..memory.registry import memory_registry
 from .doctor import DOCTOR
+from .session_storage import SESSION_STORAGE
 from .extensions import ExtensionPoint
 from .errors import SDKError
 
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from .channel_adapter import ChannelDescription
 
 logger = logging.getLogger(__name__)
-_BUILTIN_EXTENSION_POINTS = (DOCTOR,)
+_BUILTIN_EXTENSION_POINTS = (DOCTOR, SESSION_STORAGE)
 
 # Registered on the console SPA catch-all in ``_app.py`` so plugin HTTP
 # routes can be inserted *before* it (routes appended later would lose).
@@ -191,6 +192,7 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             point.id: point for point in _BUILTIN_EXTENSION_POINTS
         }
         self.extensions: Dict[tuple[str, str, str], "_Contribution"] = {}
+        self.session_storages: dict[int, Any] = {}
         self._transcription_backends: Dict[str, Any] = {}
         self._startup_hooks: List[HookRegistration] = []
         self._shutdown_hooks: List[HookRegistration] = []
@@ -1514,6 +1516,7 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         """
         from qwenpaw.market import market_registry
 
+        self.assert_session_storages_not_in_use(plugin_id)
         self.assert_memory_backends_not_in_use(plugin_id)
         market_registry.unregister_owner(plugin_id)
 
@@ -1697,6 +1700,19 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         except Exception as e:
             logger.error(f"Failed to save tool config: {e}")
             raise
+
+    def assert_session_storages_not_in_use(self, plugin_id: str) -> None:
+        """Keep provider code available until its last storage closes."""
+        if any(
+            store.owner_plugin_id == plugin_id
+            for store in tuple(self.session_storages.values())
+        ):
+            from .session_storage import SessionStorageInUseError
+
+            raise SessionStorageInUseError(
+                f"Cannot unload plugin '{plugin_id}'; session storage is in use. "
+                "Stop its workspaces first.",
+            )
 
     def assert_memory_backends_not_in_use(self, plugin_id: str) -> None:
         """Protect selected, starting, and draining memory backends."""

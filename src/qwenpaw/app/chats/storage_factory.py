@@ -1,9 +1,83 @@
 # -*- coding: utf-8 -*-
-"""Construction boundary for workspace-owned conversation storage."""
+"""Select workspace storage through the existing plugin extension registry."""
 
+from __future__ import annotations
+
+import json
+import inspect
+from copy import deepcopy
 from pathlib import Path
+from threading import RLock
+from typing import Any
 
+from ...config.config import SessionStorageConfig
+from ...exceptions import ConfigurationException
+from ...plugins.session_storage import SESSION_STORAGE, SessionStorageContext
+from .storage_contracts import SessionStorage
 from .transcript_catalog import TranscriptCatalog
+
+
+def storage_config(workspace_dir: str | Path) -> SessionStorageConfig:
+    """Read selection without loading a plugin or creating any storage."""
+    try:
+        raw = json.loads((Path(workspace_dir) / "agent.json").read_bytes())
+    except FileNotFoundError:
+        return SessionStorageConfig()
+    return SessionStorageConfig.model_validate(raw.get("session_storage", {}))
+
+
+def _provider(config: SessionStorageConfig):
+    from ...plugins.registry import PluginRegistry
+
+    plugin_id, provider_id = config.backend.split("/", 1)
+    for reference in PluginRegistry().get_extensions(
+        SESSION_STORAGE,
+        plugin_id=plugin_id,
+    ):
+        if reference.id == provider_id:
+            return reference
+    raise ConfigurationException(
+        f"Session storage provider '{config.backend}' is not available. "
+        "Install and enable its plugin, then restart QwenPaw.",
+    )
+
+
+async def prepare_storage(config: SessionStorageConfig) -> None:
+    """Admit selected dependencies on the event loop before construction."""
+    if config.backend != "sqlite":
+        await _provider(config).admit()
+
+
+class PluginSessionStorage:
+    """Keep the provider owned until its independent connections close."""
+
+    def __init__(self, backend, config, reference, workspace_dir, registry):
+        self._backend = backend
+        self.selection = config.model_copy(deep=True)
+        self.owner_plugin_id = reference.plugin_id
+        self.workspace_dir = Path(workspace_dir).resolve()
+        self._registry = registry
+        self._close_lock = RLock()
+        self._closed = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._backend, name)
+
+    def close(self) -> None:
+        """Retain ownership on failure so shutdown/unload can be retried."""
+        with self._close_lock:
+            if not self._closed:
+                result = self._backend.close()
+                if inspect.isawaitable(result):
+                    if inspect.iscoroutine(result):
+                        result.close()
+                    raise TypeError(
+                        "Session storage close must be synchronous",
+                    )
+                if result is False:
+                    raise RuntimeError("Session storage did not close cleanly")
+                self._closed = True
+                self._registry.session_storages.pop(id(self), None)
 
 
 def create_transcript_catalog(
@@ -11,16 +85,105 @@ def create_transcript_catalog(
     *,
     recover_orphaned_turns: bool = True,
     recover_on_open: bool = True,
-) -> TranscriptCatalog:
-    """Open the current SQLite catalog; the caller owns its lifetime.
+    config: SessionStorageConfig | None = None,
+) -> SessionStorage:
+    """Create an owned instance; never fall back from a selected provider."""
+    selected = config if config is not None else storage_config(workspace_dir)
+    if selected.backend == "sqlite":
+        catalog = TranscriptCatalog(
+            workspace_dir,
+            recover_orphaned_turns=recover_orphaned_turns,
+            recover_on_open=recover_on_open,
+        )
+        catalog.selection = selected.model_copy(deep=True)
+        return catalog
 
-    Workspace startup defers recovery to ServiceManager's start hook. Readers
-    such as statistics disable recovery so they cannot settle another owner's
-    live turns or roll back its staged deletions. Keep those choices explicit
-    until backend selection and lifecycle capabilities are introduced.
-    """
-    return TranscriptCatalog(
-        workspace_dir,
-        recover_orphaned_turns=recover_orphaned_turns,
-        recover_on_open=recover_on_open,
+    from jsonschema import Draft202012Validator, ValidationError
+    from ...plugins.registry import PluginRegistry
+
+    reference = _provider(selected)
+    with reference.sync_invocation() as spec:
+        Draft202012Validator.check_schema(spec.config_schema)
+        try:
+            Draft202012Validator(spec.config_schema).validate(selected.options)
+        except ValidationError:
+            # ValidationError includes the rejected value, possibly a secret.
+            raise ConfigurationException(
+                f"Invalid options for session storage '{selected.backend}'",
+            ) from None
+        backend = spec.create(
+            SessionStorageContext(
+                workspace_dir=Path(workspace_dir),
+                options=deepcopy(selected.options),
+                recover_orphaned_turns=recover_orphaned_turns,
+                recover_on_open=recover_on_open,
+            ),
+        )
+        required = {
+            name
+            for contract in SessionStorage.__mro__
+            for name, method in vars(contract).items()
+            if not name.startswith("_") and callable(method)
+        }
+        if any(
+            not callable(getattr(backend, name, None))
+            or inspect.iscoroutinefunction(getattr(backend, name))
+            for name in required
+        ):
+            close = getattr(backend, "close", None)
+            if callable(close) and not inspect.iscoroutinefunction(close):
+                close()
+            raise ConfigurationException(
+                f"Session storage '{selected.backend}' has an incomplete API",
+            )
+        registry = PluginRegistry()
+        managed = PluginSessionStorage(
+            backend,
+            selected,
+            reference,
+            workspace_dir,
+            registry,
+        )
+        registry.session_storages[id(managed)] = managed
+        return managed
+
+
+def live_session_storage(workspace_dir: str | Path):
+    """Resolve active ownership without opening a second writer."""
+    from ...plugins.registry import PluginRegistry
+
+    path = Path(workspace_dir).resolve()
+    for workspace in PluginRegistry().projector.workspaces():
+        if Path(workspace.workspace_dir).resolve() == path:
+            store = getattr(workspace, "transcript_store", None)
+            if store is not None:
+                return store
+    return None
+
+
+def resolve_recall_path(workspace_dir: str | Path, **identity) -> Path | None:
+    """Route local Recall projection access through the selected backend."""
+    live = live_session_storage(workspace_dir)
+    if live is not None:
+        return live.recall_path(**identity)
+    if storage_config(workspace_dir).backend == "sqlite":
+        from .transcript_catalog import resolve_session_database_path
+
+        return resolve_session_database_path(workspace_dir, **identity)
+    raise ConfigurationException(
+        "Plugin session storage must be running before accessing Recall",
     )
+
+
+def resolve_storage_id(workspace_dir: str | Path, **identity) -> str | None:
+    """Resolve durable identity without assuming it is a database filename."""
+    live = live_session_storage(workspace_dir)
+    if live is not None:
+        try:
+            return live.storage_id_for(**identity)
+        except KeyError:
+            return None
+    if storage_config(workspace_dir).backend != "sqlite":
+        raise ConfigurationException("Plugin session storage is not running")
+    path = resolve_recall_path(workspace_dir, **identity)
+    return path.stem if path is not None else None

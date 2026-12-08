@@ -2779,6 +2779,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         *,
         activate: bool = False,
         capabilities: Optional[List[str]] = None,
+        extension_points: tuple[str, ...] = (),
         exclude: tuple[str, ...] = (),
     ) -> Dict[str, PluginRecord]:
         """Discover and load all plugins.
@@ -2791,6 +2792,8 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 :meth:`load_plugin`), so calling this twice — first
                 with ``types`` then without — is safe.
             exclude: Plugin IDs reserved for a later startup phase.
+            extension_points: Also load contributors to these host contracts,
+                even when their plugin type is outside ``types``.
             activate: Boot two-phase load keeps this False so register
                 happens before workspace projection. Other callers that
                 want a ready plugin should pass True or call
@@ -2840,6 +2843,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     and manifest.plugin_type not in types
                     and not set(capabilities or ()).intersection(
                         (manifest.sdk or {}).get("capabilities", ()),
+                    )
+                    and not any(
+                        extension.point in extension_points
+                        for extension in manifest.extensions
                     )
                 ):
                     continue
@@ -4935,6 +4942,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             instance = self.lifecycle.ensure_instance(plugin_id)
 
         if mode is not UnloadMode.SHUTDOWN:
+            self.registry.assert_session_storages_not_in_use(plugin_id)
             self.registry.assert_memory_backends_not_in_use(plugin_id)
 
         cloudpaw_cleanup = None

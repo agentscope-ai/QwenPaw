@@ -42,6 +42,7 @@ from ...installation_origin import read_plugin_origin
 from ...utils.io_utils import run_sync_io
 from ...plugins.activity import PluginBusyError
 from ...plugins.registry import MemoryBackendInUseError
+from ...plugins.session_storage import SessionStorageInUseError
 
 logger = logging.getLogger(__name__)
 
@@ -823,7 +824,7 @@ async def uninstall_plugin(
                 loaded=exc.loaded,
             ),
         ) from exc
-    except MemoryBackendInUseError as exc:
+    except (MemoryBackendInUseError, SessionStorageInUseError) as exc:
         still_loaded = loader.get_loaded_plugin(plugin_id) is not None
         raise HTTPException(
             status_code=409,
@@ -883,7 +884,7 @@ async def unload_plugin_keep_config(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PluginBusyError as exc:
         raise HTTPException(status_code=409, detail=exc.detail) from exc
-    except MemoryBackendInUseError as exc:
+    except (MemoryBackendInUseError, SessionStorageInUseError) as exc:
         still_loaded = loader.get_loaded_plugin(plugin_id) is not None
         raise HTTPException(
             status_code=409,

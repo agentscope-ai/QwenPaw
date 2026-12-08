@@ -41,8 +41,12 @@ async def test_transcript_factory_keeps_workspace_lifetime(
         return store
 
     monkeypatch.setattr(
-        "qwenpaw.app.workspace.workspace.create_transcript_catalog",
+        "qwenpaw.app.chats.storage_factory.create_transcript_catalog",
         create,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.workspace.workspace.load_agent_config",
+        lambda agent_id: AgentProfileConfig(id=agent_id, name="Agent"),
     )
     workspace = Workspace("agent-1", str(tmp_path))
     manager = workspace._service_manager

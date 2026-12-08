@@ -839,10 +839,12 @@ class PluginLifecycle:
                 ],
             )
         from .registry import MemoryBackendInUseError
+        from .session_storage import SessionStorageInUseError
 
         try:
+            self._loader.registry.assert_session_storages_not_in_use(plugin_id)
             self._loader.registry.assert_memory_backends_not_in_use(plugin_id)
-        except MemoryBackendInUseError as exc:
+        except (MemoryBackendInUseError, SessionStorageInUseError) as exc:
             return ConfigUpdateReport(
                 plugin_id=plugin_id,
                 ok=False,
