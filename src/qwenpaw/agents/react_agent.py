@@ -1363,6 +1363,10 @@ class QwenPawAgent(Agent):
                 "input token count",
                 "model only supports up to",
             ),
+            # Gateways such as Strata phrase it as "prompt (N tokens) + max
+            # tokens (M) exceeds the context (C); requests are never
+            # truncated".
+            ("max tokens", "exceeds the context"),
         )
         return any(
             all(marker in error_str for marker in marker_group)
