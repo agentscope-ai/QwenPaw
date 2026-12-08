@@ -368,6 +368,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     # --- AppServiceManager + WorkspaceRegistry ---
     app_services = None
     workspace_registry = None
+    startup_plugins_ready = asyncio.get_running_loop().create_future()
     try:
         from .app_services import AppServiceManager
         from .workspace_registry import WorkspaceRegistry
@@ -378,6 +379,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
         workspace_registry = WorkspaceRegistry(
             app_services=app_services,
+            startup_plugins_ready=startup_plugins_ready,
         )
         app.state.workspace_registry = workspace_registry
         logger.debug("Runtime infrastructure initialized")
@@ -649,6 +651,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 app=app,
                 startup=mcp_startup,
             )
+            startup_plugins_ready.set_result(None)
             try:
                 seed_errors = await provision_bundled_channels(plugin_loader)
                 for plugin_id, reason in seed_errors.items():
@@ -817,6 +820,14 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 exc_info=True,
             )
         finally:
+            if not startup_plugins_ready.done():
+                startup_plugins_ready.set_exception(
+                    RuntimeError(
+                        "Startup plugin registration did not complete",
+                    ),
+                )
+                # Observe failure even when no request is waiting for it.
+                startup_plugins_ready.exception()
             app.state.pawapp_scan_pending = False
             if not app.state.market_ready.is_set():
                 app.state.market_startup_failed = True

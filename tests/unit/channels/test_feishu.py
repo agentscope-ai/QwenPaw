@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace as NS
 import httpx
@@ -33,7 +34,15 @@ class WebSocket:
         self._conn = None
 
     async def _connect(self):
-        self._conn = NS(close=self._disconnect)
+        lost = asyncio.Event()
+        self.lose_connection = lost.set
+
+        async def recv():
+            await lost.wait()
+            raise ConnectionError(f"WebSocket closed by peer")
+
+        self._conn = NS(close=self._disconnect, recv=recv)
+        asyncio.create_task(self._receive_message_loop())
 
     async def _ping_loop(self):
         await asyncio.Event().wait()
@@ -106,7 +115,7 @@ class Api:
 
 
 @pytest_asyncio.fixture
-async def native(tmp_path, monkeypatch):
+async def native_transport(tmp_path, monkeypatch):
     if not isinstance(
         getattr(sys.modules.get("lark_oapi"), "__file__", None),
         str,
@@ -165,24 +174,28 @@ async def native(tmp_path, monkeypatch):
     monkeypatch.setattr(platform_module.httpx, "AsyncClient", http_client)
     driver = module("feishu").FeishuDriver()
     peer, identity = bind("feishu", driver, tmp_path)
-    await driver.start(
-        {
-            "app_id": "app-test",
-            "app_secret": "secret",
-            "workspace_dir": str(tmp_path),
-            "streaming_enabled": True,
-            "require_mention": True,
-        },
-    )
     try:
         yield NS(
             driver=driver,
             peer=peer,
             identity=identity.to_mapping(),
             rows=rows,
+            config={
+                f"app_id": f"app-test",
+                f"app_secret": f"secret",
+                f"workspace_dir": str(tmp_path),
+                f"streaming_enabled": True,
+                f"require_mention": True,
+            },
         )
     finally:
         await driver.stop()
+
+
+@pytest_asyncio.fixture
+async def native(native_transport):
+    await native_transport.driver.start(native_transport.config)
+    return native_transport
 
 
 def message(
@@ -500,8 +513,388 @@ async def test_stop_joins_sdk_thread_and_closes_http(native):
     assert native.driver._platform is None
 
 
+async def test_start_retries_handshake_after_joining_previous_thread(
+    native_transport,
+    monkeypatch,
+):
+    threads = []
+    connect = WebSocket._connect
+
+    async def fail_once(client):
+        threads.append(threading.current_thread())
+        if len(threads) == 1:
+            raise OSError(f"temporary handshake failure")
+        assert not threads[0].is_alive()
+        await connect(client)
+
+    monkeypatch.setattr(WebSocket, f"_connect", fail_once)
+    rt = native_transport
+    await asyncio.wait_for(rt.driver.start(rt.config), timeout=4)
+
+    assert len(threads) == 2
+    assert rt.driver._platform._ws_thread is threads[1]
+    assert [
+        params[f"platform_state"]
+        for method, params in rt.peer.notifications
+        if method == f"shared.state"
+    ] == [f"connecting", f"connecting", f"connected"]
+
+
+async def test_handshake_timeout_stops_sdk_dial_during_backoff(
+    native_transport,
+    monkeypatch,
+):
+    runner = asyncio.get_running_loop()
+    dial_cancelled = asyncio.Event()
+    reading = threading.Event()
+    connect = WebSocket._connect
+
+    async def stalled_connect(socket):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # Simulate a handshake completing as the stop request arrives.
+            await connect(socket)
+
+            async def read():
+                reading.set()
+                await asyncio.Event().wait()
+
+            socket._conn.recv = read
+            runner.call_soon_threadsafe(dial_cancelled.set)
+
+    monkeypatch.setattr(WebSocket, f"_connect", stalled_connect)
+    monkeypatch.setattr(
+        module(f"feishu", f"platform"),
+        f"_WS_CONNECT_TIMEOUT",
+        0.2,
+    )
+    monkeypatch.setattr(
+        module(f"feishu"),
+        f"FEISHU_WS_INITIAL_RETRY_DELAY",
+        60,
+    )
+    rt = native_transport
+    start = asyncio.create_task(rt.driver.start(rt.config))
+    try:
+        await asyncio.wait_for(dial_cancelled.wait(), timeout=3)
+        platform = rt.driver._platform
+        await asyncio.to_thread(platform._ws_thread.join, 2)
+        assert not platform._ws_thread.is_alive()
+        assert platform._closed and not reading.is_set() and not start.done()
+    finally:
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+
+
+async def test_failed_connected_publish_stops_socket_before_reading(
+    native_transport,
+    monkeypatch,
+):
+    runner = asyncio.get_running_loop()
+    publishing = asyncio.Event()
+    fail_publish = asyncio.Event()
+    reading = threading.Event()
+    connect = WebSocket._connect
+    rt = native_transport
+    report = rt.driver._context.set_platform_state
+
+    async def track_reads(socket):
+        await connect(socket)
+
+        async def read():
+            reading.set()
+            await asyncio.Event().wait()
+
+        socket._conn.recv = read
+
+    async def publish(state):
+        if state == f"connected":
+            publishing.set()
+            await fail_publish.wait()
+            raise OSError(f"connected notification failed")
+        await report(state)
+
+    monkeypatch.setattr(WebSocket, f"_connect", track_reads)
+    monkeypatch.setattr(rt.driver._context, f"set_platform_state", publish)
+    monkeypatch.setattr(
+        module(f"feishu"),
+        f"FEISHU_WS_INITIAL_RETRY_DELAY",
+        60,
+    )
+    start = runner.create_task(rt.driver.start(rt.config))
+    try:
+        await asyncio.wait_for(publishing.wait(), timeout=3)
+        platform = rt.driver._platform
+        assert rt.driver._require_connected() is platform
+        sdk_tick = asyncio.run_coroutine_threadsafe(
+            asyncio.sleep(0),
+            platform._ws_loop,
+        )
+        await asyncio.wait_for(asyncio.wrap_future(sdk_tick), timeout=3)
+        assert not reading.is_set()
+
+        fail_publish.set()
+        await asyncio.to_thread(platform._ws_thread.join, 2)
+        assert not platform._ws_thread.is_alive()
+        assert not reading.is_set()
+        assert not rt.driver._connected and not start.done()
+    finally:
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+
+
+async def test_cancel_start_joins_the_connecting_sdk_thread(
+    native_transport,
+    monkeypatch,
+):
+    started = asyncio.Event()
+    runner = asyncio.get_running_loop()
+
+    async def stalled_connect(_client):
+        runner.call_soon_threadsafe(started.set)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(WebSocket, f"_connect", stalled_connect)
+    rt = native_transport
+    start = asyncio.create_task(rt.driver.start(rt.config))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        platform = rt.driver._platform
+        thread, client = platform._ws_thread, platform._http_client
+    finally:
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+
+    await asyncio.wait_for(rt.driver.stop(), timeout=3)
+    assert start.cancelled()
+    assert not thread.is_alive() and client.is_closed
+    assert [
+        params[f"platform_state"]
+        for method, params in rt.peer.notifications
+        if method == f"shared.state"
+    ] == [f"connecting", f"disconnected"]
+
+
+async def test_cancel_start_before_the_sdk_loop_runs(
+    native_transport,
+    monkeypatch,
+):
+    constructing = asyncio.Event()
+    release = threading.Event()
+    dialed = threading.Event()
+    runner = asyncio.get_running_loop()
+
+    class PendingSocket(WebSocket):
+        def __init__(self, *args, **kwargs):
+            runner.call_soon_threadsafe(constructing.set)
+            release.wait(timeout=5)
+            super().__init__(*args, **kwargs)
+
+        async def _connect(self):
+            dialed.set()
+            await asyncio.Event().wait()
+
+    sdk = module(f"feishu", f"platform").lark_ws
+    monkeypatch.setattr(sdk, f"Client", PendingSocket)
+    rt = native_transport
+    start = asyncio.create_task(rt.driver.start(rt.config))
+    try:
+        await asyncio.wait_for(constructing.wait(), timeout=3)
+    finally:
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+
+    stop = asyncio.create_task(rt.driver.stop())
+    try:
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    await asyncio.wait_for(stop, timeout=3)
+    assert not dialed.is_set()
+
+
+@pytest.mark.parametrize(f"unexpected_loop_exit", [False, True])
+async def test_reconnect_joins_previous_sdk_thread(
+    native,
+    monkeypatch,
+    unexpected_loop_exit,
+):
+    platform = native.driver._platform
+    thread = platform._ws_thread
+    loop = platform._ws_loop
+    disconnected = platform._disconnected
+    close = platform._ws_client._disconnect
+    connect = WebSocket._connect
+    notification_offset = len(native.peer.notifications)
+    attempts = 0
+
+    async def close_socket():
+        nonlocal attempts
+        attempts += 1
+        if unexpected_loop_exit and attempts == 1:
+            raise OSError(f"temporary socket close failure")
+        await close()
+
+    async def connect_after_cleanup(client):
+        assert loop.is_closed()
+        assert not thread.is_alive()
+        await connect(client)
+
+    socket = platform._ws_client
+    monkeypatch.setattr(socket, f"_disconnect", close_socket)
+    monkeypatch.setattr(WebSocket, f"_connect", connect_after_cleanup)
+    if not unexpected_loop_exit:
+        monkeypatch.setattr(
+            module(f"feishu"),
+            f"FEISHU_WS_INITIAL_RETRY_DELAY",
+            0,
+        )
+    lose_connection = (
+        loop.stop if unexpected_loop_exit else socket.lose_connection
+    )
+    loop.call_soon_threadsafe(lose_connection)
+    await asyncio.wait_for(disconnected.wait(), timeout=3)
+    async with asyncio.timeout(4):
+        while platform._ws_thread is thread or not native.driver._connected:
+            await asyncio.sleep(0.01)
+
+    assert attempts == 1 + unexpected_loop_exit
+    assert loop.is_closed()
+    assert not thread.is_alive()
+    assert not platform._disconnected.is_set()
+    assert [
+        params[f"platform_state"]
+        for method, params in native.peer.notifications[notification_offset:]
+        if method == f"shared.state"
+    ] == [f"disconnected", f"connecting", f"connected"]
+
+
+async def test_stop_reports_two_failed_closes_without_waiting_for_join(
+    native,
+    monkeypatch,
+):
+    platform = native.driver._platform
+    thread = platform._ws_thread
+    socket = platform._ws_client
+    close = socket._disconnect
+    attempts = 0
+
+    async def fail_twice():
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            raise OSError(f"socket close failed")
+        await close()
+
+    monkeypatch.setattr(socket, f"_disconnect", fail_twice)
+    with pytest.raises(
+        RuntimeError,
+        match=f"Feishu SDK disconnect failed",
+    ) as failure:
+        await asyncio.wait_for(native.driver.stop(), timeout=3)
+    assert isinstance(failure.value.__cause__, OSError)
+    assert attempts == 2 and thread.is_alive()
+
+    await asyncio.wait_for(native.driver.stop(), timeout=3)
+    assert attempts == 3 and not thread.is_alive()
+
+
+@pytest.mark.parametrize(f"interrupt_cleanup", [False, True])
+async def test_stop_waits_for_inflight_close_and_retries_failure(
+    native,
+    monkeypatch,
+    interrupt_cleanup,
+):
+    platform = native.driver._platform
+    thread, loop = platform._ws_thread, platform._ws_loop
+    socket = platform._ws_client
+    close = socket._disconnect
+    request_stop = platform._request_ws_stop
+    runner = asyncio.get_running_loop()
+    closing = asyncio.Event()
+    stopped = asyncio.Event()
+    release = None
+    attempts = 0
+
+    async def fail_inflight_close():
+        nonlocal attempts, release
+        attempts += 1
+        if attempts == 1:
+            release = asyncio.Event()
+            runner.call_soon_threadsafe(closing.set)
+            await release.wait()
+            raise OSError(f"first close failed")
+        await close()
+
+    def observe_stop():
+        request_stop()
+        runner.call_soon_threadsafe(stopped.set)
+
+    monkeypatch.setattr(socket, f"_disconnect", fail_inflight_close)
+    monkeypatch.setattr(platform, f"_request_ws_stop", observe_stop)
+    loop.call_soon_threadsafe(socket.lose_connection)
+    await asyncio.wait_for(closing.wait(), timeout=3)
+    stop = asyncio.create_task(native.driver.stop())
+    try:
+        await asyncio.wait_for(stopped.wait(), timeout=3)
+        if interrupt_cleanup:
+            loop.call_soon_threadsafe(loop.stop)
+    finally:
+        loop.call_soon_threadsafe(release.set)
+    await asyncio.wait_for(stop, timeout=3)
+
+    assert attempts == 2 and not thread.is_alive()
+    assert loop.is_closed() and native.driver._platform is None
+
+
+async def test_stop_allows_thread_teardown_after_slow_close_retry(
+    native,
+    monkeypatch,
+):
+    platform = native.driver._platform
+    thread, loop = platform._ws_thread, platform._ws_loop
+    socket = platform._ws_client
+    close = socket._disconnect
+    platform_module = module(f"feishu", f"platform")
+    monkeypatch.setattr(platform_module, f"_WS_DISCONNECT_TIMEOUT", 0.2)
+    monkeypatch.setattr(platform_module, f"_WS_THREAD_JOIN_TIMEOUT", 0.2)
+    started = asyncio.Event()
+    runner = asyncio.get_running_loop()
+    sdk_tasks = []
+    attempts = 0
+
+    async def slow_close():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0.13)
+        await close()
+
+    async def sdk_task():
+        runner.call_soon_threadsafe(started.set)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.13)
+
+    def start_sdk_task():
+        sdk_tasks.append(loop.create_task(sdk_task()))
+
+    monkeypatch.setattr(socket, f"_disconnect", slow_close)
+    loop.call_soon_threadsafe(start_sdk_task)
+    await asyncio.wait_for(started.wait(), timeout=3)
+
+    await asyncio.wait_for(native.driver.stop(), timeout=3)
+
+    assert attempts == 2 and not thread.is_alive()
+    assert sdk_tasks[0].cancelled()
+    assert loop.is_closed() and native.driver._platform is None
+
+
 @pytest_asyncio.fixture
-async def reconnect(monkeypatch):
+async def reconnect(monkeypatch, request):
     """Drive real supervisor/connect code through explicitly gated attempts."""
     driver_module = module("feishu")
     driver = driver_module.FeishuDriver()
@@ -511,8 +904,13 @@ async def reconnect(monkeypatch):
     connected = asyncio.Event()
     disconnected = asyncio.Event()
     disconnected.set()
+    notification_failure = getattr(request, f"param", None)
 
     async def state(value):
+        nonlocal notification_failure
+        if value == notification_failure:
+            notification_failure = None
+            raise OSError(f"temporary state notification failure")
         states.append(value)
         if value == "connected":
             connected.set()
@@ -550,6 +948,8 @@ async def reconnect(monkeypatch):
         disconnect=disconnect,
         connect=connect,
         close=close,
+        start_receiving=lambda: None,
+        request_disconnect=lambda: None,
     )
     # _connect() and stop() need the real asyncio primitives.
     monkeypatch.setattr(
@@ -620,6 +1020,17 @@ async def test_supervisor_retries_connect_and_cleanup_failure(reconnect):
     ]
     assert rt.states[-1] == "connected"
     assert "failed" not in rt.states
+
+
+@pytest.mark.parametrize(f"reconnect", [f"disconnected"], indirect=True)
+async def test_reconnects_if_reporting_connection_loss_fails(reconnect):
+    rt = reconnect
+    _, gate = await rt.next_attempt()
+    gate.set()
+
+    await asyncio.wait_for(rt.connected.wait(), timeout=1)
+    assert rt.calls == [f"disconnect", f"connect"]
+    assert rt.states == [f"connecting", f"connected"]
 
 
 async def test_supervisor_stop_cancels_persistent_cleanup_retry(reconnect):
