@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Button, Form, Input, Modal, Select } from "@agentscope-ai/design";
+import { Button, Form, Input, Modal } from "@agentscope-ai/design";
+import { Select } from "antd";
 import type { ProviderInfo } from "../../../../../api/types/provider";
 import api from "../../../../../api";
 import { useTranslation } from "react-i18next";
