@@ -124,21 +124,45 @@ class Runtime:
             budget = harness_history.budget_for_window(
                 await asyncio.to_thread(window)
             )
-            ctx.extras["harness_public_history"] = await asyncio.to_thread(
-                self.workspace.transcript_store.public_handoff,
+            store = self.workspace.transcript_store
+            # Like an external Harness, the built-in agent is handed the turns
+            # it has not seen once. They are written into its own history
+            # ahead of this turn's input and saved with it; its covered turn
+            # is the last one it completed, so the next turn finds no gap.
+            resume = await asyncio.to_thread(
+                store.harness_resume_state, harness="qwenpaw", **identity
+            )
+            ctx.extras["harness_handoff"] = await asyncio.to_thread(
+                store.public_handoff,
                 **identity,
                 budget=budget,
+                after_turn=resume.get("covered") or 0,
                 foreign_only=True,
                 native_messages=True,
                 recall_tool="read_chat_history",
-                active_attachment_turn=(
-                    (getattr(request, "request_context", None) or {}).get(
-                        TRANSCRIPT_TURN_ID_CONTEXT_KEY
-                    )
-                    if request.channel == "console" and current
-                    and any(part.type == "file" for part in current.content or ())
-                    else None
-                ),
+            )
+            # Files sent with this message are named for this turn only.
+            uploads_turn = (
+                (getattr(request, "request_context", None) or {}).get(
+                    TRANSCRIPT_TURN_ID_CONTEXT_KEY
+                )
+                if request.channel == "console" and current
+                and any(part.type == "file" for part in current.content or ())
+                else None
+            )
+            ctx.extras["harness_public_history"] = (
+                await asyncio.to_thread(
+                    store.public_handoff,
+                    **identity,
+                    budget=budget,
+                    after_turn=harness_history.UPLOADS_ONLY,
+                    foreign_only=True,
+                    native_messages=True,
+                    recall_tool="read_chat_history",
+                    active_attachment_turn=uploads_turn,
+                )
+                if uploads_turn
+                else []
             )
         hooks = self.workspace.plugins.hook_registry
 

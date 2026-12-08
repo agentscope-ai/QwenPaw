@@ -84,6 +84,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Marks messages that a Harness hand-off wrote into this history.
+HARNESS_HANDOFF_KEY = "harness_handoff"
+
 
 _VIDEO_COUNT_LIMIT_RE = re.compile(
     r"\bat most (\d+) video(?:\(s\)|s)?(?!\w)",
@@ -335,6 +338,7 @@ class QwenPawAgent(Agent):
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
     _harness_public_history: list[tuple[str, str]] | None = None
+    _harness_handoff: list[tuple[str, str]] | None = None
     _harness_prior_ids: frozenset[str] = frozenset()
 
     def __init__(
@@ -355,6 +359,7 @@ class QwenPawAgent(Agent):
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
         harness_public_history: list[tuple[str, str]] | None = None,
+        harness_handoff: list[tuple[str, str]] | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -365,6 +370,7 @@ class QwenPawAgent(Agent):
         self._agent_config = agent_config
         self._request_context = dict(request_context or {})
         self._harness_public_history = harness_public_history
+        self._harness_handoff = harness_handoff
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
         if any(
@@ -644,7 +650,12 @@ class QwenPawAgent(Agent):
         answer ``400 MissingParameter: input.content.text``.  Sessions
         poisoned before the save-time guard existed heal here.
         """
-        if getattr(self, "_harness_public_history", None) is not None:
+        if (
+            getattr(self, "_harness_public_history", None) is not None
+            or getattr(self, "_harness_handoff", None) is not None
+        ):
+            # Copies the old session bridge wrote for other Harnesses. Their
+            # turns now arrive once through the hand-off below instead.
             self.state.context = [
                 msg
                 for msg in self.state.context
@@ -1465,9 +1476,37 @@ class QwenPawAgent(Agent):
     async def _handle_incoming_messages(
         self, msgs: Msg | list[Msg] | None
     ) -> None:
+        if self._harness_handoff:
+            self._write_harness_handoff(self._harness_handoff)
         if self._harness_public_history:
             self._harness_prior_ids = frozenset(m.id for m in self.state.context)
         await super()._handle_incoming_messages(msgs)
+
+    def _write_harness_handoff(self, parts: list[tuple[str, str]]) -> None:
+        """Write the turns other Harnesses completed into this history once.
+
+        They go ahead of this turn's input under their original roles, as
+        plain text, and are saved with the turn like any other message. The
+        same hand-off is not written twice: a turn that is regenerated, or
+        retried after its state was saved, finds it already in place.
+        """
+        digest = hashlib.sha256(
+            json.dumps(parts, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if any(
+            (msg.metadata or {}).get(HARNESS_HANDOFF_KEY) == digest
+            for msg in self.state.context
+        ):
+            return
+        self.state.context.extend(
+            Msg(
+                name="history",
+                role=role,
+                content=[TextBlock(type="text", text=text)],
+                metadata={HARNESS_HANDOFF_KEY: digest},
+            )
+            for role, text in parts
+        )
 
     async def _prepare_model_input(self) -> dict[str, Any]:
         """Freeze local images before they enter a provider request."""

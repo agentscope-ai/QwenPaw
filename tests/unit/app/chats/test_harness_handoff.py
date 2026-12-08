@@ -642,3 +642,46 @@ def test_budget_follows_the_reader_window():
     assert budget_for_window(1_000_000) == HANDOFF_BUDGET_BYTES
     assert budget_for_window(8192) == 16 * 1024
     assert budget_for_window(None) == budget_for_window(0) == HANDOFF_BUDGET_BYTES
+
+
+def test_built_in_agent_is_handed_only_the_turns_it_missed(catalog, tmp_path):
+    from qwenpaw.app.chats.harness_history import UPLOADS_ONLY
+
+    def gap():
+        covered = catalog.harness_resume_state(**CHAT, harness="qwenpaw")["covered"]
+        return covered, catalog.public_handoff(
+            **CHAT, budget=16 * 1024, after_turn=covered, foreign_only=True,
+            native_messages=True, recall_tool="read_chat_history",
+        )
+
+    write(catalog, "t1", "qwenpaw", [said("u1", "Q1-own"), said("a1", "A1-own", "assistant")])
+    write(catalog, "t2", "claude-code", [said("u2", "Q2-missed"), said("a2", "A2-missed", "assistant")])
+    write(catalog, "t3", "codex", [said("u3", "Q3-missed"), said("a3", "A3-missed", "assistant")])
+    covered, parts = gap()
+    assert covered == 1
+    text = "\n\n".join(t for _, t in parts)
+    assert [role for role, _ in parts] == ["user", "assistant", "user", "assistant"]
+    assert text.startswith(
+        "<system-info>\n[chat history] The turns below happened in this chat since your last turn."
+    )
+    assert "Q1-own" not in text and all(
+        value in text for value in ("Q2-missed", "A2-missed", "Q3-missed", "A3-missed")
+    )
+    # Once the built-in agent completes a turn, the next one has nothing to add.
+    write(catalog, "t4", "qwenpaw", [said("u4", "继续"), said("a4", "A4", "assistant")])
+    assert gap() == (4, [])
+    # A file on the message being sent is named for that turn only.
+    media = tmp_path / "media"
+    media.mkdir()
+    upload = save_console_upload(tmp_path, media, "notes.txt", "text/plain", b"body")
+    catalog.start_turn(**CHAT, turn_id="t5", harness="qwenpaw")
+    message = said("u5", "看附件")
+    message.content.append(FileContent(file_url=str(upload)))
+    catalog.upsert_message(**CHAT, turn_id="t5", ordinal=0, message=message)
+    [(role, note)] = catalog.public_handoff(
+        **CHAT, budget=16 * 1024, after_turn=UPLOADS_ONLY, foreign_only=True,
+        native_messages=True, recall_tool="read_chat_history", active_attachment_turn="t5",
+    )
+    assert role == "user" and note.startswith("<system-info>\n[chat uploads]")
+    assert "— seq=#5.0.1 role=user kind=attachment current=true" in note
+    assert "Q2-missed" not in note
