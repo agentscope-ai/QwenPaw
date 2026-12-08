@@ -7,6 +7,7 @@ import {
 import { ChatSessionActivation } from "./components/ChatSessionActivation";
 import { ChatSessionTransition } from "./components/ChatSessionTransition";
 import SdkRef from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Ref";
+import SdkInput from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/Input";
 /**
  * Installed-SDK protocol integration, NOT browser/backend/model E2E.
  *
@@ -24,7 +25,14 @@ import SdkRef from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Ref";
  * Run: npm run test:run -- src/pages/Chat/sdkSessionLifecycle.integration.test.tsx
  */
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,6 +68,22 @@ import sessionApi from "./sessionApi";
 import { createSdkSessionAdapter } from "./sdkSessionAdapter";
 import { cancelSdkChatRequest } from "./sdkCancellation";
 import { useChatAnywhereCommandDispatcher } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/useChatAnywhereEventEmitter";
+
+vi.mock("@agentscope-ai/design", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ConfigProvider: (await import("antd")).ConfigProvider,
+}));
+
+vi.mock("@agentscope-ai/icons", async (importOriginal) => {
+  const icons = await importOriginal<Record<string, unknown>>();
+  return new Proxy(icons, {
+    has: (target, key) =>
+      Reflect.has(target, key) || String(key).startsWith("Spark"),
+    get: (target, key) =>
+      Reflect.get(target, key) ??
+      (String(key).startsWith("Spark") ? () => null : undefined),
+  });
+});
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -181,6 +205,7 @@ function mountHost(
   observeIdle = false,
   withRetryTransition = false,
   borrowQueueEntry = false,
+  renderComposer = false,
 ) {
   let probe!: Probe;
   const sdkRef = {
@@ -267,6 +292,26 @@ function mountHost(
         controller,
       };
     });
+    if (renderComposer) {
+      return (
+        <SdkInput
+          onSubmit={(data, options) => {
+            fixture.trace.push("composer-submit");
+            const submission = controller.handleSubmit(data, options);
+            pendingSubmissions.push(
+              Promise.resolve(submission).catch(() => {}),
+            );
+            return submission;
+          }}
+          onCancel={controller.handleCancel}
+          queue={{
+            items: [],
+            isOwner: true,
+            onEnqueue: controller.enqueueQueuedInput,
+          }}
+        />
+      );
+    }
     return withRetryTransition ? <div data-testid="sdk-loader-probe" /> : null;
   }
 
@@ -1356,6 +1401,66 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
 });
 
 describe("late first-send creation with the published SDK", () => {
+  it("shows and sends one first message when the send button is clicked rapidly", async () => {
+    const gate = deferred();
+    gates.push(gate);
+    const host = mountHost(fixture, gate, true, false, true, true);
+    await waitFor(() => expect(host.loaded.length).toBeGreaterThan(0));
+    await act(() => host.current().newChat());
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "First message" } });
+    const send = document.querySelector<HTMLButtonElement>(
+      'button[class*="-sender-actions-btn"]',
+    )!;
+    expect(send).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(send);
+      fireEvent.click(send);
+      fireEvent.click(send);
+    });
+    await waitFor(() => expect(fixture.create).toHaveBeenCalledOnce());
+    expect(input).toHaveValue("First message");
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    expect(
+      host
+        .current()
+        .messages.getSessionMessages(B)
+        .filter((m) => m.role === "user"),
+    ).toHaveLength(1);
+    expect(
+      fixture.trace.filter((event) => event === "composer-submit"),
+    ).toHaveLength(1);
+  });
+
+  it("allows retrying the same draft after its request fails", async () => {
+    const host = mountHost(fixture, undefined, true, false, true, true);
+    await waitFor(() => expect(host.loaded.length).toBeGreaterThan(0));
+    await act(() => host.current().newChat());
+    fixture.transport.mockImplementationOnce(async () => {
+      throw new Error("Temporary network failure");
+    });
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Retry this message" } });
+    const send = document.querySelector<HTMLButtonElement>(
+      'button[class*="-sender-actions-btn"]',
+    )!;
+
+    await act(async () => fireEvent.click(send));
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    await waitFor(() => expect(host.current().input.getLoading()).toBe(false));
+    expect(input).toHaveValue("Retry this message");
+
+    await act(async () => fireEvent.click(send));
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledTimes(2));
+    expect(
+      fixture.trace.filter((event) => event === "composer-submit"),
+    ).toHaveLength(2);
+    expect(JSON.stringify(fixture.transport.mock.calls[1][0].input)).toContain(
+      "Retry this message",
+    );
+  });
+
   it.each([false, true])(
     "does not steal selection after switching away (return to blank=%s)",
     async (backToBlank) => {
