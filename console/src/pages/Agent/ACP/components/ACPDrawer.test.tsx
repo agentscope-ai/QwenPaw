@@ -52,6 +52,7 @@ function Fixture({
     trusted: false,
     args: [],
     env: {},
+    model: "mock-model",
     tool_parse_mode: "call_title" as const,
     stdio_buffer_limit_bytes: 1048576,
   };
@@ -70,6 +71,16 @@ function Fixture({
 }
 describe("ACP connection editor", () => {
   beforeEach(() => vi.clearAllMocks());
+  it("renders the optional model field", () => {
+    render(
+      <Fixture
+        onClose={vi.fn()}
+        onSubmit={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    expect(screen.getByLabelText("acp.model")).toHaveValue("mock-model");
+  });
+
   it("keeps a failed save open and exposes the trusted-execution explanation", async () => {
     const onClose = vi.fn(),
       onSubmit = vi.fn().mockResolvedValue(false);
