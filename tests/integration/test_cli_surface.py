@@ -200,15 +200,24 @@ def test_cli_doctor_runs(
             timeout=120,
         )
     except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout or b""
-        stderr = exc.stderr or b""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode("utf-8", errors="replace")
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", errors="replace")
-        stdout = redact_sensitive_text(stdout[-3000:])
-        stderr = redact_sensitive_text(stderr[-3000:])
-        pytest.fail(f"doctor timed out\nstdout:\n{stdout}\nstderr:\n{stderr}")
+        stdout = exc.stdout or ""
+        stderr = exc.stderr or ""
+        stdout_text = (
+            stdout.decode("utf-8", errors="replace")
+            if isinstance(stdout, bytes)
+            else stdout
+        )
+        stderr_text = (
+            stderr.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes)
+            else stderr
+        )
+        stdout_text = redact_sensitive_text(stdout_text[-3000:])
+        stderr_text = redact_sensitive_text(stderr_text[-3000:])
+        pytest.fail(
+            f"doctor timed out\nstdout:\n{stdout_text}\n"
+            f"stderr:\n{stderr_text}",
+        )
 
     # Diagnostics may flag the intentionally unconfigured model.
     assert proc.returncode in (0, 1), proc.stderr
