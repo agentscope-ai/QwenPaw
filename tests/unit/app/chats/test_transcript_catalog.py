@@ -1406,7 +1406,7 @@ def test_public_harness_history_excludes_superseded_and_private_content(
         )["matches"][0]
         assert match["kind"] == "data" and "attachment" not in match
         reference = match["ref"]
-        assert reference.startswith("#") and f"[{reference} " in packet
+        assert reference.startswith("#") and f"— seq={reference} " in packet
         assert "current-value" in catalog.public_handoff(
             **identity, budget=2048, foreign_only=True
         )
@@ -1571,8 +1571,11 @@ def test_attachment_recall_versions_visibility_and_restart(tmp_path):
         )
         assert matches[1]["turn"] < matches[0]["turn"]
         packet = catalog.public_handoff(**identity, budget=2048)
-        assert packet.count("· user · attachment]") == 4
-        assert f"[{ref1} · user · attachment]\ndeploy.txt · text/plain" in packet
+        assert packet.count(" role=user kind=attachment\n") == 4
+        assert (
+            f"— seq={ref1} role=user kind=attachment\ndeploy.txt · text/plain"
+            in packet
+        )
         without_files = catalog.public_handoff(
             **identity, budget=2048, include_attachments=False
         )
@@ -1635,7 +1638,7 @@ def test_attachment_recall_versions_visibility_and_restart(tmp_path):
         # the later upload of the parent does not exist there.
         assert len(forked) == 1 and forked[0]["ref"] == ref1
         assert catalog.public_handoff(**child, budget=2048).count(
-            "· user · attachment]"
+            " role=user kind=attachment\n"
         ) == 3
         assert catalog.read_public_history(
             **child, ref=forked[0]["ref"], query="第七节"

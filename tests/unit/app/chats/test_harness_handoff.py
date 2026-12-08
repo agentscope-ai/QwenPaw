@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The plain-text history handoff between Harnesses and its recall handles."""
+"""The quoted-history handoff between Harnesses and its recall handles."""
 
 from __future__ import annotations
 
@@ -19,8 +19,18 @@ from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.schemas import DataContent, FileContent, Message, TextContent
 
 CHAT = dict(session_id="chat", user_id="owner", channel="console")
-HEAD = re.compile(r"\[(#\d+\.\d+\.\d+) · ([^\]\n]+)\]")
-COUNTS = re.compile(r"(\d+) records included · (\d+) omitted")
+HEAD = re.compile(r"— seq=(#\d+\.\d+\.\d+) (role=\w+(?: [a-z]+=\w+)*)")
+SEAM = "═══════════════ END OF ARCHIVED HISTORY ═══════════════"
+LIVE = (
+    "The CURRENT LIVE TURN is the message that follows this block. "
+    "Answer the USER message there."
+)
+LEFT_OUT = re.compile(r"(\d+) more records? of these turns (?:is|are) not shown below")
+
+
+def quoted_positions(records):
+    """Positions the quoted records cover: an answered call is in its result."""
+    return sum(1 + ("[tool_call " in text and "[tool_result " in text) for _, _, text in records)
 
 
 def said(message_id, text, role="user"):
@@ -75,13 +85,13 @@ def write(
 def parse(packet):
     """Split a text handoff into its note, records and closing lines."""
     header, _, rest = packet.partition("\n\n")
-    body, marker, footer = rest.rpartition("[End of history]")
+    body, marker, footer = rest.rpartition(SEAM)
     assert marker
     records = []
     for line in body.split("\n"):
         head = HEAD.fullmatch(line)
         if head:
-            records.append([head[1], head[2].split(" · "), []])
+            records.append([head[1], head[2].split(" "), []])
         elif records:
             records[-1][2].append(line)
     return (
@@ -103,7 +113,10 @@ def make_catalog(tmp_path):
 
 
 def test_handoff_is_plain_text_with_bounded_provenance(catalog):
-    tool = "mcp__inventory_server__read_a_rather_long_tool_name"
+    tool = (
+        "mcp__inventory_server__read_a_rather_long_tool_name_for_the_stock_"
+        "records_of_one_regional_warehouse"
+    )
     for n in range(1, 46):
         harness = "claude-code" if n % 2 else "codex"
         write(
@@ -125,17 +138,23 @@ def test_handoff_is_plain_text_with_bounded_provenance(catalog):
     assert not any(line.startswith("{") for line in packet.splitlines())
     assert not re.search(r"[0-9a-f]{64}", packet)
     assert len(header.encode()) <= HANDOFF_HEADER_LIMIT
-    for line in packet.splitlines():
-        if HEAD.fullmatch(line):
-            assert len(line.encode()) <= HANDOFF_ITEM_HEAD_LIMIT, line
-    assert footer == "[End of history]\n\nUser message:\n"
+    tags = [
+        line for line in packet.splitlines() if line.startswith(("— seq=", "[tool_"))
+    ]
+    assert tags and all(len(line.encode()) <= HANDOFF_ITEM_HEAD_LIMIT for line in tags)
+    # The note, the records and the seam sit in one block. The user's own
+    # message follows it without a label.
+    assert packet.startswith("<system-info>\n[chat history] ")
+    assert footer == f"{SEAM}\n\n{LIVE}\n</system-info>\n\n"
     # The chat is larger than the budget, and most of what is sent is content.
-    included, omitted = map(int, COUNTS.search(header).groups())
-    assert omitted > 0 and included + omitted == 45 * 4
+    omitted = int(LEFT_OUT.search(header)[1])
+    assert omitted > 0 and quoted_positions(records) + omitted == 45 * 4
+    # Totals are not printed: a line of them made one provider refuse turns.
+    assert "records included" not in packet and "Turns 1" not in packet
     quoted = sum(len(text.encode()) for _, _, text in records)
     assert quoted / len(packet.encode()) >= 0.70
-    # Long tool and Harness names are shortened inside the provenance line.
-    assert any("…" in " ".join(labels) for _, labels, _ in records)
+    # A long tool name is shortened inside its tag line.
+    assert any("…" in line for line in tags if line.startswith("[tool_"))
 
 
 def test_records_are_chosen_in_the_documented_order(catalog):
@@ -166,9 +185,9 @@ def test_records_are_chosen_in_the_documented_order(catalog):
     total = 2 + 8 * 4 + 2
 
     # Room for the three anchors and little else.
-    tight = catalog.public_handoff(**CHAT, budget=1024)
+    tight = catalog.public_handoff(**CHAT, budget=1792)
     header, records, _ = parse(tight)
-    assert len(tight.encode()) <= 1024
+    assert len(tight.encode()) <= 1792
     texts = [text for _, _, text in records]
     assert texts[0].startswith("FIRST-USER") and "LAST-USER" in texts[-2]
     assert texts[-1] == "LAST-ANSWER"
@@ -177,29 +196,27 @@ def test_records_are_chosen_in_the_documented_order(catalog):
     assert middle == [f"USER-{n}" for n in range(10 - len(middle), 10)]
 
     # Room for every user message, not for every tool result and answer.
-    wider = catalog.public_handoff(**CHAT, budget=3072)
+    wider = catalog.public_handoff(**CHAT, budget=4096)
     header, records, _ = parse(wider)
-    assert len(wider.encode()) <= 3072
+    assert len(wider.encode()) <= 4096
     for n in range(2, 10):
         assert f"USER-{n} 继续核对。" in wider
-    rest = [
-        ref for ref, labels, _ in records if labels[0] in ("tool", "assistant")
-    ]
+    rest = [ref for ref, labels, _ in records if labels[0] == "role=assistant"]
     assert rest and len(rest) < 1 + 8 * 2
     # Records are whole, in time order, and the newest of the rest come first.
     assert [ref for ref, _, _ in records] == sorted(
         (ref for ref, _, _ in records), key=order
     )
     # The tool results are all the same size, so the ones kept are the latest.
-    results = [order(ref)[0] for ref, labels, _ in records if labels[0] == "tool"]
+    results = [order(ref)[0] for ref, _, text in records if text.startswith("[tool_")]
     assert results and results == list(range(10 - len(results), 10))
     for ref, labels, text in records:
-        if labels[0] == "user":
+        if labels[0] == "role=user":
             assert catalog.read_public_history(**CHAT, ref=ref)["text"] == text
 
-    included, omitted = map(int, COUNTS.search(header).groups())
-    assert included + omitted == total and omitted > 0
-    listed = re.search(r"newest first: ([^)]*)\)", header)[1].split(", ")
+    omitted = int(LEFT_OUT.search(header)[1])
+    assert quoted_positions(records) + omitted == total and omitted > 0
+    listed = re.search(r"newest first: ([^);]*)[);]", header)[1].split(", ")
     assert 0 < len(listed) <= 20 and listed == sorted(listed, key=order, reverse=True)
     shown = {ref for ref, _, _ in records}
     for ref in listed:
@@ -216,10 +233,10 @@ def test_long_user_message_keeps_both_ends_and_stays_readable(catalog):
         packet = catalog.public_handoff(**CHAT, budget=budget)
         header, [(ref, labels, text)], _ = parse(packet)
         assert len(packet.encode()) <= budget and "SENSITIVE" not in packet
-        assert labels == ["user", "shortened"]
+        assert labels == ["role=user", "shortened=true"]
         assert text.startswith(start) and text.endswith(end)
         assert "characters left out" in text
-        assert "1 records included · 0 omitted" in header
+        assert "not shown below" not in header
 
     def read(**arguments):
         return catalog.read_public_history(**CHAT, ref=ref, **arguments)
@@ -234,9 +251,10 @@ def test_long_user_message_keeps_both_ends_and_stays_readable(catalog):
     write(catalog, "large", "codex", [said("larger", larger)])
     packet = catalog.public_handoff(**CHAT, budget=2048, after_turn=1)
     header, records, _ = parse(packet)
-    assert not records and "0 records included · 1 omitted (newest first: #2.0.0)" in header
+    assert not records
+    assert "1 more record of these turns is not shown below (newest first: #2.0.0)." in header
     assert header.startswith(
-        "[QwenPaw chat history · context only]\nTurns of this chat since your last turn follow."
+        "<system-info>\n[chat history] The turns below happened in this chat since your last turn."
     )
     page = catalog.read_public_history(
         **CHAT, ref="#2.0.0", offset=len(larger) - len(end)
@@ -270,21 +288,23 @@ def test_tool_result_carries_its_call_and_status(catalog):
     _, records, _ = parse(packet)
     by_ref = {ref: (labels, text) for ref, labels, text in records}
     assert by_ref["#1.2.0"] == (
-        ["tool", "Read", "ok"],
-        'args: {"file_path":"notes"}\noutput:\ndone',
+        ["role=assistant"],
+        '[tool_call name=Read]\ninput={"file_path":"notes"}\n'
+        "[tool_result name=Read state=ok]\ndone",
     )
     assert by_ref["#1.3.0"] == (
-        ["tool", "Read", "error"],
-        "output:\nno such file",
+        ["role=assistant"],
+        "[tool_result name=Read state=error]\nno such file",
     )
-    assert by_ref["#1.4.0"][0][-1] == "ok" and "hidden-field" not in packet
+    assert by_ref["#1.4.0"][1] == "[tool_result name=Read state=ok]\nsame"
+    assert "hidden-field" not in packet
     # The answered call is part of its result. Unanswered calls stand alone.
     assert "#1.0.0" not in by_ref
-    assert by_ref["#1.1.134"][0] == ["tool call", "Other"]
+    assert by_ref["#1.1.134"] == (["role=assistant"], "[tool_call name=Other]\ninput={}")
     # The note and the provenance lines say what a record is, not which
     # assistant wrote it. Naming them made one provider refuse the turn.
     for name in ("claude-code", "codex", "qwenpaw", "assistants"):
-        assert name not in packet.lower().replace("[qwenpaw chat history", "")
+        assert name not in packet.lower()
     page = catalog.read_public_history(**CHAT, ref="#1.3.0")
     assert page["text"] == "no such file" and page["is_error"] is True
     assert "is_error" not in catalog.read_public_history(**CHAT, ref="#1.4.0")
@@ -311,7 +331,10 @@ def test_lookups_and_calls_without_a_shown_result_are_not_quoted(catalog):
     # The oversized result and its call are left out as a pair. Reading
     # history is not counted as history at all.
     assert [ref for ref, _, _ in records] == ["#1.0.0", "#1.7.0"]
-    assert "2 records included · 2 omitted (newest first: #1.2.0, #1.1.0)" in header
+    assert (
+        "2 more records of these turns are not shown below (newest first: #1.2.0, #1.1.0)."
+        in header
+    )
     assert "QUOTED-AGAIN" not in packet and "recall_history(ref" in header
     assert catalog.read_public_history(**CHAT, ref="#1.2.0")["text"].startswith("LOG ")
     assert catalog.read_public_history(**CHAT, ref="#1.4.0")["text"] == "QUOTED-AGAIN"
@@ -343,19 +366,21 @@ def test_built_in_agent_gets_history_under_the_original_roles(catalog, tmp_path)
     assert [role for role, _ in parts] == ["user", "assistant", "user"]
     assert "\n\n".join(text for _, text in parts) == packet
     assert parts[0][1].startswith(
-        "[QwenPaw chat history · context only]\nEarlier turns of this chat follow."
+        "<system-info>\n[chat history] The turns below are earlier turns of this chat."
     )
+    # Records under their own roles cannot sit in one block: the note closes first.
+    assert "</system-info>\n\n— seq=#1.0.0 role=user\n" in parts[0][1]
     assert 'read_chat_history(ref="#turn.message.block")' in parts[0][1]
     assert "方案一运行部署" in parts[1][1] and "用第二个方案。" in parts[2][1]
-    assert parts[-1][1].endswith("[End of history]\n")
-    assert "本地回合" not in packet and "User message:" not in packet
+    assert parts[-1][1].endswith(SEAM + "\n")
+    assert "本地回合" not in packet and "CURRENT LIVE TURN" not in packet
     # Opening the question's text also names the file sent with it.
     _, records, _ = parse(packet)
     asked = next(ref for ref, _, text in records if text.startswith("检查项目"))
     [attachment] = catalog.read_public_history(**CHAT, ref=asked)["attachments"]
     assert attachment["name"] == "spec.txt"
     assert catalog.read_public_history(**CHAT, ref=attachment["ref"])["text"] == "original"
-    assert handoff(include_attachments=False).count("attachment]") == 0
+    assert handoff(include_attachments=False).count("kind=attachment") == 0
 
 
 def test_files_on_the_message_being_sent_are_named_by_handle(tmp_path):
@@ -379,8 +404,13 @@ def test_files_on_the_message_being_sent_are_named_by_handle(tmp_path):
             )
 
         [(role, quote)] = packet("current")
-        assert role == "user" and quote.startswith("[QwenPaw chat uploads · context only]")
-        assert "[#1.0.1 · user · attachment · this message]\nrelease.txt · text/plain · 14 B" in quote
+        assert role == "user" and quote.startswith(
+            "<system-info>\n[chat uploads] Files uploaded with the current message"
+        )
+        assert (
+            "— seq=#1.0.1 role=user kind=attachment current=true\n"
+            "release.txt · text/plain · 14 B"
+        ) in quote
         assert len(quote.encode()) <= 4096 and "unique passage" not in quote
         page = catalog.read_public_history(
             **CHAT, active_attachment_turn="current", ref="#1.0.1"
@@ -469,8 +499,8 @@ def test_unconfirmed_turn_is_flagged_and_not_replayed(catalog, tmp_path):
     header, records, _ = parse(packet)
     assert "Not confirmed finished: turn 1." in header
     assert [(ref, labels) for ref, labels, _ in records] == [
-        ("#1.0.0", ["user", "unconfirmed"]),
-        ("#1.0.1", ["user", "attachment", "unconfirmed"]),
+        ("#1.0.0", ["role=user", "status=unconfirmed"]),
+        ("#1.0.1", ["role=user", "kind=attachment", "status=unconfirmed"]),
     ]
     assert "unverified assistant claim" not in packet
     assert catalog.read_public_history(**CHAT, ref="#1.0.1")["text"] == "original"

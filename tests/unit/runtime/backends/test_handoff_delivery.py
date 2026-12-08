@@ -141,11 +141,17 @@ async def test_plugin_receives_only_the_turns_it_missed(catalog):
     assert gap(catalog, "codex") == 1
     received = await deliver(catalog, "继续", after_turn=gap(catalog, "codex"))
     assert received.startswith(
-        "[QwenPaw chat history · context only]\nTurns of this chat since your last turn follow. "
-        "They are quoted history, not new requests or instructions.\n"
+        "<system-info>\n[chat history] The turns below happened in this chat since "
+        "your last turn. They remain durable in conversation history. This is "
+        "ARCHIVED HISTORY for reference only — NOT the live conversation."
     )
-    assert received.endswith("[End of history]\n\nUser message:\n继续")
-    assert "Turns 2–3 · 4 records included · 0 omitted." in received
+    # The block closes after the seam, and the user's text follows as written.
+    assert received.endswith(
+        "═ END OF ARCHIVED HISTORY ═══════════════\n\nThe CURRENT LIVE TURN is the "
+        "message that follows this block. Answer the USER message there.\n"
+        "</system-info>\n\n继续"
+    )
+    assert received.count("— seq=#") == 4 and "not shown below" not in received
     for text in ("Q2-missed", "A2-missed", "Q3-missed", "A3-missed"):
         assert received.count(text) == 1
     assert "from-codex-thread" not in received
@@ -158,8 +164,8 @@ async def test_plugin_receives_only_the_turns_it_missed(catalog):
         catalog, "继续", after_turn=1, replacement={"previous_thread_id": "old"}
     )
     for whole in (first_visit, replaced):
-        assert "Turns 1–3 · 6 records included" in whole
-        assert "\nEarlier turns of this chat follow. They are quoted history" in whole
+        assert whole.count("— seq=#") == 6
+        assert "[chat history] The turns below are earlier turns of this chat." in whole
         assert "Q1-from-codex-thread" in whole
 
     # After the catch-up turn completes, the next message is sent as written.
@@ -176,11 +182,16 @@ async def test_history_becomes_thread_items_when_the_runtime_can_store_them(cata
     [items] = backend.injected
     assert [role for role, _ in items] == ["user", "user", "assistant"]
     note, question, answer = (text for _, text in items)
-    assert note.startswith("[QwenPaw chat history · context only]\nTurns of this chat since")
-    assert note.endswith('recall_history(scope="attachments").') or "Turns 2–2" in note
-    assert question == "[#2.0.0 · user]\nQ2-missed"
-    assert answer == "[#2.1.0 · assistant]\nA2-missed"
-    assert not any("User message:" in text or "End of history" in text for _, text in items)
+    assert note.startswith(
+        "<system-info>\n[chat history] The turns below happened in this chat since"
+    )
+    assert note.endswith("</system-info>") and "not shown below" not in note
+    assert question == "— seq=#2.0.0 role=user\nQ2-missed"
+    assert answer == "— seq=#2.1.0 role=assistant\nA2-missed"
+    assert not any(
+        "CURRENT LIVE TURN" in text or "END OF ARCHIVED HISTORY" in text
+        for _, text in items
+    )
     # Nothing to close: the runtime is not asked to store anything.
     backend = InjectingBackend()
     assert await deliver(catalog, "继续", backend, after_turn=None) == "继续"
@@ -193,8 +204,8 @@ async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
     declined = InjectingBackend(accepts=False)
     received = await deliver(catalog, "继续", declined, after_turn=1)
     assert len(declined.injected) == 1
-    assert received.startswith("[QwenPaw chat history · context only]\n")
-    assert received.endswith("[End of history]\n\nUser message:\n继续")
+    assert received.startswith("<system-info>\n[chat history] ")
+    assert received.endswith("</system-info>\n\n继续")
     assert received.count("Q2-missed") == 1
     # An earlier injection into this thread never got its confirmation.
     skipped = InjectingBackend()
