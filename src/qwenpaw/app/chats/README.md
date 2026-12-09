@@ -42,7 +42,7 @@ Use the existing SDK `extensions` capability. For example, `plugin.json`:
   "id": "my-storage",
   "version": "1.0.0",
   "entry": {"backend": "main.py"},
-  "sdk": {"version": "1.0", "capabilities": ["extensions"]},
+  "sdk": {"version": "1.2", "capabilities": ["extensions"]},
   "extensions": [
     {"point": "qwenpaw.session_storage", "id": "database"}
   ]
@@ -76,6 +76,16 @@ class Plugin:
 
 plugin = Plugin()
 ```
+
+`SessionStorageSpec.api_version` defaults to 1. The version-1 operation set is
+fixed: incompatible changes require a new contract version, rather than adding
+required methods to version 1. Unsupported versions fail before the factory
+runs. Contract and result types can be imported from
+`qwenpaw.plugins.session_storage`; provider authors need not import chat
+implementation modules. `TranscriptMessage` is the persisted message model
+used by this contract, distinct from the lightweight SDK messaging values.
+The example above deliberately selects the reference
+implementation, rather than demonstrating an independent database backend.
 
 `SessionStorageSpec.config_schema` declares accepted options (by default an
 empty object). The factory receives `SessionStorageContext`: workspace path,
@@ -111,7 +121,11 @@ The provider owns thread safety, connection management and transactions:
   credentials in error text. Async methods returning coroutines are unsupported.
 
 The workspace owns one instance, reuses it on reload, and closes it after its
-users drain. Factories must clean up on failure. A failed `close()` retains
+users drain. Host-owned handles expose an explicit, read-only `selection`;
+providers are not responsible for supplying it. Checkpoint and statistics
+fallbacks borrow a live plugin instance and never construct another one.
+Offline SQLite fallbacks disable startup and orphaned-turn recovery.
+Factories must clean up on failure. A failed `close()` retains
 ownership so shutdown can retry. Reloading, disabling, uninstalling or updating
 the provider is blocked while storage remains open. Application shutdown may
 run plugin hooks before closing workspaces: each returned store must therefore
@@ -135,13 +149,23 @@ two SQLite interoperability requirements:
 
 Workspace backup calls the selected provider, validates its portable export,
 and excludes stale local transcript files. Plugin-backed workspaces must be
-running to create a backup. **Restoring an archive selects built-in SQLite**;
+running to create a backup. All selected providers are checked before any
+workspace is archived; a stopped provider fails the complete backup with its
+agent ID, instead of silently producing a partial backup.
+**Restoring an archive selects built-in SQLite**;
 the archive is self-contained and does not overwrite the original external
 database. Moving restored data back to an external backend is a provider-side
 migration, not an automatic operation.
+
+Backup metadata records which agents were exported from plugins, so the
+restore dialog can warn before selecting SQLite for those agents.
 
 The built-in implementation remains the reference for these semantics.
 `tests/unit/plugins/test_session_storage.py` exercises a separately loaded
 provider with storage outside the workspace, including portable restoration
 and refusal to unload before a successful close. Existing conversation tests
-continue to cover the SQLite behavior.
+continue to cover the SQLite behavior. This fixture proves host routing and
+ownership, not that an independent PostgreSQL or other database implementation
+satisfies every transaction and recovery requirement. Such providers need their
+own backend-specific conformance and integration tests; there is no complete
+backend certification helper in this change.

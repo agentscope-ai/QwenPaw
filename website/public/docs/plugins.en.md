@@ -60,6 +60,60 @@ post-install verification. The `sdk` declaration does not select a separate depe
 installer or protection policy. See [Dependency Management](#dependency-management)
 for the shared installation rules and timeout configuration.
 
+## Session storage plugins
+
+The `qwenpaw.session_storage` extension lets a provider own persistence for one
+agent workspace. It uses the existing `extensions` capability; it does not
+replace memory storage or create a generic database driver framework.
+
+Declare SDK version `1.2` or later with the `extensions` capability. Add
+`{"point": "qwenpaw.session_storage", "id": "database"}` in the
+manifest's `extensions` list and register a factory:
+
+```python
+from qwenpaw.plugins.session_storage import SESSION_STORAGE, SessionStorageSpec
+from .backend import open_storage  # Your implementation of SessionStorage.
+
+
+def register(ctx):
+    ctx.register_extension(
+        SESSION_STORAGE,
+        SessionStorageSpec("database", open_storage, api_version=1),
+    )
+```
+
+Call this from your plugin's `register` method. Set `session_storage.backend`
+to `<plugin-id>/database` in `agent.json`; `config_schema` on the spec declares
+accepted options. The context supplies the workspace path, copied options and
+recovery flags. Declare extension dependency requirements through `requires`.
+Factories run after admission and before plugin startup hooks. They must be
+synchronous and return an independently owned, thread-safe instance.
+
+Import `SessionStorage`, its reader/writer protocols, `SessionStorageError` and
+snapshot/page types from `qwenpaw.plugins.session_storage`. The contract covers
+turn atomicity, identity isolation, runtime revisions, steering, forks,
+deletion recovery, Recall and snapshots. API version 1 fixes these operations;
+incompatible changes require another contract version, not silently adding
+required methods to version 1. Unknown versions are rejected before factory
+execution. The host-owned selection is not a provider-supplied attribute.
+
+Only workspace startup constructs a plugin backend. Secondary consumers borrow
+it without closing it; offline access does not open another plugin writer.
+Reload reuses the instance; provider replacement/unload is blocked until close
+succeeds. Application shutdown may dispose plugin hooks first, so connections
+must remain usable independently until the workspace closes them.
+
+Providers must currently supply a local SQLite Recall projection and portable
+SQLite checkpoint/workspace exports. A workspace archive restores into SQLite;
+it is not an external database restore. No PostgreSQL implementation or
+automatic cross-backend migration is included. The SQLite-backed integration
+fixture tests host routing and ownership, not independent database conformance.
+Provider authors must additionally test their own transactions, concurrency,
+crash recovery and snapshot conversion against the contract.
+
+See [configuration](./config#session-storage) and the
+[complete contract and implementation notes](https://github.com/agentscope-ai/QwenPaw/blob/main/src/qwenpaw/app/chats/README.md).
+
 ## Write a tool
 
 Save this as `hello-sdk/main.py`:
