@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """Immutable agent revisions with shared fields and replayable deltas."""
 
+import json
 from copy import deepcopy
 
-from .revision_objects import _canonical, _digest, _read_object, _write_object
+from .revision_objects import _canonical, _read_object, _write_object
 
 CODEC = "agent-delta-v1"
 _MEMORY = ("state", "middle_context", "qwenpaw_auto_memory_turn_state")
@@ -87,11 +88,9 @@ def _apply(value, operations):
 
 
 def _read_checked(connection, content_hash, codecs):
-    actual, value = _read_object(connection, content_hash)
+    actual, value = _read_object(connection, content_hash, verify_hash=True)
     if actual not in codecs:
         raise ValueError("invalid agent object codec")
-    if _digest(f"{actual}\0{_canonical(value)}") != content_hash:
-        raise ValueError("agent object hash mismatch")
     return actual, value
 
 
@@ -101,6 +100,8 @@ def _load(connection, content_hash, codec):
 
 def write_agent(connection, agent, *, parent=None, previous=None):
     """Diff against the prior runtime, without replaying historical states."""
+    # Compare keys in their persisted JSON form, including numeric keys.
+    agent = json.loads(_canonical(agent))
     if parent is not None:
         codec, value = _read_checked(connection, parent, ("json-v1", CODEC))
         if codec == "json-v1":

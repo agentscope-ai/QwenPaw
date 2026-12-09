@@ -2,6 +2,7 @@
 """Regression tests for context identity at completed turn boundaries."""
 
 import asyncio
+import json
 import sqlite3
 from copy import deepcopy
 from contextlib import closing
@@ -385,6 +386,77 @@ def test_turn_context_exists_matches_read_turn_context(tmp_path):
 
 def _write_full_agent(connection, agent, **kwargs):
     return _write_object(connection, value=agent)
+
+
+@pytest.mark.parametrize("legacy_base", [False, True])
+@pytest.mark.parametrize("field", ["config", "scroll", "seen"])
+def test_agent_numeric_keys_survive_append_rebuild_and_fork(
+    tmp_path,
+    monkeypatch,
+    legacy_base,
+    field,
+):
+    path = tmp_path / "numeric.db"
+    states = []
+    with closing(TranscriptStore(path)) as store:
+        for index, values in enumerate(
+            ({2: "two", 10: "ten"}, {10: "changed", 3: "three"}),
+        ):
+            agent = {"config": {}, "scroll": {}, "state": {"context": []}}
+            if field == "seen":
+                agent["state"]["middle_context"] = {
+                    "qwenpaw_auto_memory_turn_state": {"seen": values},
+                }
+            else:
+                agent[field] = {"by_step": values}
+            state = {"agent": agent}
+            states.append(json.loads(json.dumps(state)))
+            store.start_turn(**IDENTITY, turn_id=str(index))
+            with monkeypatch.context() as patch:
+                if legacy_base and index == 0:
+                    patch.setattr(
+                        context_revisions,
+                        "write_agent",
+                        _write_full_agent,
+                    )
+                store.write_runtime_state(
+                    **IDENTITY,
+                    turn_id=str(index),
+                    state=state,
+                )
+            store.finish_turn(
+                session_id="session",
+                turn_id=str(index),
+                status="completed",
+            )
+            store.rebuild_projections()
+            assert store.read_runtime_state(**IDENTITY).state == states[-1]
+            if index == 0:
+                originals = store._conn.execute(
+                    "SELECT * FROM content_objects",
+                ).fetchall()
+        for row in originals:
+            assert (
+                store._conn.execute(
+                    "SELECT * FROM content_objects WHERE content_hash = ?",
+                    (row[0],),
+                ).fetchone()
+                == row
+            )
+        for index, expected in enumerate(states):
+            assert _saved_context(path, str(index)) == expected
+            with closing(TranscriptStore(tmp_path / f"child-{index}.db")) as c:
+                c.fork_completed_turn_from(
+                    source_path=path,
+                    source_session_id="session",
+                    source_chat_id="source",
+                    turn_id=str(index),
+                    target_session_id="session",
+                    target_user_id="user",
+                    target_channel="console",
+                )
+                c.rebuild_projections()
+                assert c.read_runtime_state(**IDENTITY).state == expected
 
 
 @pytest.mark.parametrize("legacy_base", [False, True])

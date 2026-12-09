@@ -45,6 +45,8 @@ def _write_object(
 def _read_object(
     connection: sqlite3.Connection,
     content_hash: str,
+    *,
+    verify_hash: bool = False,
 ) -> tuple[str, Any]:
     row = connection.execute(
         "SELECT codec, payload FROM content_objects WHERE content_hash = ?",
@@ -52,4 +54,11 @@ def _read_object(
     ).fetchone()
     if row is None:
         raise ValueError("revision object is missing")
-    return str(row[0]), json.loads(bytes(row[1]).decode("utf-8"))
+    codec, payload = str(row[0]), bytes(row[1])
+    if verify_hash:
+        actual_hash = hashlib.sha256(
+            codec.encode("utf-8") + b"\0" + payload,
+        ).hexdigest()
+        if actual_hash != content_hash:
+            raise ValueError("revision object hash mismatch")
+    return codec, json.loads(payload.decode("utf-8"))
