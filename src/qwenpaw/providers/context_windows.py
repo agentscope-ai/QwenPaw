@@ -77,11 +77,20 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     #     is 204.8k. Legacy M2.5/M2.1/M2 keep the conservative default.) -----
     ("minimax-m3", 1_000_000),
     ("minimax-m2.7", 204_800),
+    # --- Zhipu GLM (windows vary across generations: 4.5v is 64k, 4.6v is
+    #     128k, 4.6/4.7/5/5.1 are 200k, and 5.2/5.3/5.4 are 1M) -------------
+    (f"glm-5.4", 1_000_000),
+    (f"glm-5.3", 1_000_000),
+    (f"glm-5.2", 1_000_000),
+    (f"glm-5.1", 200_000),
+    (f"glm-5", 200_000),
+    (f"glm-4.7", 200_000),
+    (f"glm-4.6v", 128_000),
+    (f"glm-4.6", 200_000),
+    (f"glm-4.5v", 64_000),
     # --- Others -------------------------------------------------------------
     ("kimi-k3", 1_000_000),
     ("kimi-k2", 262_144),
-    ("glm-5.2", 1_000_000),
-    ("glm-4.6", 200_000),
     ("grok-4-fast", 2_000_000),
     ("grok-4", 256_000),
 )
