@@ -2,18 +2,26 @@
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
 """Conversation commands must share normal turns' model-selection scope."""
 
+import logging
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.message import Msg, TextBlock
+from agentscope.model import ChatModelBase
 from agentscope.state import AgentState
 
+from qwenpaw.agents import model_factory
 from qwenpaw.agents.command_handler import CommandHandler
 from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.exceptions import ProviderError
+from qwenpaw.providers import hub_managed
+from qwenpaw.providers.provider import ModelInfo
+from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.runtime import builtin_commands
 from qwenpaw.runtime.builder import AgentBuilder
 
@@ -223,3 +231,462 @@ async def test_standalone_system_prompt_reports_session_model(
     assert "powered by M2" in text
     assert "powered by M1" not in text
     assert config.active_model.model == "M1"
+
+
+class _StopAfterPrecheck(RuntimeError):
+    """Sentinel raised once AgentBuilder passes model pre-validation."""
+
+
+async def test_builder_incomplete_override_keeps_valid_agent_model(
+    tmp_path,
+    monkeypatch,
+):
+    """Incomplete request overrides must not mask a valid agent model."""
+    agent_slot = ModelSlotConfig(provider_id=f"agent-p", model=f"agent-m")
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=agent_slot,
+    )
+    ctx = SimpleNamespace(
+        workspace=SimpleNamespace(
+            chat_manager=None,
+            memory_manager=None,
+            workspace_dir=str(tmp_path),
+            plugins=None,
+        ),
+        workspace_dir=tmp_path,
+        agent_id=f"agent",
+        session_id=f"s",
+        request=SimpleNamespace(
+            channel=f"console",
+            user_id=f"u",
+            model_slot_override={f"model": f"s"},
+            request_context={},
+        ),
+        extras={},
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.config.config.load_agent_config",
+        lambda _: config,
+    )
+    monkeypatch.setattr(
+        ProviderManager,
+        f"get_instance",
+        lambda: SimpleNamespace(get_active_model=lambda: None),
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda _ws: (_ for _ in ()).throw(_StopAfterPrecheck()),
+    )
+
+    with pytest.raises(_StopAfterPrecheck):
+        await AgentBuilder().build(ctx)
+
+    assert ctx.agent_config.active_model == agent_slot
+
+
+async def test_builder_global_model_fallback_offloads_manager_init(
+    tmp_path,
+    monkeypatch,
+):
+    """Cold-start ProviderManager.get_instance() runs on a worker thread."""
+    caller_thread = threading.get_ident()
+    init_threads: list[int] = []
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=None,
+    )
+    ctx = SimpleNamespace(
+        workspace=SimpleNamespace(
+            chat_manager=None,
+            memory_manager=None,
+            workspace_dir=str(tmp_path),
+            plugins=None,
+        ),
+        workspace_dir=tmp_path,
+        agent_id=f"agent",
+        session_id=f"s",
+        request=SimpleNamespace(
+            channel=f"console",
+            user_id=f"u",
+            request_context={},
+        ),
+        extras={},
+    )
+
+    def record_get_instance():
+        init_threads.append(threading.get_ident())
+        return SimpleNamespace(
+            get_active_model=lambda: ModelSlotConfig(
+                provider_id=f"global-p",
+                model=f"global-m",
+            ),
+        )
+
+    monkeypatch.setattr(
+        f"qwenpaw.config.config.load_agent_config",
+        lambda _: config,
+    )
+    monkeypatch.setattr(
+        ProviderManager,
+        f"get_instance",
+        record_get_instance,
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda _ws: (_ for _ in ()).throw(_StopAfterPrecheck()),
+    )
+
+    with pytest.raises(_StopAfterPrecheck):
+        await AgentBuilder().build(ctx)
+
+    assert init_threads
+    assert all(tid != caller_thread for tid in init_threads)
+
+
+class _StubChatModel(ChatModelBase):
+    """Minimal ChatModelBase for AgentBuilder fallback tests."""
+
+    def __init__(self, model_id: str) -> None:
+        super().__init__(
+            credential=None,
+            model=model_id,
+            parameters=ChatModelBase.Parameters(),
+            stream=True,
+            context_size=32768,
+        )
+        self.formatter = None
+
+    async def __call__(self, *args, **kwargs):
+        raise NotImplementedError
+
+
+def _make_capability_provider(
+    provider_id: str,
+    model_id: str,
+    *,
+    enabled: bool,
+    supports_image: bool,
+):
+    info = ModelInfo(
+        id=model_id,
+        name=model_id,
+        supports_image=supports_image,
+        supports_video=False,
+        supports_multimodal=supports_image,
+    )
+    return SimpleNamespace(
+        id=provider_id,
+        name=provider_id,
+        enabled=enabled,
+        models=[info],
+        extra_models=[],
+        all_models=lambda: [info],
+        get_model_info=lambda mid: info if mid == model_id else None,
+        resolve_model_info=lambda mid: info if mid == model_id else None,
+        validate_chat_model=lambda _mid: None,
+        get_chat_model_instance=lambda mid: _StubChatModel(mid),
+        get_context_size=lambda _mid: 32768,
+        get_max_input_length=lambda _mid: 32768,
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        f"disabled_supports_image",
+        f"global_supports_image",
+        f"expect_text_only_hint",
+    ),
+    [
+        (False, True, False),
+        (True, False, True),
+    ],
+)
+async def test_builder_fallback_prompt_uses_effective_model_capabilities(
+    tmp_path,
+    monkeypatch,
+    caplog,
+    disabled_supports_image: bool,
+    global_supports_image: bool,
+    expect_text_only_hint: bool,
+):
+    """Disabled-provider fallback builds prompt hints from the active model."""
+    monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+    disabled_slot = ModelSlotConfig(
+        provider_id=f"disabled-p",
+        model=f"disabled-m",
+    )
+    global_slot = ModelSlotConfig(
+        provider_id=f"global-p",
+        model=f"global-m",
+    )
+    providers = {
+        f"disabled-p": _make_capability_provider(
+            f"disabled-p",
+            f"disabled-m",
+            enabled=False,
+            supports_image=disabled_supports_image,
+        ),
+        f"global-p": _make_capability_provider(
+            f"global-p",
+            f"global-m",
+            enabled=True,
+            supports_image=global_supports_image,
+        ),
+    }
+    manager = SimpleNamespace(
+        active_model=global_slot,
+        get_active_model=lambda: global_slot,
+        get_provider=providers.get,
+    )
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=disabled_slot,
+    )
+    ctx = SimpleNamespace(
+        workspace=SimpleNamespace(
+            chat_manager=None,
+            memory_manager=None,
+            workspace_dir=str(tmp_path),
+            plugins=None,
+        ),
+        workspace_dir=tmp_path,
+        agent_id=f"agent",
+        agent_config=config,
+        session_id=f"s",
+        session_state=None,
+        request=SimpleNamespace(
+            channel=f"console",
+            user_id=f"u",
+            request_context={},
+        ),
+        extras={},
+    )
+    monkeypatch.setattr(
+        ProviderManager,
+        f"get_instance",
+        lambda: manager,
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(get_instance=lambda: manager),
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"_install_model_formatter",
+        lambda _model, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda _ws: None,
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.resolve_effective_skills",
+        lambda _ws, _ch: [],
+    )
+    builder = AgentBuilder()
+    monkeypatch.setattr(builder, f"_init_governor", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        builder,
+        f"_collect_driver_tools_and_prompts",
+        AsyncMock(return_value=([], [])),
+    )
+    fake_toolkit = SimpleNamespace(
+        tool_groups=[SimpleNamespace(tools=[])],
+    )
+    monkeypatch.setattr(
+        builder,
+        f"build_toolkit",
+        AsyncMock(return_value=fake_toolkit),
+    )
+    monkeypatch.setattr(builder, f"_build_offloader", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        builder,
+        f"_build_scroll_components",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(builder, f"_build_middlewares", lambda *_a, **_kw: [])
+    captured: dict = {}
+
+    def fake_agent(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            toolkit=fake_toolkit,
+            system_prompt=kwargs[f"system_prompt"],
+            model=kwargs[f"model"],
+        )
+
+    monkeypatch.setattr(f"qwenpaw.agents.react_agent.QwenPawAgent", fake_agent)
+
+    with caplog.at_level(logging.INFO):
+        agent = await builder.build(ctx)
+
+    assert agent.model.model_key == f"global-p:global-m"
+    assert captured[f"agent_config"].active_model == global_slot
+    assert ctx.agent_config.active_model == global_slot
+    assert config.active_model == disabled_slot
+    assert (
+        f"You can only understand text content" in agent.system_prompt
+    ) is expect_text_only_hint
+    assert f"model=global-p/global-m" in caplog.text
+
+
+@pytest.mark.parametrize(
+    (f"hub_supports_image", f"expect_text_only_hint"),
+    [
+        (False, True),
+        (True, False),
+    ],
+)
+async def test_builder_hub_fallback_reuses_model_info_with_single_fetch(
+    tmp_path,
+    monkeypatch,
+    hub_supports_image: bool,
+    expect_text_only_hint: bool,
+):
+    """Hub fallback builds prompt hints from model info without a 2nd fetch."""
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+    monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+    disabled_slot = ModelSlotConfig(
+        provider_id=f"disabled-p",
+        model=f"disabled-m",
+    )
+    hub_slot = ModelSlotConfig(
+        provider_id=hub_managed.PROVIDER_ID,
+        model=f"org-model",
+    )
+    disabled_provider = _make_capability_provider(
+        f"disabled-p",
+        f"disabled-m",
+        enabled=False,
+        supports_image=not hub_supports_image,
+    )
+    providers = {f"disabled-p": disabled_provider}
+    directory_calls: list[bool] = []
+    catalog = {
+        f"models": [
+            {
+                f"id": f"org-model",
+                f"name": f"Org Model",
+                f"supports_image": hub_supports_image,
+                f"supports_video": False,
+                f"input_token_limit": 128000,
+                f"output_token_limit": 4096,
+                f"supports_agent_thinking": False,
+            },
+        ],
+    }
+
+    def single_shot_directory():
+        directory_calls.append(True)
+        if len(directory_calls) > 1:
+            raise ProviderError(
+                message=f"Organization model directory unavailable",
+            )
+        return catalog
+
+    def get_provider(provider_id: str):
+        if provider_id == hub_managed.PROVIDER_ID:
+            return hub_managed.managed_provider()
+        return providers.get(provider_id)
+
+    manager = SimpleNamespace(
+        active_model=hub_slot,
+        get_active_model=lambda: pytest.fail(f"should read active_model"),
+        get_provider=get_provider,
+    )
+    config = AgentProfileConfig(
+        id=f"agent",
+        name=f"Agent",
+        active_model=disabled_slot,
+    )
+    ctx = SimpleNamespace(
+        workspace=SimpleNamespace(
+            chat_manager=None,
+            memory_manager=None,
+            workspace_dir=str(tmp_path),
+            plugins=None,
+        ),
+        workspace_dir=tmp_path,
+        agent_id=f"agent",
+        agent_config=config,
+        session_id=f"s",
+        session_state=None,
+        request=SimpleNamespace(
+            channel=f"console",
+            user_id=f"u",
+            request_context={},
+        ),
+        extras={},
+    )
+    monkeypatch.setattr(hub_managed, f"directory", single_shot_directory)
+    monkeypatch.setattr(
+        hub_managed.ManagedProvider,
+        f"get_chat_model_instance",
+        lambda _self, mid: _StubChatModel(mid),
+    )
+    monkeypatch.setattr(
+        ProviderManager,
+        f"get_instance",
+        lambda: manager,
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"ProviderManager",
+        SimpleNamespace(get_instance=lambda: manager),
+    )
+    monkeypatch.setattr(
+        model_factory,
+        f"_install_model_formatter",
+        lambda _model, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.ensure_skills_initialized",
+        lambda _ws: None,
+    )
+    monkeypatch.setattr(
+        f"qwenpaw.agents.skill_system.resolve_effective_skills",
+        lambda _ws, _ch: [],
+    )
+    builder = AgentBuilder()
+    monkeypatch.setattr(builder, f"_init_governor", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        builder,
+        f"_collect_driver_tools_and_prompts",
+        AsyncMock(return_value=([], [])),
+    )
+    fake_toolkit = SimpleNamespace(
+        tool_groups=[SimpleNamespace(tools=[])],
+    )
+    monkeypatch.setattr(
+        builder,
+        f"build_toolkit",
+        AsyncMock(return_value=fake_toolkit),
+    )
+    monkeypatch.setattr(builder, f"_build_offloader", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        builder,
+        f"_build_scroll_components",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(builder, f"_build_middlewares", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        f"qwenpaw.agents.react_agent.QwenPawAgent",
+        lambda **kwargs: SimpleNamespace(
+            toolkit=fake_toolkit,
+            system_prompt=kwargs[f"system_prompt"],
+            model=kwargs[f"model"],
+        ),
+    )
+
+    agent = await builder.build(ctx)
+
+    assert len(directory_calls) == 1
+    assert agent.model.model_key == f"hub-managed:org-model"
+    assert (
+        f"You can only understand text content" in agent.system_prompt
+    ) is expect_text_only_hint
