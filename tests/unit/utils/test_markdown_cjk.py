@@ -75,6 +75,29 @@ def test_preserves_fenced_inline_and_indented_code():
     assert normalize_cjk_emphasis(source) == expected
 
 
+def test_preserves_blockquoted_fence_but_repairs_surrounding_prose():
+    source = (
+        "> ~~~python\n"
+        '> print("**粗体。**后文")\n'
+        "> ~~~\n"
+        "> **引用。**后文\n"
+        "**正文。**后文"
+    )
+    expected = source.replace("引用。**", "引用**。").replace("正文。**", "正文**。")
+    assert normalize_cjk_emphasis(source) == expected
+
+
+def test_unclosed_nested_fence_ends_with_its_blockquote():
+    source = "> > ```md\n" "> > **代码。**后文\n" "> **引用。**后文\n" "**正文。**后文"
+    expected = source.replace("引用。**", "引用**。").replace("正文。**", "正文**。")
+    assert normalize_cjk_emphasis(source) == expected
+
+
+def test_extra_quote_marker_inside_fence_does_not_close_it():
+    source = "> ~~~\n> > ~~~\n> **代码。**后文\n> ~~~\n> **正文。**后文"
+    assert normalize_cjk_emphasis(source) == source.replace("正文。**", "正文**。")
+
+
 def test_preserves_unclosed_fenced_and_inline_code():
     unclosed_fence = "before\n```md\n**代码。**后\n"
     unclosed_inline = "before `code **示例。**后\nand more __示例！__後"
