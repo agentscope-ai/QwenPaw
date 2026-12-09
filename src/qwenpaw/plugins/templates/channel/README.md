@@ -37,7 +37,7 @@ def response_policy_for(self, target):
 
 `ResponsePolicy.text_merge_delay_ms`（1.2.0）复用宿主文本合并机制：`None` 关闭合并，`0` 在回复结束时统一发送，正整数还会在连续空闲指定毫秒后发送。启用时必须声明 `channel.text_merge.v1`。用户取消会丢弃尚未发送的缓冲文本；已经开始的平台请求不能因此撤回。
 
-`ResponsePolicy.continue_on_delivery_error`（1.2.0，默认 `False`）决定一次发送失败后是否继续消费模型事件，不代表重试或忽略失败。最终回复仍标记失败；结果未知时仍禁止同一回复继续产生副作用。平台格式、卡片内容和业务规则留在驱动。
+`ResponsePolicy.continue_on_delivery_error`（1.2.0，默认 `False`，现仅作协议兼容保留）：宿主对自动回复已统一兜底，单次投递失败不会中止模型运行；确定性失败后仍会尝试投递本轮后续消息，最终回复仍标记失败；结果未知时仍禁止同一回复继续产生副作用。平台格式、卡片内容和业务规则留在驱动。
 
 声明 `channel.run_events.v1` 后，`ChannelDriver.on_run(ch, event)`（1.2.0）接收已有的 `qwenpaw.plugins.channels.ChannelRunEvent`。`start/running` 在宿主接纳并准备处理后发出，`end` 提供 `completed/failed/cancelled`；主动发送与入队前拒绝不生成运行事件。`run_id` 是本渠道一次处理的编号，`target` 是公开回复目标的 `key`。群共享会话中，`user_id` 可以是共享身份，`sender_id/acl_sender_id` 仍表示平台操作者。
 
