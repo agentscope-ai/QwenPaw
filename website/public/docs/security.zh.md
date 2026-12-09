@@ -580,7 +580,7 @@ governance decision: tool=Bash target="..." action=sandbox_fallback sandbox=bubb
    - 默认使用模式分析器(PatternAnalyzer),基于内置签名库
    - 支持自定义扫描策略(ScanPolicy)和规则
 3. **智能缓存** — 扫描结果基于文件修改时间(mtime)缓存,未更改的技能不会重复扫描
-4. **超时保护** — 可配置的超时时间(默认 30 秒)防止扫描无限阻塞
+4. **超时保护** — 可配置的超时时间(默认 30 秒)防止扫描无限阻塞。扫描超时会记成一条 HIGH 级别的 `SCAN_TIMEOUT` 发现：`block` 模式下拒绝安装，`warn` 模式下记一条告警
 5. **文件安全**:
    - 自动跳过符号链接,防止路径遍历攻击
    - 验证所有文件真实路径在技能目录边界内

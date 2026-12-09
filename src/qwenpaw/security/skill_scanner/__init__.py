@@ -394,6 +394,42 @@ def _store_cached_result(
 # ---------------------------------------------------------------------------
 
 
+def _timeout_result(
+    skill_name: str,
+    skill_dir: Path,
+    timeout: float,
+) -> ScanResult:
+    """Build the result reported when a scan does not finish in time.
+
+    A scan that didn't finish says nothing about whether the skill is
+    safe, so it is reported as a HIGH finding instead of being skipped.
+    """
+    return ScanResult(
+        skill_name=skill_name,
+        skill_directory=str(skill_dir),
+        findings=[
+            Finding(
+                id=f"SCAN_TIMEOUT:{skill_name}",
+                rule_id="SCAN_TIMEOUT",
+                category=ThreatCategory.POLICY_VIOLATION,
+                severity=Severity.HIGH,
+                title=f"Security scan timed out after {timeout:.0f}s",
+                description=(
+                    f"The security scan did not finish within {timeout:.0f}s,"
+                    " so the skill could not be checked."
+                ),
+                remediation=(
+                    "Increase security.skill_scanner.timeout, whitelist"
+                    " the skill if you trust it, or switch the scanner to"
+                    " warn mode."
+                ),
+                analyzer="scanner",
+            ),
+        ],
+        scan_duration_seconds=timeout,
+    )
+
+
 def scan_skill_directory(
     skill_dir: str | Path,
     *,
@@ -414,13 +450,15 @@ def scan_skill_directory(
         CRITICAL/HIGH issues.  *None* means use the configured mode
         (``block`` mode → True, ``warn`` mode → False).
     timeout:
-        Maximum seconds to wait for the scan to complete before
-        giving up and returning ``None``.  *None* reads from config.
+        Maximum seconds to wait for the scan to complete.  A scan that
+        runs longer is treated as unsafe (a HIGH ``SCAN_TIMEOUT``
+        finding) and goes through the same block/warn handling as any
+        other finding; it is not cached.  *None* reads from config.
 
     Returns
     -------
     ScanResult or None
-        ``None`` when scanning is disabled, whitelisted, or timed out.
+        ``None`` when scanning is disabled or the skill is whitelisted.
 
     Raises
     ------
@@ -450,24 +488,33 @@ def scan_skill_directory(
     else:
         scanner = _get_scanner()
 
-        with futures.ThreadPoolExecutor(max_workers=1) as executor:
+        # Not a ``with`` block: leaving one calls ``shutdown(wait=True)``,
+        # which would wait for a timed-out scan to finish anyway. A scan
+        # that is already running can't be interrupted; it finishes in
+        # the background and its result is discarded.
+        executor = futures.ThreadPoolExecutor(max_workers=1)
+        try:
             future = executor.submit(
                 scanner.scan_skill,
                 resolved,
                 skill_name=skill_name,
             )
-            try:
-                result = future.result(timeout=effective_timeout)
-            except futures.TimeoutError:
-                logger.warning(
-                    "Security scan of skill '%s' timed out after %.0fs",
-                    effective_name,
-                    effective_timeout,
-                )
-                future.cancel()
-                return None
-
-        _store_cached_result(resolved, result)
+            result = future.result(timeout=effective_timeout)
+        except futures.TimeoutError:
+            logger.warning(
+                "Security scan of skill '%s' timed out after %.0fs",
+                effective_name,
+                effective_timeout,
+            )
+            result = _timeout_result(
+                effective_name,
+                resolved,
+                effective_timeout,
+            )
+        else:
+            _store_cached_result(resolved, result)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     if not result.is_safe:
         should_block = block if block is not None else (mode == "block")
