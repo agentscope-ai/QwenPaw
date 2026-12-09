@@ -1002,10 +1002,25 @@ describe("installed SDK activation after route ownership resolution", () => {
 
       await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
       expect(resolve).toHaveBeenCalledTimes(coldResolved ? 2 : 1);
-      expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(screen.getByTestId("linked-messages")).not.toBeVisible();
       expect(
         screen.getByTestId("linked-messages").parentElement,
       ).toHaveProperty("inert", true);
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveAttribute("aria-hidden", "true");
+      expect(
+        screen.getByRole("heading", {
+          name: i18n.t("chat.routeNotFoundTitle"),
+        }),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: i18n.t("chat.newTask") }),
+      ).toBeEnabled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: i18n.t("common.retry") }),
+      ).toBeNull();
       expect(host.current().path).toBe(`/chat/${B}`);
       expect(fixture.create).not.toHaveBeenCalled();
     },
@@ -1091,10 +1106,27 @@ describe("installed SDK activation after route ownership resolution", () => {
       expect(fixture.history).toHaveBeenCalledOnce();
       await act(async () => gate.resolve());
       await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
-      expect(screen.getByTestId("linked-messages")).toBeVisible();
-      expect(
-        screen.getByTestId("linked-messages").parentElement,
-      ).toHaveProperty("inert", true);
+      const messages = screen.getByTestId("linked-messages");
+      if (status === 404) {
+        expect(messages).not.toBeVisible();
+        expect(messages.parentElement).toHaveAttribute("aria-hidden", "true");
+        expect(
+          screen.getByRole("heading", {
+            name: i18n.t("chat.routeNotFoundTitle"),
+          }),
+        ).toBeVisible();
+        expect(
+          screen.getByRole("button", { name: i18n.t("chat.newTask") }),
+        ).toBeEnabled();
+      } else {
+        expect(messages).toBeVisible();
+        expect(messages.parentElement).not.toHaveAttribute("aria-hidden");
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          i18n.t("chat.routeAmbiguous"),
+        );
+      }
+      expect(messages.parentElement).toHaveProperty("inert", true);
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(host.current().path).toBe(`/chat/${alias}`);
       expect(fixture.create).not.toHaveBeenCalled();
     },

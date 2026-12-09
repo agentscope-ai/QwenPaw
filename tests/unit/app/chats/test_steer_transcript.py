@@ -1,10 +1,89 @@
 # -*- coding: utf-8 -*-
 """Steer ownership, atomic application and replay contracts."""
 
+from contextlib import closing
+
 import pytest
 
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.schemas import Message, TextContent
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["retired", "components", "commit", "running", "cancelled"],
+)
+def test_plain_fork_hint_rejects_unready_boundary(tmp_path, invalid):
+    identity = dict(session_id="s", user_id="u", channel="console")
+    with closing(TranscriptStore(tmp_path / "hint.db")) as store:
+        store.start_turn(**identity, turn_id="first")
+        store.write_runtime_state(
+            **identity,
+            turn_id="first",
+            state={"agent": {"state": {}}},
+        )
+        store.finish_turn(
+            session_id="s",
+            turn_id="first",
+            status="cancelled" if invalid == "cancelled" else "completed",
+        )
+        revision = store._conn.execute(
+            "SELECT revision_id FROM turn_context_revision",
+        ).fetchone()[0]
+        if invalid == "retired":
+            store._append_fact(
+                event_type="migration.state_retired",
+                payload={"revision_id": revision},
+                idempotency_key=f"migration:retired:{revision}",
+                recorded_at="2026-12-09T00:00:00Z",
+            )
+        elif invalid == "components":
+            store._conn.execute("DELETE FROM revision_components")
+        elif invalid == "commit":
+            store._conn.execute(
+                "DELETE FROM event_log WHERE event_type='runtime.committed'",
+            )
+        elif invalid == "running":
+            store._conn.execute(
+                "UPDATE transcript_turns SET status='running'",
+            )
+        store._conn.commit()
+        assert not store.can_fork_turn(**identity, turn_id="first")
+
+
+def test_plain_fork_hint_does_not_bypass_actual_fork_validation(tmp_path):
+    identity = dict(session_id="s", user_id="u", channel="console")
+    with closing(TranscriptStore(tmp_path / "source.db")) as store:
+        store.start_turn(**identity, turn_id="t")
+        store.write_runtime_state(
+            **identity,
+            turn_id="t",
+            state={"agent": {"scroll": {}}},
+        )
+        store.finish_turn(session_id="s", turn_id="t", status="completed")
+        store._conn.execute(
+            "UPDATE content_objects SET payload=? WHERE codec=?",
+            (b"{}", "agent-delta-v1"),
+        )
+        store._conn.commit()
+        assert store.can_fork_turn(**identity, turn_id="t")
+        with closing(TranscriptStore(tmp_path / "child.db")) as child:
+            with pytest.raises(ValueError, match="hash mismatch"):
+                child.fork_completed_turn_from(
+                    source_path=store.path,
+                    source_session_id="s",
+                    source_chat_id="chat",
+                    turn_id="t",
+                    target_session_id="child",
+                    target_user_id="u",
+                    target_channel="console",
+                )
+            assert (
+                child._conn.execute(
+                    "SELECT COUNT(*) FROM session_runtime",
+                ).fetchone()[0]
+                == 0
+            )
 
 
 def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
