@@ -178,6 +178,16 @@ describe("RestoreBackupModal", () => {
     expect(ok).toBeEnabled();
   });
 
+  it("warns before restoring plugin sessions as SQLite", async () => {
+    apiMocks.getBackup.mockResolvedValue(
+      makeDetail({ sqlite_session_exports: ["agent-a"] }),
+    );
+    renderModal();
+    expect(
+      await screen.findByText("backup.sessionStorageRestoreWarning"),
+    ).toBeInTheDocument();
+  });
+
   it("shows an error alert and keeps OK disabled when the detail fails", async () => {
     const user = userEvent.setup();
     apiMocks.getBackup.mockRejectedValue(new Error("gone"));

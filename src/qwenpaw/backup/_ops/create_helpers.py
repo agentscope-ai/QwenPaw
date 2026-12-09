@@ -234,6 +234,7 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
     valid_agents: list[tuple[str, Any]],
     progress_callback=None,
     stop_event=None,
+    sqlite_session_exports: list[str] | None = None,
 ) -> bool:
     """Add each agent's workspace directory to the zip.
 
@@ -249,6 +250,30 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
             raise BackupCancelled()
 
     total = len(valid_agents)
+    from ...app.chats.storage_factory import (
+        live_session_storage,
+        storage_config,
+    )
+    from ...exceptions import ConfigurationException
+
+    # Validate all selected providers before writing any workspace. A complete
+    # backup must not silently omit an explicitly selected stopped workspace.
+    plugin_stores = {}
+    for aid, ref in valid_agents:
+        if stop_event and stop_event.is_set():
+            return False
+        ws = Path(ref.workspace_dir).expanduser().resolve()
+        store = live_session_storage(ws)
+        selection = (
+            store.selection if store is not None else storage_config(ws)
+        )
+        if selection.backend != "sqlite":
+            if store is None:
+                raise ConfigurationException(
+                    f"Start workspace '{aid}' before backing up plugin storage; "
+                    "no backup was published",
+                )
+            plugin_stores[aid] = store
     logger.info(
         "Backing up %d agent(s): %s",
         total,
@@ -264,20 +289,12 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
 
         ws = Path(ref.workspace_dir).expanduser().resolve()
         if ws.is_dir():
-            from ...app.chats.storage_factory import (
-                live_session_storage,
-                storage_config,
-            )
-
-            store = live_session_storage(ws)
-            selection = getattr(store, "selection", storage_config(ws))
-            if selection.backend != "sqlite":
-                if store is None:
-                    raise RuntimeError(
-                        "Start the workspace before backing up plugin storage",
-                    )
+            store = plugin_stores.get(aid)
+            if store is not None:
                 if not _add_plugin_workspace(zf, aid, ws, store, stop_event):
                     return False
+                if sqlite_session_exports is not None:
+                    sqlite_session_exports.append(aid)
                 continue
             manifest = _session_manifest(ws)
             file_count = 0
@@ -475,6 +492,7 @@ def add_files_to_zip(
         valid_agents,
         progress_callback,
         stop_event,
+        sqlite_session_exports=meta.sqlite_session_exports,
     ):
         return []
 

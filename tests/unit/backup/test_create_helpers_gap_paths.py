@@ -35,7 +35,10 @@ def _meta(**overrides) -> SimpleNamespace:
         "include_skill_pool": False,
     }
     scope.update(overrides)
-    return SimpleNamespace(scope=SimpleNamespace(**scope))
+    return SimpleNamespace(
+        scope=SimpleNamespace(**scope),
+        sqlite_session_exports=[],
+    )
 
 
 # ---------------------------------------------------------------------------
