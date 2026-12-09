@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Browser regressions for chat-history scrolling."""
+"""Browser regressions for chat history and step-group layout."""
 from __future__ import annotations
 
 import json
@@ -175,6 +175,76 @@ def _register_chat_routes(
             route.fallback()
 
     page.route("**/api/chats**", handle)
+
+
+@pytest.mark.ui_smoke
+@pytest.mark.chat
+def test_step_group_header_keeps_its_layout_when_toggled(page: Page) -> None:
+    """The completed step group keeps the same full-width header."""
+    _register_api_mocks(page)
+    _register_chat_routes(page)
+    tool_call = {"call_id": "layout-demo", "name": "layout_tool"}
+    messages = [
+        {
+            "id": "step-request",
+            "role": "user",
+            "type": "message",
+            "content": [{"type": "text", "text": "Show a tool step"}],
+        },
+        {
+            "id": "step-call",
+            "role": "assistant",
+            "type": "plugin_call",
+            "status": "completed",
+            "content": [{
+                "type": "data", "data": {**tool_call, "arguments": "{}"},
+            }],
+        },
+        {
+            "id": "step-answer",
+            "role": "assistant",
+            "type": "message",
+            "status": "completed",
+            "content": [{"type": "text", "text": "The step is complete."}],
+        },
+    ]
+    page.route(
+        re.compile(rf"/api/chats/{CHAT_ID}(?:\?|$)"),
+        lambda route: route.fulfill(json={"messages": messages, "status": "idle"}),
+    )
+    page.add_init_script(
+        "localStorage.setItem('qwenpaw_auth_token', 'scroll-smoke-token');"
+        "localStorage.setItem('qwenpaw_assistant_message_display_mode',"
+        "                     'process-collapsed');",
+    )
+    ChatPage(page).goto(f"{config.server.base_url}/chat/{CHAT_ID}")
+    page.locator(ChatPage.CHAT_INPUT).first.wait_for(state="visible")
+    group = page.locator('[class*="collapsedSteps"]:visible').first
+    closed_header = group.locator('[class$="-accordion-group-header-close"]')
+    open_header = group.locator('[class$="-accordion-group-header-open"]')
+    expect(closed_header).to_be_visible()
+    closed_box = closed_header.bounding_box()
+    assert closed_box is not None
+    assert closed_box["width"] == pytest.approx(
+        group.evaluate("(element) => element.clientWidth"), abs=0.5,
+    )
+    closed_padding = closed_header.evaluate(
+        "(element) => getComputedStyle(element).paddingLeft",
+    )
+    expect(group).to_have_css("border-top-width", "1px")
+    closed_header.click()
+    expect(open_header).to_be_visible()
+    expect(group.get_by_text("layout_tool")).to_be_visible()
+    open_box = open_header.bounding_box()
+    assert open_box is not None
+    assert closed_box["width"] == pytest.approx(open_box["width"], abs=0.5)
+    assert closed_box["height"] == pytest.approx(open_box["height"], abs=0.5)
+    expect(open_header).to_have_css("padding-left", closed_padding)
+    expect(group).to_have_css("border-top-width", "1px")
+    open_header.click()
+    expect(closed_header).to_be_visible()
+    expect(group.get_by_text("layout_tool")).to_have_count(0)
+    expect(group).to_have_css("border-top-width", "1px")
 
 
 @pytest.mark.ui_smoke

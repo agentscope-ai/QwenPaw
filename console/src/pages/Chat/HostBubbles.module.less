@@ -60,24 +60,26 @@
 .collapsedSteps {
   // Stay inside the bubble's paint boundary: content-visibility on the SDK
   // bubble clips a negatively offset header, including its left border.
+  box-sizing: border-box;
   width: 100%;
   overflow-anchor: none;
+  border: 1px solid var(--app-border-subtle);
+  border-radius: 8px;
 
-  /* Closed headers add a 1px border; keep both content baselines equal. */
-  :global([class$="-accordion-group-header-close"]),
-  :global([class$="-accordion-group-header-open"]) {
-    min-height: var(--app-icon-button);
-    padding-block: calc(6px * var(--app-font-scale));
-    font-size: var(--app-font-caption);
-    line-height: 1.5;
-  }
+  // Keep the outline on this wrapper in both states.
+  > :global([class*="-accordion-group"]) {
+    border: 0;
 
-  :global([class$="-accordion-group-header-close"]) {
-    padding-left: calc(8px * var(--app-font-scale));
-  }
-
-  :global([class$="-accordion-group-header-open"]) {
-    padding-left: calc(9px * var(--app-font-scale));
+    > :global([class$="-accordion-group-header-close"]),
+    > :global([class$="-accordion-group-header-open"]) {
+      display: flex;
+      min-height: var(--app-icon-button);
+      padding-block: calc(6px * var(--app-font-scale));
+      padding-left: calc(8px * var(--app-font-scale));
+      border: 0;
+      font-size: var(--app-font-caption);
+      line-height: 1.5;
+    }
   }
 
   :global([class$="-accordion-group-header-icon"]) {
@@ -106,10 +108,6 @@
       height: 1em;
       transform: none;
     }
-  }
-
-  :global([class$="-accordion-group-open"]) {
-    border: 0;
   }
 
   :global(.dark-mode) & {
