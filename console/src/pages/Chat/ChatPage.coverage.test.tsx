@@ -22,6 +22,7 @@ import sessionApi from "./sessionApi";
 import { getSenderTextareaFromTarget } from "./utils";
 import { stopBackgroundQueue } from "./backgroundQueueRegistry";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
+import { harnessRegistry } from "@/plugins/harnesses";
 import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
@@ -43,6 +44,7 @@ const {
   mockSetSessionMessages,
   mockGetApiUrl,
   mockSelectedAgent,
+  mockAgentBackend,
   mockSetSelectedAgent,
   mockGetTranscriptionProviderType,
   mockCopyText,
@@ -71,6 +73,7 @@ const {
   mockSetSessionMessages: vi.fn(),
   mockGetApiUrl: vi.fn((p: string) => `http://localhost:3000${p}`),
   mockSelectedAgent: vi.fn(() => "default"),
+  mockAgentBackend: vi.fn(() => "qwenpaw"),
   mockSetSelectedAgent: vi.fn(),
   mockGetTranscriptionProviderType: vi.fn(),
   mockCopyText: vi.fn().mockResolvedValue(undefined),
@@ -232,7 +235,9 @@ vi.mock("@/stores/agentStore", () => {
       return mockSelectedAgent();
     },
     setSelectedAgent: mockSetSelectedAgent,
-    agents: [{ id: "default", name: "Default", backend: "qwenpaw" }],
+    get agents() {
+      return [{ id: "default", name: "Default", backend: mockAgentBackend() }];
+    },
     setLastChatId: vi.fn(),
     getLastChatId: vi.fn(() => null),
     removeLastChatId: vi.fn(),
@@ -634,6 +639,7 @@ describe("ChatPage coverage", () => {
     mockGetSessionMessages.mockReset().mockReturnValue([]);
     mockSetSessionMessages.mockReset();
     mockSelectedAgent.mockReturnValue("default");
+    mockAgentBackend.mockReturnValue("qwenpaw");
     mockFetchActiveLoopMode.mockClear();
     mockSessionProjectDirectory.mockClear();
     mockApprovalLevelToggle.mockClear();
@@ -3179,17 +3185,42 @@ describe("ChatPage coverage", () => {
   });
 
   // ── actions config ─────────────────────────────────────────────────────
-  it("actions keep host regenerate and hide SDK replace/right", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-    await act(async () => {});
+  it.each([
+    { backend: "qwenpaw", handoff: false, legacyReplace: false },
+    { backend: "codex", handoff: true, legacyReplace: false },
+    { backend: "qoder", handoff: false, legacyReplace: true },
+  ])(
+    "uses the correct regenerate action for $backend",
+    async ({ backend, handoff, legacyReplace }) => {
+      mockAgentBackend.mockReturnValue(backend);
+      mockRequiresQwenPawModel.mockReturnValue(backend === "qwenpaw");
+      harnessRegistry.syncCatalog([
+        {
+          id: backend,
+          label: backend,
+          plugin_id: backend === "qwenpaw" ? null : backend,
+          status: "available",
+          capabilities: { session_handoff: handoff },
+          config_fields: [],
+        },
+      ]);
+      try {
+        renderWithProviders(<ChatPage />, { initialEntries: ["/chat"] });
+        await screen.findByTestId("chat-ui");
+        await act(async () => {});
 
-    expect(capturedOptions?.actions?.replace).toBe(false);
-    expect(capturedOptions?.actions?.right).toBe(false);
-    expect(capturedOptions?.actions?.list).toHaveLength(3);
-  });
+        const actions = capturedOptions?.actions;
+        expect(actions?.replace).toBe(legacyReplace);
+        expect(actions?.right).toBe(false);
+        const regenerate = actions.list.filter(
+          (action: { key?: string }) => action.key === "regenerate",
+        );
+        expect(regenerate).toHaveLength(handoff ? 1 : 0);
+      } finally {
+        act(() => harnessRegistry.syncCatalog([]));
+      }
+    },
+  );
 
   // ── customToolRenderConfig ─────────────────────────────────────────────
   it("customToolRenderConfig is defined", async () => {

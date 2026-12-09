@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Bot, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -21,7 +21,6 @@ import { ModelPickerPopover } from "./ModelPickerPopover";
 interface Props extends SessionThinkingScope {
   backendChoices?: ReactNode;
   backendLabel?: string;
-  focusHarness?: string;
   locked?: boolean;
   externalBackend?: BackendModelSettings;
   advisor?: boolean;
@@ -30,7 +29,6 @@ interface Props extends SessionThinkingScope {
 export function SessionModelPicker({
   backendChoices,
   backendLabel,
-  focusHarness,
   locked,
   externalBackend,
   advisor = false,
@@ -38,9 +36,6 @@ export function SessionModelPicker({
 }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (focusHarness) setOpen(true);
-  }, [focusHarness]);
   const isNative = !externalBackend && !advisor;
   const native = useSessionThinking(scope, isNative);
   const hasExternalModels = externalBackend?.capabilities?.model_selection;

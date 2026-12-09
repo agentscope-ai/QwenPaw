@@ -589,7 +589,6 @@ async def test_legacy_session_reopens_with_same_identity_and_clears(runtime):
     # rebuild from public history until the host has a verified binding.
     async with second.prepare_turn(call, None) as managed:
         assert managed.thread_id != "native-old"
-        assert managed.verified_receipt is None
         assert "thread/resume" not in dict(runtime.processes[-1].requests)
     binding = HarnessThreadBinding(managed.namespace, managed.thread_id)
     await second.verify_thread(call, binding=binding)

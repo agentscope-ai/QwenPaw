@@ -1897,10 +1897,7 @@
         "missing": "Chưa cài đặt",
         "disabled": "Đã tắt",
         "failed": "Kích hoạt thất bại"
-      },
-      "configureOnly": "Cấu hình",
-      "configureOnlyNamed": "Chỉ cấu hình {{name}}",
-      "inspecting": "Đang cấu hình {{name}}. Trò chuyện mặc định dùng {{current}}."
+      }
     },
     "create": "Tạo Agent",
     "createTitle": "Tạo Agent mới",

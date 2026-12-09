@@ -534,10 +534,7 @@
         "missing": "未インストール",
         "disabled": "無効",
         "failed": "有効化に失敗"
-      },
-      "configureOnly": "設定のみ",
-      "configureOnlyNamed": "{{name}} の設定のみ",
-      "inspecting": "{{name}} を設定中です。チャットの既定値は {{current}} です。"
+      }
     },
     "create": "エージェントを作成",
     "createTitle": "新しいエージェントを作成",

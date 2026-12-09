@@ -250,9 +250,7 @@ export default function HarnessSettingsPage() {
           <Plus size={16} />
           {t("harnessSettings.add")}
         </Link>
-        {state?.fromChat && (
-          <HarnessReturnLink candidate={selected?.id} fromConnection />
-        )}
+        {state?.fromChat && <HarnessReturnLink setupHarness={selected?.id} />}
       </header>
       {error && (
         <p role="alert">

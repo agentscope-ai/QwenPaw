@@ -439,9 +439,6 @@ class HarnessPreparedTurn:
     namespace: str
     thread_id: str
     handle: Any = field(repr=False, compare=False)
-    verified_receipt: str | None = None
-    max_handoff_bytes: int | None = None
-    verified_complete: bool = False
 
     def __post_init__(self):
         if not all(
@@ -451,8 +448,6 @@ class HarnessPreparedTurn:
             raise SDKError(
                 "A prepared turn requires a native namespace and thread ID"
             )
-        if self.max_handoff_bytes is not None and self.max_handoff_bytes < 0:
-            raise SDKError("Invalid target handoff budget")
 
 
 class HarnessSwitchingBackend(Protocol):

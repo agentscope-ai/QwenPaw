@@ -44,6 +44,7 @@ vi.mock("@/api/modules/agents", () => ({
 vi.mock("@/api/modules/harness", () => ({
   harnessApi: {
     listModels: vi.fn(),
+    status: vi.fn(),
   },
 }));
 
@@ -93,6 +94,63 @@ describe("BackendModelSelector", () => {
       id: "codex-agent",
       name: "Codex Agent",
     });
+  });
+
+  it("opens on demand after setup and offers to reconnect an unsigned-in Harness", async () => {
+    vi.mocked(harnessApi.status).mockResolvedValue({
+      installed: true,
+      authenticated: false,
+      requires_authentication: true,
+    });
+    const choose = vi.fn();
+    const configure = vi.fn();
+    renderWithProviders(
+      <SessionModelPicker
+        agentId="codex-agent"
+        sessionId="s"
+        externalBackend={{
+          backendId: "codex",
+          capabilities: { model_selection: true },
+        }}
+        backendChoices={
+          <SessionBackendChoices
+            catalog={[
+              {
+                id: "codex",
+                label: "Codex",
+                plugin_id: "codex-plugin",
+                config_fields: [],
+                status: "available",
+                capabilities: { session_handoff: true },
+              },
+            ]}
+            selected="codex"
+            agentDefault="qwenpaw"
+            disabled={false}
+            saving={false}
+            setupHarness="codex"
+            onSelect={choose}
+            onConfigure={configure}
+          />
+        }
+      />,
+    );
+    const trigger = screen.getByRole("button", {
+      name: "harnessSettings.chooseForChat",
+    });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog");
+    const reconnect = await within(dialog).findByRole("button", {
+      name: "harnessSettings.continueSetup",
+    });
+    const choice = within(dialog).getByRole("button", { name: "Codex" });
+    expect(choice).toHaveAttribute("aria-disabled", "true");
+    expect(choice).not.toHaveFocus();
+    fireEvent.click(choice);
+    expect(choose).not.toHaveBeenCalled();
+    fireEvent.click(reconnect);
+    expect(configure).toHaveBeenCalledWith("codex");
   });
 
   it.each([null, "codex-mini"])(

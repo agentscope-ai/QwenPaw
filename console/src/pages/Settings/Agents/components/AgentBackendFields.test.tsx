@@ -234,7 +234,7 @@ describe("AgentBackendFields", () => {
     expect(currentForm.getFieldValue("backend")).toBe("second");
   });
 
-  it("keeps a non-default backend's edits when changing the default and reopening its settings", () => {
+  it("submits edits to both backends after switching the default there and back", async () => {
     rows = [descriptor("codex", "first-owner")];
     harnessRegistry.syncCatalog(rows);
     harnessRegistry.register("first-owner", {
@@ -257,37 +257,23 @@ describe("AgentBackendFields", () => {
       name: /agent.backend.nativeTitle/,
     });
     fireEvent.click(thirdParty);
-    const codex = screen.getByRole("button", { name: "codex" });
-    fireEvent.click(
-      screen.getByRole("button", { name: "agent.backend.configureOnlyNamed" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "codex" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Executable" }), {
       target: { value: "/opt/codex" },
     });
-    expect(native).toHaveAttribute("aria-pressed", "true");
-    expect(currentForm.getFieldValue("backend_settings")).toEqual({
-      native: true,
-    });
-    expect(currentForm.getFieldValue("other_backend_settings")).toEqual({
-      codex: { binary: "/opt/codex" },
-    });
-    fireEvent.click(codex);
-    expect(currentForm.getFieldValue("backend_settings")).toEqual({
-      binary: "/opt/codex",
-    });
-    expect(codex).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(native);
     expect(screen.queryByRole("textbox", { name: "Executable" })).toBeNull();
+    expect(await currentForm.validateFields()).toEqual({
+      backend: "qwenpaw",
+      backend_settings: { native: true },
+      other_backend_settings: { codex: { binary: "/opt/codex" } },
+    });
+
     fireEvent.click(thirdParty);
-    fireEvent.click(
-      screen.getByRole("button", { name: "agent.backend.configureOnlyNamed" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "codex" }));
     expect(screen.getByRole("textbox", { name: "Executable" })).toHaveValue(
       "/opt/codex",
     );
-    expect(currentForm.getFieldValue("backend_settings")).toEqual({
-      native: true,
-    });
   });
 
   it.each([true, false])(

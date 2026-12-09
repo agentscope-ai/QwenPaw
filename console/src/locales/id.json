@@ -1578,10 +1578,7 @@
         "missing": "Belum dipasang",
         "disabled": "Dinonaktifkan",
         "failed": "Aktivasi gagal"
-      },
-      "configureOnly": "Atur",
-      "configureOnlyNamed": "Hanya atur {{name}}",
-      "inspecting": "Mengatur {{name}}. Chat menggunakan {{current}} secara default."
+      }
     },
     "create": "Buat Agen",
     "createTitle": "Buat Agen Baru",
