@@ -1305,6 +1305,7 @@
     "runtimeRestartFailed": "Không thể khởi động lại môi trường"
   },
   "chat": {
+    "recoveryExhausted": "Đã dừng tự động kết nối lại sau nhiều lần thất bại. Hãy tải lại trang để thử lại.",
     "fork": "Tạo nhánh",
     "forkTitle": "Tạo nhánh từ lượt này?",
     "forkDescription": "Cuộc trò chuyện độc lập mới sẽ bao gồm lượt này và tất cả các lượt trước đó.",

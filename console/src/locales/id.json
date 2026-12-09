@@ -1289,6 +1289,7 @@
     "acceptInvitation": "Bergabung melalui undangan"
   },
   "chat": {
+    "recoveryExhausted": "Koneksi ulang otomatis dihentikan setelah beberapa kegagalan. Muat ulang halaman untuk mencoba lagi.",
     "fork": "Buat cabang",
     "forkTitle": "Buat cabang dari giliran ini?",
     "forkDescription": "Percakapan mandiri yang baru akan mencakup giliran ini dan semua giliran sebelumnya.",

@@ -3748,6 +3748,7 @@
     "sidebarPreview": "Itens visíveis"
   },
   "chat": {
+    "recoveryExhausted": "A reconexão automática foi interrompida após várias falhas. Atualize a página para tentar novamente.",
     "fork": "Criar ramificação",
     "forkTitle": "Criar ramificação a partir deste turno?",
     "forkDescription": "Uma nova conversa independente incluirá este turno e todos os anteriores.",
