@@ -3206,6 +3206,9 @@ async def test_remote_catalog_sync_runs_updates_in_threads(
     def update_capability() -> None:
         calls.append("capability")
 
+    def reload_capability() -> None:
+        calls.append("reload-capability")
+
     async def to_thread(func, *args, **kwargs):
         thread_calls.append(func)
         return func(*args, **kwargs)
@@ -3226,6 +3229,11 @@ async def test_remote_catalog_sync_runs_updates_in_threads(
         update_capability,
     )
     monkeypatch.setattr(
+        capability_baseline_module,
+        "reload_default_capability_registry",
+        reload_capability,
+    )
+    monkeypatch.setattr(
         provider_manager_module.asyncio,
         "to_thread",
         to_thread,
@@ -3233,12 +3241,13 @@ async def test_remote_catalog_sync_runs_updates_in_threads(
 
     await manager.sync_remote_catalogs()
 
-    assert calls == ["model", "capability"]
+    assert calls == ["model", "capability", "reload-capability"]
     assert thread_calls == [
         update_model,
         provider_manager_module.model_catalog.load_model_catalog,
         update_capability,
         manager._capability_registry.reload,
+        reload_capability,
     ]
 
 
