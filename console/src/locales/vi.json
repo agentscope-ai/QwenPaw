@@ -519,10 +519,12 @@
     },
     "pages": {
       "general": "Chung",
+      "appearance": "Giao diện",
       "navigation": "Thanh bên"
     },
     "descriptions": {
       "general": "Ngôn ngữ, giao diện và hành vi ứng dụng",
+      "appearance": "Tùy chỉnh màn hình chào mừng của cuộc trò chuyện",
       "navigation": "Khả năng hiển thị của thanh bên",
       "agents": "Hồ sơ QwenPaw, Codex và Qoder",
       "models": "Nhà cung cấp, thông tin xác thực và danh mục mô hình",
@@ -601,7 +603,57 @@
     "preview": "Xem trước",
     "previewCaption": "Thay đổi được tự động lưu",
     "removeEntry": "Bỏ {{name}}",
-    "sidebarPreview": "Mục đang hiển thị"
+    "sidebarPreview": "Mục đang hiển thị",
+    "appearance": {
+      "welcomeTitle": "Màn hình chào mừng của cuộc trò chuyện",
+      "welcomeHint": "Để trống một trường để dùng văn bản mặc định theo ngôn ngữ của bạn. Plugin có thể thay đổi bản xem trước này.",
+      "changeAvatar": "Đổi ảnh đại diện chào mừng",
+      "greeting": "Tiêu đề chào mừng",
+      "description": "Mô tả chào mừng",
+      "prompts": "Lời nhắc gợi ý",
+      "promptLimit": "Nhập tối đa 6 lời nhắc, mỗi dòng một lời nhắc và mỗi lời nhắc tối đa 160 ký tự.",
+      "backgroundTitle": "Nền màn hình chào mừng",
+      "backgroundModes": {
+        "light": "Chế độ sáng",
+        "dark": "Chế độ tối"
+      },
+      "backgroundStyles": {
+        "plain": "Đơn sắc",
+        "tint": "Sắc độ của màu nhấn",
+        "gradient": "Chuyển màu nhẹ",
+        "custom": "Màu tùy chỉnh"
+      },
+      "backgroundColors": {
+        "light": "Màu nền chế độ sáng",
+        "dark": "Màu nền chế độ tối"
+      },
+      "layoutTitle": "Bố cục màn hình chào mừng",
+      "showAvatar": "Hiện ảnh đại diện",
+      "layoutFields": {
+        "avatar_size": "Kích thước ảnh đại diện",
+        "greeting_size": "Kích thước tiêu đề",
+        "alignment": "Căn chỉnh",
+        "stacking": "Vị trí ảnh đại diện",
+        "spacing": "Khoảng cách"
+      },
+      "layoutOptions": {
+        "small": "Nhỏ",
+        "medium": "Vừa",
+        "large": "Lớn",
+        "center": "Căn giữa",
+        "left": "Căn trái",
+        "above": "Phía trên tiêu đề",
+        "beside": "Bên cạnh tiêu đề",
+        "compact": "Hẹp",
+        "comfortable": "Vừa phải",
+        "spacious": "Rộng"
+      },
+      "preview": "Xem trước",
+      "reset": "Đặt lại cài đặt chào mừng",
+      "saved": "Đã lưu cài đặt chào mừng",
+      "loadFailed": "Không thể tải cài đặt chào mừng.",
+      "saveFailed": "Không thể lưu cài đặt chào mừng."
+    }
   },
   "theme": {
     "dark": "Tối",

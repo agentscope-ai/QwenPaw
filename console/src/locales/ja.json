@@ -3369,10 +3369,12 @@
     },
     "pages": {
       "general": "一般",
+      "appearance": "外観",
       "navigation": "サイドバー"
     },
     "descriptions": {
       "general": "言語、テーマ、アプリの動作",
+      "appearance": "チャットのウェルカム画面をカスタマイズ",
       "navigation": "サイドバーの表示項目",
       "agents": "QwenPaw、Codex、Qoder のプロファイル",
       "models": "プロバイダー、認証情報、モデルカタログ",
@@ -3451,7 +3453,57 @@
     "preview": "プレビュー",
     "previewCaption": "変更は自動保存されます",
     "removeEntry": "{{name}} を削除",
-    "sidebarPreview": "表示中の項目"
+    "sidebarPreview": "表示中の項目",
+    "appearance": {
+      "welcomeTitle": "チャットのウェルカム画面",
+      "welcomeHint": "項目を空欄にすると、現在の言語の既定テキストを使用します。プラグインがこのプレビューを上書きすることがあります。",
+      "changeAvatar": "ウェルカム画面のアバターを変更",
+      "greeting": "ウェルカム見出し",
+      "description": "ウェルカム説明文",
+      "prompts": "おすすめプロンプト",
+      "promptLimit": "プロンプトは1行につき1つ、最大6件まで入力できます。各プロンプトは160文字以内です。",
+      "backgroundTitle": "ウェルカム画面の背景",
+      "backgroundModes": {
+        "light": "ライトモード",
+        "dark": "ダークモード"
+      },
+      "backgroundStyles": {
+        "plain": "無地",
+        "tint": "アクセントカラーの淡色",
+        "gradient": "淡いグラデーション",
+        "custom": "カスタムカラー"
+      },
+      "backgroundColors": {
+        "light": "ライトモードの背景色",
+        "dark": "ダークモードの背景色"
+      },
+      "layoutTitle": "ウェルカム画面のレイアウト",
+      "showAvatar": "アバターを表示",
+      "layoutFields": {
+        "avatar_size": "アバターのサイズ",
+        "greeting_size": "見出しのサイズ",
+        "alignment": "配置",
+        "stacking": "アバターの位置",
+        "spacing": "間隔"
+      },
+      "layoutOptions": {
+        "small": "小",
+        "medium": "中",
+        "large": "大",
+        "center": "中央揃え",
+        "left": "左揃え",
+        "above": "見出しの上",
+        "beside": "見出しの横",
+        "compact": "狭い",
+        "comfortable": "標準",
+        "spacious": "広い"
+      },
+      "preview": "プレビュー",
+      "reset": "ウェルカム画面の設定をリセット",
+      "saved": "ウェルカム画面の設定を保存しました",
+      "loadFailed": "ウェルカム画面の設定を読み込めませんでした。",
+      "saveFailed": "ウェルカム画面の設定を保存できませんでした。"
+    }
   },
   "chat": {
     "fork": "分岐",

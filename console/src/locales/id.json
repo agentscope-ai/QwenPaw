@@ -548,10 +548,12 @@
     },
     "pages": {
       "general": "Umum",
+      "appearance": "Tampilan",
       "navigation": "Bilah samping"
     },
     "descriptions": {
       "general": "Bahasa, tema, dan perilaku aplikasi",
+      "appearance": "Sesuaikan layar sambutan obrolan",
       "navigation": "Visibilitas bilah samping",
       "agents": "Profil QwenPaw, Codex, dan Qoder",
       "models": "Penyedia, kredensial, dan katalog model",
@@ -630,7 +632,57 @@
     "preview": "Pratinjau",
     "previewCaption": "Perubahan disimpan otomatis",
     "removeEntry": "Hapus {{name}}",
-    "sidebarPreview": "Entri terlihat"
+    "sidebarPreview": "Entri terlihat",
+    "appearance": {
+      "welcomeTitle": "Layar sambutan obrolan",
+      "welcomeHint": "Kosongkan kolom untuk memakai teks bawaan dalam bahasa Anda. Plugin dapat mengganti pratinjau ini.",
+      "changeAvatar": "Ubah avatar sambutan",
+      "greeting": "Judul sambutan",
+      "description": "Deskripsi sambutan",
+      "prompts": "Saran perintah",
+      "promptLimit": "Masukkan hingga 6 saran, satu per baris, masing-masing maksimal 160 karakter.",
+      "backgroundTitle": "Latar sambutan",
+      "backgroundModes": {
+        "light": "Mode terang",
+        "dark": "Mode gelap"
+      },
+      "backgroundStyles": {
+        "plain": "Polos",
+        "tint": "Rona aksen",
+        "gradient": "Gradasi lembut",
+        "custom": "Warna khusus"
+      },
+      "backgroundColors": {
+        "light": "Warna latar terang",
+        "dark": "Warna latar gelap"
+      },
+      "layoutTitle": "Tata letak sambutan",
+      "showAvatar": "Tampilkan avatar",
+      "layoutFields": {
+        "avatar_size": "Ukuran avatar",
+        "greeting_size": "Ukuran judul",
+        "alignment": "Perataan",
+        "stacking": "Posisi avatar",
+        "spacing": "Jarak"
+      },
+      "layoutOptions": {
+        "small": "Kecil",
+        "medium": "Sedang",
+        "large": "Besar",
+        "center": "Tengah",
+        "left": "Kiri",
+        "above": "Di atas judul",
+        "beside": "Di samping judul",
+        "compact": "Rapat",
+        "comfortable": "Sedang",
+        "spacious": "Longgar"
+      },
+      "preview": "Pratinjau",
+      "reset": "Atur ulang pengaturan sambutan",
+      "saved": "Pengaturan sambutan disimpan",
+      "loadFailed": "Pengaturan sambutan tidak dapat dimuat.",
+      "saveFailed": "Pengaturan sambutan tidak dapat disimpan."
+    }
   },
   "hub": {
     "brand": {
