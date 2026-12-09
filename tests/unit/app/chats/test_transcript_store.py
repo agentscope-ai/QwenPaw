@@ -1013,3 +1013,55 @@ def test_user_index_preserves_full_text_and_preview_identity(tmp_path):
             message_id="user",
         )
     store.close()
+
+
+def test_get_page_resolves_client_message_id_boundaries(tmp_path):
+    store = TranscriptStore(tmp_path / "client-boundary.db")
+    for idx in (1, 2, 3):
+        turn_id = f"turn-{idx}"
+        _start(store, turn_id)
+        user_msg = _message(f"msg-{idx}", f"prompt {idx}", role="user")
+        user_msg.metadata = {"qwenpaw_client_message_id": f"client-uuid-{idx}"}
+        store.upsert_message(
+            session_id="session-1",
+            turn_id=turn_id,
+            message=user_msg,
+            ordinal=0,
+        )
+        store.upsert_message(
+            session_id="session-1",
+            turn_id=turn_id,
+            message=_message(f"assistant-{idx}", f"reply {idx}", role="assistant"),
+            ordinal=1,
+        )
+        store.finish_turn(session_id="session-1", turn_id=turn_id, status="completed")
+
+    after_page = store.get_page(
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
+        after_message_id="client-uuid-1",
+        limit=1,
+    )
+    assert after_page is not None
+    assert [m.id for m in after_page.messages] == ["msg-2", "assistant-2"]
+
+    before_page = store.get_page(
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
+        before_message_id="client-uuid-3",
+        limit=1,
+    )
+    assert before_page is not None
+    assert [m.id for m in before_page.messages] == ["msg-2", "assistant-2"]
+
+    with pytest.raises(ValueError, match="boundary message not found"):
+        store.get_page(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            after_message_id="unpersisted-random-uuid",
+            limit=1,
+        )
+    store.close()

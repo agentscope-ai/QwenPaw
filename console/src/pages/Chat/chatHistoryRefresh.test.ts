@@ -1,6 +1,6 @@
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
 import { describe, expect, it } from "vitest";
-import { preserveLiveBubbleIds } from "./chatHistoryRefresh";
+import { historyCursorId, preserveLiveBubbleIds } from "./chatHistoryRefresh";
 
 type Bubble = IAgentScopeRuntimeWebUIMessage;
 
@@ -32,8 +32,8 @@ describe("preserveLiveBubbleIds", () => {
 
     expect(preserveLiveBubbleIds(previous, next)).toEqual([
       ...next.slice(0, 2),
-      { ...next[2], id: "live-user" },
-      { ...next[3], id: "live-reply" },
+      { ...next[2], id: "live-user", historyCursorId: "saved-user" },
+      { ...next[3], id: "live-reply", historyCursorId: "saved-reply" },
     ]);
     expect(next.map(({ id }) => id)).toEqual([
       "another-user",
@@ -71,5 +71,25 @@ describe("preserveLiveBubbleIds", () => {
       "live-user",
       "saved-reply",
     ]);
+  });
+
+  it("pages a refreshed live turn by its stored id, not its render id", () => {
+    const [savedUser] = preserveLiveBubbleIds(
+      [user("sdk-render-id", "receipt")],
+      [user("msg_saved", "receipt", true)],
+    ).map((bubble) => ({ ...bubble, history: true }));
+    expect(savedUser.id).toBe("sdk-render-id");
+    expect(historyCursorId(savedUser)).toBe("msg_saved");
+  });
+});
+
+describe("historyCursorId", () => {
+  it("accepts stored history ids and rejects optimistic ones", () => {
+    expect(historyCursorId({ id: "msg_saved", history: true })).toBe(
+      "msg_saved",
+    );
+    expect(historyCursorId({ id: "sdk-uuid" })).toBeUndefined();
+    expect(historyCursorId({ id: "sdk-uuid", history: false })).toBeUndefined();
+    expect(historyCursorId(undefined)).toBeUndefined();
   });
 });

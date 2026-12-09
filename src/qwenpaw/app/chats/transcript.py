@@ -2587,6 +2587,32 @@ class TranscriptStore(SteerStoreMixin):
             )
             return True
 
+    @staticmethod
+    def _find_boundary_turn_seq(
+        connection: sqlite3.Connection,
+        session_id: str,
+        boundary_id: str,
+    ) -> int | None:
+        boundary = connection.execute(
+            "SELECT t.turn_seq FROM transcript_messages m "
+            "JOIN transcript_turns t ON t.session_id = m.session_id "
+            "AND t.turn_id = m.turn_id WHERE m.session_id = ? "
+            "AND m.message_id = ? AND m.superseded_at IS NULL",
+            (session_id, boundary_id),
+        ).fetchone()
+        if boundary is None:
+            boundary = connection.execute(
+                "SELECT t.turn_seq FROM transcript_messages m "
+                "JOIN transcript_turns t ON t.session_id = m.session_id "
+                "AND t.turn_id = m.turn_id WHERE m.session_id = ? "
+                "AND m.client_message_id = ? AND m.superseded_at IS NULL "
+                "ORDER BY m.created_at DESC LIMIT 1",
+                (session_id, boundary_id),
+            ).fetchone()
+        if boundary is None:
+            return None
+        return int(boundary["turn_seq"])
+
     def get_page(
         self,
         *,
@@ -2654,17 +2680,15 @@ class TranscriptStore(SteerStoreMixin):
                 )
             )
             if before_message_id is not None:
-                boundary = connection.execute(
-                    "SELECT t.turn_seq FROM transcript_messages m "
-                    "JOIN transcript_turns t ON t.session_id=m.session_id "
-                    "AND t.turn_id=m.turn_id WHERE m.session_id=? "
-                    "AND m.message_id=? AND m.superseded_at IS NULL",
-                    (session_id, before_message_id),
-                ).fetchone()
-                if boundary is None:
+                boundary_turn_seq = self._find_boundary_turn_seq(
+                    connection,
+                    session_id,
+                    before_message_id,
+                )
+                if boundary_turn_seq is None:
                     raise ValueError("history boundary message not found")
                 before = TranscriptCursor(
-                    turn_seq=int(boundary["turn_seq"]),
+                    turn_seq=boundary_turn_seq,
                     ordinal=0,
                     snapshot_turn_seq=snapshot_turn_seq,
                     snapshot_event_seq=snapshot_event_seq,
@@ -2672,16 +2696,14 @@ class TranscriptStore(SteerStoreMixin):
             turn_sql = "SELECT t.turn_seq FROM transcript_turns t "
             after_turn_seq: int | None = None
             if after_message_id is not None:
-                boundary = connection.execute(
-                    "SELECT t.turn_seq FROM transcript_messages m "
-                    "JOIN transcript_turns t ON t.session_id = m.session_id "
-                    "AND t.turn_id = m.turn_id WHERE m.session_id = ? "
-                    "AND m.message_id = ? AND m.superseded_at IS NULL",
-                    (session_id, after_message_id),
-                ).fetchone()
-                if boundary is None:
+                boundary_turn_seq = self._find_boundary_turn_seq(
+                    connection,
+                    session_id,
+                    after_message_id,
+                )
+                if boundary_turn_seq is None:
                     raise ValueError("history boundary message not found")
-                after_turn_seq = int(boundary["turn_seq"])
+                after_turn_seq = boundary_turn_seq
                 following = connection.execute(
                     "SELECT t.turn_seq FROM transcript_turns t "
                     "WHERE t.session_id = ? AND t.turn_seq > ? "
@@ -2694,7 +2716,7 @@ class TranscriptStore(SteerStoreMixin):
                     "ORDER BY t.turn_seq ASC LIMIT ?",
                     (
                         session_id,
-                        boundary["turn_seq"],
+                        after_turn_seq,
                         snapshot_turn_seq,
                         limit,
                     ),
