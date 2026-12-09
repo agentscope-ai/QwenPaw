@@ -1,5 +1,12 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "../../../api/request";
 import { createSdkSessionAdapter } from "../sdkSessionAdapter";
 import {
@@ -10,6 +17,14 @@ import {
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  const getComputedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
+    getComputedStyle(element),
+  );
+});
 
 it("keeps the SDK surface inert and suppresses welcome until ready", async () => {
   const session = { id: "target", name: "target", messages: [] };
@@ -77,7 +92,6 @@ it("keeps the SDK mounted and inert while route ownership is pending", () => {
 });
 
 it.each([
-  [new ApiError(404, "Chat not found"), "chat.routeNotFound"],
   [new ApiError(409, "Ambiguous Chat"), "chat.routeAmbiguous"],
   [new Error("Network error"), "chat.historyLoadFailed"],
 ])("shows a route error and an interactive retry action (%s)", (error, key) => {
@@ -98,6 +112,93 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
   expect(retry).toHaveBeenCalledOnce();
 });
+
+it("offers a missing-conversation dialog after navigating within the mounted Chat page", async () => {
+  render(
+    <ChatSessionTransition
+      adapter={draftAdapter()}
+      sessionId="missing"
+      error={new ApiError(404, "missing")}
+      onRetry={vi.fn()}
+    >
+      <div>SDK surface</div>
+    </ChatSessionTransition>,
+  );
+  const newChat = vi.fn();
+  window.addEventListener("qwenpaw:sidebar-new-chat", newChat);
+  try {
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "chat.routeNotFoundTitle" },
+      { timeout: 5000 },
+    );
+    expect(within(dialog).getAllByRole("button")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "common.retry" })).toBeNull();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "chat.newTask" }),
+    );
+    expect(newChat).toHaveBeenCalledOnce();
+  } finally {
+    window.removeEventListener("qwenpaw:sidebar-new-chat", newChat);
+  }
+});
+
+it.each(["escape", "mask"])(
+  "requests a new task when dismissing a missing route via %s",
+  async (entry) => {
+    const adapter = draftAdapter();
+    const view = render(
+      <ChatSessionTransition
+        adapter={adapter}
+        sessionId="missing"
+        error={new ApiError(404, "missing")}
+        onRetry={vi.fn()}
+      >
+        <div>SDK surface</div>
+      </ChatSessionTransition>,
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(screen.queryByRole("button", { name: "common.retry" })).toBeNull();
+    const newChat = vi.fn();
+    window.addEventListener("qwenpaw:sidebar-new-chat", newChat);
+    try {
+      if (entry === "escape") {
+        fireEvent.keyDown(dialog, { key: "Escape", keyCode: 27 });
+      } else {
+        const wrap = dialog.closest(".ant-modal-wrap");
+        expect(wrap).not.toBeNull();
+        fireEvent.click(wrap!);
+      }
+      expect(newChat).toHaveBeenCalledOnce();
+      view.rerender(
+        <ChatSessionTransition adapter={adapter}>
+          <div>SDK surface</div>
+        </ChatSessionTransition>,
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.getByText("SDK surface").parentElement?.inert).toBe(false);
+    } finally {
+      window.removeEventListener("qwenpaw:sidebar-new-chat", newChat);
+    }
+  },
+);
+
+it.each([new ApiError(403, "Forbidden"), new Error("network")])(
+  "does not show a missing-conversation dialog for non-404 errors (%s)",
+  (error) => {
+    render(
+      <ChatSessionTransition
+        adapter={draftAdapter()}
+        error={error}
+        onRetry={vi.fn()}
+      >
+        <div>SDK surface</div>
+      </ChatSessionTransition>,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "common.retry" })).toBeEnabled();
+  },
+);
 
 it("offers retry when the SDK history load rejects", async () => {
   const adapter = draftAdapter();

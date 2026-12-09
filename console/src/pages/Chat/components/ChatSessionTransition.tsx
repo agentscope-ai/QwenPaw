@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useLayoutEffect,
   useRef,
   useSyncExternalStore,
@@ -10,6 +12,12 @@ import { ApiError } from "../../../api/request";
 import type { createSdkSessionAdapter } from "../sdkSessionAdapter";
 import styles from "./ChatSessionTransition.module.less";
 import { useSessionSwitchStore } from "../../../stores/sessionSwitchStore";
+
+const ChatRouteNotFoundDialog = lazy(() => import("./ChatRouteNotFoundDialog"));
+
+function handleNewChat() {
+  window.dispatchEvent(new CustomEvent("qwenpaw:sidebar-new-chat"));
+}
 
 type Props = {
   adapter: ReturnType<typeof createSdkSessionAdapter>;
@@ -34,12 +42,13 @@ export function ChatSessionTransition(props: Props) {
     intent?.phase !== "preloading" &&
     (!!props.error || props.adapter.hasFailed(props.sessionId));
   const { t } = useTranslation();
-  const errorKey =
-    props.error instanceof ApiError && props.error.status === 404
-      ? "chat.routeNotFound"
-      : props.error instanceof ApiError && props.error.status === 409
-      ? "chat.routeAmbiguous"
-      : "chat.historyLoadFailed";
+  const routeNotFound =
+    props.error instanceof ApiError && props.error.status === 404;
+  const errorKey = routeNotFound
+    ? "chat.routeNotFound"
+    : props.error instanceof ApiError && props.error.status === 409
+    ? "chat.routeAmbiguous"
+    : "chat.historyLoadFailed";
   const surface = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (surface.current) surface.current.inert = !ready;
@@ -61,12 +70,25 @@ export function ChatSessionTransition(props: Props) {
               ? t("chat.openingConversation", { name: intent.targetName })
               : t("common.loading")}
           </span>
-          {failed && props.onRetry && (
+          {failed && routeNotFound && (
+            <Button size="small" type="default" onClick={handleNewChat}>
+              {t("chat.newTask")}
+            </Button>
+          )}
+          {failed && !routeNotFound && props.onRetry && (
             <Button size="small" type="default" onClick={props.onRetry}>
               {t("common.retry")}
             </Button>
           )}
         </div>
+      )}
+      {!ready && failed && routeNotFound && (
+        <Suspense fallback={null}>
+          <ChatRouteNotFoundDialog
+            key={props.sessionId}
+            onNewChat={handleNewChat}
+          />
+        </Suspense>
       )}
     </div>
   );

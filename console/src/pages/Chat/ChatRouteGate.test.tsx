@@ -4,8 +4,14 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
-import { MemoryRouter, useNavigate } from "react-router-dom";
+import {
+  MemoryRouter,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatHistory, ChatSpec } from "../../api/types";
 import { chatApi } from "../../api/modules/chat";
@@ -14,6 +20,17 @@ import { useAgentStore } from "../../stores/agentStore";
 import ChatRouteGate from "./ChatRouteGate";
 import { prefetchChatHistory } from "./chatRoutePrefetch";
 import sessionApi from "./sessionApi";
+import en from "../../locales/en.json";
+import id from "../../locales/id.json";
+import ja from "../../locales/ja.json";
+import ptBR from "../../locales/pt-BR.json";
+import ru from "../../locales/ru.json";
+import viLocale from "../../locales/vi.json";
+import zh from "../../locales/zh.json";
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 
 vi.mock("./index", () => ({
   default: () => <div>Chat page</div>,
@@ -72,9 +89,20 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function RouteProbe() {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  return (
+    <div data-testid="route">
+      {location.pathname}:{navigationType}
+    </div>
+  );
+}
+
 function mount(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
+      <RouteProbe />
       <ChatRouteGate />
     </MemoryRouter>,
   );
@@ -82,7 +110,13 @@ function mount(path: string) {
 
 beforeEach(() => {
   vi.restoreAllMocks();
-  useAgentStore.setState({ selectedAgent: "a" });
+  vi.clearAllMocks();
+  const getComputedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
+    getComputedStyle(element),
+  );
+  sessionStorage.clear();
+  useAgentStore.setState({ selectedAgent: "a", lastChatIdByAgent: {} });
   vi.mocked(prefetchChatHistory).mockResolvedValue(history());
 });
 
@@ -191,4 +225,155 @@ describe("ChatRouteGate", () => {
     );
     expect(screen.queryByText("chat.sessionLoadFailed")).toBeNull();
   });
+
+  it.each([
+    new ApiError(404, "Chat not found"),
+    new ApiError(403, "Forbidden"),
+    new Error("Network error"),
+  ])(
+    "recovers sidebar new-chat events before Chat mounts (%s)",
+    async (error) => {
+      vi.spyOn(chatApi, "resolveChat").mockRejectedValue(error);
+      mount(`/chat/${TARGET}`);
+      await screen.findByRole("alert");
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent("qwenpaw:sidebar-new-chat"));
+      });
+
+      expect(await screen.findByText("Chat page")).toBeVisible();
+      expect(screen.getByTestId("route")).toHaveTextContent("/chat:REPLACE");
+      expect(sessionStorage.getItem("qwenpaw_pending_new_chat")).toBe("1");
+    },
+  );
+
+  it("opens a new task from the missing-conversation dialog in the same tab", async () => {
+    vi.spyOn(chatApi, "resolveChat").mockRejectedValue(
+      new ApiError(404, "missing"),
+    );
+    const open = vi.spyOn(window, "open");
+    mount(`/chat/${TARGET}`);
+
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "chat.routeNotFoundTitle" },
+      { timeout: 5000 },
+    );
+    expect(dialog).toHaveTextContent("chat.routeNotFoundDescription");
+    expect(within(dialog).getAllByRole("button")).toHaveLength(1);
+    expect(
+      within(dialog).queryByRole("button", { name: "common.cancel" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "common.retry" })).toBeNull();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "chat.newTask" }),
+    );
+
+    expect(await screen.findByText("Chat page")).toBeVisible();
+    expect(screen.getByTestId("route")).toHaveTextContent("/chat:REPLACE");
+    expect(sessionStorage.getItem("qwenpaw_pending_new_chat")).toBe("1");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each(["escape", "mask"])(
+    "opens a new task when dismissing the missing-conversation dialog via %s",
+    async (entry) => {
+      vi.spyOn(chatApi, "resolveChat").mockRejectedValue(
+        new ApiError(404, "missing"),
+      );
+      const open = vi.spyOn(window, "open");
+      mount(`/chat/${TARGET}`);
+      const dialog = await screen.findByRole("dialog");
+
+      if (entry === "escape") {
+        fireEvent.keyDown(dialog, { key: "Escape", keyCode: 27 });
+      } else {
+        const wrap = dialog.closest(".ant-modal-wrap");
+        expect(wrap).not.toBeNull();
+        fireEvent.click(wrap!);
+      }
+
+      expect(await screen.findByText("Chat page")).toBeVisible();
+      expect(screen.getByTestId("route")).toHaveTextContent("/chat:REPLACE");
+      expect(sessionStorage.getItem("qwenpaw_pending_new_chat")).toBe("1");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
+  it("aborts route resolution when starting a new task during loading", async () => {
+    const pending = deferred<{ agent_id: string; chat: ChatSpec }>();
+    const resolve = vi
+      .spyOn(chatApi, "resolveChat")
+      .mockReturnValue(pending.promise);
+    mount(`/chat/${TARGET}`);
+    const signal = resolve.mock.calls[0][1]?.signal;
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent("qwenpaw:sidebar-new-chat"));
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(await screen.findByText("Chat page")).toBeVisible();
+
+    await act(async () => pending.resolve({ agent_id: "b", chat: chat() }));
+
+    expect(useAgentStore.getState().selectedAgent).toBe("a");
+    expect(sessionApi.registerResolvedChat).not.toHaveBeenCalled();
+    expect(prefetchChatHistory).not.toHaveBeenCalled();
+    expect(screen.getByTestId("route")).toHaveTextContent("/chat:REPLACE");
+  });
+
+  it("releases fallback event handling once the Chat page mounts", async () => {
+    vi.spyOn(chatApi, "resolveChat").mockResolvedValue({
+      agent_id: "a",
+      chat: chat(),
+    });
+    mount(`/chat/${TARGET}`);
+    await screen.findByText("Chat page");
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent("qwenpaw:sidebar-new-chat"));
+    });
+
+    expect(screen.getByTestId("route")).toHaveTextContent(
+      `/chat/${TARGET}:POP`,
+    );
+    expect(sessionStorage.getItem("qwenpaw_pending_new_chat")).toBeNull();
+  });
+
+  it.each([new ApiError(403, "Forbidden"), new Error("Network error")])(
+    "keeps non-404 failures retryable without a missing-conversation dialog (%s)",
+    async (error) => {
+      const resolve = vi
+        .spyOn(chatApi, "resolveChat")
+        .mockRejectedValueOnce(error)
+        .mockResolvedValueOnce({ agent_id: "a", chat: chat() });
+      mount(`/chat/${TARGET}`);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "chat.sessionLoadFailed",
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+      expect(await screen.findByText("Chat page")).toBeVisible();
+      expect(resolve).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
+describe("missing-conversation translations", () => {
+  it.each(Object.entries({ en, id, ja, "pt-BR": ptBR, ru, vi: viLocale, zh }))(
+    "%s includes the dialog and recovery copy",
+    (_locale, messages) => {
+      expect(messages.chat).toHaveProperty(
+        "routeNotFoundTitle",
+        expect.stringMatching(/\S/),
+      );
+      expect(messages.chat).toHaveProperty(
+        "routeNotFoundDescription",
+        expect.stringMatching(/\S/),
+      );
+      expect(messages.chat.newTask).toMatch(/\S/);
+    },
+  );
 });
