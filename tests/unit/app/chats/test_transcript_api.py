@@ -1048,6 +1048,9 @@ async def test_fork_cancellation_waits_for_consistent_finish(
 
     store = SimpleNamespace(
         fork_at_turn=fork_at_turn,
+        read_provider_state=Mock(
+            return_value={"binding": None, "boundaries": {}}
+        ),
         delete_session=Mock(),
     )
     manager = SimpleNamespace(
@@ -1330,7 +1333,7 @@ async def test_concurrent_native_forks_keep_live_local_copy(
 
 
 @pytest.mark.asyncio
-async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
+async def test_history_reads_fork_capability_without_starting_codex(tmp_path):
     store = TranscriptCatalog(tmp_path)
     identity = dict(
         session_id="session-1",
@@ -1383,7 +1386,7 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
             )
             assert len(result) == 5
             assert not any(result.values())
-            assert call.await_count == 1
+            call.assert_not_awaited()
             # Budget retries share this request's capability snapshot.
             assert (
                 await _history_fork_capabilities(
@@ -1395,7 +1398,7 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
                 )
                 == result
             )
-            assert call.await_count == 1
+            call.assert_not_awaited()
             for turn_id in result:
                 store.record_provider_fact(
                     **identity,
@@ -1417,7 +1420,7 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
             )
             assert sum(refreshed.values()) == 1
             assert refreshed[next(reversed(result))]
-            assert call.await_count == 1
+            call.assert_not_awaited()
     finally:
         store.close()
 

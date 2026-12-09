@@ -1,0 +1,129 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { request } from "@/api/request";
+import {
+  defaultBackendView,
+  loadBackend,
+  migratePendingBackend,
+  pendingBackend,
+  saveBackend,
+  withPendingBackend,
+} from "./sessionBackend";
+
+vi.mock("@/api/request", () => ({ request: vi.fn() }));
+
+beforeEach(() => {
+  sessionStorage.clear();
+  vi.mocked(request).mockReset();
+});
+
+it("carries a new plugin's settings into its first turn and clears the draft on confirmation", async () => {
+  const plugin = "review-independent";
+  const preferences = { model: "small", approval_preset: "review" };
+  const draft = await saveBackend("agent", "draft", null, defaultBackendView, {
+    backend_id: plugin,
+    settings: preferences,
+  });
+  migratePendingBackend("agent", "draft", "allocated");
+  expect(
+    withPendingBackend({ request_context: { other: 7 } }, "agent", "allocated"),
+  ).toEqual({
+    request_context: {
+      other: 7,
+      session_backend: { backend_id: plugin, settings: preferences },
+    },
+  });
+  expect(pendingBackend("other-agent", "allocated")).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  vi.mocked(request).mockResolvedValue(draft);
+  expect(await loadBackend("agent", "allocated", "chat-A")).toEqual(draft);
+  expect(pendingBackend("agent", "allocated")).toBeNull();
+  expect(request).toHaveBeenCalledWith("/chats/chat-A/harness", {
+    headers: { "X-Agent-Id": "agent" },
+  });
+});
+
+it("retains each backend's preferences on switching back to the agent default", async () => {
+  const initial = {
+    backend_id: "review",
+    settings: { review: { model: "small", approval_preset: "strict" } },
+  };
+  vi.mocked(request).mockResolvedValueOnce({ backend_id: null, settings: initial.settings });
+  const reset = await saveBackend("agent", "s", "c", initial, {
+    backend_id: null,
+  });
+  expect(reset.settings).toEqual(initial.settings);
+  vi.mocked(request).mockResolvedValueOnce({ backend_id: "review", settings: { review: { approval_preset: "strict" } } });
+  const selected = await saveBackend("agent", "s", "c", reset, {
+    backend_id: "review",
+    settings: { model: null },
+  });
+  expect(selected.settings.review).toEqual({ approval_preset: "strict" });
+});
+
+it.each([null, "existing-chat"])(
+  "saves preferences without pinning a following chat (%s)",
+  async (chat) => {
+    const action = {
+      backend_id: "claude-code",
+      settings: { model: "small" },
+      preferences_only: true,
+    } as const;
+    vi.mocked(request).mockResolvedValue({ backend_id: null, settings: { "claude-code": { model: "small" } } });
+    const result = await saveBackend(
+      "agent",
+      "s",
+      chat,
+      defaultBackendView,
+      action,
+    );
+    expect(result.backend_id).toBeNull();
+    expect(result.settings["claude-code"]).toEqual({ model: "small" });
+    if (chat) {
+      expect(request).toHaveBeenCalledWith("/chats/existing-chat/harness", {
+        method: "PUT",
+        headers: { "X-Agent-Id": "agent" },
+        body: JSON.stringify(action),
+      });
+    } else {
+      const context = { expected_session_backend: "claude-code" };
+      expect(
+        withPendingBackend({ request_context: context }, "agent", "s"),
+      ).toEqual({
+        request_context: { ...context, session_backend: action },
+      });
+    }
+  },
+);
+
+it("retains a second backend's draft preferences when the first message follows the native default", async () => {
+  const edit = {
+    backend_id: "codex",
+    settings: { model: "small" },
+    preferences_only: true,
+  } as const;
+  const draft = await saveBackend(
+    "agent",
+    "draft",
+    null,
+    defaultBackendView,
+    edit,
+  );
+  const context = { expected_session_backend: "qwenpaw" };
+  expect(
+    withPendingBackend({ request_context: context }, "agent", "draft"),
+  ).toEqual({
+    request_context: {
+      ...context,
+      session_backend: {
+        backend_id: null,
+        draft_settings: { codex: edit.settings },
+      },
+    },
+  });
+  vi.mocked(request).mockResolvedValueOnce(defaultBackendView);
+  expect(await loadBackend("agent", "draft", "chat")).toEqual(draft);
+  expect(pendingBackend("agent", "draft")).toEqual(draft);
+  vi.mocked(request).mockResolvedValueOnce(draft);
+  await loadBackend("agent", "draft", "chat");
+  expect(pendingBackend("agent", "draft")).toBeNull();
+});

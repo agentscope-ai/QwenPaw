@@ -1,6 +1,6 @@
 import { chatExtensions } from "../../plugins/registry/chatExtensions";
 import { ChatList } from "../../plugins/registry/slotKeys";
-import { attachClientMessageId } from "../../utils/clientMessageId";
+import { attachClientMessageId, createClientMessageId } from "../../utils/clientMessageId";
 
 /** Both foreground SDK sends and host background sends use this pipeline. */
 export function applyChatPayloadTransforms(
@@ -48,6 +48,13 @@ export function applyChatPayloadTransforms(
           ? { backend_controls: controls.backend_controls }
           : {}),
       },
+    };
+  }
+  const context = requestBody.request_context as Record<string, unknown> | undefined;
+  if (context?.qwenpaw_regenerate_from && !context.delivery_id) {
+    requestBody = {
+      ...requestBody,
+      request_context: { ...context, delivery_id: createClientMessageId() },
     };
   }
   return requestBody;

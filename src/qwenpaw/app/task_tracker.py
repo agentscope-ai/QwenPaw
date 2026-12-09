@@ -384,6 +384,21 @@ class TaskTracker:
             return "idle"
         return "running"
 
+    @asynccontextmanager
+    async def edit_idle_chat(self, chat):
+        """Serialize routing updates with console and direct workspace writers."""
+        identity = session_storage_identity(
+            chat.session_id, chat.user_id, chat.channel
+        )
+        async with self._lock:
+            state = self._runs.get(chat.id)
+            yield not (
+                chat.id in self._blocked_runs
+                or identity in self._blocked_sessions
+                or self._session_tasks.get(identity)
+                or (state and self._is_running(state))
+            )
+
     async def get_global_status(self) -> dict:
         """Get global agent status summary.
 

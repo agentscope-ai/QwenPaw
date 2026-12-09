@@ -595,6 +595,61 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             await self._repo.upsert_chat(updated)
             return updated
 
+    async def set_session_backend(
+        self,
+        chat_id: str,
+        backend: str | None,
+        *,
+        preferences=None,
+        draft_settings=None,
+        preferences_only=False,
+        if_unset=False,
+    ):
+        """Persist this chat's routing override without changing other settings."""
+        async with self._lock:
+            existing = await self._repo.get_chat(chat_id)
+            if existing is None:
+                return None
+            meta = dict(existing.meta or {})
+            runtime = dict(meta.get("runtime_context") or {})
+            by_backend = dict(runtime.get("harness_settings") or {})
+            if if_unset and (
+                runtime.get("backend")
+                or runtime.get("backend_initialized")
+                or by_backend
+            ):
+                return existing
+            if not preferences_only:
+                if backend is None:
+                    runtime.pop("backend", None)
+                else:
+                    runtime["backend"] = backend
+            runtime["backend_initialized"] = True
+            updates = dict(draft_settings or {})
+            if backend and preferences:
+                updates[backend] = preferences
+            for target, changes in updates.items():
+                settings = dict(by_backend.get(target) or {})
+                for key, value in changes.items():
+                    if value is None:
+                        settings.pop(key, None)
+                    else:
+                        settings[key] = value
+                if settings:
+                    by_backend[target] = settings
+                else:
+                    by_backend.pop(target, None)
+            if by_backend:
+                runtime["harness_settings"] = by_backend
+            else:
+                runtime.pop("harness_settings", None)
+            meta["runtime_context"] = runtime
+            updated = existing.model_copy(
+                update={"meta": meta, "updated_at": datetime.now(timezone.utc)}
+            )
+            await self._repo.upsert_chat(updated)
+            return updated
+
     async def set_session_model(self, chat_id: str, model: dict | None):
         """Persist a model override without changing agent defaults."""
         async with self._lock:

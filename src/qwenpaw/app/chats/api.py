@@ -20,13 +20,10 @@ from fastapi import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...plugins.harnesses import HarnessEvent
 from ...plugins.registry import PluginRegistry
 from ..task_tracker import RunUnavailableError
 from .session import DatabaseSession, LegacyConversationSnapshot
-from .provider_migration import (
-    recover_codex_boundaries,
-    recover_qoder_boundaries,
-)
 from .manager import ChatManager, MAX_BATCH_SIZE
 from .models import (
     session_storage_identity,
@@ -1296,54 +1293,47 @@ async def _history_fork_capabilities(
         )
         and position.get("turn_id")
     )
-    capabilities = {}
-    if turn_ids and workspace.config.backend != "qwenpaw":
-        cache = {} if native_capabilities is None else native_capabilities
-        if "available" not in cache:
-            cache["available"] = set()
-            if not _is_app_owned_chat(chat):
-                try:
-                    cache["available"], _ = await _native_fork_turns(
-                        chat,
-                        workspace,
-                    )
-                except Exception:
-                    logger.warning(
-                        "History native fork capability unavailable",
-                        exc_info=True,
-                    )
-        return {turn: turn in cache["available"] for turn in turn_ids}
-    for turn_id in turn_ids:
-        try:
-            result = await get_fork_capability(
-                chat.id,
-                turn_id,
-                mgr,
-                workspace,
-            )
-            capabilities[turn_id] = result["can_fork"]
-        except Exception:
-            logger.warning(
-                "History fork capability unavailable for turn %s",
-                turn_id,
-                exc_info=True,
-            )
-            capabilities[turn_id] = False
-    return capabilities
+    if not turn_ids or _is_app_owned_chat(chat):
+        return dict.fromkeys(turn_ids, False)
+    cache = {} if native_capabilities is None else native_capabilities
+    by_turn = cache.setdefault("by_turn", {})
+    try:
+        if "state" not in cache:
+            cache["state"] = await _chat_fork_state(workspace, chat)
+        for turn_id in turn_ids:
+            if turn_id not in by_turn:
+                by_turn[turn_id] = await _turn_fork_capability(
+                    workspace, chat, turn_id, cache["state"]
+                )
+    except Exception:
+        logger.warning("History fork capability unavailable", exc_info=True)
+    return {
+        turn: by_turn.get(turn, {}).get("can_fork", False) for turn in turn_ids
+    }
 
 
-@router.get("/{chat_id}/fork-capability")
-async def get_fork_capability(
-    chat_id: str,
-    turn_id: str,
-    mgr: ChatManager = Depends(get_chat_manager),
-    workspace=Depends(get_workspace),
-) -> dict:
-    """Report exact fork availability for a persisted turn boundary."""
-    chat = await mgr.get_chat(chat_id)
-    if chat is None or _is_app_owned_chat(chat):
-        raise HTTPException(404, "Chat not found")
-    backend = workspace.config.backend
+async def _chat_fork_state(workspace, chat):
+    return await run_sync_io(
+        workspace.transcript_store.read_provider_state,
+        session_id=chat.session_id,
+        user_id=chat.user_id,
+        channel=chat.channel,
+    )
+
+
+def _turn_harness(workspace, state, turn_id):
+    anchor = state["boundaries"].get(turn_id) or {}
+    legacy_binding = state.get("binding") or {}
+    return (
+        state.get("turn_harnesses", {}).get(turn_id)
+        or anchor.get("provider")
+        or legacy_binding.get("provider")
+        or workspace.config.backend
+    )
+
+
+async def _turn_fork_capability(workspace, chat, turn_id, state):
+    backend = _turn_harness(workspace, state, turn_id)
     if backend == "qwenpaw":
         try:
             available = await run_sync_io(
@@ -1359,66 +1349,45 @@ async def get_fork_capability(
             "can_fork": available,
             "reason": None if available else "Incomplete turn boundary",
         }
-    available, reason = await _native_fork_turns(chat, workspace)
-    return {
-        "can_fork": turn_id in available,
-        "reason": None if turn_id in available else reason,
-    }
-
-
-async def _native_fork_turns(chat, workspace):
-    """Recover native boundaries once for one capability snapshot."""
-    backend = workspace.config.backend
     descriptor = PluginRegistry().backend_registry.describe(backend)
     if descriptor is None or descriptor.status != "available":
-        return set(), "Backend is unavailable"
+        return {"can_fork": False, "reason": "Backend is unavailable"}
     mode = descriptor.capabilities.fork_mode
     if mode == "none":
-        return set(), "Backend cannot fork"
-    if backend == "qoder":
-        try:
-            await run_sync_io(
-                recover_qoder_boundaries,
-                workspace.transcript_store,
-                dict(
-                    session_id=chat.session_id,
-                    user_id=chat.user_id,
-                    channel=chat.channel,
-                ),
-            )
-        except (OSError, ValueError, ImportError):
-            logger.warning("Cannot recover Qoder boundaries", exc_info=True)
-    if backend == "codex":
-        try:
-            await recover_codex_boundaries(
-                workspace.transcript_store,
-                dict(
-                    session_id=chat.session_id,
-                    user_id=chat.user_id,
-                    channel=chat.channel,
-                ),
-                backend_runtime=workspace.backend_runtime,
-            )
-        except (OSError, ValueError, RuntimeError):
-            logger.warning("Cannot recover Codex boundaries", exc_info=True)
-    state = await run_sync_io(
-        workspace.transcript_store.read_provider_state,
-        session_id=chat.session_id,
-        user_id=chat.user_id,
-        channel=chat.channel,
-    )
-    available = {
-        turn_id
-        for turn_id, anchor in state["boundaries"].items()
-        if anchor["provider"] == backend
-    }
-    if mode == "latest":
-        available.intersection_update(
-            {
-                next(reversed(state["boundaries"]), None),
-            },
+        return {"can_fork": False, "reason": "Backend cannot fork"}
+    boundaries = state["boundaries"]
+    available = (boundaries.get(turn_id) or {}).get("provider") == backend
+    if available and mode == "latest":
+        available = turn_id == next(
+            (
+                turn
+                for turn in reversed(boundaries)
+                if boundaries[turn]["provider"] == backend
+            ),
+            None,
         )
-    return available, "This turn has no completed native fork boundary"
+    return {
+        "can_fork": available,
+        "reason": None
+        if available
+        else "This turn has no completed native fork boundary",
+    }
+
+
+@router.get("/{chat_id}/fork-capability")
+async def get_fork_capability(
+    chat_id: str,
+    turn_id: str,
+    mgr: ChatManager = Depends(get_chat_manager),
+    workspace=Depends(get_workspace),
+) -> dict:
+    """Report availability for the Harness that actually produced this turn."""
+    chat = await mgr.get_chat(chat_id)
+    if chat is None or _is_app_owned_chat(chat):
+        raise HTTPException(404, "Chat not found")
+    return await _turn_fork_capability(
+        workspace, chat, turn_id, await _chat_fork_state(workspace, chat)
+    )
 
 
 @router.post("/{chat_id}/fork", response_model=ChatSpec)
@@ -1429,8 +1398,6 @@ async def fork_chat_at_turn(
     workspace=Depends(get_workspace),
 ) -> ChatSpec:
     """Serialize native fork ownership through registration and recovery."""
-    if workspace.config.backend == "qwenpaw":
-        return await _fork_chat_at_turn(chat_id, payload, mgr, workspace)
     async with workspace.task_tracker.native_fork_lock:
         return await run_async_to_completion(
             _fork_chat_at_turn(chat_id, payload, mgr, workspace),
@@ -1455,7 +1422,8 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
         channel=parent.channel,
     )
 
-    backend = workspace.config.backend
+    state = await _chat_fork_state(workspace, parent)
+    backend = _turn_harness(workspace, state, payload.turn_id)
     boundary = None
     if backend != "qwenpaw":
         pending = await run_sync_io(
@@ -1475,6 +1443,38 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
             recovered = await mgr.get_chat(pending["child_chat_id"])
             if recovered is not None:
                 return recovered
+        missing_legacy_boundary = (
+            payload.turn_id.startswith("legacy:")
+            and payload.turn_id not in state["boundaries"]
+        )
+        if backend == "qoder" and missing_legacy_boundary:
+            from .provider_migration import recover_qoder_boundaries
+
+            await run_sync_io(
+                recover_qoder_boundaries,
+                store,
+                dict(
+                    session_id=parent.session_id,
+                    user_id=parent.user_id,
+                    channel=parent.channel,
+                ),
+            )
+        if backend == "codex" and missing_legacy_boundary:
+            from ...runtime.backends.execution import HarnessResumeError
+
+            try:
+                await workspace.session.recover_codex_fork_boundary(
+                    identity=dict(
+                        session_id=parent.session_id,
+                        user_id=parent.user_id,
+                        channel=parent.channel,
+                    ),
+                    cwd=await workspace.harness_project(
+                        workspace.config, parent
+                    ),
+                )
+            except HarnessResumeError as exc:
+                raise HTTPException(409, exc.detail()) from exc
         capability = await get_fork_capability(
             chat_id,
             payload.turn_id,
@@ -1491,16 +1491,29 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
         )
         boundary = state["boundaries"][payload.turn_id]
 
+    from ...config.config import agent_backend_settings
+
+    child_meta = {
+        key: value
+        for key, value in parent.meta.items()
+        if key != "deletion_pending"
+    }
+    if parent.channel == "console" and (
+        backend != "qwenpaw"
+        or backend != workspace.config.backend
+        or (child_meta.get("runtime_context") or {}).get("backend")
+    ):
+        child_meta["runtime_context"] = {
+            **(child_meta.get("runtime_context") or {}),
+            "backend": backend,
+            "backend_initialized": True,
+        }
     child = ChatSpec(
         name=parent.name,
         session_id=f"fork-{uuid4()}",
         user_id=parent.user_id,
         channel=parent.channel,
-        meta={
-            key: value
-            for key, value in parent.meta.items()
-            if key != "deletion_pending"
-        },
+        meta=child_meta,
         source=parent.source,
         group_id=parent.group_id,
         parent_chat_id=parent.id,
@@ -1542,9 +1555,9 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                     store.mark_pending_fork_calling,
                     forked.id,
                 )
-                settings = dict(workspace.config.backend_settings)
+                settings = agent_backend_settings(workspace.config, backend)
                 try:
-                    external_id = await workspace.backend_runtime.call(
+                    result = await workspace.backend_runtime.call(
                         backend,
                         "fork_session",
                         settings,
@@ -1553,6 +1566,13 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                         channel=parent.channel,
                         boundary=boundary,
                     )
+                    binding_data = (
+                        dict(result.data)
+                        if isinstance(result, HarnessEvent)
+                        else {"external_session_id": result}
+                    )
+                    binding_data["provider"] = backend
+                    external_id = binding_data["external_session_id"]
                 except BaseException:
                     await run_sync_io(store.finish_pending_fork, forked.id)
                     raise
@@ -1570,10 +1590,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                             user_id=forked.user_id,
                             channel=forked.channel,
                             kind="session_bound",
-                            data={
-                                "provider": backend,
-                                "external_session_id": external_id,
-                            },
+                            data=binding_data,
                         )
                     except Exception:
                         logger.error(
@@ -1587,10 +1604,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                     user_id=forked.user_id,
                     channel=forked.channel,
                     kind="session_bound",
-                    data={
-                        "provider": backend,
-                        "external_session_id": external_id,
-                    },
+                    data=binding_data,
                 )
             created = await mgr.create_chat(forked)
             if boundary is not None:
@@ -1981,6 +1995,7 @@ async def get_default_thinking(
     provider_id: str | None = None,
     model: str | None = None,
     workspace=Depends(get_workspace),
+    harness: Literal["qwenpaw"] | None = None,
 ):
     """Expose the agent default for a not-yet-created session."""
     selected = (
@@ -1988,7 +2003,9 @@ async def get_default_thinking(
         if provider_id and model
         else None
     )
-    return await thinking_view(workspace, model_override=selected)
+    return await thinking_view(
+        workspace, model_override=selected, native_draft=harness == "qwenpaw"
+    )
 
 
 @router.get(f"/{{chat_id}}/thinking")
@@ -2005,6 +2022,7 @@ async def get_chat_thinking(
         workspace,
         model_override=session_model(chat.meta),
         meta=chat.meta,
+        chat=chat,
     )
 
 
@@ -2020,7 +2038,9 @@ async def set_chat_thinking(
     chat = await mgr.get_chat(chat_id)
     if chat is None:
         raise HTTPException(404, f"Chat not found")
-    view = await thinking_view(workspace, preference, session_model(chat.meta))
+    view = await thinking_view(
+        workspace, preference, session_model(chat.meta), chat=chat
+    )
     if model_key is not None and model_key != view[f"model_key"]:
         raise HTTPException(409, f"Session model changed; reload its settings")
     if preference.level != f"inherit" and view[f"reason"] is not None:
@@ -2036,6 +2056,7 @@ async def set_chat_thinking(
         workspace,
         model_override=session_model(chat.meta),
         meta=chat.meta,
+        chat=chat,
     )
 
 
@@ -2047,7 +2068,10 @@ async def set_chat_model(
     workspace=Depends(get_workspace),
 ):
     """Select the model for this conversation only."""
-    view = await thinking_view(workspace, model_override=model)
+    chat = await mgr.get_chat(chat_id)
+    if chat is None:
+        raise HTTPException(404, f"Chat not found")
+    view = await thinking_view(workspace, model_override=model, chat=chat)
     if model is not None and (view[f"provider_id"], view[f"model"]) != (
         model.provider_id,
         model.model,
@@ -2063,10 +2087,378 @@ async def set_chat_model(
         workspace,
         model_override=session_model(chat.meta),
         meta=chat.meta,
+        chat=chat,
     )
 
 
 # ----- Existing CRUD endpoints -----
+
+
+class SessionHarnessSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    reasoning_effort: str | None = Field(
+        default=None, min_length=1, max_length=64
+    )
+    approval_preset: str | None = Field(
+        default=None, min_length=1, max_length=128
+    )
+
+
+class SessionBackendUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    backend_id: str | None = Field(min_length=1, max_length=128)
+    settings: SessionHarnessSettings | None = None
+    preferences_only: bool = False
+    draft_settings: dict[str, SessionHarnessSettings] = Field(
+        default_factory=dict
+    )
+
+
+async def _backend_preference_catalog(workspace, backend_id, preferences):
+    """Resolve plugin capabilities and models before locking chat admission."""
+    from ...config.config import agent_backend_settings, load_agent_config_async
+    from ...plugins.errors import SDKError
+
+    if not preferences:
+        return None
+    if not backend_id or backend_id == "qwenpaw":
+        if preferences:
+            raise HTTPException(
+                422, "Native models use the chat model settings"
+            )
+        return None
+    try:
+        runtime = workspace.backend_runtime
+        capabilities = runtime.require_session_handoff(backend_id)
+        if preferences.get("approval_preset"):
+            runtime.approval_preset_settings(
+                backend_id, preferences["approval_preset"]
+            )
+        if preferences.get("model") and not capabilities.model_selection:
+            raise HTTPException(
+                422, "This backend does not support model selection"
+            )
+        if (
+            preferences.get("reasoning_effort")
+            and not capabilities.reasoning_effort
+        ):
+            raise HTTPException(
+                422, "This backend does not support reasoning effort"
+            )
+        if not (
+            preferences.get("model") or preferences.get("reasoning_effort")
+        ):
+            return None
+        config = await load_agent_config_async(workspace.agent_id)
+        defaults = agent_backend_settings(config, backend_id)
+        models = await runtime.call(backend_id, "models", defaults)
+        return models, defaults.get("model")
+    except SDKError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+def _check_preferred_model(catalog, preferences):
+    models, default_model = catalog
+    selected = preferences.get("model") or default_model
+    model = (
+        next((m for m in models if m.id == selected), None)
+        if selected
+        else next(
+            (m for m in models if m.is_default), next(iter(models), None)
+        )
+    )
+    if model is None:
+        raise HTTPException(422, "Model unavailable for this backend")
+    effort = preferences.get("reasoning_effort")
+    if effort and effort not in model.reasoning_efforts:
+        raise HTTPException(422, "Unsupported reasoning effort for this model")
+
+
+async def save_session_backend(workspace, chat, choice, *, if_unset=False):
+    from ...config.config import load_agent_config_async
+
+    if chat.channel != "console":
+        raise HTTPException(
+            422, "Backend switching is available in console chats"
+        )
+    target = choice.backend_id
+    if if_unset:
+        identity = dict(
+            session_id=chat.session_id,
+            user_id=chat.user_id,
+            channel=chat.channel,
+        )
+        await workspace.session.ensure_legacy_migrated(**identity)
+        state = await run_sync_io(
+            workspace.transcript_store.read_provider_state, **identity
+        )
+        if state["has_history"] or state["binding"]:
+            effective = await workspace.chat_harness(workspace.config, chat)
+            if target and target != effective:
+                raise HTTPException(
+                    409,
+                    "This chat already has history. Select its Harness again before sending.",
+                )
+            return chat
+    if choice.draft_settings and not if_unset:
+        raise HTTPException(
+            422, "Initial settings are only accepted with the first message"
+        )
+    updates = dict(choice.draft_settings)
+    if target in updates:
+        raise HTTPException(422, "The same backend was specified twice")
+    if choice.preferences_only and not (choice.settings and target):
+        raise HTTPException(
+            422, "Specify the backend and chat preferences to update"
+        )
+    if choice.settings is not None or target is not None:
+        updates[target] = choice.settings
+
+    patches = {}
+    catalogs = {}
+    for backend, settings in updates.items():
+        patch = settings.model_dump(exclude_unset=True) if settings else {}
+        if "model" in patch and patch["model"] is None:
+            patch.setdefault("reasoning_effort", None)
+        catalog = await _backend_preference_catalog(workspace, backend, patch)
+        if catalog is not None:
+            catalogs[backend] = catalog
+        if patch:
+            patches[backend] = patch
+
+    async with workspace.task_tracker.edit_idle_chat(chat) as idle:
+        if not idle:
+            raise HTTPException(409, "Wait for the active chat turn to finish")
+        current = await workspace.chat_manager.get_chat(chat.id)
+        if current is None:
+            raise HTTPException(404, "Chat not found")
+        runtime = (current.meta or {}).get("runtime_context") or {}
+        if choice.preferences_only:
+            effective = await workspace.chat_harness(workspace.config, current)
+            if effective != target:
+                raise HTTPException(
+                    409,
+                    "The chat backend changed. Review its current selection before saving.",
+                )
+        else:
+            effective = target
+            if effective is None:
+                effective = (
+                    await load_agent_config_async(workspace.agent_id)
+                ).backend
+            if effective != "qwenpaw":
+                from ...plugins.errors import SDKError
+
+                try:
+                    if effective == await workspace.chat_harness(
+                        workspace.config, current
+                    ):
+                        workspace.backend_runtime._entry(effective)
+                    else:
+                        workspace.backend_runtime.require_session_handoff(
+                            effective
+                        )
+                except SDKError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+        saved = runtime.get("harness_settings") or {}
+        for backend, catalog in catalogs.items():
+            combined = {**saved.get(backend, {}), **patches[backend]}
+            _check_preferred_model(catalog, combined)
+        updated = await workspace.chat_manager.set_session_backend(
+            chat.id,
+            target,
+            preferences=patches.pop(target, None),
+            draft_settings=patches,
+            preferences_only=choice.preferences_only,
+            if_unset=if_unset,
+        )
+        if updated is None:
+            raise HTTPException(404, "Chat not found")
+        return updated
+
+
+async def _chat_harness_view(workspace, chat):
+    runtime = (chat.meta or {}).get("runtime_context") or {}
+    notice = None
+    if workspace.transcript_store is not None:
+        notice = await asyncio.to_thread(
+            workspace.transcript_store.latest_delivery_notice,
+            session_id=chat.session_id,
+            user_id=chat.user_id,
+            channel=chat.channel,
+        )
+    return {
+        "backend_id": runtime.get("backend"),
+        "effective_harness": await workspace.chat_harness(
+            workspace.config, chat
+        ),
+        "settings": runtime.get("harness_settings") or {},
+        "delivery_notice": notice,
+    }
+
+
+@router.get("/{chat_id}/regeneration-input")
+async def get_regeneration_input(
+    chat_id: str, turn_id: str, workspace=Depends(get_workspace)
+):
+    chat = await workspace.chat_manager.get_chat(chat_id)
+    if chat is None or _is_app_owned_chat(chat):
+        raise HTTPException(404, "Chat not found")
+    identity = dict(
+        session_id=chat.session_id, user_id=chat.user_id, channel=chat.channel
+    )
+    await workspace.session.ensure_legacy_migrated(**identity)
+    original = await run_sync_io(
+        workspace.transcript_store.regeneration_input,
+        **identity,
+        turn_id=turn_id,
+    )
+    if original is None:
+        raise HTTPException(
+            409, "The regeneration target is no longer the last turn"
+        )
+    return {
+        **original,
+        "effective_harness": await workspace.chat_harness(
+            workspace.config, chat
+        ),
+    }
+
+
+@router.get("/{chat_id}/harness")
+async def get_chat_harness(chat_id: str, workspace=Depends(get_workspace)):
+    chat = await workspace.chat_manager.get_chat(chat_id)
+    if chat is None or _is_app_owned_chat(chat):
+        raise HTTPException(404, "Chat not found")
+    return await _chat_harness_view(workspace, chat)
+
+
+@router.put("/{chat_id}/harness")
+async def set_chat_harness(
+    chat_id: str, body: SessionBackendUpdate, workspace=Depends(get_workspace)
+):
+    chat = await workspace.chat_manager.get_chat(chat_id)
+    if chat is None or _is_app_owned_chat(chat):
+        raise HTTPException(404, "Chat not found")
+    updated = await save_session_backend(workspace, chat, body)
+    return await _chat_harness_view(workspace, updated)
+
+
+async def check_harness_admission(workspace, chat, *, expected=None):
+    """Report a blocked resume before the client releases its draft."""
+    from ...plugins.errors import SDKError
+    from ...runtime.backends.execution import HarnessResumeError
+
+    harness = await workspace.chat_harness(workspace.config, chat)
+    if expected is not None and expected != harness:
+        raise HTTPException(
+            409, "The chat Harness changed. Review its current selection."
+        )
+    if harness != "qwenpaw":
+        try:
+            cwd = await workspace.harness_project(workspace.config, chat)
+            await workspace.backend_runtime.resume_binding(
+                harness,
+                {
+                    "session_id": chat.session_id,
+                    "user_id": chat.user_id,
+                    "channel": chat.channel,
+                },
+                cwd=cwd,
+                verify_live=True,
+            )
+        except HarnessResumeError as exc:
+            return {"harness": harness, "issue": exc.detail()}
+        except SDKError as exc:
+            if not str(exc).startswith("backend_unavailable:"):
+                raise
+            return {
+                "harness": harness,
+                "issue": {
+                    "code": "backend_unavailable",
+                    "harness": harness,
+                    "message": str(exc).removeprefix("backend_unavailable: "),
+                },
+            }
+        except ValueError as exc:
+            return {
+                "harness": harness,
+                "issue": {
+                    "code": "harness_project_unavailable",
+                    "harness": harness,
+                    "message": str(exc),
+                },
+            }
+    return {"harness": harness, "issue": None}
+
+
+@router.get("/{chat_id}/harness/admission")
+async def get_harness_admission(
+    chat_id: str, expected: str | None = None, workspace=Depends(get_workspace)
+):
+    chat = await workspace.chat_manager.get_chat(chat_id)
+    if chat is None or _is_app_owned_chat(chat):
+        raise HTTPException(404, "Chat not found")
+    return await check_harness_admission(workspace, chat, expected=expected)
+
+
+class HarnessReplacementRequest(BaseModel):
+    harness: str
+    revision: str = Field(min_length=64, max_length=64)
+    project: str
+
+
+@router.post("/{chat_id}/harness/replacement", status_code=204)
+async def authorize_harness_replacement(
+    chat_id: str,
+    payload: HarnessReplacementRequest,
+    workspace=Depends(get_workspace),
+):
+    """Keep the draft and old binding, recording only the user's decision."""
+    try:
+        async with workspace.task_tracker.prevent_new_runs([chat_id]):
+            chat = await workspace.chat_manager.get_chat(chat_id)
+            if chat is None or _is_app_owned_chat(chat):
+                raise HTTPException(404, "Chat not found")
+            if await workspace.task_tracker.get_status(chat_id) != "idle":
+                raise HTTPException(
+                    409, "Wait for the current turn to finish."
+                )
+            admission = await check_harness_admission(workspace, chat)
+            identity = dict(
+                session_id=chat.session_id,
+                user_id=chat.user_id,
+                channel=chat.channel,
+            )
+            state = await run_sync_io(
+                workspace.transcript_store.harness_resume_state,
+                harness=payload.harness,
+                **identity,
+            )
+            token = {"revision": payload.revision, "project": payload.project}
+            if admission["harness"] != payload.harness:
+                raise HTTPException(409, "The chat Harness changed.")
+            if not admission["issue"]:
+                pending = state.get("replacement") or {}
+                if (
+                    pending.get("revision") == payload.revision
+                    and pending.get("cwd") == payload.project
+                ):
+                    return
+            if (admission["issue"] or {}).get("replacement") != token:
+                raise HTTPException(
+                    409, "Review the current chat and project again."
+                )
+            await run_sync_io(
+                workspace.transcript_store.authorize_harness_replacement,
+                harness=payload.harness,
+                revision=payload.revision,
+                cwd=payload.project,
+                **identity,
+            )
+    except (RunUnavailableError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/{chat_id}/status", response_model=ChatStatusResponse)

@@ -186,9 +186,20 @@ async def thinking_view(
     model_override=None,
     *,
     meta=None,
+    chat=None,
+    native_draft=False,
 ) -> dict:
     """Return requested and effective values plus model-owned constraints."""
     config = await run_sync_io(load_agent_config, workspace.agent_id)
+    if chat is not None:
+        from ..runtime.backends.session import resolve_chat_harness
+
+        harness = await resolve_chat_harness(
+            config.backend, chat, getattr(workspace, "transcript_store", None)
+        )
+        config = config.model_copy(update={"backend": harness})
+    elif native_draft:
+        config = config.model_copy(update={"backend": "qwenpaw"})
     model_source = (
         f"session"
         if model_override

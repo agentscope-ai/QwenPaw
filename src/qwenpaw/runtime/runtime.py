@@ -54,9 +54,11 @@ class Runtime:
         *,
         workspace: Any,
         app_services: Any,
+        project_harness_history: bool = False,
     ) -> None:
         self.workspace = workspace
         self.app_services = app_services
+        self.project_harness_history = project_harness_history
 
     async def run(self, request: Any) -> AsyncGenerator[Any, None]:
         """Stream one agent turn and release its Provider resources."""
@@ -95,6 +97,47 @@ class Runtime:
                 None  # pylint: disable=protected-access
             )
         ctx = self._build_context(request)
+        if self.project_harness_history:
+            from ..app.chats import harness_history
+
+            identity = dict(
+                session_id=request.session_id,
+                user_id=request.user_id or request.session_id,
+                channel=request.channel,
+            )
+
+            def window():
+                from ..config.config import (
+                    get_model_max_input_length,
+                    load_agent_config,
+                )
+
+                try:
+                    return get_model_max_input_length(
+                        load_agent_config(ctx.agent_id)
+                    )
+                except Exception:  # pylint: disable=broad-except
+                    return None
+
+            budget = harness_history.budget_for_window(
+                await asyncio.to_thread(window)
+            )
+            store = self.workspace.transcript_store
+            # Like an external Harness, the built-in agent is handed the turns
+            # it has not seen once. They are written into its own history
+            # ahead of this turn's input and saved with it; its covered turn
+            # is the last one it completed, so the next turn finds no gap.
+            resume = await asyncio.to_thread(
+                store.harness_resume_state, harness="qwenpaw", **identity
+            )
+            ctx.extras["harness_handoff"] = await asyncio.to_thread(
+                store.public_handoff,
+                **identity,
+                budget=budget,
+                after_turn=resume.get("covered") or 0,
+                foreign_only=True,
+                native_messages=True,
+            )
         hooks = self.workspace.plugins.hook_registry
 
         envelope = Envelope(session_id=ctx.session_id)

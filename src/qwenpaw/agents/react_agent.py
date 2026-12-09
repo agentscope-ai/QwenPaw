@@ -12,6 +12,7 @@ as constructor parameters and does not build them internally.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -80,6 +81,9 @@ if TYPE_CHECKING:
     from ..config.config import AgentProfileConfig
 
 logger = logging.getLogger(__name__)
+
+# Marks messages that a Harness hand-off wrote into this history.
+HARNESS_HANDOFF_KEY = "harness_handoff"
 
 
 _VIDEO_COUNT_LIMIT_RE = re.compile(
@@ -319,6 +323,7 @@ class QwenPawAgent(Agent):
     # middleware says it emits them. ``_reasoning`` then merges them live
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
+    _harness_handoff: list[tuple[str, str]] | None = None
 
     def __init__(
         self,
@@ -337,6 +342,7 @@ class QwenPawAgent(Agent):
         context_manager: ContextManager | None = None,
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
+        harness_handoff: list[tuple[str, str]] | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -346,6 +352,7 @@ class QwenPawAgent(Agent):
         """
         self._agent_config = agent_config
         self._request_context = dict(request_context or {})
+        self._harness_handoff = harness_handoff
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
         if any(
@@ -625,6 +632,14 @@ class QwenPawAgent(Agent):
         answer ``400 MissingParameter: input.content.text``.  Sessions
         poisoned before the save-time guard existed heal here.
         """
+        if getattr(self, "_harness_handoff", None) is not None:
+            # Copies the old session bridge wrote for other Harnesses. Their
+            # turns now arrive once through the hand-off below instead.
+            self.state.context = [
+                msg
+                for msg in self.state.context
+                if not (msg.metadata or {}).get("third_party_backend")
+            ]
         try:
             from .utils.tool_message_utils import _sanitize_tool_messages
 
@@ -1346,6 +1361,39 @@ class QwenPawAgent(Agent):
             return False
         return bool(_MODALITY_ONLY_LIMIT_RE.search(text))
 
+    async def _handle_incoming_messages(
+        self, msgs: Msg | list[Msg] | None
+    ) -> None:
+        if self._harness_handoff:
+            self._write_harness_handoff(self._harness_handoff)
+        await super()._handle_incoming_messages(msgs)
+
+    def _write_harness_handoff(self, parts: list[tuple[str, str]]) -> None:
+        """Write the turns other Harnesses completed into this history once.
+
+        They go ahead of this turn's input under their original roles, as
+        plain text, and are saved with the turn like any other message. The
+        same hand-off is not written twice: a turn that is regenerated, or
+        retried after its state was saved, finds it already in place.
+        """
+        digest = hashlib.sha256(
+            json.dumps(parts, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if any(
+            (msg.metadata or {}).get(HARNESS_HANDOFF_KEY) == digest
+            for msg in self.state.context
+        ):
+            return
+        self.state.context.extend(
+            Msg(
+                name="history",
+                role=role,
+                content=[TextBlock(type="text", text=text)],
+                metadata={HARNESS_HANDOFF_KEY: digest},
+            )
+            for role, text in parts
+        )
+
     async def _prepare_model_input(self) -> dict[str, Any]:
         """Freeze local images before they enter a provider request."""
         await freeze_local_images_async(self.state.context)
@@ -1430,7 +1478,6 @@ class QwenPawAgent(Agent):
         delegate to the context manager. Rebuild and retry only when recovery
         changed the model input. Invocation and streaming share the budget.
         """
-        self._index_tool_schemas(tools)
         # Retry history is per call: a later call in the same turn may carry
         # different content and deserves its own attempt. Only the recovery
         # steps inside this call share it.
@@ -1453,11 +1500,14 @@ class QwenPawAgent(Agent):
                 retry=call,
             )
 
-        async def call(**kwargs: Any) -> Any:
+        async def call(*, messages, tools, tool_choice) -> Any:
+            self._index_tool_schemas(tools)
             return await call_with_overflow_recovery(
                 call_model,
                 recover,
-                **kwargs,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
             )
 
         result = await call(
@@ -2132,19 +2182,13 @@ class QwenPawAgent(Agent):
             continuation_metadata = stop_result.continuation_metadata or {
                 QWENPAW_MESSAGE_TAG_KEY: (LOOP_CONTINUATION_MESSAGE_TAG),
             }
-            self.state.context.append(
-                Msg(
-                    name="user",
-                    role="user",
-                    content=[
-                        TextBlock(
-                            type="text",
-                            text=continuation,
-                        ),
-                    ],
-                    metadata=continuation_metadata,
-                ),
+            hint = Msg(
+                name="user",
+                role="user",
+                content=[TextBlock(text=continuation)],
+                metadata=continuation_metadata,
             )
+            self.state.context.append(hint)
             return  # outer loop continues
 
         outgoing_msg = stop_result.final_message or final_msg
@@ -2606,9 +2650,8 @@ class QwenPawAgent(Agent):
         """Run registered stop handlers every iteration."""
         from ..loop.gates.runner import run_stop_handlers
 
-        handlers = self._get_stop_handlers()
         return await run_stop_handlers(
-            handlers,
+            self._get_stop_handlers(),
             agent=self,
             final_msg=final_msg,
             iteration=self.state.cur_iter,

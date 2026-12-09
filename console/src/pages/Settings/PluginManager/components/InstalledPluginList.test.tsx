@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginInfo } from "@/api/modules/plugin";
+import { harnessRegistry } from "@/plugins/harnesses";
 import { InstalledPluginList } from "./InstalledPluginList";
 
 vi.mock("react-i18next", () => ({
@@ -59,6 +60,44 @@ function expectTags(text: string, color: string, count: number) {
 }
 
 describe("installed plugin status", () => {
+  it("shows the same marketplace actions for running harnesses and ordinary plugins", () => {
+    const backends = [
+      { id: "codex", label: "Codex" },
+      { id: "claude-code", label: "Claude Code" },
+    ].map((backend) => ({
+      ...backend,
+      plugin_id: `qwenpaw-harness-${backend.id}`,
+      status: "available" as const,
+      config_fields: [],
+      capabilities: {},
+    }));
+    const installed = [
+      plugin(true),
+      ...backends.map((backend) => ({
+        ...plugin(true),
+        id: backend.plugin_id,
+        name: backend.label,
+      })),
+    ];
+    harnessRegistry.syncCatalog(backends);
+    try {
+      render(<InstalledPluginList {...props} plugins={installed} />);
+      for (const { name } of installed) {
+        const card = within(screen.getByRole("article", { name }));
+        expect(
+          card.getAllByRole("button").map((button) => button.textContent),
+        ).toEqual(["common.disable", "pluginManager.uninstall"]);
+      }
+      fireEvent.click(screen.getByLabelText("skills.listView"));
+      expect(
+        screen.getAllByRole("button", { name: "common.disable" }),
+      ).toHaveLength(installed.length);
+      expect(screen.queryByText("nav.settings")).toBeNull();
+    } finally {
+      harnessRegistry.syncCatalog([]);
+    }
+  });
+
   it.each([
     [true, "failed", "Error", "error"],
     [false, "failed", "Error", "error"],

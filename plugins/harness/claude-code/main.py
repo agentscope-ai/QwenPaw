@@ -1,0 +1,64 @@
+"""Register the optional Claude Code SDK backend without starting the CLI."""
+
+from qwenpaw.plugins.harnesses import (
+    HarnessApprovalPreset,
+    HarnessCapabilities,
+    HarnessCommand,
+    HarnessSpec,
+)
+
+
+def create_backend(context, settings):
+    from .adapter import ClaudeCodeBackend
+
+    return ClaudeCodeBackend(settings.get("binary"))
+
+
+class Plugin:
+    def register(self, context):
+        context.register_harness(
+            HarnessSpec(
+                id="claude-code",
+                label="Claude Code",
+                create=create_backend,
+                description="Run Claude Code in the current chat's working directory.",
+                instance_settings_keys=("binary",),
+                config_fields=(
+                    {
+                        "name": "binary",
+                        "type": "text",
+                        "label": "Claude Code executable",
+                        "help": "Leave empty to use the SDK's bundled CLI.",
+                    },
+                ),
+                capabilities=HarnessCapabilities(
+                    model_selection=True,
+                    reasoning_effort=True,
+                    tool_stream=True,
+                    session_resume=True,
+                    session_handoff=True,
+                    qwenpaw_mcp_projection=True,
+                    mcp_tool_allowlist=True,
+                    commands=(
+                        HarnessCommand(
+                            "compact", "Compact this Claude Code session"
+                        ),
+                    ),
+                    approval_presets=(
+                        HarnessApprovalPreset(
+                            "ask",
+                            "Ask before changes",
+                            settings={"permission_mode": "default"},
+                        ),
+                        HarnessApprovalPreset(
+                            "read-only",
+                            "Read only",
+                            settings={"permission_mode": "read-only"},
+                        ),
+                    ),
+                ),
+            )
+        )
+
+
+plugin = Plugin()

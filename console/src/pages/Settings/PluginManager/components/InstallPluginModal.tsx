@@ -14,6 +14,7 @@ export function InstallPluginModal({
   localInstalling,
   urlInstalling,
   localSel,
+  localError,
   clearSelection,
   dragOver,
   form,
@@ -65,11 +66,14 @@ export function InstallPluginModal({
                 type="text"
                 size="small"
                 icon={<X size={14} />}
+                aria-label={t("common.clear")}
+                disabled={localInstalling}
                 onClick={clearSelection}
               />
             </div>
           ) : (
-            <div
+            <button
+              type="button"
               className={`${styles.dropZone} ${
                 dragOver ? styles.dropZoneActive : ""
               }`}
@@ -89,9 +93,17 @@ export function InstallPluginModal({
               <Text type="secondary" className={styles.dropSecondary}>
                 {t("pluginManager.dropSecondary")}
               </Text>
-            </div>
+            </button>
           )}
 
+          {localError && (
+            <div role="alert">
+              <details open>
+                <summary>{t("pluginManager.installFailed")}</summary>
+                {localError}
+              </details>
+            </div>
+          )}
           <Button
             type="primary"
             block

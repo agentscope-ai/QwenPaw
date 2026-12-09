@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { screen, waitFor, fireEvent, within } from "@testing-library/react";
+import {
+  act,
+  screen,
+  waitFor,
+  fireEvent,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "@/test/common_setup";
 import ModelSelector from "./index";
@@ -200,6 +206,26 @@ describe("ModelSelector", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("keeps focus on the harness selector when its model list mounts", async () => {
+    vi.useFakeTimers();
+    try {
+      renderWithProviders(
+        <div role="dialog">
+          <select aria-label="Harness">
+            <option>QwenPaw</option>
+          </select>
+          <ModelSelector embedded />
+        </div>,
+      );
+      const selector = screen.getByRole("combobox", { name: "Harness" });
+      selector.focus();
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+      expect(selector).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens inline model management from the provider footer", async () => {

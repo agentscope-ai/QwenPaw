@@ -70,6 +70,9 @@ const AgentTile = memo(function AgentTile({
   onToggle: AgentGalleryProps["onToggle"];
 }) {
   const { t } = useTranslation();
+  const backendName =
+    agent.backend_label ??
+    (agent.backend === "qwenpaw" ? "QwenPaw" : agent.backend);
   const locked =
     disabled ||
     agent.id === "default" ||
@@ -96,7 +99,11 @@ const AgentTile = memo(function AgentTile({
             status={agent.startup_status}
             enabled={agent.enabled}
           />
-          <span>{agent.backend === "qwenpaw" ? "QwenPaw" : agent.backend}</span>
+          <span>
+            {agent.id === "default"
+              ? t("agent.backend.lockedDefault", { name: backendName })
+              : backendName}
+          </span>
           <Button
             type="text"
             aria-label={t(agent.pinned ? "agent.unpinAgent" : "agent.pinAgent")}
@@ -189,6 +196,7 @@ const AgentTile = memo(function AgentTile({
     ),
     [
       agent,
+      backendName,
       disabled,
       effectiveStatus,
       locked,

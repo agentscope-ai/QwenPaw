@@ -1,5 +1,6 @@
 import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
+import { LastResponseId } from "./TurnRegenerateAction";
 import {
   projectTurnTimeline,
   type TimelineRow,
@@ -940,7 +941,9 @@ export function HostResponseCard(props: {
       <ToolCallTurnBoundary
         data={props.data as unknown as IAgentScopeRuntimeResponse}
       >
-        <MemoizedHostResponseCard {...props} />
+        <LastResponseId.Provider value={props.isLast ? props.id : undefined}>
+          <MemoizedHostResponseCard {...props} />
+        </LastResponseId.Provider>
         <ForkBoundary data={props.data as unknown as CopyableResponse} />
       </ToolCallTurnBoundary>
     </MessageWindowStateContext.Provider>

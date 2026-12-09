@@ -31,7 +31,33 @@ def project_runtime(
     environment: dict[str, str] = {}
     forwarded_stdio_env: dict[str, str] = {}
     for server in capabilities.mcp_servers:
-        prefix = f"mcp_servers.{_config_key(server.name)}"
+        prefix = f"mcp_servers.{codex_server_name(server.name)}"
+        candidates = (
+            server.tools
+            if server.tools is not None
+            else (
+                tuple(server.tool_policies)
+                if server.default_policy == "deny"
+                else None
+            )
+        )
+        enabled = (
+            None
+            if candidates is None
+            else [
+                name
+                for name in candidates
+                if server.tool_policies.get(name, server.default_policy)
+                != "deny"
+            ]
+        )
+        if enabled == []:
+            if server.transport == "stdio":
+                overrides.append(_override(prefix, "command", server.command))
+            else:
+                overrides.append(_override(prefix, "url", server.url))
+            overrides.append(_override(prefix, "enabled", False))
+            continue
         if server.transport == "stdio":
             overrides.extend(
                 [
@@ -73,7 +99,7 @@ def project_runtime(
                         header_env,
                     ),
                 )
-        _append_tool_policy(overrides, prefix, server)
+        _append_tool_policy(overrides, prefix, server, enabled)
     return CodexRuntimeProjection(
         config_overrides=tuple(overrides),
         environment=environment,
@@ -87,16 +113,20 @@ def _append_tool_policy(
     overrides: list[str],
     prefix: str,
     server,
+    enabled,
 ) -> None:
-    if server.tools is not None:
-        enabled = [
-            name
-            for name in server.tools
-            if server.tool_policies.get(name, server.default_policy) != "deny"
-        ]
+    if enabled is not None:
         overrides.append(_override(prefix, "enabled_tools", enabled))
-    elif server.default_policy == "deny":
-        overrides.append(_override(prefix, "enabled_tools", []))
+    else:
+        denied = [
+            name
+            for name, effect in server.tool_policies.items()
+            if effect == "deny"
+        ]
+        if denied:
+            overrides.append(
+                _override(prefix, "disabled_tools", sorted(denied))
+            )
     overrides.append(
         _override(
             prefix,
@@ -109,9 +139,10 @@ def _append_tool_policy(
         ),
     )
     for name, effect in sorted(server.tool_policies.items()):
-        if effect == "deny" or not _CONFIG_KEY_PATTERN.fullmatch(name):
+        if effect == "deny":
             continue
-        tool_prefix = f"{prefix}.tools.{name}"
+        key = name if _CONFIG_KEY_PATTERN.fullmatch(name) else json.dumps(name)
+        tool_prefix = f"{prefix}.tools.{key}"
         overrides.append(
             _override(
                 tool_prefix,
@@ -150,7 +181,7 @@ def _header_env_name(server_name: str, header: str) -> str:
     return f"QWENPAW_MCP_{normalized[:32]}_{digest}"
 
 
-def _config_key(name: str) -> str:
+def codex_server_name(name: str) -> str:
     if _CONFIG_KEY_PATTERN.fullmatch(name):
         return name
     normalized = _ENV_KEY_PATTERN.sub("_", name).strip("_") or "server"
@@ -158,4 +189,4 @@ def _config_key(name: str) -> str:
     return f"{normalized[:32]}_{digest}"
 
 
-__all__ = ["CodexRuntimeProjection", "project_runtime"]
+__all__ = ["CodexRuntimeProjection", "project_runtime", "codex_server_name"]

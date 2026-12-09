@@ -873,7 +873,7 @@
       "column": "Backend",
       "eyebrow": "Arquitetura do agente",
       "typeTitle": "Escolha como este agente funciona",
-      "typeDescription": "O tipo de agente controla todas as conversas no Chat, Coding e Channel.",
+      "typeDescription": "Ao salvar, sua escolha será usada nas conversas novas e nas que seguem o padrão deste agente.",
       "nativeTitle": "Agente nativo do QwenPaw",
       "nativeBadge": "Nativo",
       "nativeDescription": "Usa o LLM, Skills, ferramentas, memória e runtime do QwenPaw configurados.",
@@ -3748,6 +3748,18 @@
     "sidebarPreview": "Itens visíveis"
   },
   "chat": {
+    "harnessUnavailableTitle": "O plugin {{harness}} está indisponível",
+    "harnessUnavailableDescription": "Instale ou ative o plugin no mercado de plugins e volte para esta conversa. Seu rascunho e seu histórico estão salvos.",
+    "harnessUpdateTitle": "Atualize o plugin {{harness}} para continuar",
+    "harnessUpdateDescription": "Instale o ZIP atualizado no catálogo de plugins e volte a esta conversa. O rascunho e o histórico estão salvos.",
+    "harnessOpenMarket": "Abrir catálogo de plugins",
+    "harnessReplacementTitle": "Continuar em uma nova conversa do {{harness}}?",
+    "harnessReplacementDescription": "Não foi possível verificar a conversa original. Confira a conta e o projeto e tente novamente. Se escolher uma nova conversa, a próxima mensagem incluirá o histórico público deste chat em {{project}}. O rascunho e a referência à conversa original serão preservados.",
+    "harnessReplacementAction": "Usar histórico público",
+    "harnessReplacementReady": "Tudo pronto. Envie o rascunho para iniciar a nova conversa.",
+    "harnessDeliveryUnknown": "O resultado da última solicitação ainda não foi confirmado. As tentativas automáticas foram interrompidas. Confira o resultado da ferramenta ou os arquivos do projeto antes de reenviar.",
+    "harnessDeliveryNotSent": "A última solicitação foi interrompida antes do envio. Você pode gerar novamente a resposta a essa mensagem.",
+    "harnessResumeUnverified": "Não foi possível verificar a conversa original do {{harness}}. Seu rascunho foi mantido. Confira a conta do Harness e o projeto deste chat.",
     "fork": "Criar ramificação",
     "forkTitle": "Criar ramificação a partir deste turno?",
     "forkDescription": "Uma nova conversa independente incluirá este turno e todos os anteriores.",
@@ -4984,7 +4996,8 @@
         "cancel": "Keep enabled"
       }
     },
-    "kindProtocol": "Protocolo"
+    "kindProtocol": "Protocolo",
+    "kindHarness": "Harness"
   },
   "approvalNotifications": {
     "settingTitle": "Notificações de aprovação na área de trabalho",
@@ -5885,5 +5898,40 @@
   "authorBadges": {
     "official": "Oficial da Platform",
     "resourceMaintainer": "Mantenedor do recurso"
+  },
+  "harnessSettings": {
+    "followingAgent": "Seguindo {{name}}",
+    "returnSettings": "Voltar às configurações de Harness",
+    "continueSetup": "Continuar a configurar {{name}}",
+    "waitApproval": "Você poderá trocar após resolver a aprovação.",
+    "waitTurn": "Você poderá trocar quando a resposta terminar.",
+    "installZip": "Instalar de um ZIP",
+    "catalogEmpty": "Nenhum plugin oficial de Harness corresponde à busca. Você pode instalar um plugin de um arquivo ZIP local.",
+    "unsavedProbe": "Resultado do teste com configurações ainda não salvas",
+    "draftChanged": "O rascunho original mudou.",
+    "checkConnection": "Verificar conexão · {{name}}",
+    "nextTurn": "Próxima mensagem com {{name}}",
+    "chatOnly": "Somente nesta conversa",
+    "restore": "Restaurar padrão do agente ({{name}})",
+    "chooseForChat": "Escolher o Harness desta conversa, atualmente {{name}}",
+    "unavailableModel": "{{name}} não está mais disponível.",
+    "emptyModels": "Este Harness não retornou modelos.",
+    "defaultHarness": "Harness padrão",
+    "installedHarness": "Harness instalados",
+    "busy": "O harness está verificando a conexão ou executando uma tarefa. As alterações continuam no formulário. Salve novamente quando terminar.",
+    "native": "Conecte um serviço e selecione o modelo do QwenPaw na página Modelos.",
+    "binary": "Caminho do executável do {{name}}",
+    "binaryHelp": "Deixe vazio para usar o executável padrão.",
+    "title": "Harness",
+    "scope": "Configure neste dispositivo o ambiente de execução e as contas de harnesses como Codex e Claude Code. Todos os agentes compartilham essas configurações.",
+    "add": "Adicionar plugin de harness",
+    "override": "Estas opções valem apenas para este agente. Deixe o campo vazio para usar o padrão do harness.",
+    "empty": "Nenhum plugin de harness instalado. Adicione um pelo catálogo de plugins.",
+    "connection": "Estado da conexão",
+    "signedIn": "Conectado",
+    "cliLogin": "Executável encontrado. Entre pela CLI no dispositivo que executa o QwenPaw.",
+    "missing": "Executável não encontrado",
+    "check": "Verificar novamente",
+    "saved": "Configurações do dispositivo salvas"
   }
 }

@@ -502,7 +502,7 @@
       "column": "バックエンド",
       "eyebrow": "エージェントアーキテクチャ",
       "typeTitle": "このエージェントの動作方式を選択",
-      "typeDescription": "エージェントの種類は、Chat、Coding、Channel のすべての会話に適用されます。",
+      "typeDescription": "保存すると、新しいチャットと、このエージェントの既定値に従うチャットに適用されます。",
       "nativeTitle": "QwenPaw ネイティブエージェント",
       "nativeBadge": "ネイティブ",
       "nativeDescription": "設定済みの LLM、Skills、ツール、メモリ、QwenPaw ランタイムを使用します。",
@@ -3465,6 +3465,18 @@
     "sidebarPreview": "表示中の項目"
   },
   "chat": {
+    "harnessUnavailableTitle": "{{harness}} プラグインを利用できません",
+    "harnessUnavailableDescription": "プラグインマーケットでインストールまたは有効化してから、このチャットに戻ってください。下書きと履歴は保存されています。",
+    "harnessUpdateTitle": "{{harness}} プラグインを更新してください",
+    "harnessUpdateDescription": "プラグインマーケットで新版の ZIP をインストールして、このチャットに戻ってください。下書きと履歴は保存されています。",
+    "harnessOpenMarket": "プラグインマーケットを開く",
+    "harnessReplacementTitle": "新しい {{harness}} スレッドで続けますか？",
+    "harnessReplacementDescription": "元のスレッドを確認できません。アカウントとプロジェクトを確認して再試行できます。新しいスレッドを選ぶと、次回の送信時にこのチャットの公開履歴が {{project}} で共有されます。下書きと元のスレッドの参照は保存されます。",
+    "harnessReplacementAction": "公開履歴を使う",
+    "harnessReplacementReady": "準備ができました。下書きを送信すると新しいスレッドが始まります。",
+    "harnessDeliveryUnknown": "前回のリクエストの実行結果を確認できません。自動再試行は停止しました。再送する前にツールの結果やプロジェクトのファイルを確認してください。",
+    "harnessDeliveryNotSent": "前回のリクエストは送信前に中断されました。そのメッセージから再生成できます。",
+    "harnessResumeUnverified": "元の {{harness}} スレッドを確認できませんでした。下書きは保存されています。Harness のアカウントとこのチャットのプロジェクトを確認してください。",
     "fork": "分岐",
     "forkTitle": "このターンから分岐しますか？",
     "forkDescription": "このターンとそれ以前のすべての会話を含む、独立した会話を作成します。",
@@ -4932,7 +4944,8 @@
         "cancel": "Keep enabled"
       }
     },
-    "kindProtocol": "プロトコル"
+    "kindProtocol": "プロトコル",
+    "kindHarness": "Harness"
   },
   "approvalNotifications": {
     "settingTitle": "承認のデスクトップ通知",
@@ -5833,5 +5846,40 @@
   "authorBadges": {
     "official": "Platform 公式",
     "resourceMaintainer": "リソースメンテナー"
+  },
+  "harnessSettings": {
+    "followingAgent": "{{name}} の設定に従う",
+    "returnSettings": "Harness 設定に戻る",
+    "continueSetup": "{{name}} の設定を続ける",
+    "waitApproval": "承認後に切り替えられます。",
+    "waitTurn": "応答の完了後に切り替えられます。",
+    "installZip": "ZIP からインストール",
+    "catalogEmpty": "一致する公式 Harness プラグインがありません。ローカルの ZIP ファイルからインストールできます。",
+    "unsavedProbe": "未保存の設定のテスト結果",
+    "draftChanged": "元の下書きが変更されました。",
+    "checkConnection": "接続を確認 · {{name}}",
+    "nextTurn": "次のメッセージは {{name}} が担当します",
+    "chatOnly": "このチャットのみ",
+    "restore": "エージェントの既定値に戻す（{{name}}）",
+    "chooseForChat": "このチャットの Harness を選択。現在は {{name}}",
+    "unavailableModel": "{{name}} は利用できなくなりました。",
+    "emptyModels": "この Harness にはモデルがありません。",
+    "defaultHarness": "既定の Harness",
+    "installedHarness": "導入済みの Harness",
+    "busy": "接続確認またはタスクの実行中です。編集内容は保持されます。完了したらもう一度保存してください。",
+    "native": "モデル設定でサービスに接続し、QwenPaw が使用するモデルを選択します。",
+    "binary": "{{name}} の実行ファイルのパス",
+    "binaryHelp": "空欄の場合は既定の実行ファイルを使用します。",
+    "title": "Harness",
+    "scope": "Codex や Claude Code などの Harness の実行環境とアカウントをこの端末で設定します。設定はすべてのエージェントで共有されます。",
+    "add": "Harness プラグインを追加",
+    "override": "このエージェント専用の設定です。空欄にするとHarness の既定値を使います。",
+    "empty": "Harness プラグインはまだありません。プラグインマーケットから追加できます。",
+    "connection": "接続状態",
+    "signedIn": "ログイン済み",
+    "cliLogin": "実行ファイルを検出しました。この端末の CLI でログインしてください。",
+    "missing": "実行ファイルが見つかりません",
+    "check": "再確認",
+    "saved": "端末設定を保存しました"
   }
 }

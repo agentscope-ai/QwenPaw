@@ -1,4 +1,5 @@
 import React, { useEffect, useSyncExternalStore } from "react";
+import { useTranslation } from "react-i18next";
 import { Form } from "@agentscope-ai/design";
 import type { ToolConfigField } from "../api/modules/tools";
 import { ConfigFields } from "../components/ConfigFields";
@@ -36,6 +37,7 @@ class HarnessRegistry {
   private snapshot: HarnessBackendDescriptor[] = [];
   private catalogValid = false;
   private catalogRevision = 0;
+  private pendingCatalog?: Promise<void>;
 
   register(pluginId: string, extension: HarnessFrontendExtension): Disposable {
     const id = extension.backendId;
@@ -77,6 +79,7 @@ class HarnessRegistry {
 
   syncCatalog(rows: HarnessBackendDescriptor[]): void {
     this.catalogRevision += 1;
+    this.pendingCatalog = undefined;
     this.catalog = new Map(rows.map((row) => [row.id, row]));
     this.catalogValid = true;
     for (const [id, entry] of this.entries) {
@@ -102,11 +105,17 @@ class HarnessRegistry {
   getSnapshot = () => this.snapshot;
   invalidateCatalog(): void {
     this.catalogRevision += 1;
+    this.pendingCatalog = undefined;
     this.catalogValid = false;
     this.rebuild();
   }
-  async refreshCatalog(): Promise<void> {
+  refreshCatalog(): Promise<void> {
+    if (this.pendingCatalog) return this.pendingCatalog;
     const revision = ++this.catalogRevision;
+    this.pendingCatalog = this.fetchCatalog(revision);
+    return this.pendingCatalog;
+  }
+  private async fetchCatalog(revision: number): Promise<void> {
     try {
       const token = getApiToken();
       const response = await fetch(getApiUrl("/agents/backends"), {
@@ -118,6 +127,7 @@ class HarnessRegistry {
         backends: HarnessBackendDescriptor[];
       };
       if (revision === this.catalogRevision) this.syncCatalog(body.backends);
+      else await this.pendingCatalog;
     } catch (error) {
       if (revision === this.catalogRevision) this.invalidateCatalog();
       throw error;
@@ -141,23 +151,38 @@ export async function refreshHarnessCatalog(): Promise<void> {
   await harnessRegistry.refreshCatalog();
 }
 
-function SchemaSettings({
+export function SchemaSettings({
   value,
   onChange,
   configFields,
-}: HarnessSettingsProps & { configFields: ToolConfigField[] }) {
+  harnessLabel,
+}: HarnessSettingsProps & {
+  configFields: ToolConfigField[];
+  harnessLabel?: string;
+}) {
+  const { t } = useTranslation();
+  const fields = configFields.map((field) =>
+    harnessLabel && field.name === "binary" && field.type === "text"
+      ? {
+          ...field,
+          label: t("harnessSettings.binary", { name: harnessLabel }),
+          help: t("harnessSettings.binaryHelp"),
+        }
+      : field,
+  );
   const [form] = Form.useForm();
   useEffect(() => form.setFieldsValue(value), [form, value]);
   return React.createElement(
     Form,
     {
       form,
+      component: false,
       layout: "vertical",
       initialValues: value,
       onValuesChange: (changed: Record<string, unknown>) =>
         onChange({ ...value, ...changed }),
     },
-    React.createElement(ConfigFields, { fields: configFields }),
+    React.createElement(ConfigFields, { fields }),
   );
 }
 
@@ -166,8 +191,7 @@ export function HarnessSettings({
   value,
   onChange,
   open,
-  configFields,
-}: HarnessSettingsProps & { configFields?: ToolConfigField[] }) {
+}: HarnessSettingsProps) {
   const rows = useSyncExternalStore(
     harnessRegistry.subscribe,
     harnessRegistry.getSnapshot,
@@ -185,6 +209,6 @@ export function HarnessSettings({
     : React.createElement(SchemaSettings, {
         ...props,
         key: backendId,
-        configFields: configFields ?? descriptor.config_fields,
+        configFields: descriptor.config_fields,
       });
 }

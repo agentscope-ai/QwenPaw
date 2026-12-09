@@ -1223,3 +1223,265 @@ def test_native_migration_partial_matches_remain_rebuildable(tmp_path):
         assert catalog.read_provider_state(**identity) == state
     finally:
         catalog.close()
+
+
+def test_regeneration_promotes_the_new_native_thread_only_after_success(
+    tmp_path,
+):
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="shared", user_id="one", channel="console")
+    try:
+        for turn, replaces, terminal in (
+            ("original", None, "completed"),
+            ("interrupted", "original", "cancelled"),
+            ("replacement", "original", "completed"),
+        ):
+            catalog.start_turn(
+                **identity,
+                turn_id=turn,
+                harness="codex",
+                replaces_turn_id=replaces,
+            )
+            binding = {"provider": "codex", "external_session_id": turn}
+            catalog.record_provider_fact(
+                **identity, turn_id=turn, kind="session_bound", data=binding
+            )
+            catalog.record_provider_fact(
+                **identity,
+                turn_id=turn,
+                kind="turn_boundary",
+                data={**binding, "boundary_id": turn + "-receipt"},
+            )
+            if replaces:
+                current = catalog.harness_resume_state(
+                    **identity, harness="codex"
+                )
+                assert current["binding"]["external_session_id"] == "original"
+            catalog.finish_turn(**identity, turn_id=turn, status=terminal)
+            current = catalog.harness_resume_state(**identity, harness="codex")
+            active = "original" if terminal == "cancelled" else turn
+            assert current["binding"]["external_session_id"] == active
+            assert current["receipt"] == active + "-receipt"
+            assert not current["diverged"]
+    finally:
+        catalog.close()
+
+
+def test_resuming_harness_uses_current_branch_and_generation(tmp_path):
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="shared", user_id="one", channel="console")
+    try:
+        for harness, turn, replaces in (
+            ("codex", "original", None),
+            ("claude-code", "revision", "original"),
+        ):
+            catalog.start_turn(
+                **identity,
+                turn_id=turn,
+                replaces_turn_id=replaces,
+                harness=harness,
+            )
+            binding = {
+                "provider": harness,
+                "external_session_id": harness + "-thread",
+            }
+            catalog.record_provider_fact(
+                **identity, turn_id=turn, kind="session_bound", data=binding
+            )
+            catalog.record_provider_fact(
+                **identity,
+                turn_id=turn,
+                kind="turn_boundary",
+                data={**binding, "boundary_id": turn + "-native"},
+            )
+            catalog.finish_turn(**identity, turn_id=turn, status="completed")
+        original = catalog.harness_resume_state(**identity, harness="codex")
+        revised = catalog.harness_resume_state(
+            **identity, harness="claude-code"
+        )
+        assert (
+            original["diverged"] and original["receipt"] == "original-native"
+        )
+        assert (
+            not revised["diverged"] and revised["receipt"] == "revision-native"
+        )
+        ticket = dict(
+            harness="codex", revision=original["revision"], cwd="/project"
+        )
+        for _ in range(2):
+            catalog.authorize_harness_replacement(**identity, **ticket)
+        authorized = catalog.harness_resume_state(**identity, harness="codex")
+        assert authorized["binding"] == original["binding"]
+        assert (
+            authorized["replacement"]["previous_thread_id"] == "codex-thread"
+        )
+        other_user = {**identity, "user_id": "two"}
+        assert (
+            catalog.harness_resume_state(**other_user, harness="codex")[
+                "binding"
+            ]
+            is None
+        )
+        catalog.write_runtime_state(**identity, state={}, reset_context=True)
+        for harness in ("codex", "claude-code"):
+            cleared = catalog.harness_resume_state(**identity, harness=harness)
+            assert (
+                cleared["binding"]
+                is cleared["receipt"]
+                is cleared["replacement"]
+                is None
+            )
+            assert not cleared["diverged"] and not cleared["has_history"]
+        with pytest.raises(ValueError, match="chat changed"):
+            catalog.authorize_harness_replacement(**identity, **ticket)
+        assert len(catalog.read_provider_state(**identity)["boundaries"]) == 2
+    finally:
+        catalog.close()
+
+
+def test_public_harness_history_excludes_superseded_and_private_content(
+    tmp_path,
+):
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="chat", user_id="owner", channel="console")
+    try:
+        for turn, replaces, content in (
+            ("one", None, "replaced-value"),
+            ("two", "one", "current-value"),
+        ):
+            catalog.start_turn(
+                **identity,
+                turn_id=turn,
+                replaces_turn_id=replaces,
+                harness="codex",
+            )
+            for ordinal, message in enumerate(
+                (
+                    _message(turn + "-input", content + "\n⟦ user literal ⟧"),
+                    Message(
+                        id=turn + "-answer",
+                        role="assistant",
+                        content=[TextContent(text="visible reply\n⟦ hidden checkpoint ⟧")],
+                    ).completed(),
+                    Message(
+                        id=turn + "-private",
+                        role="assistant",
+                        type="reasoning",
+                        content=[TextContent(text="private-value")],
+                    ).completed(),
+                    Message(
+                        id=turn + "-tool",
+                        role="tool",
+                        type="plugin_call_output",
+                        content=[
+                            {
+                                "type": "data",
+                                "data": {
+                                    "call_id": "result",
+                                    "name": "read",
+                                    "output": '{"access_token":"hidden-value","value":"public-result"}',
+                                },
+                            }
+                        ],
+                    ).completed(),
+                )
+            ):
+                catalog.upsert_message(
+                    **identity, turn_id=turn, message=message, ordinal=ordinal
+                )
+            catalog.finish_turn(**identity, turn_id=turn, status="completed")
+        packet = catalog.public_handoff(**identity, budget=2048)
+        assert "public-result" in packet and "current-value" in packet
+        assert "⟦ user literal ⟧" in packet and "hidden checkpoint" not in packet
+        [reply] = catalog.read_public_history(**identity, query="visible reply")["matches"]
+        assert catalog.read_public_history(**identity, ref=reply["ref"])["text"] == "visible reply"
+        assert not catalog.read_public_history(**identity, query="hidden checkpoint")["matches"]
+        assert all(
+            value not in packet
+            for value in ("hidden-value", "replaced-value", "private-value")
+        )
+        assert len(packet.encode()) <= 2048
+        match = catalog.read_public_history(
+            **identity, query="public-result"
+        )["matches"][0]
+        assert match["kind"] == "data" and "attachment" not in match
+        reference = match["ref"]
+        assert reference.startswith("#") and f"— seq={reference} " in packet
+        assert "current-value" in catalog.public_handoff(
+            **identity, budget=2048, foreign_only=True
+        )
+        assert (
+            "hidden-value"
+            not in catalog.read_public_history(**identity, ref=reference)[
+                "text"
+            ]
+        )
+        for hidden in ("hidden-value", "replaced-value", "private-value"):
+            assert not catalog.read_public_history(**identity, query=hidden)[
+                "matches"
+            ]
+        with pytest.raises(ValueError, match="unavailable") as wrong_user:
+            catalog.read_public_history(
+                **{**identity, "user_id": "other"}, ref=reference
+            )
+        # A position this chat does not have, the replaced turn, and a
+        # four-part ref from an older writer all get the same answer.
+        for stale_ref in ("#99.0.0", "#1.0.0", ["two", "two-tool", "x", "stale"]):
+            with pytest.raises(ValueError, match="unavailable in this chat") as stale:
+                catalog.read_public_history(**identity, ref=stale_ref)
+            assert str(stale.value) == str(wrong_user.value)
+        with pytest.raises(ValueError):
+            catalog.public_handoff(
+                **{**identity, "user_id": "other"}, budget=2048
+            )
+        catalog.write_runtime_state(**identity, state={}, reset_context=True)
+        with pytest.raises(ValueError, match="unavailable"):
+            catalog.read_public_history(**identity, ref=reference)
+        assert "current-value" not in catalog.public_handoff(
+            **identity, budget=2048
+        )
+    finally:
+        catalog.close()
+
+
+@pytest.mark.asyncio
+async def test_history_tool_rejects_unknown_search_options_with_recovery(
+    tmp_path,
+):
+    from jsonschema import ValidationError, validate
+    from qwenpaw.app.chats.harness_history import (
+        HistoryReadArguments,
+        chat_record_reader,
+        chat_record_tool,
+    )
+
+    schema = HistoryReadArguments.model_json_schema()
+    ref = ["turn", "message", "block", "version"]
+    valid = {"ref": ref, "offset": 35527}
+    validate(valid, schema)
+    validate({"ref": "#12.1.0"}, schema)
+    for invalid in (
+        {"ref": 12},
+        {"query": "heading", "context_lines": 3},
+        {"offset": -1},
+    ):
+        with pytest.raises(ValidationError):
+            validate(invalid, schema)
+    catalog = TranscriptCatalog(tmp_path)
+    try:
+        reader = chat_record_tool(
+            chat_record_reader(catalog, "empty", "owner", "console")
+        )
+        assert reader._tool_descriptor.name == "recall_history"
+        response = await reader(ref=ref, query="heading", context_lines=3)
+        assert response.state == "error"
+        assert (
+            "same ref with its returned character offset"
+            in response.content[0].text
+        )
+        for known_shape in (valid, {"ref": "#12.1.0"}):
+            response = await reader(**known_shape)
+            assert response.state == "error"
+            assert "unavailable in this chat" in response.content[0].text
+    finally:
+        catalog.close()

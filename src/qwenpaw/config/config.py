@@ -2473,6 +2473,15 @@ def hydrate_agent_mail_credentials(
     return mail
 
 
+def agent_backend_settings(profile, backend: str) -> dict[str, Any]:
+    """Get one backend's overrides, including profiles written before switching."""
+    if backend == profile.backend:
+        return dict(getattr(profile, "backend_settings", {}))
+    return dict(
+        getattr(profile, "other_backend_settings", {}).get(backend, {})
+    )
+
+
 class AgentProfileConfig(BaseModel):
     """Complete Agent Profile configuration (stored in workspace/agent.json).
 
@@ -2522,6 +2531,10 @@ class AgentProfileConfig(BaseModel):
     backend_settings: dict[str, Any] = Field(
         default_factory=dict,
         description="Configuration validated and consumed by the backend",
+    )
+    other_backend_settings: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description="Overrides for backends other than the current default",
     )
     template_id: Optional[str] = Field(
         default=None,

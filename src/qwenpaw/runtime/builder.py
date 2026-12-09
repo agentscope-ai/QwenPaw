@@ -16,6 +16,8 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
+from agentscope.tool import Toolkit
+
 from .steer import current_steer, SteerMiddleware
 
 from .._session_request import is_ephemeral_request
@@ -143,8 +145,6 @@ class AgentBuilder:
         workspace tools.
 
         """
-        from agentscope.tool import Toolkit
-
         effective_skills = list(effective_skills or ())
         local_ws = self._get_local_workspace(ctx) if ctx else None
         if local_ws is not None:
@@ -465,6 +465,20 @@ class AgentBuilder:
             request_context,
             governor,
         )
+        extras = getattr(ctx, "extras", {}) or {}
+        # The chat record also holds the turns other Harnesses ran. It is
+        # read through ``recall_history``: the scroll tool when there is one,
+        # otherwise a tool of the same name that reads only this record.
+        read_chat_record = None
+        if extras.get("harness_handoff") is not None:
+            from ..app.chats.harness_history import chat_record_reader
+
+            read_chat_record = chat_record_reader(
+                ctx.workspace.transcript_store,
+                ctx.session_id,
+                ctx.request.user_id or ctx.session_id,
+                ctx.request.channel,
+            )
         (
             driver_tools,
             driver_prompt_hints,
@@ -501,6 +515,7 @@ class AgentBuilder:
             agent_config,
             model,
             offloader=offloader,
+            read_chat_record=read_chat_record,
         )
         # Eviction and recall must live or die together. The structured
         # recall_history tool reads history in-process (no sandbox needed),
@@ -528,6 +543,20 @@ class AgentBuilder:
                 request_context,
                 governor,
             )
+        elif read_chat_record is not None:
+            from ..app.chats.harness_history import (
+                HistoryReadArguments,
+                chat_record_tool,
+            )
+
+            reader = self._wrap_tool(
+                chat_record_tool(read_chat_record),
+                agent_id,
+                request_context,
+                governor,
+            )
+            reader.input_schema = HistoryReadArguments.model_json_schema()
+            extra_tools.append(reader)
 
         memory_manager = self._get_memory_manager(ctx)
         toolkit = await self.build_toolkit(
@@ -583,6 +612,9 @@ class AgentBuilder:
             workspace_dir=workspace_dir,
             request_context=request_context,
             offloader=offloader,
+            harness_handoff=getattr(ctx, "extras", {}).get(
+                "harness_handoff"
+            ),
             context_config=self._build_context_config(agent_config),
             context_manager=(
                 scroll.context_manager if scroll is not None else None
@@ -1106,6 +1138,7 @@ class AgentBuilder:
         agent_config: Any,
         model: Any,
         offloader: Any = None,
+        read_chat_record: Any = None,
     ) -> Any:
         """Build the scroll context strategy, or None when not selected.
 
@@ -1161,6 +1194,7 @@ class AgentBuilder:
                 ephemeral=is_ephemeral_request(request),
                 agent_id=agent_id,
                 offloader=offloader,
+                read_chat_record=read_chat_record,
             )
             return components
 

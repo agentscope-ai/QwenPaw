@@ -136,6 +136,7 @@ function makeProps(
     localInstalling: false,
     urlInstalling: false,
     localSel: null as LocalSelection | null,
+    localError: "",
     clearSelection: mocks.clearSelection,
     dragOver: false,
     form: {} as never,
@@ -190,6 +191,11 @@ function localInstallButton() {
 }
 
 describe("InstallPluginModal", () => {
+  it("keeps the failed package and its diagnostic visible for retry", () => {
+    renderModal({ localSel: zipSelection, localError: "Invalid ZIP archive" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid ZIP archive");
+    expect(screen.getByText(zipSelection.name)).toBeInTheDocument();
+  });
   beforeEach(() => {
     Object.values(mocks).forEach((fn) => fn.mockClear());
   });

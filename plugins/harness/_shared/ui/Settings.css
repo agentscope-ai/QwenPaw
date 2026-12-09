@@ -33,9 +33,6 @@
 .harness-settings .helpIcon:hover {
   color: var(--abf-accent);
 }
-.harness-settings .detectLabel {
-  margin-left: 2px;
-}
 .harness-settings .binaryStatus {
   display: flex;
   min-width: 0;
@@ -254,8 +251,12 @@
     margin-left: auto;
   }
 }
-@media (max-width: 420px) {
-  .harness-settings .detectLabel {
-    display: none;
-  }
+
+.harness-settings .runtimeDetails {
+  margin-top: 1rem;
+}
+.harness-settings .runtimeDetails > summary {
+  cursor: pointer;
+  padding-block: .5rem;
+  font-weight: 600;
 }

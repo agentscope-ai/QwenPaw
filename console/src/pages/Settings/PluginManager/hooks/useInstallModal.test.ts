@@ -335,7 +335,7 @@ describe("useInstallModal", () => {
     await act(async () => {
       await result.current.handleInstallLocal();
     });
-    expect(mocks.error).toHaveBeenCalledWith("upload broke");
+    expect(result.current.localError).toBe("upload broke");
     expect(result.current.localInstalling).toBe(false);
   });
 

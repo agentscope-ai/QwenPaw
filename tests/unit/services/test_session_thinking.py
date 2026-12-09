@@ -550,18 +550,22 @@ async def test_first_message_persists_model_before_thinking(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_session_routes_use_selected_model_constraints(tmp_path):
+@pytest.mark.parametrize("agent_backend", ["qwenpaw", "codex"])
+async def test_session_routes_use_selected_model_constraints(
+    tmp_path, agent_backend
+):
     manager = ChatManager(repo=JsonChatRepository(tmp_path / f"chats.json"))
     chat = await manager.create_chat(
         ChatSpec(
             session_id=f"one",
             user_id=f"u",
-            meta={f"draft": f"keep"},
+            meta={"draft": "keep", "runtime_context": {"backend": "qwenpaw"}},
         ),
     )
     config = AgentProfileConfig(
         id=f"agent",
         name=f"Agent",
+        backend=agent_backend,
         thinking_level=f"high",
         active_model=ModelSlotConfig(provider_id=f"p", model=f"a"),
     )
@@ -583,6 +587,13 @@ async def test_session_routes_use_selected_model_constraints(tmp_path):
         provider.get_context_size.side_effect = lambda model: (
             32000 if model == f"a" else 128000
         )
+        if agent_backend == "codex":
+            default = await get_default_thinking(workspace=workspace)
+            assert default["model"] is None
+            preview = await get_default_thinking(
+                workspace=workspace, harness="qwenpaw"
+            )
+            assert preview["model"] == "a"
         view = await set_chat_model(
             chat.id,
             ModelSlotConfig(provider_id=f"p", model=f"b"),

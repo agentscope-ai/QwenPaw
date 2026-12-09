@@ -116,6 +116,50 @@ async def test_records_request_and_terminal_response(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_id", ["req_0123456789", "req_secret\nnot-a-public-id"]
+)
+async def test_provider_refusal_reopens_with_only_public_diagnostics(
+    tmp_path, request_id
+):
+    path = tmp_path / "refusal.db"
+    store = TranscriptStore(path)
+    recorder = TranscriptRecorder(store=store, request=_request())
+    try:
+        await recorder.start()
+        await recorder.observe(
+            AgentResponse(
+                status=RunStatus.Failed,
+                error={
+                    "code": "harness_provider_refusal",
+                    "message": "private upstream body",
+                    "reason": "reasoning_extraction",
+                    "request_id": request_id,
+                },
+            )
+        )
+    finally:
+        store.close()
+    store = TranscriptStore(path, create=False)
+    try:
+        page = store.get_page(
+            session_id="session-1", user_id="user-1", channel="console"
+        )
+        state = page.messages[0].metadata["qwenpaw_turn_state"]
+        assert state["status"] == "failed"
+        error = state["error"]
+        assert error["reason"] == "reasoning_extraction"
+        assert "private upstream body" not in str(error)
+        if request_id == "req_0123456789":
+            assert error["request_id"] == request_id
+            assert request_id in error["message"]
+        else:
+            assert "request_id" not in error and "secret" not in str(error)
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
 async def test_cancel_preserves_in_progress_reasoning_content(
     tmp_path: Path,
 ) -> None:

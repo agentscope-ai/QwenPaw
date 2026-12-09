@@ -1,7 +1,6 @@
-import { ModelPickerPopover } from "../../pages/Chat/ModelSelector/ModelPickerPopover";
 import { useEffect, useRef, useState } from "react";
 import { Spin, Tooltip } from "antd";
-import { ChevronDown, ArrowLeft, RotateCcw, Plug } from "lucide-react";
+import { ArrowLeft, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { ThinkingIndicator } from "./ThinkingIndicator";
@@ -18,7 +17,6 @@ import {
 } from "../session-settings/sessionModel";
 import { isSessionModelChangedFor } from "../session-settings/sessionModelEvents";
 import ModelSelector from "../../pages/Chat/ModelSelector";
-import { ProviderIcon } from "../../pages/Settings/Models/components/ProviderIconComponent";
 import { useTurnUsageStore } from "../../pages/Chat/turnUsageStore";
 import {
   enqueueSessionThinkingWrite,
@@ -27,23 +25,25 @@ import {
 } from "./sessionThinkingWrites";
 import styles from "./thinking.module.less";
 
-export function SessionThinking({
-  agentId,
-  sessionId,
-  chatId,
-  compact = false,
-  onDecisionConfiguredChange,
-}: {
+export interface SessionThinkingScope {
   agentId: string;
   sessionId: string;
   chatId?: string | null;
-  compact?: boolean;
   onDecisionConfiguredChange?: (configured: boolean | undefined) => void;
-}) {
+}
+
+export function useSessionThinking(
+  {
+    agentId,
+    sessionId,
+    chatId,
+    onDecisionConfiguredChange,
+  }: SessionThinkingScope,
+  enabled: boolean,
+) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
   const [view, setView] = useState<ThinkingView>();
-  const [open, setOpen] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [preview, setPreview] = useState<ThinkingPreference>();
   const [busy, setBusy] = useState(false);
@@ -57,14 +57,14 @@ export function SessionThinking({
   identityRef.current = identity;
   useEffect(() => {
     generation.current += 1;
-    onDecisionConfiguredChange?.(undefined);
-    setOpen(false);
+    if (enabled) onDecisionConfiguredChange?.(undefined);
     setChoosing(false);
     setView(undefined);
     setPreview(undefined);
     setBusy(false);
     setSaving(false);
     revision.current += 1;
+    if (!enabled) return;
     void load();
     const refresh = (event: Event) => {
       if (isSessionModelChangedFor(event, { agentId, sessionId, chatId }))
@@ -76,7 +76,7 @@ export function SessionThinking({
       revision.current += 1;
       window.removeEventListener("session-model-changed", refresh);
     };
-  }, [identity, onDecisionConfiguredChange]);
+  }, [identity, onDecisionConfiguredChange, enabled]);
   async function load() {
     const version = ++revision.current;
     setBusy(true);
@@ -160,17 +160,20 @@ export function SessionThinking({
     (view.model_source === "session" || view.value.level !== "inherit");
   async function resetModel() {
     if (busy || saving || !canReset) return;
+    const owner = generation.current;
+    const current = () =>
+      generation.current === owner && identityRef.current === identity;
     setBusy(true);
     try {
       await resetSessionModel(agentId, { sessionId, chatId });
-      if (identityRef.current !== identity) return;
+      if (!current()) return;
       setChoosing(false);
       await load();
-      window.dispatchEvent(new Event("session-model-changed"));
+      if (current()) window.dispatchEvent(new Event("session-model-changed"));
     } catch (error) {
-      if (identityRef.current === identity) message.error(String(error));
+      if (current()) message.error(String(error));
     } finally {
-      if (identityRef.current === identity) setBusy(false);
+      if (current()) setBusy(false);
     }
   }
   const resetModelButton = (
@@ -197,98 +200,73 @@ export function SessionThinking({
     (view?.provider_id !== "hub-managed" ? view?.model : undefined) ||
     t("modelSelector.selectModel");
   const showPicker = choosing || !view?.model;
-  return (
-    <ModelPickerPopover
-      picker={showPicker}
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) {
-          setChoosing(false);
-          if (!saving) setPreview(undefined);
-        }
-        if (next) void load();
-      }}
-      content={
-        <div className={showPicker ? styles.picker : styles.popover}>
-          {showPicker ? (
-            <>
-              {(view?.model || canReset) && (
-                <div className={styles.back}>
-                  {view?.model && (
-                    <button
-                      type="button"
-                      className={styles.iconButton}
-                      aria-label={t("common.back")}
-                      onClick={() => setChoosing(false)}
-                    >
-                      <ArrowLeft size={17} />
-                    </button>
-                  )}
-                  {resetModelButton}
-                </div>
-              )}
-              <ModelSelector
-                embedded
-                sessionId={sessionId}
-                chatId={chatId}
-                onSelected={() => {
-                  setChoosing(false);
-                  void load();
-                }}
-              />
-            </>
-          ) : (
-            <Spin spinning={busy && !view}>
-              {view?.model && (
-                <ThinkingControl
-                  control={view.control}
-                  value={displayedValue}
-                  effective={view.effective}
-                  modelLabel={
-                    view.model_name ||
-                    (view.provider_id === "hub-managed"
-                      ? undefined
-                      : view.model) ||
-                    t("modelSelector.selectModel")
-                  }
-                  resetAction={resetModelButton}
-                  onChooseModel={() => setChoosing(true)}
-                  onPreview={updatePreview}
-                  onChange={(next) => void save(next)}
-                  disabled={busy}
-                />
-              )}
-            </Spin>
-          )}
-        </div>
+  return {
+    label: modelLabel,
+    indicator:
+      view?.model && display.level !== "inherit" ? (
+        <ThinkingIndicator control={view.control} value={display} />
+      ) : null,
+    showPicker,
+    onOpenChange(next: boolean) {
+      if (next) void load();
+      else {
+        setChoosing(false);
+        if (!saving) setPreview(undefined);
       }
-    >
-      <button
-        type="button"
-        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""}`}
-        aria-expanded={open}
-        aria-label={t("thinkingControl.title")}
-        title={compact ? modelLabel : undefined}
-      >
-        {view?.provider_id && (
-          <ProviderIcon providerId={view.provider_id} size={16} />
-        )}
-        {(!view?.provider_id || (view && !view.model)) && (
-          <Plug size={16} aria-hidden="true" />
-        )}
-        {!compact && (
+    },
+    panel: (
+      <div className={showPicker ? styles.picker : styles.popover}>
+        {showPicker ? (
           <>
-            <span data-composer-collapse-content>{modelLabel}</span>
-            {view?.model && display.level !== "inherit" && (
-              <span data-composer-collapse-content>
-                <ThinkingIndicator control={view.control} value={display} />
-              </span>
+            {(view?.model || canReset) && (
+              <div className={styles.back}>
+                {view?.model && (
+                  <button
+                    type="button"
+                    className={styles.iconButton}
+                    aria-label={t("common.back")}
+                    onClick={() => setChoosing(false)}
+                  >
+                    <ArrowLeft size={17} />
+                  </button>
+                )}
+                {resetModelButton}
+              </div>
             )}
-            <ChevronDown data-composer-collapse-content size={12} />
+            <ModelSelector
+              embedded
+              sessionId={sessionId}
+              chatId={chatId}
+              onSelected={() => {
+                setChoosing(false);
+                void load();
+              }}
+            />
           </>
+        ) : (
+          <Spin spinning={busy && !view}>
+            {view?.model && (
+              <ThinkingControl
+                control={view.control}
+                value={displayedValue}
+                effective={view.effective}
+                modelLabel={
+                  view.model_name ||
+                  (view.provider_id === "hub-managed"
+                    ? undefined
+                    : view.model) ||
+                  t("modelSelector.selectModel")
+                }
+                resetAction={resetModelButton}
+                onChooseModel={() => setChoosing(true)}
+                onPreview={updatePreview}
+                onChange={(next) => void save(next)}
+                disabled={busy}
+              />
+            )}
+          </Spin>
         )}
-      </button>
-    </ModelPickerPopover>
-  );
+      </div>
+    ),
+  };
 }

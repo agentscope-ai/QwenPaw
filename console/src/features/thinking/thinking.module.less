@@ -255,8 +255,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+  min-width: var(--app-icon-button);
   max-width: 100%;
+  > svg:first-child {
+    width: var(--app-icon-sm);
+    height: var(--app-icon-sm);
+  }
   height: auto;
   min-height: max(32px, calc(32px * var(--app-font-scale)));
   padding: 0 9px;
@@ -273,26 +277,25 @@
     color: var(--app-accent);
     border-color: var(--app-accent);
   }
-  > span:first-of-type {
+  > .selection {
     min-width: 0;
     max-width: min(220px, 35vw);
-    flex: 1 1 auto;
+    flex: 1 1 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    text-align: start;
+    small {
+      color: var(--app-text-secondary);
+      font-size: inherit;
+    }
   }
 }
 
-.triggerCompact {
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  padding: 0;
-  justify-content: center;
-  gap: 0;
+.switchableTrigger {
+  width: 166px;
+  color: var(--app-text-primary);
 }
-
 .thinkingIndicator {
   display: inline-flex;
   align-items: center;

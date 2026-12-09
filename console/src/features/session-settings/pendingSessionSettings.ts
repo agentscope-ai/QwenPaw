@@ -1,3 +1,4 @@
+import { migratePendingBackend, withPendingBackend } from "./sessionBackend";
 import { migratePendingModel, withPendingModel } from "./sessionModel";
 import {
   migratePendingProjectDirectory,
@@ -13,6 +14,7 @@ export function migratePendingSessionSettings(
   from: string,
   to: string,
 ) {
+  migratePendingBackend(agentId, from, to);
   migratePendingProjectDirectory(agentId, from, to);
   migratePendingThinking(agentId, from, to);
   migratePendingModel(agentId, from, to);
@@ -27,7 +29,11 @@ export function withPendingSessionSettings(
   return {
     ...project,
     requestBody: withPendingModel(
-      withPendingThinking(project.requestBody, agentId, sessionId),
+      withPendingThinking(
+        withPendingBackend(project.requestBody, agentId, sessionId),
+        agentId,
+        sessionId,
+      ),
       agentId,
       sessionId,
     ),
