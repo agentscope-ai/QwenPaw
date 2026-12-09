@@ -1,3 +1,5 @@
+import { SCROLL_TO_LATEST_EVENT } from "./messageScroll";
+
 export const BOTTOM_THRESHOLD_PX = 24;
 const KEY_SCROLL_LINE_PX = 40;
 
@@ -57,6 +59,7 @@ export function attachBottomFollow(
   const resume = () => {
     following = true;
     manualUntil = 0;
+    scroll.dispatchEvent(new Event(SCROLL_TO_LATEST_EVENT));
     bottom();
     schedule();
   };
@@ -143,6 +146,7 @@ export function attachBottomFollow(
     input();
   };
   const pointerEnd = () => {
+    if (!pointerDown) return;
     pointerDown = false;
     manualUntil = performance.now() + 250;
   };
