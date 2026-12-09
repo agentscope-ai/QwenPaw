@@ -175,6 +175,72 @@ describe("useAgentConfig", () => {
     });
   });
 
+  it("keeps an agent-tagged saved reranker snapshot until a successful save or reload", async () => {
+    const reranker = {
+      enabled: true,
+      base_url: "https://example.com/v1",
+      api_key: `probe-${crypto.randomUUID()}`,
+      model_name: "saved-a",
+      candidate_multiplier: 3,
+      timeout: 10,
+      auto_verify_interval_hours: 0,
+    };
+    const configWithReranker = (model_name: string) =>
+      makeConfig({
+        reme_light_memory_config: {
+          reranker_config: { ...reranker, model_name },
+        } as Config["reme_light_memory_config"],
+      });
+    apiMocks.getAgentRunningConfig.mockResolvedValue(
+      configWithReranker("saved-a"),
+    );
+    const { result, rerender } = renderConfigHook();
+    await waitFor(() =>
+      expect(result.current.persistedRerankerConfig).toMatchObject({
+        agentId: "agent-1",
+        config: { model_name: "saved-a" },
+      }),
+    );
+
+    mockGetFieldsValue.mockReturnValue(configWithReranker("unsaved-b"));
+    rerender();
+    expect(result.current.persistedRerankerConfig?.config.model_name).toBe(
+      "saved-a",
+    );
+    apiMocks.updateAgentRunningConfig.mockRejectedValueOnce(
+      new Error("save failed"),
+    );
+    await act(async () => {
+      await result.current.handleSave();
+    });
+    expect(result.current.persistedRerankerConfig?.config.model_name).toBe(
+      "saved-a",
+    );
+
+    apiMocks.updateAgentRunningConfig.mockResolvedValue(
+      configWithReranker("unsaved-b"),
+    );
+    await act(async () => {
+      await result.current.handleSave();
+    });
+    expect(result.current.persistedRerankerConfig).toMatchObject({
+      agentId: "agent-1",
+      config: { model_name: "unsaved-b" },
+    });
+
+    apiMocks.getAgentRunningConfig.mockResolvedValue(
+      configWithReranker("saved-c"),
+    );
+    agentState.selectedAgent = "agent-2";
+    rerender();
+    await waitFor(() =>
+      expect(result.current.persistedRerankerConfig).toMatchObject({
+        agentId: "agent-2",
+        config: { model_name: "saved-c" },
+      }),
+    );
+  });
+
   it("fetchConfig sets language from api.getAgentLanguage", async () => {
     apiMocks.getAgentLanguage.mockResolvedValue({ language: "fr" });
     const { result } = renderConfigHook();

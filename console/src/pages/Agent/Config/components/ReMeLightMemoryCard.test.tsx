@@ -1251,12 +1251,14 @@ describe("reranker validation", () => {
     enabled = false,
     base_url = "",
     model_name = "",
+    api_key = "",
     configLoadRevision = 0,
     formRef,
   }: {
     enabled?: boolean;
     base_url?: string;
     model_name?: string;
+    api_key?: string;
     configLoadRevision?: number;
     formRef: React.MutableRefObject<ReturnType<typeof Form.useForm>[0] | null>;
   }) {
@@ -1275,7 +1277,7 @@ describe("reranker validation", () => {
                 enabled,
                 base_url,
                 model_name,
-                api_key: "",
+                api_key,
                 candidate_multiplier: 3,
                 timeout: 10,
               },
@@ -1288,7 +1290,7 @@ describe("reranker validation", () => {
     );
   }
 
-  it("validates base_url and model_name when reranker is enabled", async () => {
+  it("validates base_url, model_name and api_key when reranker is enabled", async () => {
     const formRef = {
       current: null as ReturnType<typeof Form.useForm>[0] | null,
     };
@@ -1311,14 +1313,15 @@ describe("reranker validation", () => {
       .validateFields([
         ["reme_light_memory_config", "reranker_config", "base_url"],
         ["reme_light_memory_config", "reranker_config", "model_name"],
+        ["reme_light_memory_config", "reranker_config", "api_key"],
       ])
       .then(() => [])
       .catch((e) => e.errorFields ?? []);
 
-    expect(errors).toHaveLength(2);
+    expect(errors).toHaveLength(3);
   });
 
-  it("does not require base_url and model_name when reranker is disabled", async () => {
+  it("does not require base_url, model_name or api_key when reranker is disabled", async () => {
     const formRef = {
       current: null as ReturnType<typeof Form.useForm>[0] | null,
     };
@@ -1341,6 +1344,7 @@ describe("reranker validation", () => {
       .validateFields([
         ["reme_light_memory_config", "reranker_config", "base_url"],
         ["reme_light_memory_config", "reranker_config", "model_name"],
+        ["reme_light_memory_config", "reranker_config", "api_key"],
       ])
       .then(() => [])
       .catch((e) => e.errorFields ?? []);
@@ -1379,10 +1383,49 @@ describe("reranker validation", () => {
       const errors = form.getFieldsError([
         ["reme_light_memory_config", "reranker_config", "base_url"],
         ["reme_light_memory_config", "reranker_config", "model_name"],
+        ["reme_light_memory_config", "reranker_config", "api_key"],
       ]);
       expect(errors[0].errors.length).toBeGreaterThan(0);
       expect(errors[1].errors.length).toBeGreaterThan(0);
+      expect(errors[2].errors.length).toBeGreaterThan(0);
     });
+  });
+
+  it.each(["", "   "])(
+    "rejects a blank API key (%j) with otherwise complete fields",
+    async (api_key) => {
+      const formRef = {
+        current: null as ReturnType<typeof Form.useForm>[0] | null,
+      };
+      renderWithProviders(
+        <RerankerForm
+          formRef={formRef}
+          enabled
+          base_url="https://api.example.com/v1"
+          model_name="reranker"
+          api_key={api_key}
+        />,
+      );
+      await expect(
+        formRef.current!.validateFields([
+          ["reme_light_memory_config", "reranker_config", "api_key"],
+        ]),
+      ).rejects.toMatchObject({
+        errorFields: [{ errors: ["agentConfig.rerankerApiKeyRequired"] }],
+      });
+    },
+  );
+
+  it("allows an unused blank API key while disabled", async () => {
+    const formRef = {
+      current: null as ReturnType<typeof Form.useForm>[0] | null,
+    };
+    renderWithProviders(<RerankerForm formRef={formRef} api_key="   " />);
+    await expect(
+      formRef.current!.validateFields([
+        ["reme_light_memory_config", "reranker_config", "api_key"],
+      ]),
+    ).resolves.toBeDefined();
   });
 
   it("rejects fractional candidate_multiplier values", async () => {
@@ -1415,7 +1458,7 @@ describe("reranker validation", () => {
     expect(errors[0].errors[0]).toContain("rerankerCandidateMultiplierInteger");
   });
 
-  it("clears base_url and model_name errors when reranking is disabled", async () => {
+  it("clears base_url, model_name and api_key errors when reranking is disabled", async () => {
     const formRef = {
       current: null as ReturnType<typeof Form.useForm>[0] | null,
     };
@@ -1429,15 +1472,16 @@ describe("reranker validation", () => {
     );
     const form = formRef.current!;
 
-    // Trigger validation — should produce 2 errors
+    // Trigger validation — should produce 3 errors
     const firstErrors = await form
       .validateFields([
         ["reme_light_memory_config", "reranker_config", "base_url"],
         ["reme_light_memory_config", "reranker_config", "model_name"],
+        ["reme_light_memory_config", "reranker_config", "api_key"],
       ])
       .then(() => [])
       .catch((e) => e.errorFields ?? []);
-    expect(firstErrors).toHaveLength(2);
+    expect(firstErrors).toHaveLength(3);
 
     // Toggle switch off — errors should clear
     const enableSwitch = switchInRow(
@@ -1454,6 +1498,7 @@ describe("reranker validation", () => {
       .validateFields([
         ["reme_light_memory_config", "reranker_config", "base_url"],
         ["reme_light_memory_config", "reranker_config", "model_name"],
+        ["reme_light_memory_config", "reranker_config", "api_key"],
       ])
       .then(() => [])
       .catch((e) => e.errorFields ?? []);

@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { RerankerConfig } from "@/api/types/agent";
 import type {
   ReMeDiagnosticsStatus,
   ReMeRuntimeStatus,
@@ -10,6 +11,7 @@ export interface MemoryMaintenanceState {
   reindexing: boolean;
   setReindexing: (value: boolean) => void;
   persistedEmbeddingFingerprint?: string;
+  persistedRerankerConfig?: { agentId: string; config: RerankerConfig };
   setPersistedEmbeddingFingerprint?: (value: string) => void;
   openMemorySettings: () => void;
   runtimeStatus: ReMeRuntimeStatus;
