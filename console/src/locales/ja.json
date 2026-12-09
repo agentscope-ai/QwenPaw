@@ -1557,6 +1557,8 @@
     "groupPolicyTooltip": "グループチャットでBotと対話できるユーザーを制御します。オープン: 全員、許可リスト: 認証済みユーザーのみ",
     "requireMention": "@メンション必須",
     "requireMentionTooltip": "有効にすると、グループチャットでは明示的に@メンションされた場合のみ応答します",
+    "ignoreMentionAll": "全員への @メンションを無視",
+    "ignoreMentionAllTooltip": "有効にすると、全員への @メンションを含み、ボットを直接メンションしていないグループメッセージを無視します。",
     "policyOpen": "オープン",
     "policyAllowlist": "許可リスト",
     "allowFrom": "許可ユーザー",
@@ -3465,6 +3467,7 @@
     "sidebarPreview": "表示中の項目"
   },
   "chat": {
+    "recoveryExhausted": "再接続に繰り返し失敗したため、自動再接続を停止しました。ページを更新して再試行してください。",
     "fork": "分岐",
     "forkTitle": "このターンから分岐しますか？",
     "forkDescription": "このターンとそれ以前のすべての会話を含む、独立した会話を作成します。",

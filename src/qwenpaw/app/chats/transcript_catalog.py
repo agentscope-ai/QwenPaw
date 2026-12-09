@@ -514,18 +514,18 @@ class TranscriptCatalog:
                             create=False,
                         ),
                     )
-                    if initialize_identity:
-                        try:
+                    try:
+                        if initialize_identity:
                             handle.store.ensure_session_identity(
                                 session_id=session_id,
                                 user_id=user_id,
                                 channel=channel,
                             )
-                        except BaseException:
-                            handle.close()
-                            raise
-                    if self._recover_orphaned_turns:
-                        handle.store.recover_running_turns()
+                        if self._recover_orphaned_turns:
+                            handle.store.recover_running_turns()
+                    except BaseException:
+                        handle.close()
+                        raise
                     self._handles[resolved_storage_id] = handle
                 handle.active += 1
         if handle is None:

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ...utils.sqlite_uri import sqlite_uri
+from .agent_revisions import agent_dependencies
 from .context_revisions import read_revision_state, revision_retired
 from .transcript import TranscriptStore
 from .transcript_schema import validate_database
@@ -125,11 +126,27 @@ def _collect_objects(connection):
         "SELECT j.atom FROM event_log e, json_tree(e.payload_json) j "
         "WHERE j.type = 'text')",
     )
+    roots = connection.execute(
+        "SELECT content_hash FROM content_objects "
+        "WHERE codec = 'agent-delta-v1' AND content_hash NOT IN ("
+        "SELECT content_hash FROM cleanup_objects)",
+    ).fetchall()
+    connection.executemany(
+        "DELETE FROM cleanup_objects WHERE content_hash = ?",
+        (
+            (key,)
+            for key in agent_dependencies(
+                connection,
+                (row[0] for row in roots),
+            )
+        ),
+    )
     return connection.execute(
         "DELETE FROM content_objects WHERE content_hash IN ("
         "SELECT content_hash FROM cleanup_objects) "
         "AND codec IN ('json-v1', 'empty-state-v1', 'context-ref-v1', "
-        "'context-item-v1')",
+        "'context-item-v1', 'agent-delta-v1', 'agent-shared-v1', "
+        "'agent-patch-v1')",
     ).rowcount
 
 
@@ -161,6 +178,21 @@ def _retire(store, session_id, revisions):
             idempotency_key=f"migration:retired:{revision_id}",
             recorded_at=datetime.now(timezone.utc).isoformat(),
         )
+    roots = connection.execute(
+        "SELECT o.content_hash FROM content_objects o "
+        "JOIN cleanup_objects c USING(content_hash) "
+        "WHERE o.codec = 'agent-delta-v1'",
+    ).fetchall()
+    connection.executemany(
+        "INSERT OR IGNORE INTO cleanup_objects VALUES (?)",
+        (
+            (key,)
+            for key in agent_dependencies(
+                connection,
+                (row[0] for row in roots),
+            )
+        ),
+    )
     # Limit collection to chains owned by the retired descriptors.
     connection.execute(
         "CREATE TEMP TABLE cleanup_nodes AS "

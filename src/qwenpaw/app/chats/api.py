@@ -1370,7 +1370,7 @@ async def get_fork_capability(
     mgr: ChatManager = Depends(get_chat_manager),
     workspace=Depends(get_workspace),
 ) -> dict:
-    """Report exact fork availability for a persisted turn boundary."""
+    """Report boundary readiness; actual forks validate stored state too."""
     chat = await mgr.get_chat(chat_id)
     if chat is None or _is_app_owned_chat(chat):
         raise HTTPException(404, "Chat not found")

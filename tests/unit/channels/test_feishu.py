@@ -8,6 +8,7 @@ import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 import httpx
 import pytest
 import pytest_asyncio
@@ -193,8 +194,10 @@ async def native_transport(tmp_path, monkeypatch):
 
 
 @pytest_asyncio.fixture
-async def native(native_transport):
-    await native_transport.driver.start(native_transport.config)
+async def native(native_transport, request):
+    await native_transport.driver.start(
+        {**native_transport.config, **getattr(request, "param", {})},
+    )
     return native_transport
 
 
@@ -285,6 +288,198 @@ async def test_dm_and_group_mention_keep_sender_and_reply_target(
     row = next(r for r in rt.rows if r["kind"] == "create")
     assert row["receive_id"] == ("oc_room" if group else "ou_alice")
     assert "answer" in row["content"]
+
+
+@pytest.mark.parametrize(
+    ("message_type", "content", "mentions"),
+    [
+        ("text", {"text": '<at user_id="all">所有人</at> hello'}, []),
+        (
+            "text",
+            {"text": "@_user_2 hello"},
+            [{"key": "@_user_2", "id": {"user_id": "all"}}],
+        ),
+        (
+            "post",
+            {"content": [[{"tag": "at", "user_id": "all"}]]},
+            [],
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "native",
+    [{"ignore_mention_all": True, "require_mention": False}],
+    indirect=True,
+)
+async def test_group_broadcast_only_drops_supported_encodings(
+    native,
+    message_type,
+    content,
+    mentions,
+):
+    event = message(
+        "broadcast",
+        group=True,
+        kind=message_type,
+        content=content,
+    )
+    event["event"]["message"]["mentions"].extend(mentions)
+    assert await ingress(native, event) is None
+
+
+@pytest.mark.parametrize(
+    ("native", "broadcast", "direct", "accepted"),
+    [
+        (
+            {"ignore_mention_all": True, "require_mention": False},
+            True,
+            False,
+            False,
+        ),
+        (
+            {"ignore_mention_all": True, "require_mention": False},
+            False,
+            True,
+            True,
+        ),
+        (
+            {"ignore_mention_all": True, "require_mention": False},
+            True,
+            True,
+            True,
+        ),
+        (
+            {"ignore_mention_all": True, "require_mention": False},
+            False,
+            False,
+            True,
+        ),
+        (
+            {"ignore_mention_all": True, "require_mention": True},
+            True,
+            False,
+            False,
+        ),
+        (
+            {"ignore_mention_all": True, "require_mention": True},
+            False,
+            True,
+            True,
+        ),
+        (
+            {"ignore_mention_all": True, "require_mention": True},
+            True,
+            True,
+            True,
+        ),
+        (
+            {"ignore_mention_all": True, "require_mention": True},
+            False,
+            False,
+            False,
+        ),
+    ],
+    indirect=["native"],
+)
+async def test_group_mention_policy_runs_before_downloading_attachments(
+    native,
+    monkeypatch,
+    broadcast,
+    direct,
+    accepted,
+):
+    platform = native.driver._platform
+    download = AsyncMock(wraps=platform._download_resource)
+    monkeypatch.setattr(platform, "_download_resource", download)
+    event = await ingress(
+        native,
+        message(
+            "post",
+            group=True,
+            mentioned=direct,
+            kind="post",
+            content={
+                "content": [
+                    [
+                        {"tag": "at", "user_id": "all"}
+                        if broadcast
+                        else {"tag": "text", "text": "hello"},
+                        {"tag": "img", "image_key": "img_1"},
+                    ],
+                ],
+            },
+        ),
+    )
+    if accepted:
+        assert event["metadata"]["bot_mentioned"] is direct
+        download.assert_awaited_once()
+    else:
+        assert event is None
+        download.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "native",
+    [{"ignore_mention_all": True, "require_mention": False}],
+    indirect=True,
+)
+@pytest.mark.parametrize("message_type", ["text", "post"])
+@pytest.mark.parametrize(
+    ("text", "blocked"),
+    [("FYI@_all", True), ("@_all大家好", True), ("@_allow", False)],
+)
+async def test_group_broadcast_token_uses_ascii_trailing_boundary(
+    native,
+    message_type,
+    text,
+    blocked,
+):
+    content = (
+        {"text": text}
+        if message_type == "text"
+        else {"content": [[{"tag": "text", "text": text}]]}
+    )
+    event = await ingress(
+        native,
+        message("token", group=True, kind=message_type, content=content),
+    )
+    assert (event is None) is blocked
+
+
+@pytest.mark.parametrize(
+    "native",
+    [{}, {"ignore_mention_all": False}],
+    indirect=True,
+)
+@pytest.mark.parametrize("text", ["@_all hello", "literal @_allow"])
+async def test_group_mention_all_keeps_legacy_host_flag_when_switch_is_off(
+    native,
+    text,
+):
+    event = await ingress(
+        native,
+        message("broadcast", group=True, content={"text": text}),
+    )
+    assert event["metadata"]["bot_mentioned"] is True
+
+
+@pytest.mark.parametrize(
+    "native",
+    [{"ignore_mention_all": True, "require_mention": True}],
+    indirect=True,
+)
+async def test_direct_mention_followed_by_literal_broadcast_token(native):
+    event = await ingress(
+        native,
+        message(
+            "literal",
+            group=True,
+            mentioned=True,
+            content={"text": "@_user_1 @_all"},
+        ),
+    )
+    assert event["metadata"]["bot_mentioned"] is True
+    assert event["content_parts"] == [{"type": "text", "text": "@_all"}]
 
 
 @pytest.mark.parametrize(

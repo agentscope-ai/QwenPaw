@@ -12,6 +12,8 @@ import pytest
 
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.types import LogEntry
+from qwenpaw.app.chats import context_revisions
+from qwenpaw.app.chats.context_revisions import _write_object
 from qwenpaw.app.chats.legacy_cleanup import cleanup_database
 from qwenpaw.app.chats import legacy_cleanup
 from qwenpaw.app.chats import transcript as transcript_module
@@ -21,8 +23,12 @@ from qwenpaw.schemas import Message, TextContent
 IDENTITY = dict(session_id="session", user_id="user", channel="console")
 
 
+def _write_full_agent(connection, agent, **kwargs):
+    return _write_object(connection, value=agent)
+
+
 @pytest.fixture
-def migrated(tmp_path):
+def migrated(tmp_path, request, monkeypatch):
     path = tmp_path / "session.db"
     store = TranscriptStore(path)
     store.record_legacy_migration(**IDENTITY)
@@ -37,19 +43,26 @@ def migrated(tmp_path):
             for index in range(1, 4)
         ],
     )
-    for index in range(1, 3):
-        store.write_runtime_state(
-            **IDENTITY,
-            turn_id=f"legacy:{index}",
-            migration_approximate=True,
-            state={
-                "agent": {
-                    "scroll": "x" * (index * 100000),
-                    "state": {"context": ["shared", index]},
+    with monkeypatch.context() as patch:
+        if getattr(request, "param", False):
+            patch.setattr(
+                context_revisions,
+                "write_agent",
+                _write_full_agent,
+            )
+        for index in range(1, 3):
+            store.write_runtime_state(
+                **IDENTITY,
+                turn_id=f"legacy:{index}",
+                migration_approximate=True,
+                state={
+                    "agent": {
+                        "scroll": "x" * (index * 100000),
+                        "state": {"context": ["shared", index]},
+                    },
+                    "shared": {"keep": True},
                 },
-                "shared": {"keep": True},
-            },
-        )
+            )
     store.write_runtime_state(
         **IDENTITY,
         state={
@@ -93,6 +106,7 @@ def _rows(path, table):
         return connection.execute('SELECT * FROM "' + table + '"').fetchall()
 
 
+@pytest.mark.parametrize("migrated", [False, True], indirect=True)
 def test_cleanup_preserves_data_and_forks_after_rebuild(migrated, tmp_path):
     tables = (
         "sqlite_master",
@@ -302,3 +316,26 @@ def test_unified_cleanup_script_database_mode(
     assert cleanup_database(migrated)["retired_revisions"] == (
         0 if apply else 2
     )
+
+
+@pytest.mark.parametrize("migrated", [True], indirect=True)
+def test_cleanup_keeps_mixed_chain_baseline(migrated):
+    with closing(TranscriptStore(migrated)) as source:
+        expected = source.read_runtime_state(**IDENTITY).state
+        roots = source._conn.execute(
+            "SELECT content_hash FROM revision_components "
+            "JOIN turn_context_revision USING(session_id, revision_id) "
+            "WHERE component_key = 'agent' AND turn_id = 'legacy:2'",
+        ).fetchone()
+        baseline = roots[0]
+    cleanup_database(migrated, apply=True)
+    with closing(TranscriptStore(migrated)) as target:
+        assert (
+            target._conn.execute(
+                "SELECT codec FROM content_objects WHERE content_hash = ?",
+                (baseline,),
+            ).fetchone()[0]
+            == "json-v1"
+        )
+        target.rebuild_projections()
+        assert target.read_runtime_state(**IDENTITY).state == expected

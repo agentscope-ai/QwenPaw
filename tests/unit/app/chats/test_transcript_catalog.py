@@ -520,6 +520,61 @@ def test_reopen_cancels_orphaned_running_turn(tmp_path: Path) -> None:
     reopened.close()
 
 
+def test_reopen_closes_store_when_orphan_recovery_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identity = dict(
+        session_id="session-a",
+        user_id="user-1",
+        channel="console",
+    )
+    with closing(TranscriptCatalog(tmp_path)) as catalog:
+        _start(catalog, "session-a")
+        _upsert(catalog, "session-a")
+        storage_id = catalog.storage_id_for(**identity)
+    database = tmp_path / "transcripts" / f"{storage_id}.db"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "CREATE TRIGGER block_orphan_recovery "
+            "BEFORE UPDATE OF status ON transcript_turns "
+            "BEGIN SELECT RAISE(ABORT, 'recovery write failed'); END",
+        )
+
+    opened: list[TranscriptStore] = []
+    original_init = TranscriptStore.__init__
+
+    def capture_init(store, *args, **kwargs):
+        original_init(store, *args, **kwargs)
+        opened.append(store)
+
+    monkeypatch.setattr(TranscriptStore, "__init__", capture_init)
+    try:
+        with closing(TranscriptCatalog(tmp_path)) as reopened:
+            with pytest.raises(
+                sqlite3.IntegrityError,
+                match="recovery write failed",
+            ):
+                reopened.get_page(**identity)
+            assert len(opened) == 1
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                opened[0].recover_running_turns()
+
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("DROP TRIGGER block_orphan_recovery")
+            page = reopened.get_page(**identity)
+            assert page is not None
+            assert [message.id for message in page.messages] == [
+                "message-session-a",
+            ]
+            metadata = page.messages[0].metadata
+            assert metadata is not None
+            assert metadata["qwenpaw_turn_state"]["status"] == "canceled"
+    finally:
+        for store in opened:
+            store.close()
+
+
 def test_read_only_catalog_does_not_recover_running_turn(
     tmp_path: Path,
 ) -> None:

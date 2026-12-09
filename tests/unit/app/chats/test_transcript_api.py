@@ -7,6 +7,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -45,6 +46,72 @@ from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.schemas import AgentRequest, Message, Role, RunStatus, TextContent
 from qwenpaw.token_usage.turn_usage import TURN_USAGE_META_KEY
+
+
+@pytest.mark.asyncio
+async def test_history_fork_hints_do_not_replay_agent_chains(tmp_path):
+    identity = dict(session_id="s", user_id="u", channel="console")
+    store = TranscriptStore(tmp_path / "history.db")
+    chat = ChatSpec(id="chat", **identity)
+    manager = SimpleNamespace(get_chat=AsyncMock(return_value=chat))
+    workspace = SimpleNamespace(
+        config=SimpleNamespace(backend="qwenpaw"),
+        transcript_store=store,
+    )
+    statements = []
+    query_counts = []
+    original = store._read_connection
+
+    @contextmanager
+    def traced():
+        with original() as connection:
+            connection.set_trace_callback(statements.append)
+            yield connection
+
+    try:
+        store._read_connection = traced
+        for index in range(320):
+            turn_id = str(index)
+            store.start_turn(**identity, turn_id=turn_id)
+            store.write_runtime_state(
+                **identity,
+                turn_id=turn_id,
+                state={
+                    "agent": {
+                        "scroll": {
+                            "ids": [f"{n:04}" for n in range(index + 1)],
+                        },
+                    },
+                },
+            )
+            store.finish_turn(
+                session_id="s",
+                turn_id=turn_id,
+                status="completed",
+            )
+            if index not in (79, 319):
+                continue
+            messages = [
+                SimpleNamespace(
+                    metadata={
+                        "qwenpaw_transcript_position": {"turn_id": str(n)},
+                    },
+                )
+                for n in range(index - 19, index + 1)
+            ]
+            statements.clear()
+            result = await _history_fork_capabilities(
+                messages,
+                chat,
+                manager,
+                workspace,
+            )
+            assert len(result) == 20 and all(result.values())
+            assert not any("content_objects" in sql for sql in statements)
+            query_counts.append(len(statements))
+        assert query_counts[0] == query_counts[1]
+    finally:
+        store.close()
 
 
 @pytest.mark.asyncio
