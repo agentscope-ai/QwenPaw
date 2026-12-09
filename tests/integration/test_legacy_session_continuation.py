@@ -27,6 +27,9 @@ from qwenpaw.runtime.executor import AgentExecutor
 from qwenpaw.schemas import AgentRequest, Message, TextContent
 
 
+pytestmark = pytest.mark.p0
+
+
 SUMMARY = """## Active Task
 Remember the color green and finish the lookup.
 Status: in_progress
