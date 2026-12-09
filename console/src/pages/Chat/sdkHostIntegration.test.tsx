@@ -34,6 +34,7 @@ import type { ChatSpec } from "@/api";
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
 import sessionApi from "./sessionApi";
 import { historyMessageWindow } from "./historyMessageWindowStore";
+import { captureResumedTurn } from "./chatHistoryRefresh";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import {
   getPendingProjectDirectory,
@@ -800,61 +801,152 @@ describe("ChatPage coverage", () => {
     vi.clearAllMocks();
   });
 
-  it("retains the live response when wheel paging enters history", async () => {
-    const live: IAgentScopeRuntimeWebUIMessage = {
-      id: "live-response",
-      role: "assistant",
-      cards: [],
-    };
-    mockSdkMessages.enabled = true;
-    mockSdkInput.loading = true;
-    const foreign = { ...live, id: "foreign-response" };
-    mockSdkMessages.getMessages.mockReturnValue([foreign]);
-    mockSdkMessages.getSessionMessages.mockImplementation((id: string) =>
-      id === "live-history" ? [live] : [],
-    );
-    vi.mocked(sessionApi.loadOlderHistory).mockResolvedValueOnce({
-      messages: [{ id: "old-user", role: "user", cards: [] }] as never[],
-      noMore: true,
-    });
-    vi.mocked(sessionApi.showLatestHistory).mockReturnValueOnce([]);
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/live-history"],
-    });
-    const surface = await screen.findByTestId("chat-ui");
-    const scroller = document.createElement("div");
-    scroller.className =
-      "qwenpaw-chat-anywhere-message-list-bubble-scroll bubble-list-order-desc";
-    scroller.scrollTop = -400;
-    surface.append(scroller);
-    const anchor = document.createElement("div");
-    anchor.id = foreign.id;
-    surface.append(anchor);
-    Object.defineProperties(surface, {
-      clientHeight: { value: 500 },
-      scrollHeight: { value: 1000 },
-    });
-    fireEvent.scroll(surface);
-    await waitFor(() =>
-      expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toEqual(
-        expect.any(Function),
-      ),
-    );
-    expect(sessionApi.syncVisibleHistory).toHaveBeenCalledWith("live-history", [
-      live,
-    ]);
-    expect(mockSdkMessages.setSessionMessages).toHaveBeenCalledWith(
-      "live-history",
-      [expect.objectContaining({ history: true }), live],
-    );
-    act(() => historyMessageWindow.getSnapshot()!.onReturnToLatest!());
-    expect(historyMessageWindow.getSnapshot()).toBeNull();
-    expect(scroller.scrollTop).toBe(0);
-    expect(mockSdkMessages.setSessionMessages).toHaveBeenLastCalledWith(
-      "live-history",
-      [live],
-    );
-  });
+  it.each([true, false])(
+    "retains the live response when wheel paging enters history (running=%s)",
+    async (running) => {
+      const live: IAgentScopeRuntimeWebUIMessage = {
+        id: "live-response",
+        role: "assistant",
+        cards: [
+          {
+            code: "AgentScopeRuntimeResponseCard",
+            data: {
+              status: "in_progress",
+              metadata: { turn_id: "turn-live" },
+              output: [],
+            },
+          },
+        ],
+      };
+      captureResumedTurn([live], {});
+      mockSdkMessages.enabled = true;
+      mockSdkInput.loading = running;
+      if (!running) {
+        Object.assign(live, { history: true, msgStatus: "finished" });
+        live.cards![0].data.status = "failed";
+      }
+      const foreign = { ...live, id: "foreign-response" };
+      mockSdkMessages.getMessages.mockReturnValue([foreign]);
+      mockSdkMessages.getSessionMessages.mockImplementation((id: string) =>
+        id === "live-history" ? [live] : [],
+      );
+      const olderPage = {
+        messages: [{ id: "old-user", role: "user", cards: [] }] as never[],
+        noMore: true,
+      };
+      vi.mocked(sessionApi.loadOlderHistory)
+        .mockResolvedValueOnce(olderPage)
+        .mockResolvedValueOnce(olderPage);
+      vi.mocked(sessionApi.showLatestHistory).mockReturnValueOnce([]);
+      function SwitchableChat() {
+        const navigate = useNavigate();
+        return (
+          <>
+            <button onClick={() => navigate("/chat/other-history")}>
+              Switch history session
+            </button>
+            <ChatPage />
+          </>
+        );
+      }
+      renderWithProviders(<SwitchableChat />, {
+        initialEntries: ["/chat/live-history"],
+      });
+      const surface = await screen.findByTestId("chat-ui");
+      const scroller = document.createElement("div");
+      scroller.className =
+        "qwenpaw-chat-anywhere-message-list-bubble-scroll bubble-list-order-desc";
+      surface.append(scroller);
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 1300 },
+      });
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 600, 500);
+      for (const [id, fromBottom, height] of [
+        ["newest", 500, 450],
+        [foreign.id, 950, 500],
+        ["oldest", 1300, 350],
+      ] as const) {
+        const bubble = document.createElement("div");
+        bubble.id = id;
+        bubble.dataset.role = "assistant";
+        bubble.getBoundingClientRect = () =>
+          new DOMRect(0, 500 - fromBottom - scroller.scrollTop, 600, height);
+        scroller.append(bubble);
+      }
+      // Let ChatPage bind its real viewport MutationObserver to this list.
+      await act(async () => {});
+      fireEvent.wheel(scroller, { deltaY: -450 });
+      expect(scroller.scrollTop).toBe(-450);
+      expect(
+        document.getElementById(foreign.id)?.getBoundingClientRect().top,
+      ).toBe(0);
+      fireEvent.scroll(scroller);
+      await waitFor(() =>
+        expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toEqual(
+          expect.any(Function),
+        ),
+      );
+      expect(sessionApi.syncVisibleHistory).toHaveBeenCalledWith(
+        "live-history",
+        [live],
+      );
+      expect(mockSdkMessages.setSessionMessages).toHaveBeenCalledWith(
+        "live-history",
+        [expect.objectContaining({ history: true }), live],
+      );
+      // A stream update while reading history must keep the detached anchor.
+      await act(async () => {
+        scroller.firstElementChild!.append(document.createTextNode("delta"));
+      });
+      expect(scroller.scrollTop).toBe(-450);
+      const loadsBeforeReturn = vi.mocked(sessionApi.loadOlderHistory).mock
+        .calls.length;
+      mockSdkMessages.setSessionMessages.mockImplementationOnce(() => {
+        // The SDK replaces its children before the asynchronous scroll event.
+        scroller.firstElementChild!.replaceWith(
+          scroller.firstElementChild!.cloneNode(true),
+        );
+      });
+      await act(async () => {
+        historyMessageWindow.getSnapshot()!.onReturnToLatest!();
+      });
+      // Deliver the scroll event after the real viewport observer has reacted.
+      fireEvent.scroll(scroller);
+      await act(async () => {});
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      expect(scroller.scrollTop).toBe(0);
+      expect(sessionApi.loadOlderHistory).toHaveBeenCalledTimes(
+        loadsBeforeReturn,
+      );
+      expect(mockSdkMessages.setSessionMessages).toHaveBeenLastCalledWith(
+        "live-history",
+        [live],
+      );
+      // A later deliberate upward scroll must still enter history.
+      fireEvent.wheel(scroller, { deltaY: -450 });
+      fireEvent.scroll(scroller);
+      await waitFor(() =>
+        expect(historyMessageWindow.getSnapshot()).not.toBeNull(),
+      );
+      expect(sessionApi.loadOlderHistory).toHaveBeenCalledTimes(
+        loadsBeforeReturn + 1,
+      );
+      fireEvent.click(screen.getByText("Switch history session"));
+      await waitFor(() =>
+        expect(capturedOptions.session.currentSessionId).toBe("other-history"),
+      );
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      // Mutations from the previous list must not reopen the previous window.
+      await act(async () => {
+        scroller.firstElementChild!.append(document.createTextNode("late"));
+      });
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      expect(sessionApi.loadOlderHistory).toHaveBeenCalledTimes(
+        loadsBeforeReturn + 1,
+      );
+    },
+  );
 
   function RouteHarness() {
     const location = useLocation();
@@ -1323,34 +1415,73 @@ describe("ChatPage coverage", () => {
     );
   });
 
-  it("handles responseParser with fallback metadata", async () => {
+  it("parses folded reconnect output with ordered usage, notices and hidden headlines", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          metadata: {
-            qwenpaw_model_fallbacks: [
-              {
-                type: "model_fallback",
-                from_provider_id: "openai",
-                from_model_id: "gpt-primary",
-                to_provider_id: "anthropic",
-                to_model_id: "claude-fallback",
-                reason_kind: "rate_limited",
-              },
-            ],
-          },
-          output: [],
-        }),
-      );
-      expect(parsed).toBeTruthy();
-    }
+    const parse = capturedOptions?.api?.responseParser;
+    expect(parse).toBeTypeOf("function");
+    const { wrapReplayFastForward } = await vi.importActual<
+      typeof import("./replayFastForward")
+    >("./replayFastForward");
+    const fallback = {
+      type: "model_fallback",
+      from_provider_id: "openai",
+      from_model_id: "gpt-primary",
+      to_provider_id: "anthropic",
+      to_model_id: "claude-fallback",
+      reason_kind: "rate_limited",
+    };
+    const metadata = {
+      qwenpaw_model_fallbacks: [fallback],
+      qwenpaw_media_omitted: { count: 2, reason: "provider media limit" },
+    };
+    const events = [
+      { object: "response", id: "replay", status: "in_progress", output: [] },
+      { type: "turn_usage", usage: { total_tokens: 13 } },
+      { object: "message", type: "heartbeat", metadata },
+      {
+        object: "message",
+        id: "answer",
+        type: "message",
+        role: "assistant",
+        content: [
+          { type: "text", text: "⟦ hidden headline ⟧\nvisible answer" },
+        ],
+      },
+      {
+        object: "response",
+        id: "replay",
+        status: "completed",
+        metadata,
+        output: [],
+      },
+      { type: "replay_end" },
+    ];
+    const response = wrapReplayFastForward(
+      new Response(
+        events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+      ),
+      "materialized",
+    );
+    const frames = (await response.text()).trim().split("\n\n");
+    expect(frames).toHaveLength(3);
+    expect(JSON.parse(frames[0].slice(6)).type).toBe("turn_usage");
+    expect(JSON.parse(frames[1].slice(6)).type).toBe("heartbeat");
+    const parsed = frames.map((frame) => parse!(frame.slice(6)));
+    expect(parsed[0]).toBeNull();
+    const output = parsed[2].output;
+    expect(output).toHaveLength(3);
+    expect(
+      output.filter((item: any) => item.metadata?.qwenpaw_model_fallbacks),
+    ).toHaveLength(1);
+    expect(
+      output.filter((item: any) => item.metadata?.qwenpaw_media_omitted),
+    ).toHaveLength(1);
+    expect(JSON.stringify(output)).toContain("visible answer");
+    expect(JSON.stringify(output)).toContain("provider media limit");
+    expect(JSON.stringify(output)).not.toContain("hidden headline");
   });
 
   it("renders the media-omission notice into the completed output", async () => {
