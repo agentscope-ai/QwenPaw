@@ -1,8 +1,152 @@
 {
-  "schema_version": 1,
-  "catalog_version": "2026.10.26.1",
+  "schema_version": 2,
+  "catalog_version": "2026.12.01.1",
   "published_at": "2026-10-26T00:00:00Z",
   "capabilities": [
+    {
+      "provider_id": "kimi-cn",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://platform.kimi.com/docs/guide/use-kimi-vision-model",
+      "note": "Recommended image resolution does not exceed 4K (4096x2160); higher only costs processing time."
+    },
+    {
+      "provider_id": "kimi-intl",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://platform.kimi.com/docs/guide/use-kimi-vision-model",
+      "note": "Recommended image resolution does not exceed 4K (4096x2160); higher only costs processing time."
+    },
+    {
+      "provider_id": "kimi-codingplan",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://platform.kimi.com/docs/guide/use-kimi-vision-model",
+      "note": "Recommended image resolution does not exceed 4K (4096x2160); higher only costs processing time."
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/vision",
+      "note": "Pixel cap is 16384*32*32 = 16,777,216 for the Qwen3.5+/3-VL family; 4K (3840x2160) is the recommended ceiling and 8K only for JPEG/PNG. 4096 is the square-root stand-in for the pixel budget."
+    },
+    {
+      "provider_id": "aliyun-codingplan",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/vision",
+      "note": "Pixel cap is 16384*32*32 = 16,777,216 for the Qwen3.5+/3-VL family; 4K (3840x2160) is the recommended ceiling and 8K only for JPEG/PNG. 4096 is the square-root stand-in for the pixel budget."
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/vision",
+      "note": "Pixel cap is 16384*32*32 = 16,777,216 for the Qwen3.5+/3-VL family; 4K (3840x2160) is the recommended ceiling and 8K only for JPEG/PNG. 4096 is the square-root stand-in for the pixel budget."
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": true,
+      "max_image_side": 4096,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/vision",
+      "note": "Pixel cap is 16384*32*32 = 16,777,216 for the Qwen3.5+/3-VL family; 4K (3840x2160) is the recommended ceiling and 8K only for JPEG/PNG. 4096 is the square-root stand-in for the pixel budget."
+    },
+    {
+      "provider_id": "openai",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2048,
+      "doc_url": "https://developers.openai.com/api/docs/guides/images-vision",
+      "note": "`high` detail fits within 2048x2048, then 768 px short side."
+    },
+    {
+      "provider_id": "openai-response",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2048,
+      "doc_url": "https://developers.openai.com/api/docs/guides/images-vision",
+      "note": "Same image pipeline as `openai`."
+    },
+    {
+      "provider_id": "azure-openai",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2048,
+      "doc_url": "https://learn.microsoft.com/azure/ai-services/openai/how-to/gpt-with-vision",
+      "note": "Same image pipeline as `openai`."
+    },
+    {
+      "provider_id": "gemini",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 3072,
+      "doc_url": "https://ai.google.dev/gemini-api/docs/image-understanding",
+      "note": "Oversized images are scaled down to 3072x3072."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "*",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 1568,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "Standard tier: 1568 px long edge. High-resolution tier (Opus 4.7+/4.8, Fable 5, Mythos 5) overrides this below."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-opus-4-7",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-opus-4-8",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-fable-5",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
+    {
+      "provider_id": "anthropic",
+      "model_id": "claude-mythos-5",
+      "expected_image": true,
+      "expected_video": false,
+      "max_image_side": 2576,
+      "doc_url": "https://docs.anthropic.com/en/docs/build-with-claude/vision",
+      "note": "High-resolution tier: 2576 px long edge, 4784 visual tokens."
+    },
     {
       "provider_id": "modelscope",
       "model_id": "Qwen/Qwen3.5-122B-A10B",
