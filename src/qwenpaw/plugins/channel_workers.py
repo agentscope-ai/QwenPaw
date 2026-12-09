@@ -419,9 +419,11 @@ class ResponsePolicy:
     flushes after that many idle milliseconds. Cancellation discards unsent
     buffered text, but cannot retract a delivery already in progress.
 
-    ``continue_on_delivery_error`` keeps consuming model events after a failed
-    send. It does not retry a send or change the failed response outcome;
-    an uncertain delivery still fences further effects on that response.
+    ``continue_on_delivery_error`` is retained for wire compatibility. The
+    host now always isolates automatic reply delivery failures so the agent
+    runtime finishes and later messages still attempt delivery after
+    determinate failures; the response outcome remains failed, and an
+    uncertain delivery still fences further effects on that response.
 
     ``configured_prefix=False`` omits the channel's configured bot prefix
     from direct, content-part and streaming sends. An explicit per-message
