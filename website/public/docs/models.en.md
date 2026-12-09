@@ -239,7 +239,7 @@ All provider configurations in QwenPaw are saved in the `$QWENPAW_SECRET_DIR/pro
 
 ### Local Models
 
-If you use the QwenPaw Local provider, QwenPaw saves the engine runtime, downloaded models and logs in the `$QWENPAW_WORKING_DIR/local_models` folder (default `~/.qwenpaw/local_models`). The llama.cpp runtime lives in `bin/`, the MLX virtual environment in `mlx/venv/`, and models in `models/`.
+If you use the QwenPaw Local provider, the engine runtime, downloaded models and logs live in the plugin data directory listed below.
 
 | Setup                               | Data directory                                      |
 | ----------------------------------- | --------------------------------------------------- |
@@ -249,7 +249,7 @@ If you use the QwenPaw Local provider, QwenPaw saves the engine runtime, downloa
 
 In the data directory, create `models/owner/model/` and copy the GGUF file there. For example, use `models/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B.gguf`. Refresh the QwenPaw Local model list, then start the model.
 
-The same data directory contains the llama.cpp runtime in `bin/` and the server log in `logs/llama-server.log`.
+The data directory contains the llama.cpp runtime in `bin/`, the MLX virtual environment in `mlx/venv/`, downloaded models in `models/`, the llama.cpp server log in `logs/llama-server.log`, and the MLX logs in `mlx/logs/`.
 
 ### Generation Parameters
 

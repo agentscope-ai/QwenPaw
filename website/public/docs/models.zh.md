@@ -238,11 +238,17 @@ QwenPaw 中所有提供商的配置都会保存在 `$QWENPAW_SECRET_DIR/provider
 
 ### 本地模型
 
-如果使用了 QwenPaw Local 提供商，QwenPaw 会在 `$QWENPAW_WORKING_DIR/local_models` 文件夹中（默认 `~/.qwenpaw/local_models`）保存引擎运行库、模型文件以及运行日志，其中
+手动导入 GGUF 或 MLX 模型时，先找到插件的数据目录。下表中的相对路径以 `$QWENPAW_WORKING_DIR`（默认 `~/.qwenpaw`）为起点。
 
-- **llama.cpp 运行库**保存在 `$QWENPAW_WORKING_DIR/local_models/bin` 目录下，包含 llama.cpp 的可执行文件以及相关的动态链接库，这些文件由 QwenPaw 自动下载和配置。**MLX 运行环境**保存在 `$QWENPAW_WORKING_DIR/local_models/mlx/venv` 目录下，由 QwenPaw 自动创建。
-- **下载的模型**会保存在 `$QWENPAW_WORKING_DIR/local_models/models` 目录下，每个模型会对应一个文件夹，文件夹名称为该模型的 ID，例如模型 ID 为 `Qwen/Qwen3-0.6B-GGUF` 的模型文件夹为 `$QWENPAW_WORKING_DIR/local_models/models/Qwen/Qwen3-0.6B-GGUF`，模型文件夹内会保存该模型的 GGUF 文件（或 MLX 的 config.json 与 safetensors 权重）以及一些模型元信息文件，如果用户需要使用其他来源的 GGUF 模型文件，可以在 `models` 目录下创建 `组织名/模型名` 结构的子文件夹，然后将 GGUF 文件保存到该文件夹中，然后刷新 QwenPaw Local 的模型列表，就可以在 QwenPaw Local 的模型列表中看到该模型了（例如将 `Qwen3-0.6B.gguf` 模型文件保存到 `$QWENPAW_WORKING_DIR/local_models/models/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B.gguf`）。
-- **日志文件**保存在 `$QWENPAW_WORKING_DIR/local_models/logs` 目录下，启动 llama.cpp 后日志文件会自动保存在该目录下的 `llama-server.log` 文件中。
+| 使用情况                 | 数据目录                              |
+| ------------------------ | ------------------------------------- |
+| 首次使用本地插件         | `plugin-data/local-llamacpp/runtime/` |
+| 从旧版升级，已有本地模型 | 沿用原目录，默认为 `local_models/`    |
+| 已配置插件的 `data_dir`  | 使用该配置指定的目录                  |
+
+在数据目录中创建 `models/组织名/模型名/`，将 GGUF 放进去。例如 `models/Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B.gguf`。MLX 模型同样放在 `models/` 下，以包含 `config.json` 与 safetensors 权重的目录形式保存。刷新 QwenPaw Local 模型列表后，即可启动该模型。
+
+同一数据目录下，`bin/` 存放 llama.cpp 运行库，`mlx/venv/` 存放 MLX 运行库，`logs/llama-server.log` 记录 llama.cpp 服务日志，MLX 日志位于 `mlx/logs/`。
 
 ### 生成参数
 
