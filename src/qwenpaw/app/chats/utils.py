@@ -32,6 +32,7 @@ from qwenpaw.exceptions import (
 
 from ...config import load_config
 from ...config.timezone import detect_system_timezone
+from ...utils.platform import display_os_release
 from ...constant import (
     QWENPAW_MESSAGE_TAG_KEY,
     QWENPAW_USER_CONTENT_KEY,
@@ -309,7 +310,7 @@ def build_env_context(
         "- Docs: https://qwenpaw.agentscope.io/",
     )
     parts.append(
-        f"- OS: {platform.system()} {platform.release()} "
+        f"- OS: {platform.system()} {display_os_release()} "
         f"({platform.machine()})",
     )
 

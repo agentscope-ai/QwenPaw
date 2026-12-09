@@ -4,9 +4,28 @@
 from __future__ import annotations
 
 import logging
+import platform
 import sys
 
 logger = logging.getLogger(__name__)
+
+
+def display_os_release() -> str:
+    """Return a release label for display, distinguishing Windows 11.
+
+    Windows 11 reports the same NT major version as Windows 10. Limit the
+    build-number check to workstations so Windows Server is not mislabeled.
+    This is a display label, not a feature-detection API.
+    """
+    release = platform.release()
+    if sys.platform == "win32" and release == "10":
+        try:
+            version = sys.getwindowsversion()
+            if version.product_type == 1 and version.build >= 22000:
+                return "11"
+        except (AttributeError, OSError):
+            pass
+    return release
 
 
 def is_windows_admin() -> bool:
