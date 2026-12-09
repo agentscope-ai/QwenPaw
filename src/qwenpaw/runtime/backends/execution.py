@@ -256,66 +256,19 @@ class BackendExecution:
             if self._entry(harness).spec.capabilities.qwenpaw_mcp_projection:
                 from .recall_mcp import RecallMCP
 
+                from ...app.chats.harness_history import chat_record_reader
+
                 if self._recall_mcp is None:
                     self._recall_mcp = RecallMCP()
-                identity = dict(
-                    session_id=context.session_id,
-                    user_id=context.user_id,
-                    channel=context.channel,
+                read = chat_record_reader(
+                    self._store,
+                    context.session_id,
+                    context.user_id,
+                    context.channel,
                 )
-
-                async def read(**arguments):
-                    return await run_sync_io(
-                        self._store.read_public_history,
-                        active_attachment_turn=turn_id,
-                        **identity,
-                        **arguments,
-                    )
-
                 context = await stack.enter_async_context(
                     self._recall_mcp.bind(context, read)
                 )
-                if (
-                    request.attachments
-                    and turn_id
-                    and not self._entry(harness).spec.capabilities.attachments
-                ):
-                    # Use only files already committed to this turn's user input.
-                    # The scoped reader validates their upload receipts on expansion.
-                    matches = []
-                    cursor = None
-                    while len(matches) < len(request.attachments):
-                        page = await read(
-                            scope="attachments", cursor=cursor, internal_ids=True
-                        )
-                        current = [
-                            item
-                            for item in page["matches"]
-                            if item["turn_id"] == turn_id
-                        ]
-                        matches.extend(current)
-                        cursor = page["next_cursor"]
-                        if not cursor or len(current) < len(page["matches"]):
-                            break
-                    if len(matches) != len(request.attachments) or any(
-                        item["attachment"]["version"]
-                        not in {
-                            "uploaded",
-                            "legacy-pinned",
-                            "legacy-unverified",
-                        }
-                        for item in matches
-                    ):
-                        raise SDKError(
-                            "This turn contains an attachment without a visible Console upload"
-                        )
-                    request = replace(
-                        request,
-                        attachments=(),
-                        prompt=request.prompt
-                        + "\nUploaded files are available through "
-                        "recall_history(scope=attachments). Use the records for the current turn.",
-                    )
             binding = context.thread_binding
             if regenerating:
                 # A resumed native thread could recall the discarded answer
@@ -1117,6 +1070,12 @@ class BackendExecution:
 
                     await record_agent_activity()
                     incoming = HarnessRunRequest(prompt, tuple(attachments))
+                    if (
+                        managed
+                        and attachments
+                        and not entry.spec.capabilities.attachments
+                    ):
+                        incoming = self._name_uploads(incoming)
                     event_stream = (
                         self._run_prepared(
                             entry.spec.id,
@@ -1280,6 +1239,24 @@ class BackendExecution:
     async def _iter_events(events):
         for event in events:
             yield event
+
+    @staticmethod
+    def _name_uploads(request):
+        """Tell a Harness without an attachment channel where each file is.
+
+        It gets the line the built-in agent reads in the user's message and
+        opens the file with its own file tools.
+        """
+        from ...app.chats.harness_history import upload_note
+
+        notes = [
+            upload_note(item.path, item.name) for item in request.attachments
+        ]
+        return replace(
+            request,
+            attachments=(),
+            prompt="\n".join(filter(None, (request.prompt, *notes))),
+        )
 
     @staticmethod
     def _content_from_request(

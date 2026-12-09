@@ -56,11 +56,9 @@ def _merge_device_settings(entry, config, changes):
 
 def _console_capabilities(caps):
     result = asdict(caps)
-    # Console uploads have a second supported transport through the scoped
-    # history MCP for managed threads. Plugins keep their native declaration.
-    result["attachments"] = caps.attachments or (
-        caps.session_handoff and caps.qwenpaw_mcp_projection
-    )
+    # A managed Harness without an attachment channel is told where each
+    # Console upload is stored. Plugins keep their own declaration.
+    result["attachments"] = caps.attachments or caps.session_handoff
     return result
 
 

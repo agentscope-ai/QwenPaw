@@ -10,6 +10,8 @@ import pytest
 
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.plugins.harnesses import (
+    HarnessAttachment,
+    HarnessAttachmentKind,
     HarnessEvent,
     HarnessEventKind,
     HarnessPreparedTurn,
@@ -132,6 +134,33 @@ async def test_plugin_receives_the_user_text_unchanged_without_a_gap(catalog):
     for text in ("继续", "continue", "先讨论方案，不要动文件。"):
         received = await deliver(catalog, text, after_turn=gap(catalog, "codex"))
         assert received.encode() == text.encode()
+
+
+def test_a_harness_without_an_attachment_channel_is_told_where_files_are(tmp_path):
+    from qwenpaw.plugins._harness_http import _console_capabilities
+    from qwenpaw.plugins.harnesses import HarnessCapabilities
+
+    stored = tmp_path / "media" / ("a" * 32 + "_spec.txt")
+    picture = tmp_path / "media" / ("b" * 32 + "_图.png")
+    files = (
+        HarnessAttachment(HarnessAttachmentKind.FILE, stored, "spec.txt"),
+        # Without a display name, the stored name loses its random prefix.
+        HarnessAttachment(HarnessAttachmentKind.IMAGE, picture, picture.name),
+    )
+    notes = (
+        f'User uploaded a file "spec.txt", downloaded to {stored}\n'
+        f'User uploaded a file "图.png", downloaded to {picture}'
+    )
+    named = BackendExecution._name_uploads(HarnessRunRequest("看附件", files))
+    assert named.prompt == "看附件\n" + notes and named.attachments == ()
+    # A message that is only files still says something.
+    assert BackendExecution._name_uploads(HarnessRunRequest("", files)).prompt == notes
+    # So the Console offers uploads under every Harness it manages.
+    for native, managed in ((True, False), (False, True), (False, False)):
+        shown = _console_capabilities(
+            HarnessCapabilities(attachments=native, session_handoff=managed)
+        )
+        assert shown["attachments"] is (native or managed)
 
 
 async def test_plugin_receives_only_the_turns_it_missed(catalog):
