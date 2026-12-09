@@ -259,9 +259,8 @@ _OWN_READS = (
 )
 _OUTPUTS = "('plugin_call_output','function_call_output','mcp_tool_call_output')"
 
-# How much quoted history one turn may carry. A plugin can ask for less
-# through ``max_handoff_bytes``; the built-in agent gets at most half of its
-# model's window, counted pessimistically as one byte per token.
+# How much quoted history one turn may carry. The built-in agent gets at
+# most half of its model's window, counted pessimistically as one byte per token.
 #
 # In a 20-turn chat whose early turns read five 8 KB files, a reader given
 # 16 KiB saw only the newest result and the built-in model (qwen-plus) then
@@ -510,47 +509,54 @@ def public_handoff(
     def position(row):
         return row["turn_seq"], row["message_seq"], row["block_seq"]
 
-    def render(row):
-        """Return the record text and the position of a call folded into it."""
-        handle = _handle(row)
+    def record_head(row, role, *facts):
         note = (
             "status=unconfirmed"
             if row["turn_status"] in ("failed", "cancelled")
             else None
         )
+        return _item_head(_handle(row), role, *facts, note)
+
+    def result_header(row, tool, name):
+        lines = [record_head(row, "assistant")]
+        call = None
+        if isinstance(tool.get("call_id"), str):
+            # Match the arguments to their result within the same visible turn.
+            call = db.execute(
+                query + " AND t.turn_id=? AND b.kind='data' AND "
+                f"json_extract(m.envelope_json,'$.type') IN {_CALLS} "
+                "AND json_extract(b.payload_json,'$.data.call_id')=? "
+                + _ORDER
+                + "LIMIT 1",
+                (*params, row["turn_id"], tool["call_id"]),
+            ).fetchone()
+        if call is not None and call["body"] is not None:
+            asked = _public_value(call["body"], call["role"]).get("tool", {})
+            name = name or asked.get("name")
+            if asked.get("arguments") not in (None, "", {}):
+                lines.append(_tool_tag("tool_call", name))
+                lines.append("input=" + _compact(asked["arguments"]))
+        lines.append(_tool_tag("tool_result", name, _tool_status(tool)))
+        return lines, call
+
+    def render(row):
+        """Return the record text and the position of a call folded into it."""
         if row["body"] is None:
             return None, None
         value = _public_value(row["body"], row["role"])
         if "text" in value:
-            head = _item_head(handle, row["role"], note)
-            return head + "\n" + value["text"], None
+            return record_head(row, row["role"]) + "\n" + value["text"], None
         tool = value.get("tool")
         if not isinstance(tool, dict):
             return None, None
         name = tool.get("name")
         if str(row["envelope"]).endswith("_output"):
-            call = None
-            if isinstance(tool.get("call_id"), str):
-                # A result without its arguments does not say which file or
-                # command it answers. Match within the same visible turn.
-                call = db.execute(
-                    query
-                    + " AND t.turn_id=? AND b.kind='data' AND "
-                    f"json_extract(m.envelope_json,'$.type') IN {_CALLS} "
-                    "AND json_extract(b.payload_json,'$.data.call_id')=? "
-                    + _ORDER + "LIMIT 1",
-                    (*params, row["turn_id"], tool["call_id"]),
-                ).fetchone()
-            lines = [_item_head(handle, "assistant", note)]
-            folded = None
-            if call is not None and call["body"] is not None:
-                asked = _public_value(call["body"], call["role"]).get("tool", {})
-                name = name or asked.get("name")
-                if asked.get("arguments") not in (None, "", {}):
-                    lines.append(_tool_tag("tool_call", name))
-                    lines.append("input=" + _compact(asked["arguments"]))
-                folded = position(call)
-            lines.append(_tool_tag("tool_result", name, _tool_status(tool)))
+            lines, call = result_header(row, tool, name)
+            folded = (
+                position(call)
+                if call is not None and call["body"] is not None
+                else None
+            )
             output = tool.get("output")
             lines.append(
                 "(output not recorded)"
@@ -564,7 +570,7 @@ def public_handoff(
         return (
             "\n".join(
                 (
-                    _item_head(handle, "assistant", note),
+                    record_head(row, "assistant"),
                     _tool_tag("tool_call", name),
                     "input=" + _compact(tool.get("arguments") or {}),
                 )
@@ -606,12 +612,7 @@ def public_handoff(
         text = _public_value(body[0], "user").get("text")
         if not text:
             return
-        note = (
-            "status=unconfirmed"
-            if row["turn_status"] in ("failed", "cancelled")
-            else None
-        )
-        head = _item_head(_handle(row), "user", "shortened=true", note)
+        head = record_head(row, "user", "shortened=true")
         limit = min(remaining, max(budget // 8, 256), 1024)
         width = min(len(text) // 2, 160)
         while width:
@@ -673,33 +674,7 @@ def public_handoff(
         if position(row) in covered:
             continue
         handle = _handle(row)
-        name = row["tool_name"]
-        lines = [
-            _item_head(
-                handle,
-                "assistant",
-                "status=unconfirmed"
-                if row["turn_status"] in ("failed", "cancelled")
-                else None,
-            )
-        ]
-        call = None
-        if isinstance(row["call_id"], str):
-            call = db.execute(
-                query
-                + " AND t.turn_id=? AND b.kind='data' AND "
-                f"json_extract(m.envelope_json,'$.type') IN {_CALLS} "
-                "AND json_extract(b.payload_json,'$.data.call_id')=? "
-                + _ORDER + "LIMIT 1",
-                (*params, row["turn_id"], row["call_id"]),
-            ).fetchone()
-        if call is not None and call["body"] is not None:
-            asked = _public_value(call["body"], call["role"]).get("tool", {})
-            name = name or asked.get("name")
-            if asked.get("arguments") not in (None, "", {}):
-                lines.append(_tool_tag("tool_call", name))
-                lines.append("input=" + _compact(asked["arguments"]))
-        lines.append(_tool_tag("tool_result", name, _tool_status(dict(row))))
+        lines, call = result_header(row, dict(row), row["tool_name"])
         stub = (
             "[folded] tool result content not shown "
             f"({_size(row['byte_length'])})"

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Check, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -48,8 +48,7 @@ export function SessionBackendChoices({
   saving,
   onSelect,
   onOpenPluginMarket,
-  focusHarness,
-  fromConnection,
+  setupHarness,
   onConfigure,
   lockReason,
 }: {
@@ -61,8 +60,7 @@ export function SessionBackendChoices({
   saving: boolean;
   onSelect: (backend: string | null) => void;
   onOpenPluginMarket?: () => void;
-  focusHarness?: string;
-  fromConnection?: boolean;
+  setupHarness?: string;
   onConfigure?: (id: string) => void;
   lockReason?: string;
 }) {
@@ -71,16 +69,12 @@ export function SessionBackendChoices({
   const defaultRow = catalog.find((row) => row.id === agentDefault);
   const effectiveRow = catalog.find((row) => row.id === effective);
   const [requested, setRequested] = useState<string | null>();
-  const rail = useRef<HTMLDivElement>(null);
-  const focused = useRef<string>();
-  const candidate = fromConnection
-    ? catalog.find(
-        (row) =>
-          row.id === focusHarness &&
-          row.id !== "qwenpaw" &&
-          row.status === "available",
-      )
-    : undefined;
+  const candidate = catalog.find(
+    (row) =>
+      row.id === setupHarness &&
+      row.id !== "qwenpaw" &&
+      row.status === "available",
+  );
   const [needsSetup, setNeedsSetup] = useState<string>();
   useEffect(() => {
     setNeedsSetup(undefined);
@@ -115,16 +109,6 @@ export function SessionBackendChoices({
       window.removeEventListener("focus", check);
     };
   }, [candidate]);
-  useEffect(() => {
-    if (!focusHarness || focused.current === focusHarness) return;
-    const item = Array.from(
-      rail.current?.querySelectorAll("button") ?? [],
-    ).find((button) => button.dataset.harness === focusHarness);
-    if (item) {
-      item.focus();
-      focused.current = focusHarness;
-    }
-  }, [focusHarness, catalog]);
   const multiple =
     catalog.filter((row) => row.status === "available").length > 1;
   function choose(id: string | null) {
@@ -137,7 +121,6 @@ export function SessionBackendChoices({
       <div className={styles.rail}>
         <div className={styles.caption}>Harness</div>
         <div
-          ref={rail}
           className={styles.choices}
           role="group"
           aria-label="Harness"
@@ -147,7 +130,6 @@ export function SessionBackendChoices({
             <button
               type="button"
               key={row.id}
-              data-harness={row.id}
               aria-pressed={effective === row.id}
               aria-disabled={
                 disabled ||

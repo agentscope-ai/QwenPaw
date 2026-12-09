@@ -586,20 +586,7 @@ class CodexBackend:
                     raise CodexAppServerError(
                         "Codex did not prepare the requested worktree"
                     )
-            turns = thread.get("turns") or []
-            latest = turns[-1] if turns else {}
-            has_input = any(
-                item.get("type") == "userMessage"
-                for item in latest.get("items", ())
-            )
-            yield HarnessPreparedTurn(
-                namespace,
-                thread["id"],
-                client,
-                verified_receipt=latest.get("id") if has_input else None,
-                verified_complete=has_input
-                and latest.get("status") == "completed",
-            )
+            yield HarnessPreparedTurn(namespace, thread["id"], client)
         finally:
             await finish(client.stop())
 

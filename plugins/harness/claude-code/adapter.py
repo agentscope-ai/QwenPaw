@@ -312,11 +312,8 @@ class ClaudeCodeBackend:
     @asynccontextmanager
     async def prepare_turn(self, context, binding):
         resume = binding is not None
-        transcript = (
+        if resume:
             await self.verify_thread(context, binding=binding)
-            if resume
-            else None
-        )
         thread = binding.thread_id if resume else str(uuid4())
         options = self._options(context, thread=thread, resume=resume)
         async with ClaudeSDKClient(options=options) as client:
@@ -325,13 +322,10 @@ class ClaudeCodeBackend:
                 raise SDKError(
                     "Claude Code account changed while opening the session"
                 )
-            receipt, complete = transcript or (None, False)
             yield HarnessPreparedTurn(
                 namespace or "unidentified-" + uuid4().hex,
                 thread,
                 client,
-                verified_receipt=receipt,
-                verified_complete=complete,
             )
 
     async def run_turn(self, context, request):

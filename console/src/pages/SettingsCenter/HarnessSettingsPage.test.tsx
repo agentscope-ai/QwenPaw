@@ -1,11 +1,14 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Route, Routes, useLocation } from "react-router-dom";
 import { harnessApi } from "@/api/modules/harness";
 import {
   harnessRegistry,
   type HarnessBackendDescriptor,
 } from "@/plugins/harnesses";
 import { renderWithProviders } from "@/test/common_setup";
+import { getDraftStorageKey } from "@/pages/Chat/chatInputDraft";
+import { useAgentStore } from "@/stores/agentStore";
 import HarnessSettingsPage from "./HarnessSettingsPage";
 
 vi.mock("@agentscope-ai/design", async (original) => ({
@@ -39,6 +42,62 @@ afterEach(() => {
 });
 
 describe("Harness settings", () => {
+  it("returns to the same pending chat with the Harness connection context", async () => {
+    harnessRegistry.syncCatalog(harnesses);
+    vi.spyOn(harnessRegistry, "refreshCatalog").mockResolvedValue();
+    vi.spyOn(harnessApi, "deviceSettings").mockResolvedValue({
+      fields: [binary],
+      settings: {},
+    });
+    vi.spyOn(harnessApi, "status").mockResolvedValue({
+      installed: true,
+      authenticated: false,
+    });
+    const fromAgent = useAgentStore.getState().selectedAgent;
+    const fromDraft = getDraftStorageKey(fromAgent);
+    const draft = JSON.stringify({
+      value: "Keep this draft",
+      selectionStart: 15,
+      selectionEnd: 15,
+    });
+    localStorage.setItem(fromDraft, draft);
+    function ReturnedChat() {
+      const location = useLocation();
+      return <output>{JSON.stringify(location.state)}</output>;
+    }
+    try {
+      renderWithProviders(
+        <Routes>
+          <Route path="/settings/harness" element={<HarnessSettingsPage />} />
+          <Route path="/chat/new" element={<ReturnedChat />} />
+        </Routes>,
+        {
+          initialEntries: [
+            {
+              pathname: "/settings/harness",
+              search: "?harness=second",
+              state: { fromChat: "/chat/new", fromAgent, fromDraft },
+            },
+          ],
+        },
+      );
+      fireEvent.click(
+        await screen.findByRole("link", { name: "agent.backend.returnToChat" }),
+      );
+      expect(
+        JSON.parse((await screen.findByRole("status")).textContent!),
+      ).toEqual({
+        fromAgent,
+        fromDraft,
+        setupHarness: "second",
+      });
+      expect(getDraftStorageKey(fromAgent)).toBe(fromDraft);
+      expect(localStorage.getItem(fromDraft)).toBe(draft);
+    } finally {
+      localStorage.removeItem(fromDraft);
+    }
+  });
+
   it("keeps drafts on harness switch and saves or clears only the selected device field", async () => {
     harnessRegistry.syncCatalog(harnesses);
     vi.spyOn(harnessRegistry, "refreshCatalog").mockResolvedValue();

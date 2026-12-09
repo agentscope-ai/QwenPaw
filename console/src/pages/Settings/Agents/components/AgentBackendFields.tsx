@@ -112,7 +112,6 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
     form.getFieldValue("backend_settings") ??
     {};
   const [showPlugins, setShowPlugins] = useState(false);
-  const [inspectId, setInspectId] = useState<string | null>(null);
   const otherSettings = Form.useWatch("other_backend_settings", form) ?? {};
   const panelId = useId();
   const rows = useSyncExternalStore(
@@ -122,25 +121,13 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
   );
   useEffect(() => {
     if (open) void refreshHarnessCatalog().catch(() => {});
-    else {
-      setShowPlugins(false);
-      setInspectId(null);
-    }
+    else setShowPlugins(false);
   }, [open]);
   const selected = rows.find((row) => row.id === backend);
-  const configured = rows.find((row) => row.id === (inspectId ?? backend));
-  const inspecting = configured && configured.id !== backend;
-  const value = inspecting ? otherSettings[configured.id] ?? {} : settings;
   const changeSettings = (next: Record<string, unknown>) => {
-    if (inspecting) {
-      form.setFieldValue("other_backend_settings", {
-        ...form.getFieldValue("other_backend_settings"),
-        [configured.id]: next,
-      });
-    } else form.setFieldValue("backend_settings", next);
+    form.setFieldValue("backend_settings", next);
   };
   const select = (id: string) => {
-    setInspectId(null);
     setShowPlugins(id !== "qwenpaw");
     if (id === backend) return;
     const others = { ...otherSettings, [backend]: settings };
@@ -213,66 +200,39 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
           <div className={styles.providerGrid}>
             {rows
               .filter((row) => row.id !== "qwenpaw")
-              .map((row) => {
-                const canInspect =
-                  row.id !== backend &&
-                  row.status === "available" &&
-                  (row.config_fields.length > 0 ||
-                    row.capabilities.model_selection === true ||
-                    !!harnessRegistry.getSettings(row.id)?.SettingsComponent);
-                return (
-                  <div key={row.id} className={styles.providerOption}>
-                    <button
-                      type="button"
-                      disabled={row.status !== "available"}
-                      aria-pressed={backend === row.id}
-                      className={
-                        row.status !== "available"
-                          ? styles.providerCardDisabled
-                          : backend === row.id
-                          ? styles.providerCardSelected
-                          : styles.providerCard
-                      }
-                      data-has-action={canInspect || undefined}
-                      onClick={() => select(row.id)}
-                    >
-                      <span className={styles.providerIcon}>
-                        <SquareTerminal size={18} />
-                      </span>
-                      <span className={styles.providerCopy}>
-                        <strong>{row.label}</strong>
-                        {row.status !== "available" && (
-                          <small>
-                            {t(`agent.backend.states.${row.status}`)}
-                          </small>
-                        )}
-                      </span>
-                      {backend === row.id && (
-                        <Check
-                          size={15}
-                          className={styles.providerCheck}
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                    {canInspect && (
-                      <button
-                        type="button"
-                        className={styles.inspectButton}
-                        aria-label={t("agent.backend.configureOnlyNamed", {
-                          name: row.label,
-                        })}
-                        aria-pressed={inspectId === row.id}
-                        onClick={() =>
-                          setInspectId(inspectId === row.id ? null : row.id)
-                        }
-                      >
-                        {t("agent.backend.configureOnly")}
-                      </button>
+              .map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  disabled={row.status !== "available"}
+                  aria-pressed={backend === row.id}
+                  className={
+                    row.status !== "available"
+                      ? styles.providerCardDisabled
+                      : backend === row.id
+                      ? styles.providerCardSelected
+                      : styles.providerCard
+                  }
+                  onClick={() => select(row.id)}
+                >
+                  <span className={styles.providerIcon}>
+                    <SquareTerminal size={18} />
+                  </span>
+                  <span className={styles.providerCopy}>
+                    <strong>{row.label}</strong>
+                    {row.status !== "available" && (
+                      <small>{t(`agent.backend.states.${row.status}`)}</small>
                     )}
-                  </div>
-                );
-              })}
+                  </span>
+                  {backend === row.id && (
+                    <Check
+                      size={15}
+                      className={styles.providerCheck}
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              ))}
           </div>
           <Link
             to={harnessMarketPath}
@@ -284,8 +244,8 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
           {" · "}
           <Link
             to={`/settings/harness${
-              configured && configured.id !== "qwenpaw"
-                ? "?harness=" + encodeURIComponent(configured.id)
+              backend !== "qwenpaw"
+                ? "?harness=" + encodeURIComponent(backend)
                 : ""
             }`}
             target="_blank"
@@ -299,50 +259,38 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
               {t(`agent.backend.states.${selected?.status ?? "missing"}`)}
             </p>
           )}
-          {configured &&
-            configured.id !== "qwenpaw" &&
-            configured.status === "available" && (
-              <div key={configured.id}>
-                {inspecting && (
-                  <p className={styles.inspectionNote}>
-                    {t("agent.backend.inspecting", {
-                      name: configured.label,
-                      current:
-                        selected?.label ??
-                        (backend === "qwenpaw" ? "QwenPaw" : backend),
-                    })}
-                  </p>
-                )}
-                <p className={styles.inspectionNote}>
-                  {t("harnessSettings.override")}
-                </p>
-                {configured.config_fields.length > 0 ? (
-                  <SchemaSettings
-                    harnessLabel={configured.label}
-                    backendId={configured.id}
-                    value={value}
-                    open={open}
-                    onChange={changeSettings}
-                    configFields={configured.config_fields}
-                  />
-                ) : (
-                  <HarnessSettings
-                    backendId={configured.id}
-                    value={value}
-                    open={open}
-                    onChange={changeSettings}
-                  />
-                )}
-                {configured.capabilities.model_selection === true && (
-                  <AgentModelFields
-                    id={configured.id}
-                    value={value}
-                    onChange={changeSettings}
-                    effort={configured.capabilities.reasoning_effort === true}
-                  />
-                )}
-              </div>
-            )}
+          {backend !== "qwenpaw" && selected?.status === "available" && (
+            <div key={selected.id}>
+              <p className={styles.inspectionNote}>
+                {t("harnessSettings.override")}
+              </p>
+              {selected.config_fields.length > 0 ? (
+                <SchemaSettings
+                  harnessLabel={selected.label}
+                  backendId={selected.id}
+                  value={settings}
+                  open={open}
+                  onChange={changeSettings}
+                  configFields={selected.config_fields}
+                />
+              ) : (
+                <HarnessSettings
+                  backendId={selected.id}
+                  value={settings}
+                  open={open}
+                  onChange={changeSettings}
+                />
+              )}
+              {selected.capabilities.model_selection === true && (
+                <AgentModelFields
+                  id={selected.id}
+                  value={settings}
+                  onChange={changeSettings}
+                  effort={selected.capabilities.reasoning_effort === true}
+                />
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>

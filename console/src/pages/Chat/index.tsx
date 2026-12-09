@@ -5134,11 +5134,11 @@ export default function ChatPage() {
     };
   }, [loadOlderHistory]);
 
-  const focusHarness =
+  const setupHarness =
     location.state?.fromAgent === selectedAgent &&
-    location.state?.focusHarness &&
+    typeof location.state?.setupHarness === "string" &&
     location.state.fromDraft === getDraftStorageKey(selectedAgent, routeChatId)
-      ? String(location.state.focusHarness)
+      ? location.state.setupHarness
       : undefined;
   const lockReason =
     approvalRequests.size > 0
@@ -5147,15 +5147,13 @@ export default function ChatPage() {
       ? t("harnessSettings.waitTurn")
       : undefined;
   const harnessLocked = !backendReady || !!lockReason;
-  const fromConnection = location.state?.fromConnection === true;
   const openHarnessMarket = useCallback(
-    (focusInstalledHarness: boolean) =>
+    () =>
       navigate(harnessMarketPath, {
         state: {
           fromChat: location.pathname + location.search,
           fromDraft: getDraftStorageKey(selectedAgent, routeChatId),
           fromAgent: selectedAgent,
-          focusInstalledHarness,
         },
       }),
     [navigate, location.pathname, location.search, selectedAgent, routeChatId],
@@ -5170,8 +5168,7 @@ export default function ChatPage() {
           agentName={selectedAgentInfo?.name}
           saving={backendSaving}
           disabled={harnessLocked}
-          focusHarness={focusHarness}
-          fromConnection={fromConnection}
+          setupHarness={setupHarness}
           lockReason={lockReason}
           onConfigure={(id) =>
             navigate("/settings/harness?harness=" + encodeURIComponent(id), {
@@ -5183,7 +5180,7 @@ export default function ChatPage() {
             })
           }
           onSelect={selectBackend}
-          onOpenPluginMarket={() => openHarnessMarket(true)}
+          onOpenPluginMarket={openHarnessMarket}
         />
       ) : undefined,
     [
@@ -5201,8 +5198,7 @@ export default function ChatPage() {
       selectedAgentInfo?.name,
       harnessLocked,
       lockReason,
-      fromConnection,
-      focusHarness,
+      setupHarness,
       backendSaving,
       selectBackend,
     ],
@@ -5345,7 +5341,7 @@ export default function ChatPage() {
                 okText: t("chat.harnessOpenMarket"),
                 cancelText: t("common.cancel", "Cancel"),
                 onOk: () => {
-                  if (isCurrentChat()) openHarnessMarket(false);
+                  if (isCurrentChat()) openHarnessMarket();
                 },
               });
             } else {
@@ -5912,7 +5908,6 @@ export default function ChatPage() {
                     chatId={backendChatId}
                     backendChoices={backendChoices}
                     locked={harnessLocked || backendSaving}
-                    focusHarness={focusHarness}
                     backendLabel={backendLabel}
                     externalBackend={
                       usesQwenPawBackend
@@ -6417,15 +6412,23 @@ export default function ChatPage() {
               );
             },
           },
-          ...(!usesQwenPawBackend ? [{
-            key: "regenerate",
-            render: ({ data }: { data: CopyableResponse }) => (
-              <TurnRegenerateAction data={data} title={t("chat.regenerate")} onRegenerate={regenerateTurn} />
-            ),
-          }] : []),
+          ...(useSessionControls
+            ? [
+                {
+                  key: "regenerate",
+                  render: ({ data }: { data: CopyableResponse }) => (
+                    <TurnRegenerateAction
+                      data={data}
+                      title={t("chat.regenerate")}
+                      onRegenerate={regenerateTurn}
+                    />
+                  ),
+                },
+              ]
+            : []),
           ...pluginActions,
         ],
-        replace: false,
+        replace: !usesQwenPawBackend && !useSessionControls,
         right: false,
       },
       requestActions: {
@@ -6498,8 +6501,8 @@ export default function ChatPage() {
     backendSaving,
     refreshSelection,
     harnessLocked,
-    focusHarness,
     sessionControls,
+    useSessionControls,
     backendCapabilities,
     backendCommands,
     approvalPresets,

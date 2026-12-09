@@ -1169,9 +1169,6 @@
         "disabled": "已停用",
         "failed": "激活失败"
       },
-      "configureOnly": "仅配置",
-      "configureOnlyNamed": "仅配置 {{name}}",
-      "inspecting": "正在配置 {{name}}。聊天默认使用 {{current}}。",
       "returnToChat": "返回原聊天",
       "manageAgentModel": "管理此智能体的模型",
       "legacyHistory": "接手其他后端的历史需新建聊天",

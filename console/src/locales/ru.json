@@ -536,10 +536,7 @@
         "missing": "Не установлен",
         "disabled": "Отключён",
         "failed": "Ошибка активации"
-      },
-      "configureOnly": "Настроить",
-      "configureOnlyNamed": "Только настроить {{name}}",
-      "inspecting": "Настройка {{name}}. По умолчанию для чатов используется {{current}}."
+      }
     },
     "create": "Создать агента",
     "createTitle": "Создать нового агента",

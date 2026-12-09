@@ -1432,9 +1432,6 @@
         "disabled": "Disabled",
         "failed": "Activation failed"
       },
-      "configureOnly": "Configure",
-      "configureOnlyNamed": "Configure {{name}} only",
-      "inspecting": "Configuring {{name}}. Chats default to {{current}}.",
       "returnToChat": "Return to chat",
       "manageAgentModel": "Manage this agent’s model",
       "legacyHistory": "Requires a new chat to switch from another backend",

@@ -7,12 +7,10 @@ export const harnessMarketPath =
   "/market?tab=plugins&view=official&category=harness";
 
 export function HarnessReturnLink({
-  candidate,
-  fromConnection = false,
+  setupHarness,
 }: {
-  candidate?: string;
-  fromConnection?: boolean;
-}) {
+  setupHarness?: string;
+} = {}) {
   const { t } = useTranslation();
   const { state } = useLocation();
   const { fromChat, fromAgent, fromDraft } = state ?? {};
@@ -30,9 +28,7 @@ export function HarnessReturnLink({
       <Link
         to={fromChat}
         state={
-          candidate && !stale && state?.focusInstalledHarness !== false
-            ? { fromAgent, fromDraft, focusHarness: candidate, fromConnection }
-            : null
+          setupHarness && !stale ? { fromAgent, fromDraft, setupHarness } : null
         }
         onClick={() => {
           if (

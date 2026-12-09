@@ -905,10 +905,7 @@
         "missing": "Não instalado",
         "disabled": "Desativado",
         "failed": "Falha na ativação"
-      },
-      "configureOnly": "Configurar",
-      "configureOnlyNamed": "Apenas configurar {{name}}",
-      "inspecting": "Configurando {{name}}. O padrão das conversas é {{current}}."
+      }
     },
     "create": "Criar Agente",
     "createTitle": "Criar Novo Agente",

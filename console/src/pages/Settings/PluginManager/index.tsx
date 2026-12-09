@@ -69,10 +69,6 @@ export default function PluginManagerPage() {
     );
   const active = installed && installed.enabled && isPluginActive(installed);
   const matches = catalog.filter((row) => row.plugin_id === installed?.id);
-  const candidate =
-    matches.length === 1 && matches[0].status === "available"
-      ? matches[0].id
-      : undefined;
   useEffect(() => {
     if (receipt?.id) void refreshHarnessCatalog().catch(() => {});
   }, [receipt?.id, receipt?.version]);
@@ -214,7 +210,7 @@ export default function PluginManagerPage() {
       />
 
       <div className={styles.content}>
-        <HarnessReturnLink candidate={candidate} />
+        <HarnessReturnLink />
         {installed && (
           <Alert
             showIcon
