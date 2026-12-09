@@ -53,7 +53,7 @@ from .service_factories import (
 from .local_workspace import QwenPawLocalWorkspace
 from ..task_tracker import TaskTracker
 from ..chats.session import DatabaseSession
-from ..chats.storage_contracts import SessionStorage
+from ..chats.storage_contracts import SelectedSessionStorage
 from ..chats.history_store import TranscriptHistoryStore
 from ..chats.transcript_recorder import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -248,7 +248,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         return self._service_manager.services.get("chat_manager")
 
     @property
-    def transcript_store(self) -> Optional[SessionStorage]:
+    def transcript_store(self) -> Optional[SelectedSessionStorage]:
         """Get the durable transcript store, when available."""
         return self._service_manager.services.get("transcript_store")
 

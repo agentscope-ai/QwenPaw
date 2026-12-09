@@ -1067,7 +1067,9 @@ class DatabaseSession:
                 snapshot["agent"]["state"]["context"] = context[:end]
                 await run_sync_io(
                     self._catalog.write_runtime_state,
-                    **identity,
+                    session_id=identity["session_id"],
+                    user_id=identity["user_id"],
+                    channel=identity["channel"],
                     state=snapshot,
                     turn_id=turn_id,
                     migration_approximate=True,

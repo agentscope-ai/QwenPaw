@@ -12,6 +12,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+from ...config.config import SessionStorageConfig
 
 from ...schemas import Message
 from .models import ChatSpec
@@ -197,10 +198,22 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     query tools; it is not the backend's authoritative runtime state.
     """
 
-    def recall_path(self, **identity: Any) -> Path | None:
+    def recall_path(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> Path | None:
         """Return the session's current local Recall projection, if present."""
 
-    def legacy_migration_complete(self, **identity: Any) -> bool:
+    def legacy_migration_complete(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> bool:
         """Read the durable completion marker without creating a session."""
 
     def export_workspace_snapshot(self, destination: Path) -> None:
@@ -217,28 +230,64 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     def recording_lease(
         self,
         *,
+        session_id: str,
+        user_id: str,
+        channel: str,
         turn_id: str,
-        **identity: Any,
     ) -> AbstractContextManager[None]:
         """Keep live recording owned through failed-write finalization."""
 
-    def read_provider_state(self, **identity: Any) -> dict[str, Any]:
-        """Read native session and Turn bindings for one conversation."""
+    def read_provider_state(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> dict[str, Any]:
+        """Return binding, boundaries and has_history for this identity.
 
-    def read_legacy_turn_blocks(self, **identity: Any) -> dict:
-        """Read imported turns under the conversation identity lease."""
+        binding is the latest provider-session payload or None; boundaries maps
+        completed turn IDs to provider boundary payloads. has_history indicates
+        completed transcript history. Reads must not create a session.
+        """
+
+    def read_legacy_turn_blocks(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> dict:
+        """Map completed legacy turn IDs to ordered (role, block JSON) pairs.
+
+        Exclude superseded messages and turns before the migration anchor;
+        return an empty mapping when the session or legacy history is absent.
+        """
 
     def record_provider_fact(
         self,
         *,
+        session_id: str,
+        user_id: str,
+        channel: str,
         kind: str,
         data: dict[str, Any],
         turn_id: str | None = None,
-        **identity: Any,
     ) -> None:
-        """Persist provider facts in the session-owned event database."""
+        """Append a provider session binding or exact turn boundary.
 
-    def has_session(self, **kwargs: Any) -> bool:
+        kind is 'session_bound' or 'turn_boundary'; data is the provider's JSON
+        payload. A turn boundary uses turn_id as its idempotency identity.
+        Reject unknown kinds and conflicting retries without replacing facts.
+        """
+
+    def has_session(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> bool:
         """Return whether a durable transcript session already exists."""
 
     def storage_id_for(
@@ -295,19 +344,85 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     ) -> tuple[int, dict[str, Any] | None] | None:
         """Read context usage without decoding the runtime state."""
 
-    def record_legacy_migration(self, **kwargs: Any) -> bool:
-        """Record migration progress under the conversation lease."""
+    def record_legacy_migration(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        complete: bool = False,
+    ) -> bool:
+        """Idempotently record migration start, or completion if complete=True.
 
-    def has_incomplete_legacy_migration(self, **identity: Any) -> bool:
+        Return the original decision whether legacy runtime should be restored
+        (no runtime existed at migration start). Retries preserve that decision.
+        """
+
+    def has_incomplete_legacy_migration(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> bool:
         """Read migration readiness without creating a conversation."""
 
-    def write_runtime_state(self, **kwargs: Any) -> tuple[int, bool]:
-        """Persist one session's runtime snapshot."""
+    def write_runtime_state(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        state: dict[str, Any],
+        current_usage: dict[str, Any] | None = None,
+        reset_context: bool = False,
+        reset_provider: str | None = None,
+        only_if_missing: bool = False,
+        turn_id: str | None = None,
+        migration_anchor: bool = False,
+        migration_approximate: bool = False,
+        context_generation: int | None = None,
+        exact_current_usage: bool = False,
+        legacy_import: bool = False,
+    ) -> tuple[int, bool]:
+        """Atomically persist runtime and its revision; return (generation, written).
 
-    def read_turn_context(self, **kwargs: Any) -> RuntimeSnapshot | None:
-        """Read a committed turn context under the session identity lease."""
+        only_if_missing preserves an existing runtime. legacy_import may replace
+        only an absent runtime or a migration-approximate revision. A skipped
+        write returns the existing generation and False.
 
-    def turn_context_exists(self, **kwargs: Any) -> bool:
+        context_generation explicitly sets the generation; reset_context then
+        increments it, clears usage estimates, and starts a new context.
+        reset_provider annotates the context reset with its provider name.
+        current_usage=None preserves prior usage unless exact_current_usage is
+        True, which permits clearing it. turn_id links the revision to a turn.
+        migration_anchor records a legacy reconstruction boundary, including
+        when only_if_missing skips a write; migration_approximate marks a
+        best-effort reconstructed revision rather than an exact turn context.
+        """
+
+    def read_turn_context(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+    ) -> RuntimeSnapshot | None:
+        """Return the exact committed turn context, or None if unavailable.
+
+        A legacy display turn without a context revision is not an exact
+        snapshot and must not be reconstructed as one by this operation.
+        """
+
+    def turn_context_exists(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+    ) -> bool:
         """Report turn-context presence without rebuilding the revision."""
 
     def update_runtime_state(
@@ -323,11 +438,35 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     ) -> None:
         """Update one nested runtime value under the session lock."""
 
-    def replace_runtime_state(self, **kwargs: Any) -> None:
-        """Replace one session's runtime snapshot exactly."""
+    def replace_runtime_state(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        state: dict[str, Any],
+        context_generation: int,
+        current_usage: dict[str, Any] | None,
+    ) -> None:
+        """Replace state, generation and usage exactly, creating the session if needed.
 
-    def set_current_usage(self, **kwargs: Any) -> None:
-        """Update the current context projection for one session."""
+        Unlike write_runtime_state, do not infer a generation increment or
+        preserve prior usage when current_usage is None.
+        """
+
+    def set_current_usage(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        usage: dict[str, Any] | None,
+        context_usage: dict[str, Any] | None,
+    ) -> None:
+        """Record usage and context_usage without replacing runtime state.
+
+        Keep the current generation; raise KeyError if runtime is absent.
+        """
 
     def export_session_database(
         self,
@@ -348,23 +487,113 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     ) -> None:
         """Restore one session database from a checkpoint."""
 
-    def history_steers(self, **kwargs: Any) -> dict:
-        """history steers"""
+    def history_steers(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        messages: list[Message],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Map turn IDs to steer receipts visible in the supplied history page.
 
-    def can_fork_turn(self, **kwargs: Any) -> bool:
-        """can fork turn"""
+        Applied receipts belong to the page containing their user message;
+        unapplied/failed receipts appear only with the complete turn tail.
+        Use the messages' transcript-position and fragment metadata to avoid
+        repeating receipts across paginated fragments. Turns with no matching
+        receipts have an empty list; an absent session raises ValueError.
+        """
 
-    def list_steers(self, **kwargs: Any) -> list[dict]:
-        """list steers"""
+    def can_fork_turn(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+    ) -> bool:
+        """Return whether the turn is a safe, exact fork boundary.
 
-    def finish_turn(self, **kwargs: Any) -> None:
-        """finish turn"""
+        Require a completed/cancelled turn with a committed context, no running
+        prefix turns or accepted steers, and matching applied steer messages.
+        Return False for missing/incomplete turns in an existing session;
+        an absent session raises ValueError. Do not mutate state.
+        """
 
-    def read_replay_page(self, **kwargs: Any) -> list[tuple[int, str]]:
-        """Read a bounded committed replay page under a session lease."""
+    def list_steers(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str | None = None,
+        latest: bool = False,
+        include_messages: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return the latest revision of each steer receipt for this identity.
 
-    def attach_turn_usage(self, **kwargs: Any) -> bool:
-        """attach turn usage"""
+        turn_id filters a turn; latest=True selects the newest turn only when
+        turn_id is absent. Otherwise include all turns. include_messages adds
+        the visible user-message JSON to applied receipts when available.
+        No matching receipts gives []; an absent session raises ValueError.
+        Never create storage during reads.
+        """
+
+    def finish_turn(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+        status: TurnStatus,
+        error: dict[str, Any] | None = None,
+        finished_at: str | None = None,
+    ) -> None:
+        """Record terminal status, error and finish time for an existing turn.
+
+        Successful replacements supersede their replaced turn's projection;
+        failed replacements preserve it. An omitted finished_at uses UTC now.
+        This operation does not write runtime or messages; use commit_turn to
+        atomically persist those together with terminal status.
+        """
+
+    def read_replay_page(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+        through: int,
+        after: int,
+    ) -> list[tuple[int, str]]:
+        """Return ordered (ordinal, message JSON) pairs for replay.
+
+        after is an exclusive message ordinal; through is an inclusive envelope
+        sequence-number watermark. Exclude initial user input, retaining steer
+        messages. Return at most 40 messages and normally 2 MiB; a first message
+        may exceed that budget up to 8 MiB, beyond which raise ValueError.
+        Missing sessions raise ValueError; no matching messages gives [].
+        """
+
+    def attach_turn_usage(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        turn_id: str,
+        usage: dict[str, Any] | None,
+        context_usage: dict[str, Any] | None,
+    ) -> bool:
+        """Attach usage/context_usage to the turn's last assistant message.
+
+        Return False if there is no assistant message, True if updated or
+        already identical. Persist the usage fact and projection atomically;
+        repeated identical snapshots must not append duplicate facts. An absent
+        session raises ValueError.
+        """
 
     def clone_session(
         self,
@@ -495,3 +724,11 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
 
     def close(self) -> None:
         """Close all per-session stores and the catalog."""
+
+
+class SelectedSessionStorage(SessionStorage, Protocol):
+    """Host-owned storage handle; provider factories supply SessionStorage."""
+
+    @property
+    def selection(self) -> SessionStorageConfig:
+        """Return the selection fixed at construction, never an inferred default."""

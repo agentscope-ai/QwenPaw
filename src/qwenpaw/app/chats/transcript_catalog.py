@@ -15,6 +15,7 @@ from typing import Any, Iterator
 from uuid import uuid4
 
 from ...utils.sqlite_uri import sqlite_uri
+from ...config.config import SessionStorageConfig
 from .repo.json_repo import JsonChatRepository
 from .models import ChatSpec, session_storage_identity
 from .transcript import (
@@ -133,6 +134,11 @@ class TranscriptCatalog:
         except BaseException:
             self._conn.close()
             raise
+
+    @property
+    def selection(self) -> SessionStorageConfig:
+        """The built-in catalog always owns the SQLite selection."""
+        return SessionStorageConfig()
 
     def recall_path(self, **identity: Any) -> Path | None:
         """Expose the current local projection used by Recall query tools."""

@@ -665,9 +665,9 @@ class CheckpointService:
         store = getattr(workspace, "transcript_store", None)
         if store is not None:
             return store, False
-        from ..app.chats.storage_factory import create_transcript_catalog
+        from ..app.chats.storage_factory import open_secondary_storage
 
-        return create_transcript_catalog(self.workspace_dir), True
+        return open_secondary_storage(self.workspace_dir)
 
     # -- reset ------------------------------------------------------------
 
