@@ -9,6 +9,7 @@ stored conversation state.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from copy import deepcopy
 from typing import Any
@@ -49,6 +50,32 @@ _GEMINI_NATIVE_FIELDS = frozenset({"extra_content"})
 
 _OMITTED_MEDIA_IDS = "qwenpaw_omitted_media_ids"
 
+# Why the media was left out, recorded beside the ids so the placeholder the
+# model reads can name the actual limit instead of guessing "body size".
+_OMITTED_MEDIA_REASON = "qwenpaw_omitted_media_reason"
+
+# The success text ``view_media`` appends next to the media it returns. When
+# the media is stripped the line stays behind and still tells the model the
+# file arrived, which is the misreading reported in #8629. Only the tool that
+# produced the media owns that line, and only for its own modality: a
+# third-party tool can return ``Image loaded: scan.png; OCR result: 42`` and
+# that text has to survive. The multimodal fallback hint says the model cannot
+# receive the file, so it must also survive.
+_MEDIA_TOOL_ANNOUNCEMENTS = {
+    "view_image": (
+        re.compile(r"Image loaded(?:: .+| from remote source\.)"),
+        "image",
+    ),
+    "view_video": (
+        re.compile(r"Video loaded(?:: .+| from URL: .+)"),
+        "video",
+    ),
+    "view_audio": (
+        re.compile(r"Audio loaded in native mode: .+"),
+        "audio",
+    ),
+}
+
 
 def _get(value: Any, key: str, default: Any = None) -> Any:
     return (
@@ -68,6 +95,17 @@ def _omitted_ids(msg: Msg) -> set[str]:
         if isinstance(value, list)
         else set()
     )
+
+
+def _omitted_reason(msg: Msg) -> str | None:
+    """The recorded reason the media on this message was left out, if any."""
+    metadata = getattr(msg, "metadata", None)
+    value = (
+        metadata.get(_OMITTED_MEDIA_REASON)
+        if isinstance(metadata, dict)
+        else None
+    )
+    return value if isinstance(value, str) and value else None
 
 
 def _media_block_lists(msg: Msg) -> Iterator[list[Any]]:
@@ -120,27 +158,44 @@ def _historical_media(msgs: list[Msg]) -> Iterator[tuple[Msg, Any]]:
                     yield msg, block
 
 
-def mark_media_omitted_after_overflow(msgs: list[Msg]) -> int:
+def mark_media_omitted_after_overflow(
+    msgs: list[Msg],
+    reason: str | None = None,
+) -> int:
     """Mark historical omissions in memory while retaining original media.
 
     Keep original assets and the active turn. Only mark historical media
     after the provider has rejected the request body size. The next session
     state save serializes these markers; this function does not write to
     disk or update history.db.
+
+    ``reason`` records the limit the provider actually named, so the
+    placeholder the model later reads can repeat it. Without it the
+    placeholder fell back to "body size limit" even when the refusal was about
+    image dimensions or total pixels.
     """
     count = 0
     for msg, block in _historical_media(msgs):
         block_id = _get(block, "id")
-        msg.metadata[_OMITTED_MEDIA_IDS] = sorted(
+        metadata = msg.metadata
+        metadata[_OMITTED_MEDIA_IDS] = sorted(
             _omitted_ids(msg) | {block_id},
         )
+        if reason:
+            metadata[_OMITTED_MEDIA_REASON] = reason
         count += 1
     return count
 
 
-def _media_placeholder(block: Any) -> str:
+def _media_type_of(block: Any) -> str:
+    """The media type a block declares, falling back to its block type."""
     source = _get(block, "source")
-    media_type = _get(source, "media_type") or _get(block, "type", "media")
+    return _get(source, "media_type") or _get(block, "type", "media")
+
+
+def _media_reference_of(block: Any) -> str | None:
+    """A printable name for the media, or ``None`` when it has no usable one."""
+    source = _get(block, "source")
     reference = (
         _get(source, "path")
         or _get(source, "url")
@@ -148,9 +203,89 @@ def _media_placeholder(block: Any) -> str:
         or _get(block, "name")
     )
     if not isinstance(reference, str) or reference.startswith("data:"):
-        reference = None
+        return None
+    return reference
+
+
+def _media_placeholder(block: Any, reason: str | None = None) -> str:
+    """Text standing in for media the request does not carry.
+
+    ``reason`` names the limit the provider actually refused. It is optional
+    because the body-size case predates the others; without it the placeholder
+    keeps the original wording.
+    """
+    return _media_placeholder_text(
+        _media_type_of(block),
+        _media_reference_of(block),
+        reason,
+    )
+
+
+def _media_placeholder_text(
+    media_type: str,
+    reference: str | None,
+    reason: str | None = None,
+) -> str:
+    """Render the placeholder, naming whichever limit caused the omission."""
     suffix = f": {reference}" if reference else ""
-    return f"[{media_type} omitted (body size limit){suffix}]"
+    limit = reason or "body size limit"
+    return f"[{media_type} omitted ({limit}){suffix}]"
+
+
+def _media_loaded_announcement_kind(
+    tool_name: Any,
+    item: Any,
+) -> str | None:
+    """Return the modality of ``view_media``'s success line, if this is one.
+
+    ``view_image`` and friends return ``[media, TextBlock("Image loaded: ...")]``.
+    Stripping the media leaves the line announcing a file the model is not
+    receiving, so the strip pass has to swap it rather than keep it.
+
+    The owning tool is part of the identity: a third-party tool can return an
+    image and text such as ``Image loaded: scan.png; OCR result: 42``. Matching
+    the text alone still deleted that result from the three paths that clean
+    tool results. Only the tool that emits the success line may have it
+    replaced.
+    """
+    entry = _MEDIA_TOOL_ANNOUNCEMENTS.get(tool_name)
+    if entry is None:
+        return None
+    pattern, kind = entry
+    text = _get(item, "text")
+    if not isinstance(text, str):
+        return None
+    if pattern.fullmatch(text.strip()) is None:
+        return None
+    return kind
+
+
+def _replace_omitted_media(
+    blocks: list[Any],
+    omitted: set[str],
+    reason: str | None,
+) -> set[str]:
+    """Swap recorded-omitted media blocks for text; return their modalities."""
+    kinds: set[str] = set()
+    for index, block in enumerate(blocks):
+        block_id = _get(block, "id")
+        if not (
+            _is_media_block(block)
+            and isinstance(block_id, str)
+            and block_id in omitted
+        ):
+            continue
+        if _is_audio_block(block):
+            kinds.add("audio")
+        elif _is_video_block(block):
+            kinds.add("video")
+        elif not _is_document_block(block):
+            kinds.add("image")
+        blocks[index] = TextBlock(
+            id=block_id,
+            text=_media_placeholder(block, reason),
+        )
+    return kinds
 
 
 def _omit_rejected_media(msgs: list[Msg]) -> None:
@@ -159,18 +294,42 @@ def _omit_rejected_media(msgs: list[Msg]) -> None:
         omitted = _omitted_ids(msg)
         if not omitted:
             continue
-        for blocks in _media_block_lists(msg):
-            for index, block in enumerate(blocks):
-                block_id = _get(block, "id")
-                if (
-                    _is_media_block(block)
-                    and isinstance(block_id, str)
-                    and block_id in omitted
-                ):
-                    blocks[index] = TextBlock(
-                        id=block_id,
-                        text=_media_placeholder(block),
-                    )
+        reason = _omitted_reason(msg)
+        content = _get(msg, "content")
+        if not isinstance(content, list):
+            continue
+        # The message itself may carry user media. Replace it, but do not
+        # touch text: a user's own sentence can look like a status line.
+        _replace_omitted_media(content, omitted, reason)
+        for block in content:
+            block_type = _get(block, "type")
+            if block_type not in ("tool_result", "hint"):
+                continue
+            nested = _get(
+                block,
+                "output" if block_type == "tool_result" else "hint",
+            )
+            if not isinstance(nested, list):
+                continue
+            replaced_kinds = _replace_omitted_media(
+                nested,
+                omitted,
+                reason,
+            )
+            if not replaced_kinds or block_type != "tool_result":
+                continue
+            # The success line beside the media still says the model received
+            # a file this request does not carry. Drop only the line that
+            # belongs to the removed modality and to the tool that emitted it:
+            # another media block in the same result (and its own success
+            # line) is still being sent.
+            tool_name = _get(block, "name")
+            nested[:] = [
+                item
+                for item in nested
+                if _media_loaded_announcement_kind(tool_name, item)
+                not in replaced_kinds
+            ]
 
 
 def _clean_provider_specific_fields(
@@ -419,7 +578,7 @@ def omitted_media_marker(peers: list[Any]) -> Any:
     return TextBlock(type="text", text=MEDIA_UNSUPPORTED_PLACEHOLDER)
 
 
-def _strip_media_blocks_in_place(
+def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-statements,too-many-nested-blocks
     msgs: list[Msg],
     *,
     audio_only: bool = False,
@@ -452,12 +611,16 @@ def _strip_media_blocks_in_place(
     else:
         should_strip = _is_media_block
 
-    # Only the blanket "this model takes no media at all" strip gets an
-    # explicit omission marker. Targeted strips (audio/video/document) are
-    # deliberate per-modality decisions and keep their current output shape.
+    # A blanket "this model takes no media at all" strip, and the targeted
+    # audio/video strips, must not leave the modality's success line behind.
+    # The targeted strips only replace an announcement that is actually
+    # there; they do not invent a marker for a tool result that never
+    # announced the media. Document/empty-payload strips keep their current
+    # output shape.
     mark_omission = not (
         empty_only or document_only or audio_only or video_only
     )
+    replace_announcement = not (empty_only or document_only)
 
     for msg in msgs:
         if not isinstance(msg.content, list):
@@ -484,19 +647,47 @@ def _strip_media_blocks_in_place(
             )
             if btype == "tool_result" and isinstance(output, list):
                 original_len = len(output)
+                removed = [item for item in output if should_strip(item)]
                 filtered = [item for item in output if not should_strip(item)]
                 stripped_count = original_len - len(filtered)
                 total_stripped += stripped_count
                 stripped_this_message += stripped_count
                 if filtered:
                     replacement: Any = filtered
-                    if stripped_count and mark_omission:
-                        # Keep the surviving text, but make the omission
-                        # explicit: a stale "Image loaded: x.png" would
-                        # otherwise tell the model it saw the image.
-                        replacement = filtered + [
-                            omitted_media_marker(filtered),
-                        ]
+                    if stripped_count and replace_announcement:
+                        # A surviving "Image loaded: x.png" tells the model it
+                        # saw the image. Replace that line with the omission
+                        # marker instead of keeping both: #8629 asks for the
+                        # success text to be replaced, not announced beside.
+                        # Only the modalities actually removed from this
+                        # result own those lines: stripping audio must leave
+                        # the image's "Image loaded: ..." alone.
+                        stripped_kinds: set[str] = set()
+                        for item in removed:
+                            if _is_audio_block(item):
+                                stripped_kinds.add("audio")
+                            elif _is_video_block(item):
+                                stripped_kinds.add("video")
+                            elif not _is_document_block(item):
+                                stripped_kinds.add("image")
+                        tool_name = _get(block, "name")
+                        marker = omitted_media_marker(filtered)
+                        marked: list[Any] = []
+                        replaced_announcement = False
+                        for item in filtered:
+                            kind = _media_loaded_announcement_kind(
+                                tool_name,
+                                item,
+                            )
+                            if kind is not None and kind in stripped_kinds:
+                                if not replaced_announcement:
+                                    marked.append(marker)
+                                    replaced_announcement = True
+                                continue
+                            marked.append(item)
+                        if not replaced_announcement and mark_omission:
+                            marked.append(marker)
+                        replacement = marked
                 elif stripped_count:
                     replacement = MEDIA_UNSUPPORTED_PLACEHOLDER
                 else:
@@ -640,7 +831,14 @@ async def normalize_messages_for_model_request_async(
     strip_video: bool = False,
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
     max_side: int = MAX_IMAGE_SIDE,
+    max_total_bytes: int | None = None,
+    max_total_pixels: int | None = None,
+    cumulative_total_bytes: int | None = None,
+    retry_budget: bool = False,
+    dedup_media: bool = False,
     observed_sides: list[int] | None = None,
+    observed_pixels: list[int] | None = None,
+    observed_bytes: list[int] | None = None,
 ) -> list[Msg]:
     """Prepare a provider request copy, downscaling images off the loop.
 
@@ -650,11 +848,19 @@ async def normalize_messages_for_model_request_async(
 
     ``max_bytes`` and ``max_side`` are resolved by the caller from the
     provisioned formatter, so this pass shrinks an image to the same limits
-    the formatter will later enforce.
+    the formatter will later enforce. ``max_total_bytes`` is the per-request
+    media budget; a tall image is only cut into tiles when the whole group
+    fits inside it. ``max_total_pixels`` is the same request cap in pixels,
+    used when a retry must not grow the payload it replaces.
+    ``retry_budget`` disables tiling on that retry so a smaller side cannot
+    split one image into a larger group. ``dedup_media`` lets identical
+    sources share one scaled rendition and one budget entry.
 
     ``observed_sides`` collects the longest side of every image inspected,
     so a rejection can be answered with a rendition smaller than the image
     the provider refused instead of a smaller configured limit.
+    ``observed_pixels`` and ``observed_bytes`` collect the matching totals
+    so the retry can be bounded by what the refused request actually carried.
     """
     normalized = normalize_messages_for_model_request(
         msgs,
@@ -669,7 +875,14 @@ async def normalize_messages_for_model_request_async(
         normalized,
         max_bytes=max_bytes,
         max_side=max_side,
+        max_total_bytes=max_total_bytes,
+        max_total_pixels=max_total_pixels,
+        cumulative_total_bytes=cumulative_total_bytes,
+        retry_budget=retry_budget,
+        dedup_media=dedup_media,
         observed_sides=observed_sides,
+        observed_pixels=observed_pixels,
+        observed_bytes=observed_bytes,
     )
     return normalized
 
