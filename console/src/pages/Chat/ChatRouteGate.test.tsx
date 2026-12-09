@@ -111,10 +111,6 @@ function mount(path: string) {
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
-  const getComputedStyle = window.getComputedStyle;
-  vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
-    getComputedStyle(element),
-  );
   sessionStorage.clear();
   useAgentStore.setState({ selectedAgent: "a", lastChatIdByAgent: {} });
   vi.mocked(prefetchChatHistory).mockResolvedValue(history());
@@ -213,16 +209,22 @@ describe("ChatRouteGate", () => {
     expect(resolve).toHaveBeenCalledTimes(2);
   });
 
-  it("shows a deleted or unavailable message for a missing route", async () => {
+  it("shows an inline empty state for a missing route without opening a dialog", async () => {
     vi.spyOn(chatApi, "resolveChat").mockRejectedValue(
       new ApiError(404, "Chat not found"),
     );
 
     mount(`/chat/${TARGET}`);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "chat.routeNotFound",
-    );
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByRole("heading", { name: "chat.routeNotFoundTitle" }),
+    ).toBeVisible();
+    expect(alert).toHaveTextContent("chat.routeNotFoundDescription");
+    expect(alert.querySelector("svg")).toHaveClass("lucide-message-square");
+    expect(within(alert).getAllByRole("button")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "common.retry" })).toBeNull();
     expect(screen.queryByText("chat.sessionLoadFailed")).toBeNull();
   });
 
@@ -247,26 +249,23 @@ describe("ChatRouteGate", () => {
     },
   );
 
-  it("opens a new task from the missing-conversation dialog in the same tab", async () => {
+  it("opens a new task from the inline empty state in the same tab", async () => {
     vi.spyOn(chatApi, "resolveChat").mockRejectedValue(
       new ApiError(404, "missing"),
     );
     const open = vi.spyOn(window, "open");
     mount(`/chat/${TARGET}`);
 
-    const dialog = await screen.findByRole(
-      "dialog",
-      { name: "chat.routeNotFoundTitle" },
-      { timeout: 5000 },
-    );
-    expect(dialog).toHaveTextContent("chat.routeNotFoundDescription");
-    expect(within(dialog).getAllByRole("button")).toHaveLength(1);
+    const alert = await screen.findByRole("alert");
     expect(
-      within(dialog).queryByRole("button", { name: "common.cancel" }),
-    ).toBeNull();
+      within(alert).getByRole("heading", { name: "chat.routeNotFoundTitle" }),
+    ).toBeVisible();
+    expect(alert).toHaveTextContent("chat.routeNotFoundDescription");
+    expect(within(alert).getAllByRole("button")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "common.retry" })).toBeNull();
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "chat.newTask" }),
+      within(alert).getByRole("button", { name: "chat.newTask" }),
     );
 
     expect(await screen.findByText("Chat page")).toBeVisible();
@@ -275,32 +274,64 @@ describe("ChatRouteGate", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it.each(["escape", "mask"])(
-    "opens a new task when dismissing the missing-conversation dialog via %s",
+  it.each(["escape", "surface"])(
+    "keeps the empty state available without navigating on %s",
     async (entry) => {
-      vi.spyOn(chatApi, "resolveChat").mockRejectedValue(
-        new ApiError(404, "missing"),
-      );
-      const open = vi.spyOn(window, "open");
+      const resolve = vi
+        .spyOn(chatApi, "resolveChat")
+        .mockRejectedValue(new ApiError(404, "missing"));
       mount(`/chat/${TARGET}`);
-      const dialog = await screen.findByRole("dialog");
+      const alert = await screen.findByRole("alert");
+      expect(
+        within(alert).getByRole("heading", { name: "chat.routeNotFoundTitle" }),
+      ).toBeVisible();
+      expect(screen.queryByRole("dialog")).toBeNull();
 
       if (entry === "escape") {
-        fireEvent.keyDown(dialog, { key: "Escape", keyCode: 27 });
+        fireEvent.keyDown(alert, { key: "Escape", keyCode: 27 });
       } else {
-        const wrap = dialog.closest(".ant-modal-wrap");
-        expect(wrap).not.toBeNull();
-        fireEvent.click(wrap!);
+        fireEvent.click(alert);
       }
 
-      expect(await screen.findByText("Chat page")).toBeVisible();
-      expect(screen.getByTestId("route")).toHaveTextContent("/chat:REPLACE");
-      expect(sessionStorage.getItem("qwenpaw_pending_new_chat")).toBe("1");
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(open).not.toHaveBeenCalled();
+      expect(screen.getByTestId("route")).toHaveTextContent(
+        `/chat/${TARGET}:POP`,
+      );
+      expect(sessionStorage.getItem("qwenpaw_pending_new_chat")).toBeNull();
+      expect(
+        within(alert).getByRole("button", { name: "chat.newTask" }),
+      ).toBeEnabled();
+      expect(resolve).toHaveBeenCalledOnce();
     },
   );
+
+  it("allows opening an existing conversation from a missing-route empty state", async () => {
+    const resolve = vi
+      .spyOn(chatApi, "resolveChat")
+      .mockRejectedValueOnce(new ApiError(404, "missing"))
+      .mockResolvedValueOnce({ agent_id: "a", chat: chat() });
+    function OpenHistory() {
+      const navigate = useNavigate();
+      return (
+        <button onClick={() => navigate(`/chat/${TARGET}`)}>
+          Open history
+        </button>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={["/chat/missing"]}>
+        <OpenHistory />
+        <ChatRouteGate />
+      </MemoryRouter>,
+    );
+    await screen.findByRole("heading", { name: "chat.routeNotFoundTitle" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open history" }));
+    expect(await screen.findByText("Chat page")).toBeVisible();
+    expect(resolve.mock.calls.map(([reference]) => reference)).toEqual([
+      "missing",
+      TARGET,
+    ]);
+  });
 
   it("aborts route resolution when starting a new task during loading", async () => {
     const pending = deferred<{ agent_id: string; chat: ChatSpec }>();
@@ -363,7 +394,7 @@ describe("ChatRouteGate", () => {
 
 describe("missing-conversation translations", () => {
   it.each(Object.entries({ en, id, ja, "pt-BR": ptBR, ru, vi: viLocale, zh }))(
-    "%s includes the dialog and recovery copy",
+    "%s includes the empty-state and recovery copy",
     (_locale, messages) => {
       expect(messages.chat).toHaveProperty(
         "routeNotFoundTitle",

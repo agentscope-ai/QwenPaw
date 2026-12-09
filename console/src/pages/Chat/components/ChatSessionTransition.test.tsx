@@ -1,11 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "../../../api/request";
 import { createSdkSessionAdapter } from "../sdkSessionAdapter";
@@ -20,10 +13,6 @@ vi.mock("react-i18next", () => ({
 
 beforeEach(() => {
   vi.restoreAllMocks();
-  const getComputedStyle = window.getComputedStyle;
-  vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
-    getComputedStyle(element),
-  );
 });
 
 it("keeps the SDK surface inert and suppresses welcome until ready", async () => {
@@ -113,7 +102,7 @@ it.each([
   expect(retry).toHaveBeenCalledOnce();
 });
 
-it("offers a missing-conversation dialog after navigating within the mounted Chat page", async () => {
+it("offers an inline empty state without a dialog after navigating to a missing conversation", async () => {
   render(
     <ChatSessionTransition
       adapter={draftAdapter()}
@@ -127,15 +116,21 @@ it("offers a missing-conversation dialog after navigating within the mounted Cha
   const newChat = vi.fn();
   window.addEventListener("qwenpaw:sidebar-new-chat", newChat);
   try {
-    const dialog = await screen.findByRole(
-      "dialog",
-      { name: "chat.routeNotFoundTitle" },
-      { timeout: 5000 },
-    );
-    expect(within(dialog).getAllByRole("button")).toHaveLength(1);
+    const alert = screen.getByRole("alert");
+    expect(
+      within(alert).getByRole("heading", { name: "chat.routeNotFoundTitle" }),
+    ).toBeVisible();
+    expect(alert).toHaveTextContent("chat.routeNotFoundDescription");
+    expect(alert.querySelector("svg")).toHaveClass("lucide-message-square");
+    expect(within(alert).getAllByRole("button")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "common.retry" })).toBeNull();
+    expect(screen.getByText("SDK surface").parentElement).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "chat.newTask" }),
+      within(alert).getByRole("button", { name: "chat.newTask" }),
     );
     expect(newChat).toHaveBeenCalledOnce();
   } finally {
@@ -143,9 +138,9 @@ it("offers a missing-conversation dialog after navigating within the mounted Cha
   }
 });
 
-it.each(["escape", "mask"])(
-  "requests a new task when dismissing a missing route via %s",
-  async (entry) => {
+it.each(["escape", "surface"])(
+  "does not start a task on %s and restores the mounted SDK when the route changes",
+  (entry) => {
     const adapter = draftAdapter();
     const view = render(
       <ChatSessionTransition
@@ -157,26 +152,32 @@ it.each(["escape", "mask"])(
         <div>SDK surface</div>
       </ChatSessionTransition>,
     );
-    const dialog = await screen.findByRole("dialog");
-    expect(screen.queryByRole("button", { name: "common.retry" })).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(
+      within(alert).getByRole("heading", { name: "chat.routeNotFoundTitle" }),
+    ).toBeVisible();
+    const surface = screen.getByText("SDK surface").parentElement!;
+    expect(surface.inert).toBe(true);
+    expect(surface).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByRole("dialog")).toBeNull();
     const newChat = vi.fn();
     window.addEventListener("qwenpaw:sidebar-new-chat", newChat);
     try {
       if (entry === "escape") {
-        fireEvent.keyDown(dialog, { key: "Escape", keyCode: 27 });
+        fireEvent.keyDown(alert, { key: "Escape", keyCode: 27 });
       } else {
-        const wrap = dialog.closest(".ant-modal-wrap");
-        expect(wrap).not.toBeNull();
-        fireEvent.click(wrap!);
+        fireEvent.click(alert);
       }
-      expect(newChat).toHaveBeenCalledOnce();
+      expect(newChat).not.toHaveBeenCalled();
       view.rerender(
         <ChatSessionTransition adapter={adapter}>
           <div>SDK surface</div>
         </ChatSessionTransition>,
       );
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(screen.getByText("SDK surface").parentElement?.inert).toBe(false);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText("SDK surface").parentElement).toBe(surface);
+      expect(surface.inert).toBe(false);
+      expect(surface).not.toHaveAttribute("aria-hidden", "true");
     } finally {
       window.removeEventListener("qwenpaw:sidebar-new-chat", newChat);
     }

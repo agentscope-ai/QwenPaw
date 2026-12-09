@@ -1,6 +1,5 @@
 import {
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useRef,
@@ -15,13 +14,11 @@ import { useAgentStore } from "../../stores/agentStore";
 import { CHAT_BASE_PATH, getSessionIdFromPath } from "../../utils/sessionRoute";
 import { lazyWithRetry } from "../../utils/lazyWithRetry";
 import { prefetchChatHistory } from "./chatRoutePrefetch";
+import ChatRouteNotFoundState from "./components/ChatRouteNotFoundState";
 import styles from "./ChatRouteGate.module.less";
 
 const loadChatPage = () => import("./index");
 const ChatPage = lazyWithRetry(loadChatPage, "Chat/index");
-const ChatRouteNotFoundDialog = lazy(
-  () => import("./components/ChatRouteNotFoundDialog"),
-);
 
 type GateState = "resolving" | "ready" | "not-found" | "error";
 
@@ -136,17 +133,19 @@ export default function ChatRouteGate() {
     return () => controller.abort();
   }, [attempt, reference, needsResolution]);
 
-  if (state === "error" || state === "not-found") {
+  if (state === "not-found") {
+    return (
+      <ChatRouteFallback onNewChat={handleNewChat} role="alert">
+        <ChatRouteNotFoundState onNewChat={handleNewChat} />
+      </ChatRouteFallback>
+    );
+  }
+
+  if (state === "error") {
     return (
       <ChatRouteFallback onNewChat={handleNewChat} role="alert">
         <div className={styles.error}>
-          <span>
-            {t(
-              state === "not-found"
-                ? "chat.routeNotFound"
-                : "chat.sessionLoadFailed",
-            )}
-          </span>
+          <span>{t("chat.sessionLoadFailed")}</span>
           <button
             className={styles.retry}
             type="button"
@@ -154,24 +153,14 @@ export default function ChatRouteGate() {
           >
             {t("chat.newTask")}
           </button>
-          {state === "error" && (
-            <button
-              className={styles.retry}
-              type="button"
-              onClick={() => setAttempt((value) => value + 1)}
-            >
-              {t("common.retry")}
-            </button>
-          )}
+          <button
+            className={styles.retry}
+            type="button"
+            onClick={() => setAttempt((value) => value + 1)}
+          >
+            {t("common.retry")}
+          </button>
         </div>
-        {state === "not-found" && (
-          <Suspense fallback={null}>
-            <ChatRouteNotFoundDialog
-              key={reference}
-              onNewChat={handleNewChat}
-            />
-          </Suspense>
-        )}
       </ChatRouteFallback>
     );
   }
