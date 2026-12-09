@@ -3,12 +3,19 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 from copy import deepcopy
 from typing import Any, Literal
 from uuid import uuid4
+
+from .agent_revisions import read_agent, write_agent
+from .revision_objects import (
+    _canonical,
+    _digest,
+    _read_object,
+    _write_object,
+)
 
 _CONTEXT_KEY = "agent.state.context"
 # Keep bulk object fetches below SQLite's host-parameter limit.
@@ -23,41 +30,6 @@ RevisionKind = Literal[
     "migration_anchor",
     "migration_approximate",
 ]
-
-
-def _canonical(value: Any) -> str:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-
-
-def _digest(payload: str) -> str:
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _write_object(
-    connection: sqlite3.Connection,
-    *,
-    value: Any,
-    codec: str = "json-v1",
-) -> str:
-    payload = _canonical(value)
-    content_hash = _digest(f"{codec}\0{payload}")
-    encoded = payload.encode("utf-8")
-    connection.execute(
-        "INSERT OR IGNORE INTO content_objects("
-        "content_hash, codec, payload, byte_length) VALUES (?, ?, ?, ?)",
-        (
-            content_hash,
-            codec,
-            encoded,
-            len(encoded),
-        ),
-    )
-    return content_hash
 
 
 def _split_state(
@@ -116,6 +88,8 @@ def _write_components(
     session_id: str,
     revision_id: str,
     state: dict[str, Any],
+    parent_revision: str | None,
+    previous_state: dict[str, Any] | None,
 ) -> None:
     components, context = _split_state(state)
     if not state:
@@ -129,7 +103,27 @@ def _write_components(
             (session_id, revision_id, "", content_hash),
         )
     for key in sorted(components):
-        content_hash = _write_object(connection, value=components[key])
+        if key == "agent":
+            parent = connection.execute(
+                "SELECT content_hash FROM revision_components "
+                "WHERE session_id = ? AND revision_id = ? "
+                "AND component_key = 'agent'",
+                (session_id, parent_revision),
+            ).fetchone()
+            if previous_state is not None:
+                previous = _split_state(previous_state)[0].get("agent")
+            elif parent:
+                previous = read_agent(connection, parent[0])
+            else:
+                previous = None
+            content_hash = write_agent(
+                connection,
+                components[key],
+                parent=parent[0] if parent else None,
+                previous=previous,
+            )
+        else:
+            content_hash = _write_object(connection, value=components[key])
         connection.execute(
             "INSERT INTO revision_components VALUES (?, ?, ?, ?)",
             (session_id, revision_id, key, content_hash),
@@ -152,6 +146,7 @@ def record_revision(
     usage_json: str | None,
     created_at: str,
     kind: RevisionKind,
+    previous_state: dict[str, Any] | None = None,
 ) -> str:
     """Append one immutable runtime revision in the transaction."""
     migration_anchor = kind in {"migration_anchor", "migration_approximate"}
@@ -212,6 +207,8 @@ def record_revision(
             session_id=session_id,
             revision_id=revision_id,
             state=state,
+            parent_revision=parent[0] if parent else None,
+            previous_state=previous_state,
         )
     connection.execute(
         "INSERT INTO current_context_revision VALUES (?, ?) "
@@ -242,19 +239,6 @@ def commit_turn_revision(
         "ORDER BY r.rowid DESC LIMIT 1",
         (session_id, turn_id),
     )
-
-
-def _read_object(
-    connection: sqlite3.Connection,
-    content_hash: str,
-) -> tuple[str, Any]:
-    row = connection.execute(
-        "SELECT codec, payload FROM content_objects WHERE content_hash = ?",
-        (content_hash,),
-    ).fetchone()
-    if row is None:
-        raise ValueError("revision object is missing")
-    return str(row[0]), json.loads(bytes(row[1]).decode("utf-8"))
 
 
 def _read_chain(
@@ -363,6 +347,8 @@ def read_revision_state(
             if codec != "context-ref-v1" or not isinstance(value, dict):
                 raise ValueError("context descriptor is invalid")
             context = _read_context(connection, value)
+        elif key == "agent":
+            state[key] = read_agent(connection, str(row[1]))
         else:
             state[key] = value
     if context is not None:
