@@ -1310,6 +1310,8 @@
     },
     "historyLoadFailed": "Percakapan tidak dapat dimuat. Silakan coba lagi.",
     "routeNotFound": "Percakapan ini tidak tersedia atau telah dihapus.",
+    "routeNotFoundTitle": "Percakapan tidak ditemukan atau telah dihapus",
+    "routeNotFoundDescription": "Mulai tugas baru atau pilih percakapan lain dari bilah sisi.",
     "routeAmbiguous": "Tautan ini cocok dengan lebih dari satu percakapan. Buka percakapan dari bilah sisi.",
     "newTask": "Tugas baru",
     "newChat": "Chat baru",
