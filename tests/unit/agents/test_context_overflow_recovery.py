@@ -568,12 +568,17 @@ async def test_body_recovery_rebuilds_once_without_scroll(
         original_content
     )
     assert [msg.metadata for msg in agent.state.context] == [
-        {"qwenpaw_omitted_media_ids": ["upload"]},
+        {
+            "qwenpaw_omitted_media_ids": ["upload"],
+            # The placeholder names the limit that caused the omission.
+            "qwenpaw_omitted_media_reason": "request body size limit",
+        },
         {
             "qwenpaw_omitted_media_ids": [
                 "background",
                 *[f"result-{i}" for i in range(6)],
             ],
+            "qwenpaw_omitted_media_reason": "request body size limit",
         },
         {},
     ]
