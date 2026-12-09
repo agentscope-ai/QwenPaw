@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+import uuid
 from urllib.parse import urlsplit
 
 import pytest
@@ -206,7 +207,7 @@ def test_fold_and_truncate_tool_output(
     created = api_context.post(
         "/api/chats",
         data={
-            "session_id": "e2e-fixed-tool-output",
+            "session_id": f"e2e-tool-output-{uuid.uuid4().hex}",
             "user_id": "default",
             "channel": "console",
             "name": "Large tool output",

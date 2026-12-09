@@ -15,6 +15,7 @@ API endpoints:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from http.server import HTTPServer
@@ -156,8 +157,9 @@ def test_agent_read_file_truncates_large_tool_output(app_server, mock_llm):
     path = _workspace_dir(app_server) / "large-tool-result.txt"
     head = "Start of fixed tool output"
     tail = "End of fixed tool output"
+    lines = [head, *["fixed row"] * 12000, tail]
     path.write_text(
-        f"{head}\n" + "fixed row\n" * 12000 + tail,
+        "\n".join(lines),
         encoding="utf-8",
     )
 
@@ -184,6 +186,14 @@ def test_agent_read_file_truncates_large_tool_output(app_server, mock_llm):
         assert head in output
         assert TRUNCATION_NOTICE_MARKER in output
         assert tail not in output
+        continuation = re.search(
+            r'file_path="([^"]+)" start_line=(\d+) to read more',
+            output,
+        )
+        assert continuation is not None
+        assert Path(continuation.group(1)) == path
+        start_line = int(continuation.group(2))
+        assert 1 < start_line <= len(lines)
     finally:
         srv.force_tool_call = False
         unregister_mock_provider(app_server, provider_id)

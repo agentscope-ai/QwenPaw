@@ -220,7 +220,7 @@ def test_cli_doctor_runs(
         )
 
     # Diagnostics may flag the intentionally unconfigured model.
-    assert proc.returncode in (0, 1), proc.stderr
+    assert proc.returncode == 1, proc.stderr
     assert "no active LLM slot" in proc.stderr
     health_url = f"{app_server.base_url}/api/healthz"
     assert f"health ({health_url}, HTTP 200)" in proc.stdout
