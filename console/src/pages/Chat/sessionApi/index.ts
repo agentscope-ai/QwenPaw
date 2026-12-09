@@ -464,6 +464,7 @@ function buildUserCard(
           created_at: parseTimestamp(msg),
           input: [
             {
+              ...(getTranscriptPosition(msg) && msg.id ? { id: msg.id } : {}),
               role: "user",
               type: "message",
               content: contentParts,
