@@ -2500,6 +2500,7 @@ class AgentProfileConfig(BaseModel):
     """
 
     _source_digest: bytes | None = PrivateAttr(default=None)
+    _active_model_source: str | None = PrivateAttr(default=None)
 
     def source_digest(self) -> bytes | None:
         """Return the content version captured when this model was loaded."""
@@ -2508,6 +2509,14 @@ class AgentProfileConfig(BaseModel):
     def record_source_digest(self, digest: bytes) -> None:
         """Record the content version represented by this model."""
         self._source_digest = digest
+
+    def active_model_source(self) -> str | None:
+        """Return the runtime selection source for ``active_model``."""
+        return self._active_model_source
+
+    def record_active_model_source(self, source: str | None) -> None:
+        """Record whether ``active_model`` came from session/request scope."""
+        self._active_model_source = source
 
     @property
     def uses_scroll_history(self) -> bool:
