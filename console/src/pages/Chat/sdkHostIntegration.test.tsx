@@ -30,6 +30,7 @@ import { LongTextPasteInput } from "./LongTextPaste";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
 import { composer } from "@/plugins/hostSdk/composer";
 import { ApiError } from "@/api/request";
+import i18n from "../../i18n";
 import type { ChatSpec } from "@/api";
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
 import sessionApi from "./sessionApi";
@@ -1055,32 +1056,49 @@ describe("ChatPage coverage", () => {
     );
   });
 
-  it("keeps a missing route visible and retries resolution without creating a Chat", async () => {
+  it("offers missing-route recovery without retrying or creating a Chat", async () => {
     const target = "missing-chat";
     mockUnknownRoutes.add(target);
-    mockResolveChat
-      .mockRejectedValueOnce(new ApiError(404, "Chat not found"))
-      .mockResolvedValueOnce({ agent_id: "default", chat: routeChat(target) });
+    mockResolveChat.mockRejectedValue(new ApiError(404, "Chat not found"));
     renderWithProviders(<RouteHarness />, {
       initialEntries: [`/chat/${target}`],
     });
 
-    await screen.findByRole("alert");
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByRole("heading", {
+        name: i18n.t("chat.routeNotFoundTitle"),
+      }),
+    ).toBeVisible();
+    expect(alert).toHaveTextContent(i18n.t("chat.routeNotFoundDescription"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: i18n.t("common.retry") }),
+    ).toBeNull();
+    expect(screen.getByTestId("chat-ui")).not.toBeVisible();
+    expect(screen.getByTestId("chat-ui")).toBeInTheDocument();
+    expect(capturedOptions.session.currentSessionId).toBeUndefined();
     expect(screen.getByTestId("chat-path")).toHaveTextContent(
       `/chat/${target}`,
     );
     expect(mockSdkHistoryLoad).not.toHaveBeenCalled();
-    fireEvent.click(
-      screen.getByRole("button", { name: /Retry|common.retry|重试/ }),
-    );
-    await waitFor(() =>
-      expect(capturedOptions.session.currentSessionId).toBe(target),
-    );
-    await waitFor(() => expect(screen.getByTestId("chat-ui")).toBeVisible());
-    expect(mockResolveChat).toHaveBeenCalledTimes(2);
-    expect(screen.getByTestId("chat-path")).toHaveTextContent(
-      `/chat/${target}`,
-    );
+
+    const createChat = vi.spyOn(capturedOptions.session.api, "createSession");
+    const newChatIntent = vi.fn();
+    window.addEventListener("qwenpaw:sidebar-new-chat", newChatIntent);
+    try {
+      // 初始化器在此宿主测试中被隔离，这里只验证交给它的恢复意图。
+      fireEvent.click(
+        within(alert).getByRole("button", { name: i18n.t("chat.newTask") }),
+      );
+      expect(newChatIntent).toHaveBeenCalledOnce();
+      expect(createChat).not.toHaveBeenCalled();
+      expect(mockResolveChat).toHaveBeenCalledOnce();
+      expect(mockSdkHistoryLoad).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("qwenpaw:sidebar-new-chat", newChatIntent);
+      createChat.mockRestore();
+    }
   });
 
   it("retries a failed known-session history load on the same route", async () => {

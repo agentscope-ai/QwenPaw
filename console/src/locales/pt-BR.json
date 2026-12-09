@@ -3771,6 +3771,8 @@
     },
     "historyLoadFailed": "Não foi possível carregar a conversa. Tente novamente.",
     "routeNotFound": "Esta conversa não está disponível ou foi excluída.",
+    "routeNotFoundTitle": "Conversa não encontrada ou excluída",
+    "routeNotFoundDescription": "Você pode iniciar uma nova tarefa ou escolher outra conversa na barra lateral.",
     "routeAmbiguous": "Este link corresponde a mais de uma conversa. Abra uma conversa na barra lateral.",
     "newTask": "Nova tarefa",
     "newChat": "Novo chat",

@@ -555,6 +555,24 @@ describe("console font-size coverage", () => {
     expect(triggerRule).toContain("overflow: hidden");
   });
 
+  it("scales the missing-conversation empty state and its recovery action", () => {
+    const source = readSource(
+      "src/pages/Chat/components/ChatRouteNotFoundState.module.less",
+    );
+    expect(readRule(source, ".title")).toContain(
+      "font-size: var(--app-font-title)",
+    );
+    expect(readRule(source, ".description")).toContain(
+      "font-size: var(--app-font-body)",
+    );
+    const action = readRule(source, ".action");
+    expect(action).toContain("font-size: var(--app-font-body)");
+    expect(action).toContain("min-height: var(--app-control-md)");
+    expect(action).not.toMatch(/(?:^|[;{])\s*height:\s*\d/);
+    expect(readRule(source, ".icon")).toContain("var(--app-icon-default)");
+    expect(source).not.toMatch(/font-size:\s*\d+px/);
+  });
+
   it("scales collapsed-step text, status icon, arrow, and header height", () => {
     const rule = readRule(hostBubbleStyles, ".collapsedSteps");
 
