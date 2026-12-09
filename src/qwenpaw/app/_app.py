@@ -1019,23 +1019,28 @@ def _console_root_file(name: str):
 # The boot screen loads logos and icons from the build root. The SPA fallback
 # is reached only after every API router has been visited, and the first such
 # visit holds the event loop for ~0.4 s while FastAPI prepares those routers,
-# so files present at startup get their own routes here. Later files still
-# reach the fallback.
-if _console_path.is_dir():
-    for _entry in sorted(_console_path.iterdir()):
-        if (
-            _entry.is_file()
-            and "." in _entry.name
-            and "{" not in _entry.name
-            and _entry.name != "openapi.json"
-        ):
-            app.add_api_route(
-                f"/{_entry.name}",
-                partial(_console_root_file, _entry.name),
-                methods=["GET"],
-                include_in_schema=False,
-                name=f"console_root_file:{_entry.name}",
-            )
+# so files present at startup get their own routes here. Later files, and
+# every file of a root that cannot be listed, still reach the fallback.
+try:
+    _console_root_entries = (
+        sorted(_console_path.iterdir()) if _console_path.is_dir() else []
+    )
+except OSError:
+    _console_root_entries = []
+for _entry in _console_root_entries:
+    if (
+        _entry.is_file()
+        and "." in _entry.name
+        and "{" not in _entry.name
+        and _entry.name != "openapi.json"
+    ):
+        app.add_api_route(
+            f"/{_entry.name}",
+            partial(_console_root_file, _entry.name),
+            methods=["GET"],
+            include_in_schema=False,
+            name=f"console_root_file:{_entry.name}",
+        )
 
 # The SPA entry (index.html) must never be cached: it references content-hashed
 # JS/CSS bundles, so a stale cached index.html would keep pointing the WebView

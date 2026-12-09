@@ -10,7 +10,7 @@ import anyio
 from starlette.datastructures import Headers
 from starlette.responses import FileResponse, Response
 from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.types import Receive, Scope, Send
 
 # Larger files keep Starlette's chunked streaming to bound memory per request.
 _WHOLE_FILE_LIMIT = 16 * 1024 * 1024
@@ -38,10 +38,11 @@ class ConsoleAssetFiles(StaticFiles):
         path: str,
         scope: Scope,
     ) -> Response | None:
+        # Only a bare file name: no separator and, on Windows, no drive such
+        # as ``D:name``, which ``os.path.join`` would resolve outside.
         if (
             scope["method"] != "GET"
-            or os.sep in path
-            or (os.altsep is not None and os.altsep in path)
+            or os.path.basename(path) != path
             or "range" in Headers(scope=scope)
         ):
             return None
@@ -60,7 +61,13 @@ class ConsoleAssetFiles(StaticFiles):
             # 304 Not Modified, decided exactly as StaticFiles decides it.
             return response
         try:
-            body = await anyio.to_thread.run_sync(_read_bytes, full_path)
+            # One byte past the size detects a file that grew since lstat
+            # without reading more than that into memory.
+            body = await anyio.to_thread.run_sync(
+                _read_bytes,
+                full_path,
+                stat_result.st_size + 1,
+            )
         except OSError:
             body = None
         if body is None or len(body) != stat_result.st_size:
@@ -77,8 +84,35 @@ class _LoadedFileResponse(Response):
         self.background = None
         self.body = body
         self.raw_headers = file_response.raw_headers
+        # FileResponse marks a body of at least one chunk as continuing, and
+        # middleware that rewrites complete bodies (compression) relies on
+        # that, so the first message carries the same flag.
+        self._more_body = len(body) >= file_response.chunk_size
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": self.status_code,
+                "headers": self.raw_headers,
+            },
+        )
+        await send(
+            {
+                "type": "http.response.body",
+                "body": self.body,
+                "more_body": self._more_body,
+            },
+        )
+        if self._more_body:
+            await send({"type": "http.response.body", "body": b""})
 
 
-def _read_bytes(path: str) -> bytes:
+def _read_bytes(path: str, limit: int) -> bytes:
     with open(path, "rb") as stream:
-        return stream.read()
+        return stream.read(limit)

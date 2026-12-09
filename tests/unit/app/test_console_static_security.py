@@ -120,21 +120,28 @@ def test_console_asset_files_answer_like_static_files(tmp_path, monkeypatch):
     from email.utils import formatdate
 
     from starlette.applications import Starlette
+    from starlette.middleware import Middleware
     from starlette.routing import Mount
     from starlette.staticfiles import StaticFiles
     from starlette.testclient import TestClient
 
     from qwenpaw.app.console_assets import ConsoleAssetFiles
+    from qwenpaw.app.response_compression import ResponseCompressionMiddleware
 
     assets = tmp_path / "assets"
     (assets / "nested").mkdir(parents=True)
     (assets / "index-abc.js").write_bytes(b"console.log(1);\n" * 8192)
     (assets / "style-abc.css").write_text("body{}")
+    # Compression applies to JSON sent as one chunk, not to longer files.
+    (assets / "data-abc.json").write_text('{"k": "' + "v" * 2000 + '"}')
+    (assets / "large-abc.json").write_text('{"k": "' + "v" * 100000 + '"}')
     (assets / "nested/chunk.js").write_text("nested")
     (tmp_path / "secret.txt").write_text("secret")
     paths = [
         "index-abc.js",
         "style-abc.css",
+        "data-abc.json",
+        "large-abc.json",
         "nested/chunk.js",
         "nested",
         "missing.js",
@@ -146,9 +153,11 @@ def test_console_asset_files_answer_like_static_files(tmp_path, monkeypatch):
         paths += ["link.js", "outside.js"]
 
     def client(files_class):
+        # The application compresses complete JSON and text bodies.
         return TestClient(
             Starlette(
                 routes=[Mount("/assets", files_class(directory=str(assets)))],
+                middleware=[Middleware(ResponseCompressionMiddleware)],
             ),
         )
 
@@ -186,3 +195,34 @@ def test_console_asset_files_answer_like_static_files(tmp_path, monkeypatch):
     assert fast.get("/assets/index-abc.js").content == entry.content
     assert fast.get("/assets/nested/chunk.js").text == "nested"
     assert lookups == [os.path.join("nested", "chunk.js")]
+
+
+def test_console_asset_files_leave_windows_drive_names_to_lookup(
+    tmp_path,
+    monkeypatch,
+):
+    import asyncio
+    import ntpath
+    from types import SimpleNamespace
+
+    from qwenpaw.app import console_assets
+
+    files = console_assets.ConsoleAssetFiles(directory=str(tmp_path))
+    touched = []
+    monkeypatch.setattr(
+        console_assets,
+        "os",
+        SimpleNamespace(
+            path=ntpath,
+            sep="\\",
+            altsep="/",
+            lstat=touched.append,
+        ),
+    )
+    scope = {"type": "http", "method": "GET", "headers": []}
+
+    # On Windows, joining "D:secret.txt" to the directory drops the directory,
+    # so such names must go to StaticFiles' contained lookup instead.
+    response = files._whole_file_response("D:secret.txt", scope)
+    assert asyncio.run(response) is None
+    assert not touched
