@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Offline, backed-up retirement of migrated approximate runtime states."""
+"""Offline retirement of migrated approximate runtime states."""
 
 from __future__ import annotations
 
@@ -15,6 +15,10 @@ from ...utils.sqlite_uri import sqlite_uri
 from .context_revisions import read_revision_state, revision_retired
 from .transcript import TranscriptStore
 from .transcript_schema import validate_database
+
+
+class CleanupCompactionError(sqlite3.OperationalError):
+    """Logical cleanup committed, but physical reclamation needs retrying."""
 
 
 def _check_database(connection):
@@ -195,12 +199,11 @@ def _retire(store, session_id, revisions):
     return deleted + _collect_objects(connection)
 
 
-def cleanup_database(path: Path, *, backup_path: Path | None = None) -> dict:
-    """Preview, or clean one offline database after making a fresh backup.
+def cleanup_database(path: Path, *, apply: bool = False) -> dict:
+    """Preview or retire redundant imports without creating a backup.
 
-    A backup path opts into mutation. All application writers must be stopped.
-    Existing backups are never overwritten. A failure after commit can leave
-    free pages; rerunning with a new backup safely retries compaction.
+    All application writers must be stopped. A failure after commit can
+    leave free pages; rerunning safely retries compaction.
     """
     path = Path(path).resolve(strict=True)
     uri = sqlite_uri(path, "ro")
@@ -212,47 +215,33 @@ def cleanup_database(path: Path, *, backup_path: Path | None = None) -> dict:
         "bytes_before": path.stat().st_size,
         "applied": False,
     }
-    if backup_path is None:
+    if not apply:
         return result
-    backup_path = Path(backup_path).absolute()
-    if backup_path.resolve() in {
-        path,
-        *(
-            path.with_name(path.name + suffix)
-            for suffix in ("-wal", "-shm", "-journal")
-        ),
-    }:
-        raise ValueError("backup must not overlap the database or sidecars")
-    # Reserve the destination exclusively, including protection from symlinks.
-    with backup_path.open("xb"):
-        pass
     store = TranscriptStore(path)
     try:
         with store._transaction():
             session_id, revisions = _plan(store._conn)
             before = _retained_states(store._conn, session_id, set(revisions))
-            # The writer lock stabilizes the separate read snapshot used by
-            # SQLite backup, including committed WAL pages.
-            with closing(sqlite3.connect(uri, uri=True)) as source:
-                with closing(sqlite3.connect(backup_path)) as backup:
-                    source.backup(backup)
-                    _check_database(backup)
             deleted = _retire(store, session_id, revisions)
             if before != _retained_states(store._conn, session_id, set()):
                 raise ValueError("retained runtime states changed")
             _check_database(store._conn)
-        store._conn.execute("VACUUM")
-        _check_database(store._conn)
-        checkpoint = store._conn.execute(
-            "PRAGMA wal_checkpoint(TRUNCATE)",
-        ).fetchone()
-        if checkpoint[0]:
-            raise RuntimeError("checkpoint blocked; stop all database users")
+        try:
+            store._conn.execute("VACUUM")
+            _check_database(store._conn)
+            checkpoint = store._conn.execute(
+                "PRAGMA wal_checkpoint(TRUNCATE)",
+            ).fetchone()
+            if checkpoint[0]:
+                raise RuntimeError("checkpoint blocked; stop database users")
+        except (sqlite3.Error, RuntimeError, ValueError) as exc:
+            raise CleanupCompactionError(
+                f"cleanup committed; compaction incomplete: {exc}",
+            ) from exc
         result.update(
             applied=True,
             retired_revisions=len(revisions),
             deleted_objects=deleted,
-            backup=str(backup_path),
             bytes_after=path.stat().st_size,
         )
     finally:
@@ -264,12 +253,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--backup", type=Path)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
-    if args.apply != bool(args.backup) or (args.apply and not args.offline):
-        parser.error("--apply requires --backup and --offline")
-    result = cleanup_database(args.database, backup_path=args.backup)
+    if args.apply and not args.offline:
+        parser.error("--apply requires --offline")
+    result = cleanup_database(args.database, apply=args.apply)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
