@@ -128,16 +128,63 @@ def _host_dependency_state():
     return paths, tuple(loaded)
 
 
-def _host_file_witness(origin, locations=()):
+class _PathResolver:
+    """Return ``str(Path(value).resolve())``, resolving each directory once.
+
+    Host observation resolves thousands of module files that share a few
+    hundred directories. On POSIX, resolving ``parent/name`` equals resolving
+    ``parent`` and appending ``name`` unless ``name`` is a symbolic link, so
+    one resolver per pass reuses directory results. Windows resolution also
+    canonicalizes case and junctions, so it always takes the full route.
+    """
+
+    def __init__(self):
+        self._directories = {}
+
+    def __call__(self, value):
+        text = os.fspath(value)
+        parent, name = os.path.split(text)
+        if (
+            os.name == "nt"
+            or not name
+            or not os.path.isabs(text)
+            or os.path.normpath(text) != text
+        ):
+            return str(Path(text).resolve())
+        directory = self._directories.get(parent)
+        if directory is None:
+            directory = str(Path(parent).resolve())
+            self._directories[parent] = directory
+        candidate = os.path.join(directory, name)
+        if os.path.islink(candidate):
+            return str(Path(candidate).resolve())
+        return candidate
+
+
+def _is_within(path, root):
+    """Return ``Path(path).is_relative_to(root)`` for resolved paths."""
+    if os.name == "nt":
+        return Path(path).is_relative_to(root)
+    path, root = str(path), str(root)
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _host_file_witness(origin, locations=(), resolve=None):
+    resolve = resolve or _PathResolver()
     values = []
     for value in dict.fromkeys((origin, *locations)):
-        path = Path(value)
-        while not path.exists() and path.parent != path:
-            path = path.parent
-        stat = path.stat()
+        try:
+            # Loaded modules almost always exist; skip the Path walk then.
+            stat = os.stat(value)
+            path = value
+        except (OSError, ValueError):
+            path = Path(value)
+            while not path.exists() and path.parent != path:
+                path = path.parent
+            stat = path.stat()
         values.append(
             (
-                str(path.resolve()),
+                resolve(path),
                 stat.st_dev,
                 stat.st_ino,
                 stat.st_size,
@@ -154,34 +201,38 @@ def _capture_host_module_facts(code_root, loaded, known):
     root = Path(code_root).resolve()
     if len(loaded) > 16384:
         raise ValueError("host module observation exceeds bound")
+    resolve = _PathResolver()
     pending, facts = [], []
     for name, identity, origin in loaded:
         locations = tuple(map(str, identity[1]))
         key = (name, id(identity[0]), origin, locations)
         if key in known:
             fact = known[key]
-            if fact is not None and not Path(
+            if fact is not None and not _is_within(
                 fact.file_witness[0][0],
-            ).is_relative_to(root):
+                root,
+            ):
                 facts.append(fact)
         else:
             pending.append((key, identity))
     origins = tuple((key[0], key[2]) for key, _identity in pending)
-    resolved = {origin: Path(origin).resolve() for _name, origin in origins}
+    resolved = {
+        origin: Path(resolve(Path(origin))) for _name, origin in origins
+    }
     standard = _stdlib_modules(origins, resolved)
     for key, identity in pending:
         name, module_id, origin, locations = key
         if name in standard:
             known[key] = None
             continue
-        if resolved[origin].is_relative_to(root):
+        if _is_within(resolved[origin], root):
             continue
         fact = HostModuleFact(
             name,
             module_id,
             os.path.abspath(origin),
             locations,
-            _host_file_witness(origin, locations),
+            _host_file_witness(origin, locations, resolve),
             namespace=not isinstance(
                 identity[0].__dict__.get("__file__"),
                 str,
@@ -662,8 +713,13 @@ class PythonBackend:
         for token, progress in usage.pending_host_observations():
             try:
                 async with environment_observation(progress.roots):
+                    resolve = _PathResolver()
                     valid = _host_paths(os.getcwd()) == progress.paths and all(
-                        _host_file_witness(fact.origin, fact.locations)
+                        _host_file_witness(
+                            fact.origin,
+                            fact.locations,
+                            resolve,
+                        )
                         == fact.file_witness
                         for fact in progress.facts
                     )
