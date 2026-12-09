@@ -1,0 +1,85 @@
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--app-space-3);
+  width: 100%;
+  max-width: calc(var(--app-space-12) * 9);
+  min-width: 0;
+  box-sizing: border-box;
+  margin-block: auto;
+  padding: var(--app-space-6);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.icon {
+  flex-shrink: 0;
+  width: calc(var(--app-icon-default) * 3);
+  height: calc(var(--app-icon-default) * 3);
+  margin-block-end: var(--app-space-3);
+  color: var(--app-text-tertiary);
+}
+
+.title {
+  margin: 0;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-title);
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.description {
+  margin: 0;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-body);
+  line-height: 1.6;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  min-height: var(--app-control-md);
+  margin-block-start: var(--app-space-2);
+  padding: var(--app-space-2) var(--app-space-5);
+  border: 1px solid var(--app-border-strong);
+  border-radius: var(--app-radius);
+  background: var(--app-surface);
+  color: var(--app-text);
+  font: inherit;
+  font-size: var(--app-font-body);
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background var(--app-motion-fast) var(--app-easing-standard),
+    border-color var(--app-motion-fast) var(--app-easing-standard);
+
+  &:hover {
+    border-color: var(--app-border-hover);
+    background: var(--app-state-hover-bg);
+  }
+
+  &:active {
+    background: var(--app-state-active-bg);
+  }
+
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
+}
+
+@media (any-pointer: coarse) {
+  .action {
+    min-height: var(--app-hit-touch);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action {
+    transition: none;
+  }
+}

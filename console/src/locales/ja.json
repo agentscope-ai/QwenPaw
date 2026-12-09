@@ -3488,6 +3488,8 @@
     },
     "historyLoadFailed": "会話を読み込めませんでした。再試行してください。",
     "routeNotFound": "この会話は利用できないか、削除されています。",
+    "routeNotFoundTitle": "会話が存在しないか、削除されています",
+    "routeNotFoundDescription": "新しいタスクを開始するか、サイドバーから別の会話を選択してください。",
     "routeAmbiguous": "このリンクは複数の会話に一致します。サイドバーから会話を開いてください。",
     "newTask": "新しいタスク",
     "newChat": "新しいチャット",
