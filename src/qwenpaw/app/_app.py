@@ -56,6 +56,7 @@ from .auth import (
     check_proxy_config_sanity,
     platform_runtime_headers,
 )
+from .console_assets import ConsoleAssetFiles
 from .exception_handlers import register_exception_handlers
 from .response_compression import ResponseCompressionMiddleware
 from .migration import (
@@ -1005,7 +1006,7 @@ _assets_dir = _console_path / "assets"
 if _assets_dir.is_dir():
     app.mount(
         "/assets",
-        StaticFiles(directory=str(_assets_dir)),
+        ConsoleAssetFiles(directory=str(_assets_dir)),
         name="assets",
     )
 

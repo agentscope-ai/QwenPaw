@@ -101,3 +101,75 @@ def test_startup_routes_skip_general_api_matching(tmp_path):
             assert response.json()["status"] == "starting"
         """,
     )
+
+
+def test_console_asset_files_answer_like_static_files(tmp_path, monkeypatch):
+    from email.utils import formatdate
+
+    from starlette.applications import Starlette
+    from starlette.routing import Mount
+    from starlette.staticfiles import StaticFiles
+    from starlette.testclient import TestClient
+
+    from qwenpaw.app.console_assets import ConsoleAssetFiles
+
+    assets = tmp_path / "assets"
+    (assets / "nested").mkdir(parents=True)
+    (assets / "index-abc.js").write_bytes(b"console.log(1);\n" * 8192)
+    (assets / "style-abc.css").write_text("body{}")
+    (assets / "nested/chunk.js").write_text("nested")
+    (tmp_path / "secret.txt").write_text("secret")
+    paths = [
+        "index-abc.js",
+        "style-abc.css",
+        "nested/chunk.js",
+        "nested",
+        "missing.js",
+        "..%2Fsecret.txt",
+    ]
+    if sys.platform != "win32":
+        (assets / "link.js").symlink_to(assets / "index-abc.js")
+        (assets / "outside.js").symlink_to(tmp_path / "secret.txt")
+        paths += ["link.js", "outside.js"]
+
+    def client(files_class):
+        return TestClient(
+            Starlette(
+                routes=[Mount("/assets", files_class(directory=str(assets)))],
+            ),
+        )
+
+    fast, plain = client(ConsoleAssetFiles), client(StaticFiles)
+    entry = plain.get("/assets/index-abc.js")
+    later = formatdate((assets / "index-abc.js").stat().st_mtime + 60, True)
+    requests = [("GET", f"/assets/{path}", {}) for path in paths] + [
+        ("HEAD", "/assets/index-abc.js", {}),
+        ("POST", "/assets/index-abc.js", {}),
+        (
+            "GET",
+            "/assets/index-abc.js",
+            {"if-none-match": entry.headers["etag"]},
+        ),
+        ("GET", "/assets/index-abc.js", {"if-modified-since": later}),
+        ("GET", "/assets/index-abc.js", {"range": "bytes=0-9"}),
+    ]
+    for method, url, headers in requests:
+        expected = plain.request(method, url, headers=headers)
+        actual = fast.request(method, url, headers=headers)
+        assert actual.status_code == expected.status_code, (method, url)
+        assert sorted(actual.headers.multi_items()) == sorted(
+            expected.headers.multi_items(),
+        ), (method, url)
+        assert actual.content == expected.content, (method, url)
+
+    lookups = []
+    lookup = ConsoleAssetFiles.lookup_path
+
+    def counted(self, path):
+        lookups.append(path)
+        return lookup(self, path)
+
+    monkeypatch.setattr(ConsoleAssetFiles, "lookup_path", counted)
+    assert fast.get("/assets/index-abc.js").content == entry.content
+    assert fast.get("/assets/nested/chunk.js").text == "nested"
+    assert lookups == [os.path.join("nested", "chunk.js")]
