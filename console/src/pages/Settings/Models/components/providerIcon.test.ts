@@ -49,6 +49,7 @@ describe("providerIcon", () => {
       "zhipu-intl-codingplan",
       "openrouter",
       "opencode",
+      "iteracompute",
       "kilo",
       "volcengine-cn",
       "volcengine-cn-codingplan",
