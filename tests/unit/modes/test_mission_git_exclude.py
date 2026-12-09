@@ -40,7 +40,8 @@ def _git(cwd, *args):
 
 
 @pytest.mark.parametrize(
-    "project_name", ["[lang]", "#docs", "!notes", "plain"]
+    "project_name",
+    ["[lang]", "#docs", "!notes", "plain"],
 )
 def test_ensure_mission_git_exclude_with_pattern_chars(tmp_path, project_name):
     repo = tmp_path / "repo"
