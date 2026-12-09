@@ -7,7 +7,7 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from .context_revisions import read_revision_state
+from .context_revisions import read_revision_state, revision_retired
 
 
 class SteerStoreMixin:
@@ -222,11 +222,23 @@ class SteerStoreMixin:
                     )
 
     def can_fork_turn(self, *, session_id, turn_id, **_):
+        """Report readiness; actual forks also validate the stored state."""
         with self._read_connection() as connection:
-            return steer_fork_boundary(connection, session_id, turn_id)
+            return steer_fork_boundary(
+                connection,
+                session_id,
+                turn_id,
+                validate_state=False,
+            )
 
 
-def steer_fork_boundary(connection, session_id, turn_id):
+def steer_fork_boundary(
+    connection,
+    session_id,
+    turn_id,
+    *,
+    validate_state=True,
+):
     """Validate a settled prefix against its committed context."""
     turn = connection.execute(
         "SELECT status FROM transcript_turns "
@@ -234,8 +246,10 @@ def steer_fork_boundary(connection, session_id, turn_id):
         (session_id, turn_id),
     ).fetchone()
     revision = connection.execute(
-        "SELECT revision_id FROM turn_context_revision "
-        "WHERE session_id = ? AND turn_id = ?",
+        "SELECT t.revision_id FROM turn_context_revision t "
+        "JOIN context_revisions r ON r.session_id = t.session_id "
+        "AND r.revision_id = t.revision_id "
+        "WHERE t.session_id = ? AND t.turn_id = ?",
         (session_id, turn_id),
     ).fetchone()
     if (
@@ -287,6 +301,22 @@ def steer_fork_boundary(connection, session_id, turn_id):
     ).fetchone()
     if committed is None:
         return False
+    if (
+        not validate_state
+        and turn[0] == "completed"
+        and not latest
+        and not applied_ids
+    ):
+        if revision_retired(connection, revision[0]):
+            return False
+        return (
+            connection.execute(
+                "SELECT 1 FROM revision_components "
+                "WHERE session_id = ? AND revision_id = ? LIMIT 1",
+                (session_id, revision[0]),
+            ).fetchone()
+            is not None
+        )
     state = read_revision_state(
         connection,
         session_id=session_id,
