@@ -76,22 +76,6 @@ def test_audio_content_data_becomes_audio_data_block(tmp_path):
     assert block.source.media_type.startswith("audio/")
 
 
-def test_managed_console_file_names_upload_without_adding_a_user_instruction():
-    url = "/workspace/media/v2-" + "a" * 32 + "_deploy.txt"
-    source = Message(
-        role=Role.USER,
-        content=[TextContent(text="review"), FileContent(file_url=url)],
-    )
-    [msg] = _request_input_to_msgs([source], managed_console_files=True)
-    assert [block.text for block in msg.content] == [
-        "review",
-        '1 Console upload(s); filenames include ["deploy.txt"].',
-    ]
-    assert msg.metadata[QWENPAW_USER_CONTENT_KEY][1]["file_url"] == url
-    [ordinary] = _request_input_to_msgs([source])
-    assert ordinary.content[1].type == "data"
-
-
 def test_file_input_preserves_independent_original_content():
     source = Message(
         role=Role.USER,
@@ -115,17 +99,6 @@ def test_file_input_preserves_independent_original_content():
     assert saved[1]["file_name"] == "original.txt"
     assert saved[1]["file_size"] == 42
     assert converted.content[1].type == "data"
-
-
-def test_upload_preview_counts_files_in_the_current_message():
-    urls = [f"/workspace/media/v2-{'a' * 32}_{n}.txt" for n in range(10)]
-    source = Message(role=Role.USER, content=[FileContent(file_url=u) for u in urls])
-    [message] = _request_input_to_msgs([source], managed_console_files=True)
-    summary = message.content[0].text
-    assert "10 Console uploads in this message" in summary
-    assert "First 8 filenames" in summary and "2 more filenames omitted" in summary
-    assert '"7.txt"' in summary and '"8.txt"' not in summary
-    assert [b["file_url"] for b in message.metadata[QWENPAW_USER_CONTENT_KEY]] == urls
 
 
 def test_text_input_cannot_supply_original_content_override():

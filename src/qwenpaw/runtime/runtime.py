@@ -98,7 +98,6 @@ class Runtime:
             )
         ctx = self._build_context(request)
         if self.project_harness_history:
-            from .._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
             from ..app.chats import harness_history
 
             identity = dict(
@@ -106,7 +105,6 @@ class Runtime:
                 user_id=request.user_id or request.session_id,
                 channel=request.channel,
             )
-            current = request.input[-1] if request.input else None
 
             def window():
                 from ..config.config import (
@@ -139,30 +137,6 @@ class Runtime:
                 after_turn=resume.get("covered") or 0,
                 foreign_only=True,
                 native_messages=True,
-                recall_tool="read_chat_history",
-            )
-            # Files sent with this message are named for this turn only.
-            uploads_turn = (
-                (getattr(request, "request_context", None) or {}).get(
-                    TRANSCRIPT_TURN_ID_CONTEXT_KEY
-                )
-                if request.channel == "console" and current
-                and any(part.type == "file" for part in current.content or ())
-                else None
-            )
-            ctx.extras["harness_public_history"] = (
-                await asyncio.to_thread(
-                    store.public_handoff,
-                    **identity,
-                    budget=budget,
-                    after_turn=harness_history.UPLOADS_ONLY,
-                    foreign_only=True,
-                    native_messages=True,
-                    recall_tool="read_chat_history",
-                    active_attachment_turn=uploads_turn,
-                )
-                if uploads_turn
-                else []
             )
         hooks = self.workspace.plugins.hook_registry
 
@@ -751,13 +725,7 @@ class Runtime:
             workspace_dir=workspace_dir,
             workspace=self.workspace,
             app_services=self.app_services,
-            input_msgs=_request_input_to_msgs(
-                request.input,
-                managed_console_files=(
-                    self.project_harness_history
-                    and request.channel == "console"
-                ),
-            ),
+            input_msgs=_request_input_to_msgs(request.input),
         )
 
     @staticmethod

@@ -93,9 +93,7 @@ class TranscriptStore(SteerStoreMixin):
         *,
         storage_id: str | None = None,
         create: bool = True,
-        attachment_workspace: Path | None = None,
     ) -> None:
-        self._attachment_workspace = attachment_workspace
         self._path = Path(db_path).expanduser()
         self._storage_id = storage_id or self._path.stem
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -119,12 +117,6 @@ class TranscriptStore(SteerStoreMixin):
                 ).fetchone()
                 if row is not None:
                     self._storage_id = str(row[0])
-            if attachment_workspace:
-                from .history_attachments import index_existing_uploads
-
-                index_existing_uploads(
-                    attachment_workspace, self._conn, self._storage_id
-                )
         except BaseException:
             self._conn.close()
             self._closed = True
@@ -520,9 +512,7 @@ class TranscriptStore(SteerStoreMixin):
         budget,
         after_turn=0,
         foreign_only=False,
-        attachment_workspace=None,
         native_messages=False,
-        active_attachment_turn=None,
         recall_tool="recall_history",
         note_as_message=False,
     ):
@@ -533,13 +523,10 @@ class TranscriptStore(SteerStoreMixin):
             return public_handoff(
                 db,
                 session_id,
-                self._storage_id,
                 budget,
                 after_turn,
                 foreign_only=foreign_only,
-                attachment_workspace=attachment_workspace,
                 native_messages=native_messages,
-                active_attachment_turn=active_attachment_turn,
                 recall_tool=recall_tool,
                 note_as_message=note_as_message,
             )
@@ -1791,10 +1778,6 @@ class TranscriptStore(SteerStoreMixin):
                     recorded_at=_utc_now(),
                     turn_id=source_turn_id,
                 )
-        source_storage_id = source.execute(
-            "SELECT storage_id FROM transcript_sessions WHERE session_id=?",
-            (source_session_id,),
-        ).fetchone()[0]
         messages = source.execute(
             "SELECT payload_json FROM event_log "
             "WHERE event_type = 'message.committed' AND turn_id = ? "
@@ -1836,7 +1819,6 @@ class TranscriptStore(SteerStoreMixin):
                 created_at=str(row["created_at"]),
                 finished_at=row["finished_at"],
                 force_event=restore_active,
-                attachment_parent=source_storage_id,
             )
 
         revision = source.execute(
@@ -2575,7 +2557,6 @@ class TranscriptStore(SteerStoreMixin):
         created_at: str | None = None,
         finished_at: str | None = None,
         force_event: bool = False,
-        attachment_parent: str | None = None,
     ) -> None:
         """Insert or update one complete display message snapshot."""
         del user_id, channel
@@ -2604,24 +2585,6 @@ class TranscriptStore(SteerStoreMixin):
             if existing is not None:
                 timestamp = str(existing["created_at"])
 
-            if (
-                self._attachment_workspace
-                and role == "user"
-                and any(
-                    b.get("type") in {"image", "file", "audio", "video"}
-                    for b in blocks
-                )
-            ):
-                session = self._session_row(session_id, self._conn)
-                if session and session["channel"] == "console":
-                    from .history_attachments import bind_uploads
-
-                    bind_uploads(
-                        self._attachment_workspace,
-                        blocks,
-                        (self._storage_id, turn_id, message.id),
-                        fork_from=attachment_parent,
-                    )
             write_message_envelope(
                 self._conn,
                 session_id=session_id,

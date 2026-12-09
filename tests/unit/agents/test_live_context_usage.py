@@ -7,133 +7,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.agent import Agent
-from agentscope.message import (
-    Msg,
-    TextBlock,
-    ToolCallBlock,
-    ToolResultBlock,
-    UserMsg,
-)
+from agentscope.message import Msg, TextBlock, UserMsg
 from agentscope.state import AgentState
 
 from qwenpaw.agents import react_agent
-from qwenpaw.agents.utils.message_request_normalizer import (
-    normalize_messages_for_model_request,
-)
 from qwenpaw.token_usage.model_wrapper import (
     TokenRecordingModelWrapper,
     set_conversation_context_tokens,
 )
-
-
-@pytest.mark.asyncio
-async def test_native_request_quotes_public_harness_history_once(monkeypatch):
-    agent = object.__new__(react_agent.QwenPawAgent)
-    agent.state = AgentState()
-    agent.model = SimpleNamespace(
-        context_size=1000,
-        formatter=SimpleNamespace(supported_input_media_types=[]),
-    )
-    agent._harness_public_history = [
-        ("assistant", "prior assistant proposed inspecting files"),
-        ("user", "prior user chose the plan"),
-    ]
-    foreign = Msg(
-        name="external",
-        role="assistant",
-        content=[TextBlock(type="text", text="private external snapshot")],
-        metadata={"third_party_backend": "codex"},
-    )
-    current = Msg(
-        name="user",
-        role="user",
-        content=[TextBlock(type="text", text="current question")],
-    )
-    system = Msg(
-        name="system",
-        role="system",
-        content=[TextBlock(type="text", text="instructions")],
-    )
-    old = UserMsg("user", "previous instruction")
-    old_answer = Msg(
-        name="agent",
-        role="assistant",
-        content=[TextBlock(type="text", text="noted")],
-    )
-    agent.state.context = [foreign, old, old_answer]
-    agent._sanitize_loaded_context()
-    await agent._handle_incoming_messages(current)
-
-    summary = UserMsg("user", "older compacted history")
-    # Later tool iterations add messages after the same active input.
-    call = Msg(
-        name="agent",
-        role="assistant",
-        content=[ToolCallBlock(id="file", name="read", input="{}")],
-    )
-    outcome = Msg(
-        name="tool",
-        role="assistant",
-        content=[
-            ToolResultBlock(
-                id="file", name="read", output="result", state="success"
-            )
-        ],
-    )
-
-    async def model_input(self):
-        return {"messages": [system, summary, *self.state.context]}
-
-    monkeypatch.setattr(Agent, "_prepare_model_input", model_input)
-    monkeypatch.setattr(react_agent, "freeze_local_images_async", AsyncMock())
-    monkeypatch.setattr(
-        react_agent,
-        "estimate_context_tokens",
-        AsyncMock(return_value={"estimated_tokens": 0}),
-    )
-    for extra in ([], [call, outcome]):
-        agent.state.context.extend(extra)
-        messages = (await agent._prepare_model_input())["messages"]
-        assert [m.id for m in messages[:4]] == [
-            system.id,
-            summary.id,
-            old.id,
-            old_answer.id,
-        ]
-        assert messages[4].role == "assistant"
-        assert messages[4].get_text_content() == agent._harness_public_history[0][1]
-        assert [m.id for m in messages[5:]] == [
-            current.id,
-            *(m.id for m in extra),
-        ]
-        normalized = normalize_messages_for_model_request(
-            messages, supports_multimodal=False
-        )
-        projected = next(m for m in normalized if m.id == current.id)
-        assert projected.name == "user"
-        assert [b.text for b in projected.content] == [
-            "prior user chose the plan",
-            "current question",
-        ]
-        assert [m.id for m in agent.state.context] == [
-            old.id,
-            old_answer.id,
-            current.id,
-            *(m.id for m in extra),
-        ]
-        assert agent.state.context[2].get_text_content() == "current question"
-    # Eviction can keep the beginning of the chat and the active tool pair.
-    agent.state.context = [old, call, outcome]
-    messages = (await agent._prepare_model_input())["messages"]
-    assert [m.name for m in messages] == [
-        "system",
-        "user",
-        "user",
-        "history",
-        "history",
-        "agent",
-        "tool",
-    ]
 
 
 @pytest.mark.asyncio
@@ -205,7 +86,6 @@ async def test_harness_handoff_is_written_into_the_history_once(monkeypatch):
             context_size=1000,
             formatter=SimpleNamespace(supported_input_media_types=[]),
         )
-        agent._harness_public_history = []
         agent._harness_handoff = [
             ("user", "<system-info>note</system-info>\n\n— seq=#2.0.0 role=user\nQ2"),
             ("assistant", "— seq=#2.1.0 role=assistant\nA2\n\nEND"),

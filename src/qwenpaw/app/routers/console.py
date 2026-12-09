@@ -861,16 +861,10 @@ async def post_console_upload(
                     "Please upload it again."
                 ),
             ) from exc
-    from ..chats.history_attachments import save_console_upload
+    stored_name = f"{uuid.uuid4().hex}_{safe_name}"
 
-    path = await run_sync_io(
-        save_console_upload,
-        workspace.workspace_dir,
-        media_dir,
-        safe_name,
-        file.content_type,
-        data,
-    )
+    path = (media_dir / stored_name).resolve()
+    path.write_bytes(data)
     return {
         "url": path,
         "file_name": safe_name,

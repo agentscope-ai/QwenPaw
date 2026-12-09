@@ -456,11 +456,10 @@ def _register_non_descriptor_tools(registry: ToolRegistry) -> None:
         sandbox_required=True,
         owner="builtin",
     )
-    # Chat history and memory tools are registered outside agents.tools.
+    # Memory manager tools are registered dynamically outside agents.tools.
     # Local searches remain internal; plugin backends may override the policy
     # identity when a query leaves the process.
     for python_name, policy_name, tool_type in (
-        ("read_chat_history", "ReadChatHistory", "internal"),
         ("memory_search", "MemorySearch", "internal"),
         ("memory_list_tags", "MemoryListTags", "internal"),
         ("memory_remember", "MemoryRemember", "network"),

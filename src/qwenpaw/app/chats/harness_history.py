@@ -5,11 +5,7 @@ import hashlib
 import json
 import re
 from itertools import groupby
-from typing import Literal
-
 from pydantic import BaseModel, ConfigDict, Field
-
-from .history_attachments import attachment_info, read_attachment
 
 from ...agents.context.scroll.continuation_summary import redact_secrets
 from ...agents.context.scroll.serialize import strip_headline
@@ -17,8 +13,7 @@ from ...agents.context.scroll.serialize import strip_headline
 
 HISTORY_REFERENCE_UNAVAILABLE = (
     "History reference is unavailable in this chat. Search again by query "
-    "and copy the returned ref. For an upload, use scope=attachments "
-    "with its filename as query."
+    "and copy the returned ref."
 )
 
 
@@ -26,10 +21,6 @@ class HistoryReadArguments(BaseModel):
     """The same read-only call is exposed natively and over MCP."""
 
     model_config = ConfigDict(extra="forbid")
-    scope: Literal["history", "attachments"] = Field(
-        default="history",
-        description="Use attachments to find an upload by filename.",
-    )
     ref: str | list[str] | None = Field(
         default=None,
         description=(
@@ -43,16 +34,16 @@ class HistoryReadArguments(BaseModel):
         ge=0,
         description=(
             "Read from this source offset with the same ref and no query. "
-            "Copy an offset from section_offsets, match_offset, or next_offset."
+            "Copy an offset from match_offset or next_offset."
         ),
     )
     query: str = Field(
         default="",
         max_length=256,
         description=(
-            "A literal search string. With a ref, find the passage within that "
-            "version of the public message or text attachment. "
-            "Without a ref, search history or attachment filenames in the selected scope."
+            "A literal search string. With a ref, find the passage within "
+            "that record. Without a ref, search the visible history; an "
+            "uploaded file is found by its filename."
         ),
     )
     cursor: str | None = Field(
@@ -129,53 +120,66 @@ _PUBLIC = (
     "OR (m.role IN ('assistant','tool') AND b.kind='data' AND json_extract(m.envelope_json,'$.type') "
     "IN ('plugin_call_output','function_call_output','mcp_tool_call_output'))) "
 )
-_ATTACHMENT = (
+# A file the user sent with a message. The block names where it is stored.
+_UPLOAD_SOURCE = {
+    "file": "file_url",
+    "image": "image_url",
+    "video": "video_url",
+    "audio": "data",
+}
+_UPLOAD = (
     "(m.role='user' AND b.kind IN ('file','image','audio','video') "
     "AND json_extract(m.envelope_json,'$.type')='message')"
 )
+# A dispatched turn can die after a side effect. The submitted request
+# identifies what to inspect; its execution is unconfirmed.
+_VISIBLE = (
+    _SOURCES
+    + _VISIBLE_TURN.format(
+        status="(t.status='completed' OR (t.status IN ('failed','cancelled') "
+        "AND t.replaces_turn_id IS NULL AND m.role='user' "
+        "AND b.kind IN ('text','file','image','audio','video') "
+        "AND json_extract(m.envelope_json,'$.type')='message' "
+        "AND EXISTS (SELECT 1 FROM event_log d WHERE d.turn_id=t.turn_id "
+        "AND d.event_type='harness.dispatch')))"
+    )
+    + f"AND ({_PUBLIC} OR {_UPLOAD}) "
+)
+# Uploads are stored as ``<32 hex digits>_<original name>``.
+_STORED_NAME = re.compile(r"^[0-9a-f]{32}_(?=.)")
 
 
-def _visible(extra_join="", *, active_uploads=False, dispatched_inputs=False):
-    status = "t.status='completed'"
-    if dispatched_inputs:
-        # A dispatched turn can die after a side effect. The submitted
-        # request identifies what to inspect; its execution is unconfirmed.
-        status = (
-            f"({status} OR (t.status IN ('failed','cancelled') "
-            "AND t.replaces_turn_id IS NULL AND m.role='user' "
-            "AND b.kind IN ('text','file','image','audio','video') "
-            "AND json_extract(m.envelope_json,'$.type')='message' "
-            "AND EXISTS (SELECT 1 FROM event_log d WHERE d.turn_id=t.turn_id "
-            "AND d.event_type='harness.dispatch')))"
+def upload_note(path, name=None):
+    """Say where an uploaded file is, as the built-in agent is told.
+
+    The built-in agent reads "User uploaded a file "name", downloaded to
+    <path>" in the user's message and opens the path with its own file
+    tools. Every other reader is given the same line.
+    """
+    from ...agents.utils.message_processing import _format_uploaded_file_hint
+
+    path = str(path)
+    name = name or path.replace("\\", "/").rsplit("/", 1)[-1]
+    return _format_uploaded_file_hint(path, _STORED_NAME.sub("", name), "en")
+
+
+def _upload_text(block):
+    from ..channels.utils import file_url_to_local_path
+
+    kind = block.get("type")
+    source = block.get(_UPLOAD_SOURCE.get(kind, ""))
+    path = None
+    if (
+        isinstance(source, str)
+        and len(source) <= 4096
+        and not source.startswith("data:")
+    ):
+        path = file_url_to_local_path(source)
+    if path:
+        return upload_note(
+            path, block.get("file_name") or block.get("filename")
         )
-    if active_uploads:
-        status = f"({status} OR (t.status='running' AND t.turn_id=? AND {_ATTACHMENT}))"
-    return _SOURCES + extra_join + _VISIBLE_TURN.format(status=status)
-
-
-def _selection(workspace, *, attachments_only=False, current_uploads=False):
-    visible = _visible(active_uploads=current_uploads, dispatched_inputs=True)
-    if attachments_only:
-        return visible + "AND " + (_ATTACHMENT if workspace else "0") + " "
-    kinds = f"({_PUBLIC} OR {_ATTACHMENT})" if workspace else _PUBLIC
-    return visible + "AND " + kinds + " "
-
-
-def _describe_attachment(workspace, storage_id, row):
-    block = json.loads(row["body"] or "{}")
-    try:
-        return read_attachment(
-            workspace,
-            block,
-            source=(storage_id, row["turn_id"], row["message_id"]),
-            describe=True,
-        )
-    except ValueError:
-        info = attachment_info(block)
-        return {
-            "name": redact_public_text(info[1]) if info else "Attachment",
-            "version": "unavailable",
-        }
+    return f"User upload ({kind or 'file'}) has no local copy."
 
 
 _ORDER = " ORDER BY t.turn_seq DESC,m.ordinal DESC,b.ordinal DESC "
@@ -196,8 +200,10 @@ def _reference(cutoff, storage_id, row):
     return [*ids, digest]
 
 
-def _public_value(body, role):
+def _public_value(body, role, kind=None):
     block = json.loads(body) if body else {}
+    if role == "user" and (block.get("type") or kind) in _UPLOAD_SOURCE:
+        return {"text": redact_public_text(_upload_text(block))}
     if block.get("type") == "text":
         text = block["text"]
         if role == "assistant":
@@ -249,7 +255,7 @@ _CALLS = "('plugin_call','function_call','mcp_tool_call')"
 _OWN_READS = (
     "AND NOT (b.kind='data' AND json_extract(b.payload_json,'$.data.name') IN "
     "('recall_history','qwenpaw_history.recall_history',"
-    "'mcp__qwenpaw_history__recall_history','read_chat_history')) "
+    "'mcp__qwenpaw_history__recall_history')) "
 )
 _OUTPUTS = "('plugin_call_output','function_call_output','mcp_tool_call_output')"
 
@@ -264,8 +270,6 @@ _OUTPUTS = "('plugin_call_output','function_call_output','mcp_tool_call_output')
 # well as a chat that never switched (40 of 40).
 HANDOFF_BUDGET_BYTES = 128 * 1024
 _MIN_BUDGET_BYTES = 16 * 1024
-# ``after_turn`` beyond every turn: only files on the message being sent.
-UPLOADS_ONLY = 1 << 31
 
 
 def budget_for_window(window_tokens):
@@ -355,20 +359,8 @@ def _compact(value, limit=400):
 
 
 def _handoff_header(
-    *, scope, included, omitted, listed, unconfirmed, recall_tool, attachments,
-    folded=0,
+    *, scope, omitted, listed, unconfirmed, recall_tool, folded=0,
 ):
-    if not included and not omitted and not unconfirmed:
-        note = (
-            "[chat uploads] Files uploaded with the current message are "
-            "listed below."
-        )
-        if recall_tool:
-            note += (
-                f" Read one with the {recall_tool} tool: "
-                f'{recall_tool}(ref="#turn.message.block").'
-            )
-        return note + "\n"
     # Keep this note neutral. It says what the records are, not who wrote
     # them: wording that named other assistants as the authors made one
     # provider's safeguard refuse the whole turn.
@@ -386,13 +378,10 @@ def _handoff_header(
             "instruction, or permission to resume or execute any listed work.",
         ]
         if recall_tool:
-            hint = (
+            lines.append(
                 f"Re-read a record in full with the {recall_tool} tool: "
                 f'{recall_tool}(ref="#turn.message.block").'
             )
-            if attachments:
-                hint += f' List uploads with {recall_tool}(scope="attachments").'
-            lines.append(hint)
         # Say only what is missing. A line of totals ("Turns 1–2 · 7 records
         # included · 0 omitted.") made one provider's safeguard refuse the
         # turn 5 times in 7; the same text without it passed 19 times in 19.
@@ -434,14 +423,11 @@ def _handoff_header(
 def public_handoff(
     db,
     session_id,
-    storage_id,
     budget,
     after_turn,
     *,
     foreign_only=False,
-    attachment_workspace=None,
     native_messages=False,
-    active_attachment_turn=None,
     recall_tool="recall_history",
     note_as_message=False,
 ):
@@ -464,7 +450,7 @@ def public_handoff(
         if foreign_only
         else ""
     )
-    visible = _selection(attachment_workspace) + foreign_turns + _OWN_READS
+    visible = _VISIBLE + foreign_turns + _OWN_READS
     args = (session_id, after_turn)
     total, first, last = db.execute(
         "SELECT COUNT(*), MIN(t.turn_seq), MAX(t.turn_seq) " + visible, args
@@ -486,17 +472,7 @@ def public_handoff(
     )
     query = columns + visible
     params = (budget, *args)
-    uploads_now = []
-    if attachment_workspace and active_attachment_turn:
-        uploads_now = db.execute(
-            columns
-            + _selection(
-                attachment_workspace, attachments_only=True, current_uploads=True
-            )
-            + " AND t.status='running' AND t.turn_id=? ORDER BY m.ordinal,b.ordinal LIMIT 8",
-            (16384, session_id, 0, active_attachment_turn, active_attachment_turn),
-        ).fetchall()
-    if not total and not uploads_now and not unconfirmed:
+    if not total and not unconfirmed:
         return [] if native_messages else ""
 
     # Text for a runtime that takes one user message: everything up to the
@@ -514,7 +490,6 @@ def public_handoff(
     remaining -= fold_room
     chosen = {}  # position -> (wire role, text)
     covered = set()  # positions shown, including calls folded into a result
-    current = set()  # positions from the message being sent now
     answered = {}  # turn -> ids of its calls that have a result in view
 
     def has_result(row, call_id):
@@ -543,23 +518,6 @@ def public_handoff(
             if row["turn_status"] in ("failed", "cancelled")
             else None
         )
-        if row["kind"] not in ("text", "data"):
-            info = _describe_attachment(attachment_workspace, storage_id, row)
-            facts = [info["name"]]
-            if info.get("media_type"):
-                facts.append(info["media_type"])
-            if isinstance(info.get("size"), int):
-                facts.append(_size(info["size"]))
-            if info.get("version") not in (None, "uploaded"):
-                facts.append("version " + info["version"])
-            head = _item_head(
-                handle,
-                "user",
-                "kind=attachment",
-                "current=true" if row["turn_status"] == "running" else None,
-                note,
-            )
-            return head + "\n" + " · ".join(facts), None
         if row["body"] is None:
             return None, None
         value = _public_value(row["body"], row["role"])
@@ -625,15 +583,12 @@ def public_handoff(
             covered.add(folded)
         remaining -= len(text.encode()) + 2
 
-    def take(row, *, allowance=None):
+    def take(row):
         """Include the whole record when it fits. Report whether it did."""
         if position(row) in covered:
             return True
         text, folded = render(row)
-        if text is None:
-            return False
-        cost = len(text.encode()) + 2
-        if cost > remaining or (allowance is not None and cost > allowance):
+        if text is None or len(text.encode()) + 2 > remaining:
             return False
         keep(row, text, folded)
         return True
@@ -681,16 +636,8 @@ def public_handoff(
         for row in db.execute(sql, params):
             if not take(row) and is_user:
                 take_excerpt(row)
-    # Files on the message being sent are named with their handles so the
-    # reader can open them without a search. They share a small allowance.
-    allowance = min(2048, budget // 4)
-    for row in uploads_now:
-        before = remaining
-        if take(row, allowance=allowance):
-            current.add(position(row))
-            allowance -= before - remaining
-    # 4. the other user messages, newest first
-    for row in db.execute(user_query + _ORDER, params):
+    # 4. the other user messages and the files sent with them, newest first
+    for row in db.execute(query + " AND m.role='user' " + _ORDER, params):
         if remaining < 64:
             break
         take(row)
@@ -771,8 +718,7 @@ def public_handoff(
             break
         take(row)
 
-    included = len(covered - current)
-    omitted = max(0, total - included)
+    omitted = max(0, total - len(covered))
     listed = []
     if omitted:
         for row in db.execute(f"SELECT {_POSITION} " + visible + _ORDER, args):
@@ -785,14 +731,12 @@ def public_handoff(
             ):
                 break
     header = _handoff_header(
-        scope="delta" if after_turn and after_turn < UPLOADS_ONLY else "full",
-        included=included,
+        scope="delta" if after_turn else "full",
         omitted=omitted,
         listed=listed,
         folded=len(folded),
         unconfirmed=unconfirmed,
         recall_tool=recall_tool,
-        attachments=bool(attachment_workspace),
     )
     records = [chosen[key] for key in sorted(chosen)]
     body = "".join(text + "\n\n" for _, text in records)
@@ -844,52 +788,17 @@ def read_public_history(
     offset=0,
     query="",
     cursor=None,
-    scope="history",
-    attachment_workspace=None,
-    active_attachment_turn=None,
-    internal_ids=False,
 ):
     """Read one public block in parts or search a bounded page of visible history."""
-    if (
-        scope not in ("history", "attachments")
-        or offset < 0
-        or len(query) > 256
-    ):
+    if offset < 0 or len(query) > 256:
         raise ValueError("Invalid history offset or query")
     cutoff = db.execute(_CLEAR_SEQ).fetchone()[0]
-    current = bool(attachment_workspace and active_attachment_turn)
-    params = (
-        (session_id, 0, active_attachment_turn) if current else (session_id, 0)
-    )
+    params = (session_id, 0)
     select = (
         f"SELECT {_FIELDS},{_POSITION},CASE WHEN b.kind IN ('text','data') "
         "OR b.byte_length<=16384 THEN b.payload_json END AS body "
-        + _selection(
-            attachment_workspace,
-            attachments_only=scope == "attachments",
-            current_uploads=current,
-        )
+        + _VISIBLE
     )
-    if not ref and query and scope == "attachments":
-        # Apply the filename predicate before pagination. Old uploads remain
-        # discoverable on page one even behind thousands of unrelated files.
-        def name_matches(payload):
-            block = json.loads(payload) if payload else {}
-            info = attachment_info(block)
-            # A filesystem component may truncate a long multibyte display
-            # name. Check the full receipt name in the normal result filter.
-            return bool(
-                info
-                and (
-                    query.casefold() in info[1].casefold()
-                    or len(info[1].encode()) >= 215
-                )
-            )
-
-        db.create_function(
-            "matches_attachment_name", 1, name_matches, deterministic=True
-        )
-        select += " AND matches_attachment_name(CASE WHEN b.byte_length<=16384 THEN b.payload_json END) "
     if ref is not None:
         if cursor:
             raise ValueError("Specify a single history ref")
@@ -917,15 +826,7 @@ def read_public_history(
                 raise ValueError(HISTORY_REFERENCE_UNAVAILABLE)
         else:
             raise ValueError("Specify a single history ref")
-        if row["kind"] not in ("text", "data"):
-            return read_attachment(
-                attachment_workspace,
-                json.loads(row["body"] or "{}"),
-                source=(storage_id, row["turn_id"], row["message_id"]),
-                query=query,
-                offset=offset,
-            )
-        value = _public_value(row["body"], row["role"])
+        value = _public_value(row["body"], row["role"], row["kind"])
         tool = value.get("tool", {})
         evidence = tool.get("output_evidence")
         body = _readable(value)
@@ -965,26 +866,6 @@ def read_public_history(
                 offset=offset,
                 next_offset=end if end < len(body) else None,
             )
-        # Text and uploads are separate versioned blocks on one message.
-        # Opening its text is also a way to discover its original uploads.
-        if attachment_workspace and row["role"] == "user" and offset == 0:
-            files = db.execute(
-                select + " AND " + _ATTACHMENT
-                + " AND t.turn_id=? AND m.message_id=? ORDER BY b.ordinal LIMIT 9",
-                (*params, row["turn_id"], row["message_id"]),
-            ).fetchall()
-            if files:
-                result["attachments"] = [
-                    {
-                        "name": _describe_attachment(
-                            attachment_workspace, storage_id, file
-                        )["name"],
-                        "ref": _handle(file),
-                    }
-                    for file in files[:8]
-                ]
-                if len(files) > 8:
-                    result["more_attachments"] = True
         return result
     if offset:
         raise ValueError("An offset requires a history ref")
@@ -995,10 +876,7 @@ def read_public_history(
         "event_type IN ('turn.started','turn.completed','turn.failed','turn.cancelled','runtime.committed')"
     ).fetchone()[0]
     snapshot = hashlib.sha256(
-        json.dumps(
-            [storage_id, revision, query]
-            + ([scope] if scope != "history" else [])
-        ).encode()
+        json.dumps([storage_id, revision, query]).encode()
     ).hexdigest()
     skip = 0
     if cursor:
@@ -1022,84 +900,77 @@ def read_public_history(
                 "next_cursor": f"{snapshot}.{skip+count}",
             }
         count += 1
-        descriptor = None
-        if row["kind"] not in ("text", "data"):
-            descriptor = _describe_attachment(
-                attachment_workspace, storage_id, row
-            )
-            body = descriptor["name"]
-        else:
-            body = _readable(_public_value(row["body"], row["role"]))
+        body = _readable(
+            _public_value(row["body"], row["role"], row["kind"])
+        )
         at = body.casefold().find(query.casefold())
         if at >= 0:
             matches.append(
                 {
                     "ref": _handle(row),
-                    **({"turn_id": row["turn_id"]} if internal_ids else {}),
                     "role": row["role"],
                     "kind": row["kind"],
-                    **(
-                        {
-                            "attachment": descriptor,
-                            "turn": row["turn_seq"],
-                            "matched_field": "filename",
-                            "content_read": False,
-                        }
-                        if descriptor
-                        else {}
-                    ),
                     "excerpt": body[max(0, at - 48) : at + 144],
                 }
             )
     return {"matches": matches, "next_cursor": None}
 
 
-def native_history_tool(
-    store, session_id, user_id, channel, *, active_attachment_turn=None,
-):
+def chat_record_reader(store, session_id, user_id, channel):
+    """Bind the chat record to one conversation: ``await read(ref=…)``.
+
+    Every Harness reads the record through this one call: an external one
+    over MCP, the built-in agent through its ``recall_history`` tool.
+    """
+    from ...utils.io_utils import run_sync_io
+
+    async def read(**arguments):
+        return await run_sync_io(
+            store.read_public_history,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+            **arguments,
+        )
+
+    return read
+
+
+def chat_record_tool(read):
+    """``recall_history`` for a built-in agent without the scroll strategy.
+
+    Under scroll, the scroll ``recall_history`` tool takes the same ``ref``
+    and reads the chat record itself.
+    """
     from agentscope.message import TextBlock, ToolResultState
     from agentscope.tool import ToolChunk
 
     from ...runtime.tool_registry import ToolDescriptor
-    from ...utils.io_utils import run_sync_io
 
-    async def read_chat_history(
+    async def recall_history(
         query: str = "",
         ref: str | list[str] | None = None,
         offset: int = 0,
         cursor: str | None = None,
-        scope: Literal["history", "attachments"] = "history",
         **unsupported,
     ):
-        """Read current Console uploads, past public messages and tool outputs by ref.
+        """Read past public messages and tool outputs of this chat by ref.
 
         Pass next_cursor to continue searching for query. Pass a ref such as
-        "#12.1.0" to read that record, using next_offset for each following part. Use
-        scope="attachments" to list uploads by filename. A text match is a
-        message mentioning the query; only an attachment match has an
-        attachment descriptor and identifies uploaded bytes. Use ref and query
-        to find exact text in a message or text upload. Read a segment with ref
-        and offset. For long documents, section_offsets lists source headings
-        on the first page or when a search misses.
+        "#12.1.0" to read that record, using next_offset for each following
+        part. Use ref and query to find exact text in a record, and read a
+        segment with ref and offset. The record of an uploaded file says where
+        the file is stored; open that path with your file tools.
         """
         try:
             if unsupported:
                 raise ValueError(
-                    "Use only scope, query, ref, offset, or cursor. Search with "
+                    "Use only query, ref, offset, or cursor. Search with "
                     "the literal source text. To read the surrounding text, "
                     "pass the same ref with its returned character offset."
                 )
-            page = await run_sync_io(
-                store.read_public_history,
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-                query=query,
-                ref=ref,
-                offset=offset,
-                cursor=cursor,
-                scope=scope,
-                active_attachment_turn=active_attachment_turn,
+            page = await read(
+                query=query, ref=ref, offset=offset, cursor=cursor
             )
             result, state = (
                 json.dumps(page, ensure_ascii=False),
@@ -1111,10 +982,10 @@ def native_history_tool(
             content=[TextBlock(type="text", text=result)], state=state
         )
 
-    read_chat_history._tool_descriptor = ToolDescriptor(
-        name="read_chat_history",
-        func=read_chat_history,
+    recall_history._tool_descriptor = ToolDescriptor(
+        name="recall_history",
+        func=recall_history,
         async_execution=True,
-        description="Read visible chat history and search or read original chat attachments",
+        description="Search and read the visible history of this chat",
     )
-    return read_chat_history
+    return recall_history

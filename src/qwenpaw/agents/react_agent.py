@@ -323,9 +323,7 @@ class QwenPawAgent(Agent):
     # middleware says it emits them. ``_reasoning`` then merges them live
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
-    _harness_public_history: list[tuple[str, str]] | None = None
     _harness_handoff: list[tuple[str, str]] | None = None
-    _harness_prior_ids: frozenset[str] = frozenset()
 
     def __init__(
         self,
@@ -344,7 +342,6 @@ class QwenPawAgent(Agent):
         context_manager: ContextManager | None = None,
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
-        harness_public_history: list[tuple[str, str]] | None = None,
         harness_handoff: list[tuple[str, str]] | None = None,
     ):
         """Initialize QwenPawAgent.
@@ -355,7 +352,6 @@ class QwenPawAgent(Agent):
         """
         self._agent_config = agent_config
         self._request_context = dict(request_context or {})
-        self._harness_public_history = harness_public_history
         self._harness_handoff = harness_handoff
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
@@ -636,10 +632,7 @@ class QwenPawAgent(Agent):
         answer ``400 MissingParameter: input.content.text``.  Sessions
         poisoned before the save-time guard existed heal here.
         """
-        if (
-            getattr(self, "_harness_public_history", None) is not None
-            or getattr(self, "_harness_handoff", None) is not None
-        ):
+        if getattr(self, "_harness_handoff", None) is not None:
             # Copies the old session bridge wrote for other Harnesses. Their
             # turns now arrive once through the hand-off below instead.
             self.state.context = [
@@ -1373,8 +1366,6 @@ class QwenPawAgent(Agent):
     ) -> None:
         if self._harness_handoff:
             self._write_harness_handoff(self._harness_handoff)
-        if self._harness_public_history:
-            self._harness_prior_ids = frozenset(m.id for m in self.state.context)
         await super()._handle_incoming_messages(msgs)
 
     def _write_harness_handoff(self, parts: list[tuple[str, str]]) -> None:
@@ -1407,45 +1398,6 @@ class QwenPawAgent(Agent):
         """Freeze local images before they enter a provider request."""
         await freeze_local_images_async(self.state.context)
         prepared = await super()._prepare_model_input()
-        if self._harness_public_history:
-            # Wire-only quotations. The canonical transcript owns these
-            # records; do not append synthetic turns to AgentState.
-            # Corrections from other Harnesses happened after the retained
-            # local turns. Keep the quotation before the current input, even
-            # when a later tool iteration appends more user-role messages.
-            messages = prepared["messages"]
-            # Middle eviction can retain older messages after a summary
-            # while archiving the current input. Keep both in order.
-            boundary = max(
-                (
-                    i + 1
-                    for i, msg in enumerate(messages)
-                    if msg.id in self._harness_prior_ids
-                ),
-                default=len(messages) - len(self.state.context),
-            )
-            quotes = [
-                Msg(
-                    name="history",
-                    role=role,
-                    content=[TextBlock(type="text", text=text)],
-                )
-                for role, text in self._harness_public_history
-            ]
-            if (
-                quotes[-1].role == "user"
-                and boundary < len(messages)
-                and messages[boundary].role == "user"
-            ):
-                # The provider normalizer coalesces adjacent user messages
-                # under the first sender. Keep the real request's identity.
-                current = messages[boundary]
-                messages[boundary] = current.model_copy(
-                    update={
-                        "content": [*quotes.pop().content, *current.content],
-                    }
-                )
-            messages[boundary:boundary] = quotes
         set_conversation_context_tokens(None)
         try:
             stats = await estimate_context_tokens(

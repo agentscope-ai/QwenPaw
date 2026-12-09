@@ -397,7 +397,6 @@ class TranscriptCatalog:
                 store = TranscriptStore(
                     path,
                     storage_id=storage_id,
-                    attachment_workspace=self._workspace_dir,
                 )
                 try:
                     if not (
@@ -492,7 +491,6 @@ class TranscriptCatalog:
                         TranscriptStore(
                             path,
                             storage_id=storage_id,
-                            attachment_workspace=self._workspace_dir,
                             create=False,
                         ),
                     )
@@ -688,8 +686,6 @@ class TranscriptCatalog:
         after_turn=0,
         foreign_only=False,
         native_messages=False,
-        include_attachments=True,
-        active_attachment_turn=None,
         recall_tool="recall_history",
         note_as_message=False,
         **identity,
@@ -705,17 +701,11 @@ class TranscriptCatalog:
                 after_turn=after_turn,
                 foreign_only=foreign_only,
                 native_messages=native_messages,
-                active_attachment_turn=active_attachment_turn,
                 recall_tool=recall_tool,
                 note_as_message=note_as_message,
-                attachment_workspace=self._workspace_dir
-                if include_attachments and identity["channel"] == "console"
-                else None,
             )
 
-    def read_public_history(
-        self, *, session_id, user_id, channel, include_attachments=True, **arguments
-    ):
+    def read_public_history(self, *, session_id, user_id, channel, **arguments):
         with self._lease(
             create=False,
             session_id=session_id,
@@ -727,11 +717,7 @@ class TranscriptCatalog:
 
                 raise ValueError(HISTORY_REFERENCE_UNAVAILABLE)
             return handle.store.read_public_history(
-                session_id=session_id,
-                attachment_workspace=self._workspace_dir
-                if channel == "console" and include_attachments
-                else None,
-                **arguments,
+                session_id=session_id, **arguments
             )
 
     def read_legacy_turn_blocks(self, **identity: Any) -> dict:

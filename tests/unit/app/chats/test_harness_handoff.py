@@ -14,9 +14,14 @@ from qwenpaw.app.chats.harness_history import (
     HANDOFF_ITEM_HEAD_LIMIT,
     _reference,
 )
-from qwenpaw.app.chats.history_attachments import save_console_upload
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
-from qwenpaw.schemas import DataContent, FileContent, Message, TextContent
+from qwenpaw.schemas import (
+    DataContent,
+    FileContent,
+    ImageContent,
+    Message,
+    TextContent,
+)
 
 CHAT = dict(session_id="chat", user_id="owner", channel="console")
 HEAD = re.compile(r"— seq=(#\d+\.\d+\.\d+) (role=\w+(?: [a-z]+=\w+)*)")
@@ -322,7 +327,7 @@ def test_lookups_and_calls_without_a_shown_result_are_not_quoted(catalog):
             called("look", "qwenpaw_history.recall_history", {"query": "配置"}, "h1"),
             returned("found", "qwenpaw_history.recall_history", "QUOTED-AGAIN", "h1"),
             called("look2", "mcp__qwenpaw_history__recall_history", {}, "h2"),
-            returned("found2", "read_chat_history", "QUOTED-AGAIN", "h3"),
+            returned("found2", "recall_history", "QUOTED-AGAIN", "h3"),
             said("a", "配置正常。", "assistant"),
         ],
     )
@@ -367,7 +372,7 @@ def test_tool_results_that_do_not_fit_are_folded_in_place(catalog):
             ],
         )
     budget = 16 * 1024
-    packet = catalog.public_handoff(**CHAT, budget=budget, recall_tool="read_chat_history")
+    packet = catalog.public_handoff(**CHAT, budget=budget, recall_tool="recall_history")
     header, records, _ = parse(packet)
     assert len(packet.encode()) <= budget
     by_ref = {ref: text for ref, _, text in records}
@@ -380,7 +385,7 @@ def test_tool_results_that_do_not_fit_are_folded_in_place(catalog):
             f'[tool_call name=Read]\ninput={{"file_path":"records/batch-{n}.log"}}\n'
             "[tool_result name=Read state=ok]\n"
             "[folded] tool result content not shown (6 KB); "
-            f'recover with read_chat_history(ref="#{n}.2.0")'
+            f'recover with recall_history(ref="#{n}.2.0")'
         )
         page = catalog.read_public_history(**CHAT, ref=f"#{n}.2.0", query=f"op-{n}")
         assert page["match_offset"] is not None
@@ -394,14 +399,12 @@ def test_tool_results_that_do_not_fit_are_folded_in_place(catalog):
     ) in header
     assert [ref for ref, _, _ in records] == sorted(by_ref, key=order)
     # When everything fits, nothing is folded and the note stays as it was.
-    everything = catalog.public_handoff(**CHAT, budget=64 * 1024, recall_tool="read_chat_history")
+    everything = catalog.public_handoff(**CHAT, budget=64 * 1024, recall_tool="recall_history")
     assert "[folded]" not in everything and "read it first" not in everything
 
 
 def test_built_in_agent_gets_history_under_the_original_roles(catalog, tmp_path):
-    media = tmp_path / "media"
-    media.mkdir()
-    upload = save_console_upload(tmp_path, media, "spec.txt", None, b"original")
+    upload = tmp_path / "media" / ("0" * 32 + "_spec.txt")
     question = said("question", "检查项目，给出两个方案。")
     question.content.append(FileContent(file_url=str(upload), file_name="spec.txt"))
     write(
@@ -416,7 +419,7 @@ def test_built_in_agent_gets_history_under_the_original_roles(catalog, tmp_path)
     def handoff(**arguments):
         return catalog.public_handoff(
             **CHAT, budget=2048, foreign_only=True,
-            recall_tool="read_chat_history", **arguments,
+            recall_tool="recall_history", **arguments,
         )
 
     packet = handoff()
@@ -428,56 +431,68 @@ def test_built_in_agent_gets_history_under_the_original_roles(catalog, tmp_path)
     )
     # Records under their own roles cannot sit in one block: the note closes first.
     assert "</system-info>\n\n— seq=#1.0.0 role=user\n" in parts[0][1]
-    assert 'read_chat_history(ref="#turn.message.block")' in parts[0][1]
+    assert 'recall_history(ref="#turn.message.block")' in parts[0][1]
     assert "方案一运行部署" in parts[1][1] and "用第二个方案。" in parts[2][1]
     assert parts[-1][1].endswith(SEAM + "\n")
     assert "本地回合" not in packet and "CURRENT LIVE TURN" not in packet
-    # Opening the question's text also names the file sent with it.
+    # The file sent with the question follows it, named with its path.
     _, records, _ = parse(packet)
-    asked = next(ref for ref, _, text in records if text.startswith("检查项目"))
-    [attachment] = catalog.read_public_history(**CHAT, ref=asked)["attachments"]
-    assert attachment["name"] == "spec.txt"
-    assert catalog.read_public_history(**CHAT, ref=attachment["ref"])["text"] == "original"
-    assert handoff(include_attachments=False).count("kind=attachment") == 0
+    assert [(ref, text) for ref, _, text in records[:2]] == [
+        ("#1.0.0", "检查项目，给出两个方案。"),
+        ("#1.0.1", f'User uploaded a file "spec.txt", downloaded to {upload}'),
+    ]
 
 
-def test_files_on_the_message_being_sent_are_named_by_handle(tmp_path):
-    media = tmp_path / "media"
-    media.mkdir()
-    upload = save_console_upload(
-        tmp_path, media, "release.txt", "text/plain", b"unique passage"
-    )
-    catalog = TranscriptCatalog(tmp_path)
-    try:
-        catalog.start_turn(**CHAT, turn_id="current", harness="qwenpaw")
-        message = said("upload", "read the attachment")
-        message.content.append(FileContent(file_url=str(upload)))
-        catalog.upsert_message(**CHAT, turn_id="current", ordinal=0, message=message)
+def test_an_uploaded_file_is_named_the_way_the_built_in_agent_is_told(catalog, tmp_path):
+    from qwenpaw.agents.utils.message_processing import _format_uploaded_file_hint
 
-        def packet(turn, **arguments):
-            return catalog.public_handoff(
-                **CHAT, budget=4096, active_attachment_turn=turn,
-                foreign_only=True, native_messages=True,
-                recall_tool="read_chat_history", **arguments,
-            )
+    stored = tmp_path / "media" / ("a" * 32 + "_季度 报告.pdf")
+    picture = tmp_path / "media" / ("b" * 32 + "_chart.png")
+    message = said("u1", "看这几个文件")
+    message.content += [
+        FileContent(file_url=str(stored), file_name="季度 报告.pdf"),
+        ImageContent(image_url=picture.as_uri()),
+        ImageContent(image_url="https://example.com/remote.png"),
+        FileContent(file_url="data:text/plain;base64,c2VjcmV0", file_name="inline.txt"),
+    ]
+    write(catalog, "one", "qwenpaw", [message, said("a1", "好的。", "assistant")])
 
-        [(role, quote)] = packet("current")
-        assert role == "user" and quote.startswith(
-            "<system-info>\n[chat uploads] Files uploaded with the current message"
+    _, records, _ = parse(catalog.public_handoff(**CHAT, budget=8192))
+    assert [(ref, labels) for ref, labels, _ in records] == [
+        ("#1.0.0", ["role=user"]),
+        ("#1.0.1", ["role=user"]),
+        ("#1.0.2", ["role=user"]),
+        ("#1.0.3", ["role=user"]),
+        ("#1.0.4", ["role=user"]),
+        ("#1.1.0", ["role=assistant"]),
+    ]
+    texts = [text for _, _, text in records]
+    # The same line the built-in agent reads in its own message.
+    assert texts[1] == _format_uploaded_file_hint(str(stored), "季度 报告.pdf", "en")
+    assert texts[1] == f'User uploaded a file "季度 报告.pdf", downloaded to {stored}'
+    # Without a display name, the stored name loses its random prefix.
+    assert texts[2] == f'User uploaded a file "chart.png", downloaded to {picture}'
+    assert texts[3] == "User upload (image) has no local copy."
+    assert texts[4] == "User upload (file) has no local copy."
+    assert "c2VjcmV0" not in "".join(texts)
+
+    # A file is found by its name and read like any other record.
+    [match] = catalog.read_public_history(**CHAT, query="报告.pdf")["matches"]
+    assert (match["ref"], match["role"], match["kind"]) == ("#1.0.1", "user", "file")
+    assert catalog.read_public_history(**CHAT, ref="#1.0.1")["text"] == texts[1]
+    with pytest.raises(TypeError):
+        catalog.read_public_history(**CHAT, scope="attachments")
+    # When not everything fits, it is kept with the user's messages.
+    for n in range(2, 12):
+        write(
+            catalog,
+            f"t{n}",
+            "qwenpaw",
+            [said(f"u{n}", f"问题{n}"), said(f"a{n}", "答" * 300, "assistant")],
         )
-        assert (
-            "— seq=#1.0.1 role=user kind=attachment current=true\n"
-            "release.txt · text/plain · 14 B"
-        ) in quote
-        assert len(quote.encode()) <= 4096 and "unique passage" not in quote
-        page = catalog.read_public_history(
-            **CHAT, active_attachment_turn="current", ref="#1.0.1"
-        )
-        assert page["text"] == "unique passage"
-        assert packet(None) == packet("some-other-turn") == []
-        assert packet("current", include_attachments=False) == []
-    finally:
-        catalog.close()
+    _, tight, _ = parse(catalog.public_handoff(**CHAT, budget=4096))
+    assert "#1.0.1" in [ref for ref, _, _ in tight]
+    assert len([1 for _, labels, _ in tight if labels == ["role=assistant"]]) < 11
 
 
 def test_recall_handles_resolve_only_inside_the_visible_chat(catalog, tmp_path):
@@ -535,9 +550,7 @@ def test_recall_handles_resolve_only_inside_the_visible_chat(catalog, tmp_path):
 
 
 def test_unconfirmed_turn_is_flagged_and_not_replayed(catalog, tmp_path):
-    media = tmp_path / "media"
-    media.mkdir()
-    path = save_console_upload(tmp_path, media, "note.txt", "text/plain", b"original")
+    path = tmp_path / "media" / ("0" * 32 + "_note.txt")
     request = said("request", "Inspect action.log.")
     request.content.append(FileContent(file_url=str(path), filename="note.txt"))
     catalog.start_turn(**CHAT, turn_id="once", harness="codex")
@@ -558,10 +571,12 @@ def test_unconfirmed_turn_is_flagged_and_not_replayed(catalog, tmp_path):
     assert "Not confirmed finished: turn 1." in header
     assert [(ref, labels) for ref, labels, _ in records] == [
         ("#1.0.0", ["role=user", "status=unconfirmed"]),
-        ("#1.0.1", ["role=user", "kind=attachment", "status=unconfirmed"]),
+        ("#1.0.1", ["role=user", "status=unconfirmed"]),
     ]
     assert "unverified assistant claim" not in packet
-    assert catalog.read_public_history(**CHAT, ref="#1.0.1")["text"] == "original"
+    assert catalog.read_public_history(**CHAT, ref="#1.0.1")["text"] == (
+        f'User uploaded a file "note.txt", downloaded to {path}'
+    )
     assert catalog.read_public_history(**CHAT, ref="#1.0.0")["execution"] == "unconfirmed"
     assert catalog.delivery_status(**CHAT, turn_id="once") == "unknown"
     # A draft that was never dispatched is not history.
@@ -644,14 +659,12 @@ def test_budget_follows_the_reader_window():
     assert budget_for_window(None) == budget_for_window(0) == HANDOFF_BUDGET_BYTES
 
 
-def test_built_in_agent_is_handed_only_the_turns_it_missed(catalog, tmp_path):
-    from qwenpaw.app.chats.harness_history import UPLOADS_ONLY
-
+def test_built_in_agent_is_handed_only_the_turns_it_missed(catalog):
     def gap():
         covered = catalog.harness_resume_state(**CHAT, harness="qwenpaw")["covered"]
         return covered, catalog.public_handoff(
             **CHAT, budget=16 * 1024, after_turn=covered, foreign_only=True,
-            native_messages=True, recall_tool="read_chat_history",
+            native_messages=True, recall_tool="recall_history",
         )
 
     write(catalog, "t1", "qwenpaw", [said("u1", "Q1-own"), said("a1", "A1-own", "assistant")])
@@ -670,18 +683,3 @@ def test_built_in_agent_is_handed_only_the_turns_it_missed(catalog, tmp_path):
     # Once the built-in agent completes a turn, the next one has nothing to add.
     write(catalog, "t4", "qwenpaw", [said("u4", "继续"), said("a4", "A4", "assistant")])
     assert gap() == (4, [])
-    # A file on the message being sent is named for that turn only.
-    media = tmp_path / "media"
-    media.mkdir()
-    upload = save_console_upload(tmp_path, media, "notes.txt", "text/plain", b"body")
-    catalog.start_turn(**CHAT, turn_id="t5", harness="qwenpaw")
-    message = said("u5", "看附件")
-    message.content.append(FileContent(file_url=str(upload)))
-    catalog.upsert_message(**CHAT, turn_id="t5", ordinal=0, message=message)
-    [(role, note)] = catalog.public_handoff(
-        **CHAT, budget=16 * 1024, after_turn=UPLOADS_ONLY, foreign_only=True,
-        native_messages=True, recall_tool="read_chat_history", active_attachment_turn="t5",
-    )
-    assert role == "user" and note.startswith("<system-info>\n[chat uploads]")
-    assert "— seq=#5.0.1 role=user kind=attachment current=true" in note
-    assert "Q2-missed" not in note

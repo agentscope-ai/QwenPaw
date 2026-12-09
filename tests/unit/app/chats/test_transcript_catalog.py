@@ -1427,7 +1427,7 @@ def test_public_harness_history_excludes_superseded_and_private_content(
         # A position this chat does not have, the replaced turn, and a
         # four-part ref from an older writer all get the same answer.
         for stale_ref in ("#99.0.0", "#1.0.0", ["two", "two-tool", "x", "stale"]):
-            with pytest.raises(ValueError, match="scope=attachments") as stale:
+            with pytest.raises(ValueError, match="unavailable in this chat") as stale:
                 catalog.read_public_history(**identity, ref=stale_ref)
             assert str(stale.value) == str(wrong_user.value)
         with pytest.raises(ValueError):
@@ -1451,7 +1451,8 @@ async def test_history_tool_rejects_unknown_search_options_with_recovery(
     from jsonschema import ValidationError, validate
     from qwenpaw.app.chats.harness_history import (
         HistoryReadArguments,
-        native_history_tool,
+        chat_record_reader,
+        chat_record_tool,
     )
 
     schema = HistoryReadArguments.model_json_schema()
@@ -1468,7 +1469,10 @@ async def test_history_tool_rejects_unknown_search_options_with_recovery(
             validate(invalid, schema)
     catalog = TranscriptCatalog(tmp_path)
     try:
-        reader = native_history_tool(catalog, "empty", "owner", "console")
+        reader = chat_record_tool(
+            chat_record_reader(catalog, "empty", "owner", "console")
+        )
+        assert reader._tool_descriptor.name == "recall_history"
         response = await reader(ref=ref, query="heading", context_lines=3)
         assert response.state == "error"
         assert (
@@ -1481,236 +1485,3 @@ async def test_history_tool_rejects_unknown_search_options_with_recovery(
             assert "unavailable in this chat" in response.content[0].text
     finally:
         catalog.close()
-
-
-def test_attachment_recall_versions_visibility_and_restart(tmp_path):
-    import base64
-    import hashlib
-    from uuid import uuid4
-
-    from qwenpaw.app.chats.history_attachments import save_console_upload
-    from qwenpaw.schemas import FileContent
-
-    media = tmp_path / "media"
-    media.mkdir()
-    prefix = "前文\n" * 25000
-    content = (
-        prefix + '第七节：只读检查。\n{"api_key":"private-test-value"}\n尾部'
-    ).encode("utf-8-sig")
-    path = save_console_upload(
-        tmp_path, media, "deploy.txt", "text/plain", content
-    )
-    newer = save_console_upload(
-        tmp_path, media, "deploy.txt", "text/plain", b"revision two"
-    )
-    raw = bytes(range(256)) * 65
-    binary = save_console_upload(
-        tmp_path, media, "bundle.zip", "application/zip", raw
-    )
-    legacy = media / (uuid4().hex + "_legacy.txt")
-    legacy.write_bytes(b"old upload")
-    hidden = save_console_upload(tmp_path, media, "draft.txt", None, b"unsent")
-    catalog = TranscriptCatalog(tmp_path)
-    identity = dict(session_id="parent", user_id="owner", channel="console")
-    child = {**identity, "session_id": "child"}
-
-    def sent(turn, files, replaces=None):
-        catalog.start_turn(
-            **identity,
-            turn_id=turn,
-            harness="codex",
-            replaces_turn_id=replaces,
-        )
-        catalog.upsert_message(
-            **identity,
-            turn_id=turn,
-            ordinal=0,
-            message=Message(
-                id=turn + "-input",
-                role="user",
-                content=[
-                    FileContent(file_url=str(file), filename=file.name)
-                    for file in files
-                ],
-            ).completed(),
-        )
-        catalog.write_runtime_state(
-            **identity, turn_id=turn, state={"turn": turn}
-        )
-        catalog.finish_turn(**identity, turn_id=turn, status="completed")
-
-    def read(**params):
-        return catalog.read_public_history(
-            **identity, scope="attachments", **params
-        )
-
-    try:
-        # The released Console wrote legacy refs before the upload catalog
-        # existed. Seed that database state without granting a new upload.
-        sent("first", [path, binary, legacy])
-        catalog.close()
-        with sqlite3.connect(tmp_path / "transcript_uploads.db") as index:
-            index.execute("DELETE FROM indexed_chats")
-        catalog = TranscriptCatalog(tmp_path)
-        sent("next", [newer])
-        catalog.close()
-        catalog = TranscriptCatalog(tmp_path)
-        matches = read(query="deploy")["matches"]
-        assert len(matches) == 2
-        assert all(m["kind"] == "file" for m in matches)
-        assert all(m["matched_field"] == "filename" and not m["content_read"] for m in matches)
-        ref2, ref1 = [m["ref"] for m in matches]
-        assert read(ref=ref2)["text"] == "revision two"
-        with pytest.raises(ValueError, match="unavailable"):
-            catalog.read_public_history(
-                **identity, ref=ref2, include_attachments=False
-            )
-        assert (
-            matches[1]["attachment"]["source_sha256"]
-            == hashlib.sha256(content).hexdigest()
-        )
-        assert matches[1]["turn"] < matches[0]["turn"]
-        packet = catalog.public_handoff(**identity, budget=2048)
-        assert packet.count(" role=user kind=attachment\n") == 4
-        assert (
-            f"— seq={ref1} role=user kind=attachment\ndeploy.txt · text/plain"
-            in packet
-        )
-        without_files = catalog.public_handoff(
-            **identity, budget=2048, include_attachments=False
-        )
-        assert without_files == ""
-        assert (
-            "deploy.txt" in packet
-            and str(media) not in packet
-            and "第七节" not in packet
-        )
-        hit = read(ref=ref1, query="第七节")
-        assert hit["match_offset"] == len(prefix)
-        miss = read(ref=ref1, query="Section 7")
-        assert miss["match_offset"] is None
-        assert miss["returned_range"] is None
-        assert hit["returned_range"] == [hit["offset"], hit["offset"] + len(hit["excerpt"])]
-        assert read(ref=ref1)["returned_range"] == [0, 2048]
-        assert (
-            miss["section_offsets"]
-            == read(ref=ref1)["section_offsets"]
-            == [{"heading": "第七节：只读检查。", "offset": len(prefix)}]
-        )
-        segment = catalog.read_public_history(
-            **identity, ref=ref1, offset=hit["offset"]
-        )
-        assert (
-            "第七节：只读检查。" in segment["text"]
-            and "private-test-value" not in segment["text"]
-        )
-        assert not read(query=hidden.name)["matches"]
-        raw_ref = read(query="bundle")["matches"][0]["ref"]
-        pieces, offset = [], 0
-        while offset is not None:
-            page = read(ref=raw_ref, offset=offset)
-            assert page["offset_unit"] == "bytes"
-            pieces.append(base64.b64decode(page["data"]))
-            assert page["returned_range"] == [offset, offset + len(pieces[-1])]
-            offset = page["next_offset"]
-        assert b"".join(pieces) == raw
-        legacy_ref = read(query="legacy")["matches"][0]["ref"]
-        assert read(ref=legacy_ref)["version"] == "legacy-pinned"
-        legacy.write_bytes(b"changed")
-        with pytest.raises(ValueError, match="differs"):
-            read(ref=legacy_ref)
-        catalog.fork_at_turn(
-            source_session_id="parent",
-            source_user_id="owner",
-            source_channel="console",
-            turn_id="first",
-            source_chat_id="parent-chat",
-            target_session_id="child",
-            target_user_id="owner",
-            target_channel="console",
-            target_storage_id=str(uuid4()),
-        )
-        forked = catalog.read_public_history(
-            **child, scope="attachments", query="deploy"
-        )["matches"]
-        # A handle names a position inside the caller's own chat. The fork
-        # keeps the turn it copied, so the same handle opens its own copy;
-        # the later upload of the parent does not exist there.
-        assert len(forked) == 1 and forked[0]["ref"] == ref1
-        assert catalog.public_handoff(**child, budget=2048).count(
-            " role=user kind=attachment\n"
-        ) == 3
-        assert catalog.read_public_history(
-            **child, ref=forked[0]["ref"], query="第七节"
-        )["match_offset"] == len(prefix)
-        with pytest.raises(ValueError, match="unavailable"):
-            catalog.read_public_history(**child, ref=ref2)
-        for other in (
-            {**identity, "user_id": "other"},
-            {**identity, "channel": "other"},
-        ):
-            with pytest.raises(ValueError, match="unavailable"):
-                catalog.read_public_history(**other, ref=ref1)
-        # A copy of a server path in a different conversation cannot publish
-        # that chat's uploaded bytes as a new local attachment.
-        forged = {**identity, "session_id": "unrelated"}
-        catalog.start_turn(**forged, turn_id="other-turn", harness="codex")
-        catalog.upsert_message(
-            **forged,
-            turn_id="other-turn",
-            ordinal=0,
-            message=Message(
-                id="forged",
-                role="user",
-                content=[FileContent(file_url=str(path))],
-            ).completed(),
-        )
-        catalog.finish_turn(**forged, turn_id="other-turn", status="completed")
-        forged_hit = catalog.read_public_history(
-            **forged, scope="attachments"
-        )["matches"][0]
-        assert forged_hit["attachment"]["version"] == "unavailable"
-        with pytest.raises(ValueError, match="unavailable"):
-            catalog.read_public_history(**forged, ref=forged_hit["ref"])
-        active = {**identity, "session_id": "active"}
-        catalog.start_turn(**active, turn_id="sending", harness="claude-code")
-        catalog.upsert_message(
-            **active,
-            turn_id="sending",
-            ordinal=0,
-            message=Message(
-                id="sending-input",
-                role="user",
-                content=[FileContent(file_url=str(hidden))],
-            ).completed(),
-        )
-        assert not catalog.read_public_history(**active, scope="attachments")[
-            "matches"
-        ]
-        assert not catalog.read_public_history(
-            **active, scope="attachments", active_attachment_turn="elsewhere"
-        )["matches"]
-        active_hit = catalog.read_public_history(
-            **active, scope="attachments", active_attachment_turn="sending"
-        )["matches"][0]
-        assert (
-            catalog.read_public_history(
-                **active,
-                ref=active_hit["ref"],
-                active_attachment_turn="sending",
-            )["text"]
-            == "unsent"
-        )
-        sent("replace", [binary], replaces="next")
-        with pytest.raises(ValueError, match="unavailable"):
-            read(ref=ref2)
-        path.unlink()
-        with pytest.raises(ValueError, match="unavailable"):
-            read(ref=ref1)
-        catalog.write_runtime_state(**identity, state={}, reset_context=True)
-        assert not read()["matches"]
-        with pytest.raises(ValueError, match="unavailable"):
-            read(ref=raw_ref)
-    finally:
-        catalog.close()
-
