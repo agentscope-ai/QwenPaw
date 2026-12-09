@@ -138,11 +138,15 @@ export function attachBottomFollow(
     }
     onDistance(!following && distanceFromBottom(scroll) > BOTTOM_THRESHOLD_PX);
   };
-  const pointerStart = () => {
+  const pointerStart = (event: PointerEvent) => {
+    // Pointer interaction with a message control is not a scrollbar drag.
+    // Its layout changes must not re-enable following for a detached reader.
+    if (event.target !== scroll) return;
     pointerDown = true;
     input();
   };
   const pointerEnd = () => {
+    if (!pointerDown) return;
     pointerDown = false;
     manualUntil = performance.now() + 250;
   };
