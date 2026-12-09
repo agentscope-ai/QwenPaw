@@ -21,6 +21,7 @@ import {
 } from "@/lib/parseBlogMarkdown";
 import { ImageZoom } from "@/components/ImageZoom";
 import { trackBlogPostView } from "@/lib/analytics";
+import { getPreferredLang } from "@/i18n/SiteLanguageContext";
 import { BlogEngagement } from "@/components/BlogEngagement";
 import { BlogRelatedCard } from "@/components/BlogRelatedCard";
 
@@ -118,11 +119,15 @@ export default function BlogPost({
       setPost(initialPost);
       setNotFound(false);
       setLoading(false);
-      trackBlogPostView({
-        slug,
-        title: initialPost.frontmatter.title,
-        lang: "en",
-      });
+      // A visitor who prefers Chinese is switched over by this same effect,
+      // which then reports the Chinese view instead.
+      if (getPreferredLang() !== "zh") {
+        trackBlogPostView({
+          slug,
+          title: initialPost.frontmatter.title,
+          lang: "en",
+        });
+      }
       return () => {
         canceled = true;
       };

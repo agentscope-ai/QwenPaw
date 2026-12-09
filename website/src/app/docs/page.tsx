@@ -1,12 +1,17 @@
 import type { Metadata } from "next";
 import { RedirectTo } from "@/components/RedirectTo";
-import { absoluteUrl } from "@/lib/site";
+import { getDocTitle } from "@/lib/content";
+import { buildPageMetadata } from "@/lib/metadata";
 
-export const metadata: Metadata = {
+// The page only redirects to the intro, so its share metadata describes the
+// destination: the nav links here and visitors copy this URL.
+export const metadata: Metadata = buildPageMetadata({
   title: "Documentation",
-  // Canonical points at the real intro page to avoid duplicate content.
-  alternates: { canonical: absoluteUrl("/docs/intro/") },
-};
+  description: `${
+    getDocTitle("intro") || "Documentation"
+  } — QwenPaw documentation.`,
+  path: "/docs/intro/",
+});
 
 export default function DocsIndexPage() {
   return <RedirectTo to="/docs/intro/" />;

@@ -8,6 +8,24 @@ declare global {
 }
 
 /**
+ * Events tracked before GA is ready. `window.gtag` only exists after
+ * `window.load`, but prerendered pages track on first mount, so those events
+ * are queued here and sent once GA is ready instead of being dropped.
+ */
+let pendingEvents: unknown[][] = [];
+
+function sendEvent(...args: unknown[]) {
+  if (process.env.NODE_ENV !== "production") return;
+  if (typeof window === "undefined") return;
+
+  if (window.gtag) {
+    window.gtag(...args);
+  } else {
+    pendingEvents.push(args);
+  }
+}
+
+/**
  * Load Google Analytics script asynchronously.
  * Must push `arguments` (not a rest-args Array) for gtag queue compatibility.
  * DEV skip temporarily disabled for local collect verification.
@@ -32,6 +50,10 @@ export function loadGoogleAnalytics(id: string) {
 
   window.gtag("js", new Date());
   window.gtag("config", id);
+
+  // Send the events that were tracked before GA was ready.
+  for (const args of pendingEvents) window.gtag(...args);
+  pendingEvents = [];
 
   const script = document.createElement("script");
   script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(
@@ -61,22 +83,18 @@ export function trackPageView(pagePath: string, pageTitle?: string) {
   });
 }
 
-/** Record a blog article page view with article metadata. */
+/**
+ * Record a blog article view event. The page view itself is reported by the
+ * global route tracker, so an article is never counted twice.
+ */
 export function trackBlogPostView(params: {
   slug: string;
   title: string;
   lang: string;
 }) {
-  if (!window.gtag) return;
+  const pagePath = `/blog/${params.slug}/`;
 
-  const pagePath = `/blog/${params.slug}`;
-
-  window.gtag("config", GA_ID, {
-    page_path: pagePath,
-    page_title: params.title,
-  });
-
-  window.gtag("event", "blog_view", {
+  sendEvent("event", "blog_view", {
     blog_slug: params.slug,
     blog_title: params.title,
     blog_lang: params.lang,

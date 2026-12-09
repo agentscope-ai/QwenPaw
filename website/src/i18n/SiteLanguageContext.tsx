@@ -9,19 +9,29 @@ import {
 import { i18n, LANG_KEY, type Lang } from "@/i18n";
 
 /**
+ * The visitor's preferred language, from `?lang=` or localStorage. A pure
+ * read, so a component can tell whether the prerendered English content is
+ * about to be replaced by Chinese.
+ */
+export function getPreferredLang(): Lang {
+  const urlLang = new URLSearchParams(window.location.search).get("lang");
+  if (urlLang === "en" || urlLang === "zh") {
+    return urlLang;
+  }
+  return localStorage.getItem(LANG_KEY) === "zh" ? "zh" : "en";
+}
+
+/**
  * Read the visitor's preferred language from `?lang=` or localStorage.
  * Only ever called inside an effect (client), never during render, so static
  * export can prerender a deterministic English first paint.
  */
 function readStoredLang(): Lang {
-  const params = new URLSearchParams(window.location.search);
-  const urlLang = params.get("lang");
+  const urlLang = new URLSearchParams(window.location.search).get("lang");
   if (urlLang === "en" || urlLang === "zh") {
     localStorage.setItem(LANG_KEY, urlLang);
-    return urlLang;
   }
-  const v = localStorage.getItem(LANG_KEY);
-  return v === "zh" ? "zh" : "en";
+  return getPreferredLang();
 }
 
 export type SiteLanguageContextValue = {
