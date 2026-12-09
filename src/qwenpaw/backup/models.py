@@ -49,6 +49,10 @@ class BackupMeta(BaseModel):
         default=0,
         description="Number of agents in this backup",
     )
+    sqlite_session_exports: list[str] = Field(
+        default_factory=list,
+        description="Agents whose plugin session storage restores as SQLite",
+    )
     qwenpaw_version: str = Field(
         default="",
         description="QwenPaw version when backup was created",

@@ -8,6 +8,7 @@ from qwenpaw.backup._utils.constants import META_FILE, PREFIX_CONFIG
 from qwenpaw.backup._utils.signing import key as signing_key
 from qwenpaw.backup._utils.signing.digest import (
     _assert_signed_fields_cover_model,
+    _canonical_meta_bytes,
     verify_signature,
 )
 from qwenpaw.backup._utils.signing.resign import (
@@ -39,6 +40,7 @@ def test_resign_writes_verifiable_local_signature(tmp_path, monkeypatch):
         id="signed-test",
         name="Signed test",
         accepted_via_trust=False,
+        sqlite_session_exports=["a"],
     )
     _write_backup(src, meta)
 
@@ -49,6 +51,24 @@ def test_resign_writes_verifiable_local_signature(tmp_path, monkeypatch):
         assert verify_signature(zf, signed_meta)
         tampered_meta = signed_meta.model_copy(update={"name": "tampered"})
         assert not verify_signature(zf, tampered_meta)
+        hidden_warning = signed_meta.model_copy(
+            update={"sqlite_session_exports": []},
+        )
+        assert not verify_signature(zf, hidden_warning)
+
+
+def test_legacy_metadata_keeps_its_signed_representation():
+    meta = BackupMeta(id="legacy", name="Legacy")
+    legacy = meta.model_dump(mode="json")
+    del legacy["signature"]
+    del legacy["sqlite_session_exports"]
+    expected = json.dumps(
+        legacy,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    assert _canonical_meta_bytes(BackupMeta.model_validate(legacy)) == expected
 
 
 def test_signed_fields_cover_backup_meta_model():

@@ -31,6 +31,7 @@ _SIGNED_FIELDS = (
     "qwenpaw_version",
     "system_info",
     "accepted_via_trust",
+    "sqlite_session_exports",
 )
 # ``signature`` itself is deliberately excluded to avoid signing a value that
 # changes as a result of the signature calculation.
@@ -41,6 +42,11 @@ def _canonical_meta_bytes(meta: BackupMeta) -> bytes:
     """Return stable JSON bytes for metadata covered by the signature."""
     raw = meta.model_dump(mode="json")
     data = {field: raw.get(field) for field in _SIGNED_FIELDS}
+    # Preserve signatures of archives created before this optional warning
+    # existed. Non-empty export lists are signed, so removing a warning fails
+    # verification just as changing any other signed metadata does.
+    if not data["sqlite_session_exports"]:
+        del data["sqlite_session_exports"]
     return json.dumps(
         data,
         sort_keys=True,

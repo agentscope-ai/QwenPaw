@@ -2,7 +2,9 @@
 """Selected storage uses plugin ownership and survives portable backup."""
 
 import json
+from datetime import date
 from types import SimpleNamespace
+from unittest.mock import Mock
 import zipfile
 
 import pytest
@@ -12,6 +14,7 @@ from qwenpaw.app.chats.storage_factory import (
     prepare_storage,
     resolve_recall_path,
     resolve_storage_id,
+    storage_config,
 )
 from qwenpaw.config.config import SessionStorageConfig
 from qwenpaw.exceptions import ConfigurationException
@@ -70,8 +73,8 @@ plugin = Plugin()
 """
 
 
-def _plugin(tmp_path):
-    root = make_plugin(tmp_path, SOURCE, ["extensions"])
+def _plugin(tmp_path, source=SOURCE):
+    root = make_plugin(tmp_path, source, ["extensions"], sdk_version="1.2")
     path = root / "plugin.json"
     manifest = json.loads(path.read_bytes())
     manifest["extensions"] = [
@@ -79,6 +82,138 @@ def _plugin(tmp_path):
     ]
     path.write_text(json.dumps(manifest), encoding="utf-8")
     return root
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"session_storage":',
+        "[]",
+        '{"session_storage":{"backend":"invalid-secret-value"}}',
+    ],
+)
+async def test_invalid_storage_config_is_reported_without_breaking_stats(
+    tmp_path,
+    caplog,
+    raw,
+):
+    from qwenpaw.agent_stats.service import AgentStatsService
+
+    (tmp_path / "agent.json").write_text(raw, encoding="utf-8")
+    with pytest.raises(
+        ConfigurationException,
+        match="Invalid session storage",
+    ) as exc:
+        storage_config(tmp_path)
+    assert "invalid-secret-value" not in str(exc.value)
+    await AgentStatsService().get_summary(
+        tmp_path,
+        date(2026, 1, 1),
+        date(2026, 1, 1),
+        include_token_overlay=False,
+    )
+    assert "Invalid session storage configuration" in caplog.text
+    assert "invalid-secret-value" not in caplog.text
+
+
+async def test_secondary_consumers_borrow_live_plugin_and_never_open_another(
+    tmp_path,
+    fresh_registry,
+    monkeypatch,
+    caplog,
+):
+    from qwenpaw.agent_stats.service import AgentStatsService
+    from qwenpaw.checkpoints.service import CheckpointService
+
+    selection = SessionStorageConfig(backend="unloaded/provider")
+    (tmp_path / "agent.json").write_text(
+        json.dumps(
+            {
+                "session_storage": selection.model_dump(),
+            },
+        ),
+    )
+    # Independent in-memory consumer double: no SQLite implementation or files.
+    store = SimpleNamespace(
+        selection=selection,
+        session_message_payloads=Mock(return_value=[]),
+        close=Mock(),
+    )
+    live = SimpleNamespace(workspace_dir=tmp_path, transcript_store=store)
+    fresh_registry.projector.track_workspace(live)
+    create = Mock(side_effect=AssertionError("secondary factory called"))
+    monkeypatch.setattr(
+        "qwenpaw.app.chats.storage_factory.create_transcript_catalog",
+        create,
+    )
+    checkpoint = CheckpointService(tmp_path)
+    assert checkpoint._transcript_store() == (store, False)
+    await AgentStatsService().get_summary(
+        tmp_path,
+        date(2026, 1, 1),
+        date(2026, 1, 1),
+        include_token_overlay=False,
+    )
+    store.session_message_payloads.assert_called_once()
+    store.close.assert_not_called()
+    fresh_registry.projector.forget_workspace(live)
+    with pytest.raises(ConfigurationException, match="Start the workspace"):
+        checkpoint._transcript_store()
+    await AgentStatsService().get_summary(
+        tmp_path,
+        date(2026, 1, 1),
+        date(2026, 1, 1),
+        include_token_overlay=False,
+    )
+    assert "Start the workspace" in caplog.text
+    create.assert_not_called()
+    assert not fresh_registry.session_storages
+
+
+async def test_unsupported_storage_version_does_not_invoke_factory(tmp_path):
+    source = SOURCE.replace(
+        '"external", Storage,',
+        '"external", Storage, api_version=2,',
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        await host.load(_plugin(tmp_path, source))
+        selection = SessionStorageConfig(
+            backend="extension-contract/external",
+            options={"directory": str(tmp_path / "external")},
+        )
+        with pytest.raises(ConfigurationException, match="API version"):
+            create_transcript_catalog(tmp_path / "workspace", config=selection)
+        assert not (tmp_path / "external").exists()
+
+
+def test_backup_preflights_stopped_plugin_before_writing_any_agent(tmp_path):
+    from qwenpaw.backup._ops.create_helpers import add_agent_workspaces
+
+    first = tmp_path / "first"
+    first.mkdir()
+    (first / "note.txt").write_text("must not be archived before preflight")
+    stopped = tmp_path / "stopped"
+    stopped.mkdir()
+    (stopped / "agent.json").write_text(
+        json.dumps(
+            {
+                "session_storage": {"backend": "unloaded/provider"},
+            },
+        ),
+    )
+    with zipfile.ZipFile(tmp_path / "backup.zip", "w") as archive:
+        with pytest.raises(
+            ConfigurationException,
+            match="workspace 'stopped'",
+        ):
+            add_agent_workspaces(
+                archive,
+                [
+                    ("first", SimpleNamespace(workspace_dir=first)),
+                    ("stopped", SimpleNamespace(workspace_dir=stopped)),
+                ],
+            )
+        assert archive.namelist() == []
 
 
 def test_missing_provider_does_not_open_sqlite(tmp_path):
@@ -91,7 +226,8 @@ def test_missing_provider_does_not_open_sqlite(tmp_path):
 async def test_plugin_selection_history_checkpoint_backup_and_close(tmp_path):
     from qwenpaw.app.chats.history_store import TranscriptHistoryStore
     from qwenpaw.app.chats.models import ChatSpec
-    from qwenpaw.backup._ops.create_helpers import add_agent_workspaces
+    from qwenpaw.backup._ops.create_helpers import add_files_to_zip
+    from qwenpaw.backup.models import BackupMeta, BackupScope
 
     async with PluginTestHost(tmp_path / "host") as host:
         await host.load(_plugin(tmp_path))
@@ -161,8 +297,20 @@ async def test_plugin_selection_history_checkpoint_backup_and_close(tmp_path):
                 ),
             )
             archive = tmp_path / "backup.zip"
+            metadata = BackupMeta(
+                name="Plugin",
+                scope=BackupScope(
+                    include_global_config=False,
+                    include_skill_pool=False,
+                ),
+            )
             with zipfile.ZipFile(archive, "w") as target:
-                assert add_agent_workspaces(target, [("test", live)])
+                assert add_files_to_zip(
+                    target,
+                    metadata,
+                    valid_agents=[("test", live)],
+                ) == ["test"]
+            assert metadata.sqlite_session_exports == ["test"]
             with zipfile.ZipFile(archive) as source:
                 source.extractall(tmp_path / "restore")
             restored_dir = (
