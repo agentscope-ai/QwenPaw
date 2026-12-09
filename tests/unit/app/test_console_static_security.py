@@ -57,6 +57,14 @@ def test_console_static_symlinks_stay_within_build(tmp_path):
         assert Path(endpoint("private-link.svg").path) == root / "index.html"
         for name in ("../auth.json", "missing.svg", "directory", "loop.svg"):
             assert Path(endpoint(name).path) == root / "index.html"
+
+        from fastapi.testclient import TestClient
+
+        # Build-root files are routed ahead of the API; links stay contained.
+        client = TestClient(_app.app)
+        assert client.get("/public-link.svg").text == "public logo"
+        assert client.get("/private-link.svg").text == "console index"
+        assert client.get("/loop.svg").text == "console index"
         """,
     )
 
@@ -66,6 +74,7 @@ def test_startup_routes_skip_general_api_matching(tmp_path):
     assets = console / "assets"
     assets.mkdir(parents=True)
     (assets / "entry.js").write_text("console.log('entry');")
+    (console / "logo.svg").write_text("<svg/>")
 
     _run_with_console(
         tmp_path,
@@ -95,6 +104,10 @@ def test_startup_routes_skip_general_api_matching(tmp_path):
             response = client.get("/assets/entry.js")
             assert response.status_code == 200
             assert response.text == "console.log('entry');"
+
+            response = client.get("/logo.svg")
+            assert response.status_code == 200
+            assert response.text == "<svg/>"
 
             response = client.get("/api/healthz")
             assert response.status_code == 503

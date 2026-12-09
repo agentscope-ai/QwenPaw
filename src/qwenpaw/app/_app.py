@@ -1010,6 +1010,33 @@ if _assets_dir.is_dir():
         name="assets",
     )
 
+
+def _console_root_file(name: str):
+    """Answer one build-root file exactly as the SPA fallback below does."""
+    return _console_spa(name)
+
+
+# The boot screen loads logos and icons from the build root. The SPA fallback
+# is reached only after every API router has been visited, and the first such
+# visit holds the event loop for ~0.4 s while FastAPI prepares those routers,
+# so files present at startup get their own routes here. Later files still
+# reach the fallback.
+if _console_path.is_dir():
+    for _entry in sorted(_console_path.iterdir()):
+        if (
+            _entry.is_file()
+            and "." in _entry.name
+            and "{" not in _entry.name
+            and _entry.name != "openapi.json"
+        ):
+            app.add_api_route(
+                f"/{_entry.name}",
+                partial(_console_root_file, _entry.name),
+                methods=["GET"],
+                include_in_schema=False,
+                name=f"console_root_file:{_entry.name}",
+            )
+
 # The SPA entry (index.html) must never be cached: it references content-hashed
 # JS/CSS bundles, so a stale cached index.html would keep pointing the WebView
 # at old asset hashes after a rebuild (see desktop dev cache issue). The hashed
