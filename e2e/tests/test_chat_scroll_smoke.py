@@ -454,9 +454,10 @@ def test_session_switch_success_fallback_and_retry(page, failures, running):
     for route in held:
         route.fulfill(json=history(SWITCH_B))
     expect(page).to_have_url(re.compile(f"/chat/{SWITCH_B}$"))
-    expect(
-        page.get_by_text(f"History for {SWITCH_B}", exact=True)
-    ).to_be_visible()
+    visible_history = page.get_by_text(
+        f"History for {SWITCH_B}", exact=True
+    ).and_(page.locator(":visible"))
+    expect(visible_history).to_have_count(1)
     page.wait_for_function(
         "!document.querySelector('[class*=ChatSessionTransition] [inert]')"
     )

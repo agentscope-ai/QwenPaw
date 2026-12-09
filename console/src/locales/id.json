@@ -1289,6 +1289,7 @@
     "acceptInvitation": "Bergabung melalui undangan"
   },
   "chat": {
+    "recoveryExhausted": "Koneksi ulang otomatis dihentikan setelah beberapa kegagalan. Muat ulang halaman untuk mencoba lagi.",
     "fork": "Buat cabang",
     "forkTitle": "Buat cabang dari giliran ini?",
     "forkDescription": "Percakapan mandiri yang baru akan mencakup giliran ini dan semua giliran sebelumnya.",
@@ -2114,6 +2115,8 @@
     "qqSetupGuide": "Pindai dengan QQ untuk mengotorisasi bot dan mengisi APP ID serta Client Secret otomatis.",
     "requireMention": "Wajib menyebut @bot",
     "requireMentionTooltip": "Hanya balas pesan grup yang secara eksplisit menyebut bot",
+    "ignoreMentionAll": "Abaikan sebutan @semua",
+    "ignoreMentionAllTooltip": "Jika diaktifkan, pesan grup yang menyebut semua anggota akan diabaikan kecuali pesan tersebut juga menyebut bot secara langsung.",
     "sipDashscopeApiKey": "Kunci API DashScope",
     "sipDashscopeApiKeyTooltip": "Kunci STT/TTS Aliyun DashScope. Jika kosong, gunakan variabel lingkungan DASHSCOPE_API_KEY.",
     "sipMode": "Mode SIP",
