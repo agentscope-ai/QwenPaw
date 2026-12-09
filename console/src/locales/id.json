@@ -1289,6 +1289,7 @@
     "acceptInvitation": "Bergabung melalui undangan"
   },
   "chat": {
+    "recoveryExhausted": "Koneksi ulang otomatis dihentikan setelah beberapa kegagalan. Muat ulang halaman untuk mencoba lagi.",
     "fork": "Buat cabang",
     "forkTitle": "Buat cabang dari giliran ini?",
     "forkDescription": "Percakapan mandiri yang baru akan mencakup giliran ini dan semua giliran sebelumnya.",
@@ -1309,6 +1310,8 @@
     },
     "historyLoadFailed": "Percakapan tidak dapat dimuat. Silakan coba lagi.",
     "routeNotFound": "Percakapan ini tidak tersedia atau telah dihapus.",
+    "routeNotFoundTitle": "Percakapan tidak ditemukan atau telah dihapus",
+    "routeNotFoundDescription": "Mulai tugas baru atau pilih percakapan lain dari bilah sisi.",
     "routeAmbiguous": "Tautan ini cocok dengan lebih dari satu percakapan. Buka percakapan dari bilah sisi.",
     "newTask": "Tugas baru",
     "newChat": "Chat baru",
@@ -2114,6 +2117,8 @@
     "qqSetupGuide": "Pindai dengan QQ untuk mengotorisasi bot dan mengisi APP ID serta Client Secret otomatis.",
     "requireMention": "Wajib menyebut @bot",
     "requireMentionTooltip": "Hanya balas pesan grup yang secara eksplisit menyebut bot",
+    "ignoreMentionAll": "Abaikan sebutan @semua",
+    "ignoreMentionAllTooltip": "Jika diaktifkan, pesan grup yang menyebut semua anggota akan diabaikan kecuali pesan tersebut juga menyebut bot secara langsung.",
     "sipDashscopeApiKey": "Kunci API DashScope",
     "sipDashscopeApiKeyTooltip": "Kunci STT/TTS Aliyun DashScope. Jika kosong, gunakan variabel lingkungan DASHSCOPE_API_KEY.",
     "sipMode": "Mode SIP",

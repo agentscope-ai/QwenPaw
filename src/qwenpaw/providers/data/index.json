@@ -2487,6 +2487,10 @@
         "https://api.openai.com/v1"
       ],
       "templates": [
+        "gpt-6.1-sol",
+        "gpt-6-astra",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
         "gpt-5.2",
         "gpt-5",
         "gpt-5-mini",
@@ -2500,9 +2504,7 @@
         "gpt-4o-mini",
         "gpt-4o-2024-05-13",
         "gpt-5-pro",
-        "gpt-5.6-sol",
         "gpt-4o-2024-08-06",
-        "gpt-6-astra",
         "gpt-5.2-pro",
         "gpt-5.3-codex-spark",
         "gpt-5.4",
@@ -2530,8 +2532,6 @@
         "gpt-5.3-chat-latest",
         "gpt-5.5",
         "gpt-4o-2024-11-20",
-        "gpt-6.1-sol",
-        "gpt-6-luna",
         "gpt-6-sol"
       ],
       "defaults": {
@@ -7171,11 +7171,12 @@
     },
     "zhipu-cn": {
       "path": "providers/zhipu-cn.json",
-      "sha256": "2a16e2ab8b778a98f482a907e739ebecdd4c0b56d31b5e72947b95872f3bb781",
+      "sha256": "6b221b4f948b6c44a5546e4257461792191e1295866be53c8976aeb5fe52426f",
       "api_urls": [
         "https://open.bigmodel.cn/api/paas/v4"
       ],
       "templates": [
+        "glm-5.4",
         "glm-5.3",
         "glm-5.3-flash",
         "glm-5.3-flashx",
@@ -7202,6 +7203,7 @@
         "remote_id": "zhipuai",
         "template_owner": true,
         "default_model_ids": [
+          "glm-5.4",
           "glm-5.3",
           "glm-5.3-flash",
           "glm-5.3-flashx",
@@ -7213,6 +7215,38 @@
           "glm-5v-turbo"
         ],
         "models": [
+          {
+            "id": "glm-5.4",
+            "name": "glm-5.4",
+            "max_input_length": 1000000,
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog",
+            "supports_tool_calling": true,
+            "supports_image": true,
+            "supports_audio": false,
+            "supports_video": true,
+            "released_at": "2026-11-23",
+            "billing": "paid",
+            "is_free": false,
+            "billing_source": "catalog",
+            "thinking_control": {
+              "kind": "effort",
+              "efforts": [
+                "low",
+                "high",
+                "max"
+              ],
+              "supports_off": false,
+              "wire": "compat_effort"
+            },
+            "capability_provenance": {
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/capabilities/thinking-mode",
+                "updated_at": "2026-11-24"
+              }
+            }
+          },
           {
             "id": "glm-5.3",
             "name": "glm-5.3",
@@ -7434,8 +7468,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 200000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -7443,7 +7476,9 @@
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5v-turbo",
@@ -7480,7 +7515,7 @@
     },
     "zhipu-cn-codingplan": {
       "path": "providers/zhipu-cn-codingplan.json",
-      "sha256": "9fac282ce171f36842fd0ed6eeb9afec3144be1e7791aa30a0b32bd89e3f612a",
+      "sha256": "89ee5e825ae42dd8091722ff2ed72215db9151fc78edc9562463e330a7bf9bfb",
       "api_urls": [
         "https://open.bigmodel.cn/api/coding/paas/v4"
       ],
@@ -7492,6 +7527,7 @@
         "remote_id": "zhipuai-coding-plan",
         "template_owner": false,
         "default_model_ids": [
+          "glm-5.4",
           "glm-5.3",
           "glm-5.3-flash",
           "glm-4.7-flash",
@@ -7502,6 +7538,44 @@
           "glm-5v-turbo"
         ],
         "models": [
+          {
+            "id": "glm-5.4",
+            "name": "glm-5.4",
+            "max_input_length": 1000000,
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog",
+            "supports_tool_calling": true,
+            "supports_image": true,
+            "supports_audio": false,
+            "supports_video": true,
+            "released_at": "2026-11-23",
+            "billing": "paid",
+            "is_free": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/coding-plan/overview",
+                "updated_at": "2026-11-24",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/capabilities/thinking-mode",
+                "updated_at": "2026-11-24"
+              }
+            },
+            "thinking_control": {
+              "kind": "effort",
+              "efforts": [
+                "low",
+                "high",
+                "max"
+              ],
+              "supports_off": false,
+              "wire": "compat_effort"
+            }
+          },
           {
             "id": "glm-5.3",
             "name": "glm-5.3",
@@ -7590,8 +7664,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 200000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -7603,7 +7676,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5",
@@ -7616,8 +7691,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 204800,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -7629,7 +7703,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5.2",
@@ -7642,8 +7718,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 1000000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -7655,7 +7730,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5.1",
@@ -7668,8 +7745,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 200000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -7681,7 +7757,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5-turbo",
@@ -7694,8 +7772,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 200000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -7707,7 +7784,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5v-turbo",
@@ -7720,8 +7799,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 200000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -7733,7 +7811,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           }
         ]
       },
@@ -7741,7 +7821,7 @@
     },
     "zhipu-intl": {
       "path": "providers/zhipu-intl.json",
-      "sha256": "fd113cdc4f0e1bd15709e2077efdcfc51cac97471bdb11fb3bf8f9747ac2d9bd",
+      "sha256": "bc9656afda8de46ab3c47546b56a4f9d5dc214c9e098a3d81b6cd6c027f614f2",
       "api_urls": [
         "https://api.z.ai/api/paas/v4"
       ],
@@ -7753,6 +7833,7 @@
         "remote_id": "zai",
         "template_owner": false,
         "default_model_ids": [
+          "glm-5.4",
           "glm-5.3",
           "glm-5.3-flash",
           "glm-5.3-flashx",
@@ -7764,6 +7845,38 @@
           "glm-5v-turbo"
         ],
         "models": [
+          {
+            "id": "glm-5.4",
+            "name": "glm-5.4",
+            "max_input_length": 1000000,
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog",
+            "supports_tool_calling": true,
+            "supports_image": true,
+            "supports_audio": false,
+            "supports_video": true,
+            "released_at": "2026-11-23",
+            "billing": "paid",
+            "is_free": false,
+            "billing_source": "catalog",
+            "thinking_control": {
+              "kind": "effort",
+              "efforts": [
+                "low",
+                "high",
+                "max"
+              ],
+              "supports_off": false,
+              "wire": "compat_effort"
+            },
+            "capability_provenance": {
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-5.4",
+                "updated_at": "2026-11-24"
+              }
+            }
+          },
           {
             "id": "glm-5.3",
             "name": "glm-5.3",
@@ -8036,7 +8149,7 @@
     },
     "zhipu-intl-codingplan": {
       "path": "providers/zhipu-intl-codingplan.json",
-      "sha256": "6f064feac35c694feac9cda5a8af5dbf929b407fc97f822511c0c32a559996e5",
+      "sha256": "7f73705045f8417256df877655e8227c409cac9763e8914b58d9d7856c2ac10d",
       "api_urls": [
         "https://api.z.ai/api/coding/paas/v4"
       ],
@@ -8048,6 +8161,7 @@
         "remote_id": "zai-coding-plan",
         "template_owner": false,
         "default_model_ids": [
+          "glm-5.4",
           "glm-5.3",
           "glm-5.3-flash",
           "glm-4.7-flash",
@@ -8058,6 +8172,44 @@
           "glm-5v-turbo"
         ],
         "models": [
+          {
+            "id": "glm-5.4",
+            "name": "glm-5.4",
+            "max_input_length": 1000000,
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog",
+            "supports_tool_calling": true,
+            "supports_image": true,
+            "supports_audio": false,
+            "supports_video": true,
+            "released_at": "2026-11-23",
+            "billing": "paid",
+            "is_free": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/devpack/overview",
+                "updated_at": "2026-11-24",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-5.4",
+                "updated_at": "2026-11-24"
+              }
+            },
+            "thinking_control": {
+              "kind": "effort",
+              "efforts": [
+                "low",
+                "high",
+                "max"
+              ],
+              "supports_off": false,
+              "wire": "compat_effort"
+            }
+          },
           {
             "id": "glm-5.3",
             "name": "glm-5.3",
@@ -8146,8 +8298,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 200000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -8159,7 +8310,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5",
@@ -8172,8 +8325,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 204800,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -8185,7 +8337,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5.2",
@@ -8229,8 +8383,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 200000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -8242,7 +8395,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "glm-5-turbo",
@@ -8286,8 +8441,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
+            "max_input_length": 200000,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -8299,7 +8453,9 @@
                 "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
-            }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog"
           }
         ]
       },
