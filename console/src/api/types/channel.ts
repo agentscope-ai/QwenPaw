@@ -51,6 +51,7 @@ export interface FeishuConfig extends BaseChannelConfig {
   domain?: "feishu" | "lark";
   streaming_enabled?: boolean;
   share_session_in_group?: boolean;
+  ignore_mention_all?: boolean;
   auto_collapse_thinking?: boolean;
 }
 
