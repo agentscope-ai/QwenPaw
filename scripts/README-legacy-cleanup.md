@@ -71,6 +71,10 @@ existing migration logic as online access.
 The stored channel is preserved exactly: ACP uses `""`, not `console` or
 `acp`. Conflicting ChatSpec/catalog identities are reported, not merged.
 
+Preview and execution both check surviving provider bindings against the
+failed import before reporting it recoverable. Execution rechecks under the
+reset owner before deletion. Preview releases each JSON snapshot after its
+conversation is checked instead of retaining the online migration cache.
 Preview does not initialize writable catalog services. Orphan legacy files with
 no registered chat identity are not guessed or automatically registered.
 Results include action, elapsed time, DB+WAL sizes and success/error per chat.

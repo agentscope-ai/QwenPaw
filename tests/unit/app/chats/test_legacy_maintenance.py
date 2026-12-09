@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Offline maintenance uses the online migration contract."""
 
+import gc
 import json
+import weakref
 import runpy
 import sys
 from pathlib import Path
@@ -123,7 +125,20 @@ async def test_batch_maintenance_continues_after_missing_source(
 
 
 @pytest.mark.asyncio
-async def test_native_backend_preflight_does_not_delete_import(tmp_path):
+@pytest.mark.parametrize(
+    ("provider", "source"),
+    [
+        ("codex", "present"),
+        ("codex", "missing"),
+        ("qoder", "missing"),
+        ("qoder", "changed"),
+    ],
+)
+async def test_native_backend_preflight_does_not_delete_import(
+    tmp_path,
+    provider,
+    source,
+):
     chat = ChatSpec(id="chat", session_id="session", user_id="", channel="")
     (tmp_path / "chats.json").write_text(
         ChatsFile(chats=[chat]).model_dump_json(),
@@ -133,7 +148,8 @@ async def test_native_backend_preflight_does_not_delete_import(tmp_path):
     (legacy / "session.json").write_text('{"agent": {}}')
     bindings = tmp_path / "harnesses"
     bindings.mkdir()
-    (bindings / "codex_sessions.json").write_text('{"session": "thread"}')
+    binding_path = bindings / (provider + "_sessions.json")
+    binding_path.write_text('{"session": "thread"}')
     catalog = TranscriptCatalog(tmp_path)
     try:
         catalog.record_legacy_migration(
@@ -141,14 +157,30 @@ async def test_native_backend_preflight_does_not_delete_import(tmp_path):
             user_id="",
             channel="",
         )
+        session = DatabaseSession(catalog=catalog, legacy_save_dir=str(legacy))
+        session._import_legacy_provider_binding(
+            session_id="session",
+            user_id="",
+            channel="",
+        )
     finally:
         catalog.close()
+    if source == "missing":
+        binding_path.unlink()
+    elif source == "changed":
+        binding_path.write_text('{"session": "other-thread"}')
     path = tmp_path / "transcripts" / "chat.db"
     before = path.read_bytes()
-    results = await maintain_workspace(tmp_path, chat_id="chat", apply=True)
-    assert results[0]["result"] == "error"
-    assert "online backend" in results[0]["error"]
-    assert path.read_bytes() == before
+    expected = "online backend" if source == "present" else "binding source"
+    for apply in (False, True):
+        results = await maintain_workspace(
+            tmp_path,
+            chat_id="chat",
+            apply=apply,
+        )
+        assert results[0]["result"] == "error"
+        assert expected in results[0]["error"]
+        assert path.read_bytes() == before
 
 
 @pytest.mark.asyncio
@@ -428,3 +460,38 @@ def test_unified_cleanup_script_rejects_invalid_selection(
     with pytest.raises(SystemExit) as exc:
         runpy.run_path(str(script), run_name="__main__")
     assert exc.value.code == 2
+
+
+@pytest.mark.asyncio
+async def test_batch_preview_releases_each_snapshot(tmp_path, monkeypatch):
+    chats = [
+        ChatSpec(id=str(i), session_id=str(i), user_id="", channel="")
+        for i in range(10)
+    ]
+    (tmp_path / "chats.json").write_text(
+        ChatsFile(chats=chats).model_dump_json(),
+    )
+    legacy = tmp_path / "sessions"
+    legacy.mkdir()
+    for chat in chats:
+        (legacy / (chat.session_id + ".json")).write_text(
+            '{"agent": {"state": {"context": []}}}',
+        )
+    snapshots = []
+    original = DatabaseSession._load_legacy_snapshot
+
+    async def load(session, **identity):
+        gc.collect()
+        assert all(ref() is None for ref in snapshots)
+        snapshot = await original(session, **identity)
+        snapshots.append(weakref.ref(snapshot))
+        return snapshot
+
+    monkeypatch.setattr(DatabaseSession, "_load_legacy_snapshot", load)
+    results = await maintain_workspace(tmp_path, all_chats=True)
+    assert len(snapshots) == 10
+    assert all(item["action"] == "migrate" for item in results)
+    assert all(item["result"] == "preview" for item in results)
+    gc.collect()
+    assert all(ref() is None for ref in snapshots)
+    assert not (tmp_path / "transcript_catalog.db").exists()

@@ -18,7 +18,7 @@ from filelock import FileLock
 from ...utils.io_utils import run_sync_io
 from ...utils.sqlite_uri import sqlite_uri
 from .legacy_cleanup import cleanup_database
-from .legacy_status import migration_status
+from .legacy_status import migration_status, validate_source_binding
 from .models import ChatSpec, ChatsFile, session_storage_identity
 from .session import DatabaseSession
 from .transcript_catalog import TranscriptCatalog, _find_session_row
@@ -254,6 +254,7 @@ async def _maintain_chat(workspace, chat, session, *, apply):
                 session,
                 status,
                 identity,
+                path=path,
                 apply=apply,
             )
         if apply:
@@ -268,16 +269,22 @@ async def _maintain_chat(workspace, chat, session, *, apply):
     return result
 
 
-async def _migrate_chat(session, status, identity, *, apply):
+async def _migrate_chat(session, status, identity, *, path, apply):
     """Preflight sources without starting external backend processes."""
     if status == "native":
         return "skip"
-    snapshot = await session.get_legacy_snapshot(**identity)
+    snapshot = (
+        await session.get_legacy_snapshot(**identity)
+        if apply
+        else await session._load_legacy_snapshot(**identity)
+    )
     if snapshot is None:
         if status == "incomplete":
             raise ValueError("legacy migration source missing")
         return "skip"
     binding = await run_sync_io(session._legacy_provider_binding, **identity)
+    if status == "incomplete" and path.is_file():
+        await run_sync_io(validate_source_binding, path, binding)
     if binding and binding.get("provider") == "codex":
         raise ValueError(
             "Codex migration needs the online backend "

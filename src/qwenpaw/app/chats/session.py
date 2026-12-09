@@ -569,7 +569,7 @@ class DatabaseSession:
     ) -> None:
         # A missing catalog permits source-only offline previews.
         self._backend_runtime = backend_runtime
-        self._catalog = catalog
+        self._optional_catalog = catalog
         self._legacy_save_dir = Path(legacy_save_dir)
         self._history_db_filename = history_db_filename
         self._migration_lock = asyncio.Lock()
@@ -582,6 +582,13 @@ class DatabaseSession:
             asyncio.Task[LegacyConversationSnapshot | None],
         ] = {}
         self._deleted_sessions: set[tuple[str, str, str]] = set()
+
+    @property
+    def _catalog(self) -> "TranscriptCatalog":
+        """Require storage for operations beyond source-only preview."""
+        if self._optional_catalog is None:
+            raise RuntimeError("source-only session has no transcript catalog")
+        return self._optional_catalog
 
     async def _legacy_path(
         self,
