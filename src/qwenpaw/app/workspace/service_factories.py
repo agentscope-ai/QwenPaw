@@ -51,11 +51,9 @@ async def create_transcript_service(ws, service, publish):
 
 def transcript_service_reuse_compatible(ws, store) -> bool:
     """A running storage selection cannot be switched during hot reload."""
-    from ...config.config import SessionStorageConfig
     from ...exceptions import ConfigurationException
 
-    selected = getattr(store, "selection", SessionStorageConfig())
-    if selected != ws.config.session_storage:
+    if store.selection != ws.config.session_storage:
         raise ConfigurationException(
             "Changing session storage requires stopping the workspace first; "
             "restart QwenPaw after configuring and migrating the target backend.",

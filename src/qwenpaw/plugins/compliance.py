@@ -130,6 +130,24 @@ PUBLIC_API = MappingProxyType(
             "DoctorResult",
         ),
         "qwenpaw.plugins.extensions": ("ExtensionPoint",),
+        "qwenpaw.plugins.session_storage": (
+            "SESSION_STORAGE",
+            "SESSION_STORAGE_API_VERSION",
+            "SessionStorageContext",
+            "SessionStorageSpec",
+            "SessionStorage",
+            "SessionStorageError",
+            "TranscriptReader",
+            "TranscriptWriter",
+            "RuntimeSnapshot",
+            "TranscriptCursor",
+            "TranscriptPage",
+            "TranscriptUserMessage",
+            "TranscriptUserMessagePage",
+            "TranscriptMessage",
+            "ChatSpec",
+            "TurnStatus",
+        ),
         "qwenpaw.plugins.hooks": (
             "HookPhase",
             "HookSpec",
@@ -449,6 +467,7 @@ _EXPORT_VERSIONS = {
             "qwenpaw.plugins.cli",
             "qwenpaw.plugins.doctor",
             "qwenpaw.plugins.extensions",
+            "qwenpaw.plugins.session_storage",
         )
         for name in PUBLIC_API[module]
     },

@@ -12,8 +12,12 @@ from typing import Any
 
 from ...config.config import SessionStorageConfig
 from ...exceptions import ConfigurationException
-from ...plugins.session_storage import SESSION_STORAGE, SessionStorageContext
-from .storage_contracts import SessionStorage
+from ...plugins.session_storage import (
+    SESSION_STORAGE,
+    SESSION_STORAGE_API_VERSION,
+    SessionStorageContext,
+)
+from .storage_contracts import SelectedSessionStorage, SessionStorage
 from .transcript_catalog import TranscriptCatalog
 
 
@@ -21,9 +25,18 @@ def storage_config(workspace_dir: str | Path) -> SessionStorageConfig:
     """Read selection without loading a plugin or creating any storage."""
     try:
         raw = json.loads((Path(workspace_dir) / "agent.json").read_bytes())
+        if not isinstance(raw, dict):
+            raise ValueError("Agent configuration must be an object")
+        return SessionStorageConfig.model_validate(
+            raw.get("session_storage", {}),
+        )
     except FileNotFoundError:
         return SessionStorageConfig()
-    return SessionStorageConfig.model_validate(raw.get("session_storage", {}))
+    except (OSError, ValueError, TypeError):
+        # Parser and validation errors can include credentials from options.
+        raise ConfigurationException(
+            f"Invalid session storage configuration in {Path(workspace_dir) / 'agent.json'}",
+        ) from None
 
 
 def _provider(config: SessionStorageConfig):
@@ -53,7 +66,7 @@ class PluginSessionStorage:
 
     def __init__(self, backend, config, reference, workspace_dir, registry):
         self._backend = backend
-        self.selection = config.model_copy(deep=True)
+        self._selection = config.model_copy(deep=True)
         self.owner_plugin_id = reference.plugin_id
         self.workspace_dir = Path(workspace_dir).resolve()
         self._registry = registry
@@ -62,6 +75,11 @@ class PluginSessionStorage:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._backend, name)
+
+    @property
+    def selection(self) -> SessionStorageConfig:
+        """Return the host-owned selection, isolated from caller mutation."""
+        return self._selection.model_copy(deep=True)
 
     def close(self) -> None:
         """Retain ownership on failure so shutdown/unload can be retried."""
@@ -86,7 +104,7 @@ def create_transcript_catalog(
     recover_orphaned_turns: bool = True,
     recover_on_open: bool = True,
     config: SessionStorageConfig | None = None,
-) -> SessionStorage:
+) -> SelectedSessionStorage:
     """Create an owned instance; never fall back from a selected provider."""
     selected = config if config is not None else storage_config(workspace_dir)
     if selected.backend == "sqlite":
@@ -95,7 +113,6 @@ def create_transcript_catalog(
             recover_orphaned_turns=recover_orphaned_turns,
             recover_on_open=recover_on_open,
         )
-        catalog.selection = selected.model_copy(deep=True)
         return catalog
 
     from jsonschema import Draft202012Validator, ValidationError
@@ -103,6 +120,14 @@ def create_transcript_catalog(
 
     reference = _provider(selected)
     with reference.sync_invocation() as spec:
+        if (
+            type(spec.api_version) is not int
+            or spec.api_version != SESSION_STORAGE_API_VERSION
+        ):
+            raise ConfigurationException(
+                f"Session storage '{selected.backend}' requires an unsupported "
+                "API version; this host supports version 1",
+            )
         Draft202012Validator.check_schema(spec.config_schema)
         try:
             Draft202012Validator(spec.config_schema).validate(selected.options)
@@ -148,7 +173,9 @@ def create_transcript_catalog(
         return managed
 
 
-def live_session_storage(workspace_dir: str | Path):
+def live_session_storage(
+    workspace_dir: str | Path,
+) -> SelectedSessionStorage | None:
     """Resolve active ownership without opening a second writer."""
     from ...plugins.registry import PluginRegistry
 
@@ -159,6 +186,34 @@ def live_session_storage(workspace_dir: str | Path):
             if store is not None:
                 return store
     return None
+
+
+def open_secondary_storage(
+    workspace_dir: str | Path,
+) -> tuple[SessionStorage, bool]:
+    """Borrow live storage, or own a non-recovering SQLite fallback.
+
+    Plugin instances are constructed only by workspace startup after dependency
+    admission. A secondary consumer must never start another plugin writer.
+    The boolean tells the caller whether it must close the returned instance.
+    """
+    live = live_session_storage(workspace_dir)
+    if live is not None:
+        return live, False
+    selection = storage_config(workspace_dir)
+    if selection.backend != "sqlite":
+        raise ConfigurationException(
+            "Start the workspace before accessing plugin session storage",
+        )
+    return (
+        create_transcript_catalog(
+            workspace_dir,
+            config=selection,
+            recover_orphaned_turns=False,
+            recover_on_open=False,
+        ),
+        True,
+    )
 
 
 def resolve_recall_path(workspace_dir: str | Path, **identity) -> Path | None:

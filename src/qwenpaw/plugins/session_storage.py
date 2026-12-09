@@ -11,7 +11,76 @@ from typing import TYPE_CHECKING, Any, Callable
 from .extensions import ExtensionPoint
 
 if TYPE_CHECKING:
-    from ..app.chats.storage_contracts import SessionStorage
+    from ..schemas import Message as TranscriptMessage
+    from ..app.chats.models import ChatSpec
+    from ..app.chats.storage_contracts import (
+        SessionStorage,
+        SessionStorageError,
+        TranscriptReader,
+        TranscriptWriter,
+    )
+    from ..app.chats.transcript_models import (
+        RuntimeSnapshot,
+        TranscriptCursor,
+        TranscriptPage,
+        TranscriptUserMessage,
+        TranscriptUserMessagePage,
+        TurnStatus,
+    )
+
+SESSION_STORAGE_API_VERSION = 1
+
+__all__ = [
+    "SESSION_STORAGE",
+    "SESSION_STORAGE_API_VERSION",
+    "SessionStorageContext",
+    "SessionStorageSpec",
+    "SessionStorage",
+    "SessionStorageError",
+    "TranscriptReader",
+    "TranscriptWriter",
+    "RuntimeSnapshot",
+    "TranscriptCursor",
+    "TranscriptPage",
+    "TranscriptUserMessage",
+    "TranscriptUserMessagePage",
+    "TranscriptMessage",
+    "ChatSpec",
+    "TurnStatus",
+]
+
+
+def __getattr__(name: str):
+    """Expose contract types without importing chat services during discovery."""
+    if name == "TranscriptMessage":
+        from ..schemas import Message
+
+        return Message
+    if name == "ChatSpec":
+        from ..app.chats.models import ChatSpec
+
+        return ChatSpec
+    if name in {
+        "SessionStorage",
+        "SessionStorageError",
+        "TranscriptReader",
+        "TranscriptWriter",
+    }:
+        from ..app.chats import storage_contracts
+
+        return getattr(storage_contracts, name)
+    if name in {
+        "RuntimeSnapshot",
+        "TranscriptCursor",
+        "TranscriptPage",
+        "TranscriptUserMessage",
+        "TranscriptUserMessagePage",
+        "TurnStatus",
+    }:
+        from ..app.chats import transcript_models
+
+        return getattr(transcript_models, name)
+    raise AttributeError(name)
 
 
 class SessionStorageInUseError(RuntimeError):
@@ -45,6 +114,7 @@ class SessionStorageSpec:
             "additionalProperties": False,
         },
     )
+    api_version: int = SESSION_STORAGE_API_VERSION
 
     def __post_init__(self):
         if not callable(self.create) or iscoroutinefunction(self.create):
