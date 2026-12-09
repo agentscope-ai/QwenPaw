@@ -11,6 +11,7 @@ Example:
 import asyncio
 import base64
 from collections import defaultdict, deque
+from io import BytesIO
 import hashlib
 import logging
 import os
@@ -21,6 +22,7 @@ from typing import List, Sequence, Tuple, Type, Any, Union, Optional
 from urllib.parse import urlparse
 
 import httpx
+from PIL import Image, UnidentifiedImageError
 from agentscope.formatter import (
     DashScopeChatFormatter,
     FormatterBase,
@@ -47,6 +49,7 @@ from .utils.message_request_normalizer import (
 from .utils.image_freezing import MAX_SNAPSHOT_IMAGE_BYTES
 from ..exceptions import ProviderError, ModelFormatterError
 from ..providers import ProviderManager
+from ..providers.capability_baseline import get_provider_max_image_side
 from ..providers.provider import ModelInfo, agent_thinking_level
 from ..providers.hub_managed import (
     PROVIDER_ID,
@@ -62,6 +65,7 @@ from ..providers.capping_formatter import (
     CappingFormatterMixin,
     MAX_IMAGE_SIDE,
     MAX_INLINE_MEDIA_BYTES,
+    MAX_TOTAL_INLINE_MEDIA_BYTES,
     SEEN_MEDIA_KEYS as _FORMATTER_SEEN_MEDIA_KEYS,
     inline_media_size as _inline_media_size,
     media_dedup_key as _anthropic_media_dedup_key,
@@ -720,6 +724,60 @@ async def _normalize_messages_for_formatter(
     max_image_side = int(
         getattr(formatter_instance, "max_image_side", MAX_IMAGE_SIDE),
     )
+    # A tall screenshot is only cut into tiles when the whole group fits the
+    # per-request media budget. Without passing it here the tiling pass would
+    # produce tiles the formatter then drops from the front, sending the
+    # second half of the page and losing the first.
+    configured_total = int(
+        getattr(
+            formatter_instance,
+            "max_total_bytes",
+            MAX_TOTAL_INLINE_MEDIA_BYTES,
+        ),
+    )
+    # The formatter disables the budget with 0 and checks ``<= 0`` itself.
+    # Passing that 0 down made the tiling pass read it as a literal zero-byte
+    # budget — the first tile never fit, tiling was refused, and the image
+    # fell back to one scaled copy, losing the readability it was cut for.
+    cumulative_total_bytes = configured_total if configured_total > 0 else None
+    max_total_bytes = cumulative_total_bytes
+    # After a refusal the recovery path tightens the formatter's limits. The
+    # retry must carry less media than the refused request. Its totals are
+    # measured after dedup in ``format()``, and tiling is disabled while a
+    # retry budget is active: a smaller side can split one image into a
+    # larger group, while a single-image downscale reduces the measured
+    # quantities.
+    retry_total_bytes = getattr(
+        formatter_instance,
+        "_qwenpaw_media_retry_total_bytes",
+        0,
+    )
+    if (
+        isinstance(retry_total_bytes, int)
+        and not isinstance(retry_total_bytes, bool)
+        and retry_total_bytes > 0
+    ):
+        max_total_bytes = (
+            retry_total_bytes
+            if max_total_bytes is None
+            else min(max_total_bytes, retry_total_bytes)
+        )
+    retry_total_pixels = getattr(
+        formatter_instance,
+        "_qwenpaw_media_retry_total_pixels",
+        0,
+    )
+    if not (
+        isinstance(retry_total_pixels, int)
+        and not isinstance(retry_total_pixels, bool)
+        and retry_total_pixels > 0
+    ):
+        retry_total_pixels = None
+    retry_budget = (
+        isinstance(retry_total_bytes, int)
+        and not isinstance(retry_total_bytes, bool)
+        and retry_total_bytes > 0
+    ) or retry_total_pixels is not None
     observed_sides: list[int] = []
     normalized_msgs = await normalize_messages_for_model_request_async(
         msgs,
@@ -729,6 +787,11 @@ async def _normalize_messages_for_formatter(
         strip_video=strip_video,
         max_bytes=max_bytes,
         max_side=max_image_side,
+        max_total_bytes=max_total_bytes,
+        max_total_pixels=retry_total_pixels,
+        cumulative_total_bytes=cumulative_total_bytes,
+        retry_budget=retry_budget,
+        dedup_media=is_anthropic_formatter,
         observed_sides=observed_sides,
     )
     # Remember the largest image this request actually carried. A rejection
@@ -952,6 +1015,83 @@ def _max_wire_image_bytes(value: Any) -> int:
 
     _walk(value)
     return largest
+
+
+def _wire_image_payload(block: dict) -> tuple[str, str]:
+    """Return ``(media_type, payload)`` for one formatted media block."""
+    media_type = ""
+    payload = ""
+    source = block.get("source")
+    if isinstance(source, dict):
+        media_type = str(source.get("media_type") or "")
+        payload = str(source.get("data") or "")
+    if not media_type:
+        inline = block.get("inline_data") or block.get("file_data")
+        if isinstance(inline, dict):
+            media_type = str(inline.get("mime_type") or "")
+            payload = str(inline.get("data") or "")
+    if not media_type:
+        image_url = block.get("image_url")
+        if isinstance(image_url, str):
+            media_type, payload = _split_data_url(image_url)
+        elif isinstance(image_url, dict):
+            media_type, payload = _split_data_url(
+                str(image_url.get("url") or ""),
+            )
+    return media_type, payload
+
+
+def _wire_image_totals(value: Any) -> tuple[int, int]:
+    """Return ``(bytes, pixels)`` of the images actually on the wire.
+
+    Runs on the final formatted payload, after dedup and the per-request
+    media budget have removed blocks. Recording the pre-format totals made a
+    retry budget look smaller than the request the provider refused: four
+    identical images collapse to one, but their pre-dedup bytes still
+    counted against the retry.
+    """
+    total_bytes = 0
+    total_pixels = 0
+
+    def _add(block: dict) -> None:
+        nonlocal total_bytes, total_pixels
+        media_type, payload = _wire_image_payload(block)
+        if not media_type.startswith("image/") or not payload:
+            return
+        try:
+            raw = base64.b64decode(payload, validate=True)
+        except (ValueError, TypeError):
+            return
+        total_bytes += len(raw)
+        try:
+            with Image.open(BytesIO(raw)) as image:
+                total_pixels += image.width * image.height
+        except (
+            Image.DecompressionBombError,
+            OSError,
+            UnidentifiedImageError,
+            ValueError,
+        ):
+            pass
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, list):
+            for item in node:
+                _walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("type") in _WIRE_MEDIA_BLOCK_TYPES:
+            _add(node)
+            return
+        if any(key in node for key in _WIRE_MEDIA_CONTAINER_KEYS):
+            _add(node)
+            return
+        for item in node.values():
+            _walk(item)
+
+    _walk(value)
+    return total_bytes, total_pixels
 
 
 def _count_wire_media_blocks(value: Any) -> int:
@@ -2107,6 +2247,8 @@ def _create_file_block_support_formatter(
             self._qwenpaw_last_wire_media_count = 0
             self._qwenpaw_last_wire_audio_count = 0
             self._qwenpaw_last_wire_video_count = 0
+            self._qwenpaw_last_wire_total_image_bytes = 0
+            self._qwenpaw_last_wire_total_image_pixels = 0
 
             def _battr(block, key, default=None):
                 """Get attribute from dict or Pydantic block."""
@@ -2369,6 +2511,94 @@ def _create_file_block_support_formatter(
             self._qwenpaw_last_wire_video_count = _count_wire_video_blocks(
                 wire_messages,
             )
+            # Dedup and the per-request media budget have already removed
+            # blocks, so these are the totals the provider will actually
+            # receive. A retry budget must use them, not the pre-format
+            # normalization totals (four identical images become one).
+            total_image_bytes, total_image_pixels = _wire_image_totals(
+                wire_messages,
+            )
+            self._qwenpaw_last_wire_total_image_bytes = total_image_bytes
+            self._qwenpaw_last_wire_total_image_pixels = total_image_pixels
+            retry_bytes = getattr(
+                self,
+                "_qwenpaw_media_retry_total_bytes",
+                0,
+            )
+            retry_pixels = getattr(
+                self,
+                "_qwenpaw_media_retry_total_pixels",
+                0,
+            )
+            must_shrink = bool(
+                getattr(self, "_qwenpaw_media_retry_must_shrink", False),
+            )
+            over_bytes = (
+                isinstance(retry_bytes, int)
+                and not isinstance(retry_bytes, bool)
+                and retry_bytes > 0
+                and (
+                    total_image_bytes > retry_bytes
+                    or (must_shrink and total_image_bytes >= retry_bytes)
+                )
+            )
+            over_pixels = (
+                isinstance(retry_pixels, int)
+                and not isinstance(retry_pixels, bool)
+                and retry_pixels > 0
+                and (
+                    total_image_pixels > retry_pixels
+                    or (must_shrink and total_image_pixels >= retry_pixels)
+                )
+            )
+            if over_bytes or over_pixels:
+                # The final wire is the only place that knows the truth after
+                # dedup and budget drops. Before deleting media, retry with a
+                # smaller side so space released by another image can be
+                # reused; a fixed per-image share cannot borrow it.
+                attempts = getattr(
+                    self,
+                    "_qwenpaw_media_retry_reshrink_attempts",
+                    0,
+                )
+                side = getattr(self, "max_image_side", 0)
+                if attempts < 2 and isinstance(side, int) and side > 1:
+                    logger.warning(
+                        "Retry media payload is still over budget (bytes %d "
+                        "vs %d, pixels %d vs %d); retrying at side=%d.",
+                        total_image_bytes,
+                        retry_bytes if isinstance(retry_bytes, int) else 0,
+                        total_image_pixels,
+                        retry_pixels if isinstance(retry_pixels, int) else 0,
+                        max(1, side // 2),
+                    )
+                    previous_side = side
+                    self._qwenpaw_media_retry_reshrink_attempts = attempts + 1
+                    self.max_image_side = max(1, side // 2)
+                    try:
+                        return await self.format(msgs)
+                    finally:
+                        self.max_image_side = previous_side
+                        self._qwenpaw_media_retry_reshrink_attempts = attempts
+                logger.warning(
+                    "Retry media payload did not shrink below the refused "
+                    "request (bytes %d vs %d, pixels %d vs %d); dropping "
+                    "media for this attempt.",
+                    total_image_bytes,
+                    retry_bytes if isinstance(retry_bytes, int) else 0,
+                    total_image_pixels,
+                    retry_pixels if isinstance(retry_pixels, int) else 0,
+                )
+                previous_strip = getattr(
+                    self,
+                    "_qwenpaw_force_strip_media",
+                    False,
+                )
+                self._qwenpaw_force_strip_media = True
+                try:
+                    return await self.format(msgs)
+                finally:
+                    self._qwenpaw_force_strip_media = previous_strip
             return wire_messages
 
         def convert_tool_result_to_string(
@@ -2947,6 +3177,23 @@ def _create_formatter_instance(
     # relay_reasoning_content, etc.) from the provider-constructed
     # formatter so they are not silently reset to defaults.
     kwargs: dict[str, Any] = base_formatter.model_dump()
+    # The capability catalog knows what each provider accepts for one image.
+    # Apply it only when the provider did not set the field itself: an
+    # explicit configuration always outranks the catalog, and field identity
+    # (not the value) is what distinguishes the two — a provider that chose
+    # 8192 on purpose must not be overridden just because 8192 is also the
+    # default.
+    catalog_side = get_provider_max_image_side(
+        provider_id,
+        str(getattr(model, "model", "") or ""),
+    )
+    if (
+        catalog_side
+        and hasattr(base_formatter, "max_image_side")
+        and "max_image_side"
+        not in getattr(base_formatter, "model_fields_set", set())
+    ):
+        kwargs["max_image_side"] = catalog_side
     # OpenAI / Gemini wire formats can't carry image bytes inside tool
     # results — promote them into a follow-up user message instead.
     # Anthropic format keeps images in tool_result natively, so no
