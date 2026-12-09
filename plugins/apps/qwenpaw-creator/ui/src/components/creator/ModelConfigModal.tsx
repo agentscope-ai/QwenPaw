@@ -248,7 +248,7 @@ const LLM_PROTOCOL_FALLBACK_MODELS: Record<string, string[]> = {
 const TEXT_DEFAULT_MODEL = "qwen4-max";
 
 function textDefaultModel(protocol: string): string {
-  const lowered = (protocol || "").casefold();
+  const lowered = (protocol || "").toLowerCase();
   if (lowered.includes("dashscope") || lowered.includes("agentscope")) {
     return TEXT_DEFAULT_MODEL;
   }

@@ -50,6 +50,8 @@ ENV QWENPAW_ENABLED_CHANNELS=${QWENPAW_ENABLED_CHANNELS}
 
 ARG DEBIAN_FRONTEND=noninteractive
 
+# ffmpeg/ffprobe serve Creator's cutting, probing and replica pipeline;
+# libgeos-dev backs geopandas/GEOS for GIS inputs (same list as the plugin image).
 RUN apt-get update && apt-get install -y --fix-missing \
     ca-certificates \
     curl  \
@@ -67,6 +69,8 @@ RUN apt-get update && apt-get install -y --fix-missing \
     dbus-x11 \
     fonts-wqy-zenhei \
     fonts-wqy-microhei \
+    ffmpeg \
+    libgeos-dev \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && apt-get clean

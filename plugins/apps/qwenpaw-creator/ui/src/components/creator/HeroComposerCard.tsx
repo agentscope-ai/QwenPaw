@@ -93,6 +93,7 @@ export default function HeroComposerCard() {
     missingRequiredModels,
     hasMissingModels,
     isVideoEdit,
+    isGenericReplica,
     canLaunch,
     launchHint,
     handleLaunch,
@@ -172,7 +173,11 @@ export default function HeroComposerCard() {
               }
             }}
             autoSize={{ minRows: 2, maxRows: 10 }}
-            placeholder={t(SCENARIO_TERMS[scenario].descriptionKey)}
+            placeholder={
+              isGenericReplica
+                ? t("home.genericReplicaHint")
+                : t(SCENARIO_TERMS[scenario].descriptionKey)
+            }
             className="!border-none !bg-transparent !px-4 !pb-2 !pt-3 !text-sm !leading-6 !shadow-none focus:!shadow-none"
           />
 
