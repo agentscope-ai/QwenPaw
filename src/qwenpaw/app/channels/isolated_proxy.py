@@ -71,6 +71,7 @@ from qwenpaw.utils.io_utils import (
 )
 from qwenpaw.utils.outbound_media import update_outbound_media
 from .base import BaseChannel
+from .config_apply import HOST_ONLY_HOT_APPLY_FIELDS
 from .process_supervisor import ChannelCallUnknown, ChannelProcess, LaunchSpec
 from .renderer import ChannelDisplayConfig
 
@@ -443,6 +444,10 @@ class IsolatedChannelProxy(BaseChannel):
                     self._launch_spec,
                     generation=generation + 1,
                 )
+            runtime_spec = replace(
+                self._launch_spec,
+                verify_source_digest=False,
+            )
             try:
                 if self._owner_registry is not None:
                     from ...plugins.dependency_gate import (
@@ -454,7 +459,7 @@ class IsolatedChannelProxy(BaseChannel):
 
                     async def audit():
                         return (
-                            await self.channel_process.audit(self._launch_spec)
+                            await self.channel_process.audit(runtime_spec)
                         ).snapshot
 
                     await admit_shared_dependencies(
@@ -476,7 +481,7 @@ class IsolatedChannelProxy(BaseChannel):
                     )
                 self.last_stop_result = None
                 self._state_closed = False
-                await self.channel_process.start(self._launch_spec)
+                await self.channel_process.start(runtime_spec)
             finally:
                 if (
                     self._owner_registry is not None
@@ -545,6 +550,42 @@ class IsolatedChannelProxy(BaseChannel):
         except TimeoutError:
             failed("timeout")
             raise
+
+    async def apply_host_config_async(
+        self,
+        channel_cfg,
+        *,
+        show_tool_details: bool | None = None,
+    ) -> None:
+        """Atomically update verified host-only fields under ingress lock."""
+        if hasattr(channel_cfg, "model_dump"):
+            data = channel_cfg.model_dump()
+        elif isinstance(channel_cfg, dict):
+            data = dict(channel_cfg)
+        else:
+            data = dict(vars(channel_cfg))
+        async with self._ingress_lock:
+            self.apply_host_config(
+                data,
+                show_tool_details=show_tool_details,
+            )
+            updated_config = dict(self._launch_spec.config)
+            for key in HOST_ONLY_HOT_APPLY_FIELDS:
+                if key in data:
+                    updated_config[key] = data[key]
+            self._launch_spec = replace(
+                self._launch_spec,
+                config=updated_config,
+            )
+
+    async def force_stop_transport(self) -> None:
+        """Stop the worker transport to unblock shielded RPC calls on expiry."""
+        self._ingress_open = False
+        self.endpoint_service.fence()
+        self._text_merge_stopping = True
+        if self._admission_wakeup is not None:
+            self._admission_wakeup()
+        await self.channel_process.stop()
 
     async def stop(self):
         self.last_stop_result = None

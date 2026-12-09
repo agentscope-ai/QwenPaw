@@ -225,6 +225,37 @@ class AgentConfigWatcher:
             )
             return
 
+        apply_change = getattr(manager, "apply_agent_config_change", None)
+        if callable(apply_change):
+            logger.info(
+                f"AgentConfigWatcher ({self._agent_id}): "
+                f"config changed, dispatching unified config apply "
+                f"(channels: {old_channels_hash} -> {new_channels_hash}, "
+                f"heartbeat: {old_heartbeat_hash} -> {new_heartbeat_hash})",
+            )
+            outcome = "failed"
+            try:
+                outcome = await apply_change(
+                    self._agent_id,
+                    reason="watcher",
+                    agent_config=agent_config,
+                )
+            except Exception:
+                logger.exception(
+                    f"AgentConfigWatcher ({self._agent_id}): "
+                    f"apply_agent_config_change failed",
+                )
+            if outcome == "reloaded":
+                self._disabled = True
+            elif (
+                outcome == "failed"
+                and self._task is asyncio.current_task()
+                and manager.get_loaded_agent(self._agent_id) is self._workspace
+            ):
+                self._last_channels_hash = old_channels_hash
+                self._last_heartbeat_hash = old_heartbeat_hash
+            return
+
         self._disabled = True
 
         logger.info(

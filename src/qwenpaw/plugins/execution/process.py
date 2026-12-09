@@ -133,6 +133,8 @@ class PluginProcess:
     component_states = {"starting", "ready", "failed", "stopped"}
     startup_errors = {
         "SOURCE_REVISION_MISMATCH",
+        "DESCRIPTOR_CHANGED",
+        "REQUIREMENTS_CHANGED",
         "DESCRIPTOR_OUTSIDE_CODE_ROOT",
         "IDENTITY_MISMATCH",
         "DEPENDENCY_PATH_INVALID",
