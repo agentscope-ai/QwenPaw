@@ -76,28 +76,22 @@ $QWENPAW_SECRET_DIR/                       # 默认 ~/.qwenpaw.secret
 
 **其他配置：**
 
-| 变量                                   | 默认值         | 说明                                                                                                             |
-| -------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `QWENPAW_LOG_LEVEL`                    | `info`         | 日志级别（`debug` / `info` / `warning` / `error` / `critical`）                                                  |
-| `QWENPAW_LOG_MAX_SIZE`                 | `5MiB`         | 当前日志文件大小上限，支持字节数及 `10MB`、`1GiB` 等后缀                                                         |
-| `QWENPAW_LOG_MAX_BACKUPS`              | `3`            | 保留的轮转日志份数；设为 `0` 时不保留备份                                                                        |
-| `QWENPAW_MEMORY_COMPACT_THRESHOLD`     | `100000`       | 触发记忆压缩的字符阈值                                                                                           |
-| `QWENPAW_MEMORY_COMPACT_KEEP_RECENT`   | `3`            | 压缩后保留的最近消息数                                                                                           |
-| `QWENPAW_MEMORY_COMPACT_RATIO`         | `0.7`          | 触发压缩的阈值比例（相对于上下文窗口大小）                                                                       |
-| `QWENPAW_REMOTE_IMAGE_DOWNLOAD_MAX_MB` | `50`           | `view_image` 远程图片下载上限（MiB）。接受任意正整数；非法值、`0` 或负数回退到默认值                             |
-| `QWENPAW_MAX_IMAGE_PIXELS`             | 未设置         | 请求时等比例缩放内联图片所使用的最大像素数（`宽 × 高`）。未设置、空值或 `0` 表示关闭；非法值或负数会返回配置错误 |
-| `QWENPAW_CONSOLE_STATIC_DIR`           | _（自动检测）_ | 控制台前端静态文件路径                                                                                           |
-| `QWENPAW_QUERY_ERROR_DUMP_DIR`         | _（系统临时目录）_ | `qwenpaw_query_error_*.json` 诊断文件的保存目录；不存在时自动创建                                            |
-| `QWENPAW_QUERY_ERROR_DUMP_MAX_FILES`   | `40`           | 该目录中保留的错误快照最大数量；设为 `0` 时不限制数量                                                          |
-| `QWENPAW_QUERY_ERROR_DUMP_MAX_TOTAL_MB` | `50`          | 保留的错误快照总容量上限（MiB）；设为 `0` 时不限制总容量                                                       |
-| `QWENPAW_QUERY_ERROR_DUMP_MAX_FILE_MB` | `8`            | 单个错误快照的大小上限（MiB）；超出时优先省略 `agent_state`；设为 `0` 时不限制单文件大小                       |
-| `QWENPAW_QUERY_ERROR_DUMP_MAX_AGE_DAYS` | `7`           | 错误快照的最长保留天数；设为 `0` 时不按时间清理                                                               |
-| `QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS` | `60` | 同一会话、同一错误的最小快照间隔（秒）；窗口内重复错误复用上一份快照；设为 `0` 时关闭限频                     |
-| `QWENPAW_QUERY_ERROR_DUMP_AGENT_STATE` | `true`         | 是否在错误快照中记录 `agent_state`；设为 `false` 时仅保留 traceback、异常和请求元数据                          |
+| 变量                                   | 默认值             | 说明                                                                                                             |
+| -------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `QWENPAW_LOG_LEVEL`                    | `info`             | 日志级别（`debug` / `info` / `warning` / `error` / `critical`）                                                  |
+| `QWENPAW_LOG_MAX_SIZE`                 | `5MiB`             | 当前日志文件大小上限，支持字节数及 `10MB`、`1GiB` 等后缀                                                         |
+| `QWENPAW_LOG_MAX_BACKUPS`              | `3`                | 保留的轮转日志份数；设为 `0` 时不保留备份                                                                        |
+| `QWENPAW_MEMORY_COMPACT_THRESHOLD`     | `100000`           | 触发记忆压缩的字符阈值                                                                                           |
+| `QWENPAW_MEMORY_COMPACT_KEEP_RECENT`   | `3`                | 压缩后保留的最近消息数                                                                                           |
+| `QWENPAW_MEMORY_COMPACT_RATIO`         | `0.7`              | 触发压缩的阈值比例（相对于上下文窗口大小）                                                                       |
+| `QWENPAW_REMOTE_IMAGE_DOWNLOAD_MAX_MB` | `50`               | `view_image` 远程图片下载上限（MiB）。接受任意正整数；非法值、`0` 或负数回退到默认值                             |
+| `QWENPAW_MAX_IMAGE_PIXELS`             | 未设置             | 请求时等比例缩放内联图片所使用的最大像素数（`宽 × 高`）。未设置、空值或 `0` 表示关闭；非法值或负数会返回配置错误 |
+| `QWENPAW_CONSOLE_STATIC_DIR`           | _（自动检测）_     | 控制台前端静态文件路径                                                                                           |
+| `QWENPAW_QUERY_ERROR_DUMP_DIR`         | _（系统临时目录）_ | 保存 `qwenpaw_query_error_*.json` 的目录，按需创建。                                                             |
+
+每次查询失败都会单独写一份快照，包含异常、调用栈、会话、用户、渠道、模型和请求参数，不含消息内容和智能体状态；需要会话内容时可用 `/dump_history` 导出。每次写入新快照后，QwenPaw 只保留最新的快照，最多 1000 份，总计最多 50 MiB。
 
 启用图片缩放后，如果需要缩放的图片无法处理，请求会返回明确错误，不会回退为发送原图。
-
-错误快照仅在查询失败时写出。默认保存在操作系统临时目录（`tempfile.gettempdir()`），与应用工作目录 `QWENPAW_WORKING_DIR` 无关；在 Windows 上通常是系统盘的用户 `%TEMP%`，即使业务数据位于其他磁盘。每次写入后会执行清理，即使最新快照本身超出总容量上限也会保留；非法的上限值会回退到默认值。单个快照超出 `MAX_FILE_MB` 时，按以下顺序裁剪：`agent_state` 摘要、trace 尾部、request 正文、剩余 `agent_state`，最后仅保留用于定位问题的字段。
 
 **LLM 流式超时：**
 

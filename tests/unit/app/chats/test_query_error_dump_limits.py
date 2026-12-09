@@ -1,34 +1,26 @@
 # -*- coding: utf-8 -*-
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
-"""Tests for the bounded retention policy of query error dumps."""
+"""Tests for the bounded content and retention of query error dumps."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from qwenpaw.app.chats import query_error_dump as dump_mod
-
-_LIMIT_ENVS = (
-    "QWENPAW_QUERY_ERROR_DUMP_DIR",
-    "QWENPAW_QUERY_ERROR_DUMP_MAX_FILES",
-    "QWENPAW_QUERY_ERROR_DUMP_MAX_TOTAL_MB",
-    "QWENPAW_QUERY_ERROR_DUMP_MAX_FILE_MB",
-    "QWENPAW_QUERY_ERROR_DUMP_MAX_AGE_DAYS",
-    "QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS",
-    "QWENPAW_QUERY_ERROR_DUMP_AGENT_STATE",
-)
+from qwenpaw.hooks.error.error_hook import ErrorNormalizeHook
+from qwenpaw.schemas import AgentRequest
 
 
 @pytest.fixture(autouse=True)
-def clean_limit_env(monkeypatch):
+def reset_dump_state(monkeypatch):
     """Keep every test independent from the ambient dump configuration."""
-    for name in _LIMIT_ENVS:
-        monkeypatch.delenv(name, raising=False)
-    dump_mod._recent_dumps.clear()
+    monkeypatch.delenv("QWENPAW_QUERY_ERROR_DUMP_DIR", raising=False)
 
 
 @pytest.fixture()
@@ -41,25 +33,16 @@ def dump_dir(monkeypatch, tmp_path):
     return target
 
 
-def _write_dump(agent=None, message="boom"):
+def _write_dump(message="boom", request=None, model_name=None):
     """Write one dump and return its path."""
-    result = None
     try:
         raise ValueError(message)
-    except BaseException as caught:  # noqa: BLE001 - mirrors prod usage
-        result = dump_mod.write_query_error_dump(
-            None,
+    except ValueError as caught:
+        return dump_mod.write_query_error_dump(
+            request,
             caught,
-            {"agent": agent},
+            model_name=model_name,
         )
-    return result
-
-
-def _disable_limits(monkeypatch):
-    """Turn off the retention limits so one test isolates one policy."""
-    monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILES", "0")
-    monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_TOTAL_MB", "0")
-    monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_AGE_DAYS", "0")
 
 
 def _make_dump(directory, name, size=10, age_seconds=0.0):
@@ -67,8 +50,8 @@ def _make_dump(directory, name, size=10, age_seconds=0.0):
     path = directory / f"qwenpaw_query_error_{name}.json"
     path.write_bytes(b"x" * size)
     if age_seconds:
-        old = time.time() - age_seconds
-        os.utime(path, (old, old))
+        stamp = time.time() - age_seconds
+        os.utime(path, (stamp, stamp))
     return path
 
 
@@ -77,67 +60,22 @@ def _read(path):
         return json.load(handle)
 
 
-class TestResolveLimits:
-    def test_defaults_are_used_when_unset(self):
-        policy = dump_mod._resolve_policy()
-        assert policy == dump_mod.DumpPolicy(
-            max_files=dump_mod.DEFAULT_MAX_FILES,
-            max_total_bytes=dump_mod.DEFAULT_MAX_TOTAL_MB * 1024**2,
-            max_file_bytes=dump_mod.DEFAULT_MAX_FILE_MB * 1024**2,
-            max_age_seconds=dump_mod.DEFAULT_MAX_AGE_DAYS * 86400,
-            min_interval_seconds=(dump_mod.DEFAULT_MIN_INTERVAL_SECONDS),
-            include_agent_state=True,
-        )
-
-    def test_environment_overrides_every_limit(self, monkeypatch):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILES", "3")
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_TOTAL_MB", "2")
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILE_MB", "1")
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_AGE_DAYS", "2")
-        monkeypatch.setenv(
-            "QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS",
-            "30",
-        )
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_AGENT_STATE", "false")
-        assert dump_mod._resolve_policy() == dump_mod.DumpPolicy(
-            max_files=3,
-            max_total_bytes=2 * 1024**2,
-            max_file_bytes=1 * 1024**2,
-            max_age_seconds=2 * 86400,
-            min_interval_seconds=30,
-            include_agent_state=False,
-        )
-
-    @pytest.mark.parametrize(
-        "value",
-        ["", "many", "-1", "1.5"],
-    )
-    def test_invalid_values_fall_back_to_defaults(self, monkeypatch, value):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILES", value)
-        policy = dump_mod._resolve_policy()
-        assert policy.max_files == dump_mod.DEFAULT_MAX_FILES
-
-    def test_zero_disables_a_limit(self, monkeypatch):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILES", "0")
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_AGE_DAYS", "0")
-        policy = dump_mod._resolve_policy()
-        assert policy.max_files == 0
-        assert policy.max_age_seconds == 0
+def _dumps(directory):
+    return list(directory.glob("qwenpaw_query_error_*.json"))
 
 
 class TestConfiguredDirectory:
-    def test_dump_lands_in_the_configured_directory(self, dump_dir):
-        path = _write_dump()
-        assert os.path.dirname(path) == str(dump_dir)
-
-    def test_directory_is_created_on_demand(self, monkeypatch, tmp_path):
+    def test_dump_lands_in_the_configured_directory(
+        self,
+        monkeypatch,
+        tmp_path,
+    ):
         target = tmp_path / "nested" / "dumps"
         monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_DIR", str(target))
 
         path = _write_dump()
 
-        assert os.path.isfile(path)
-        assert target.is_dir()
+        assert os.path.dirname(path) == str(target)
 
     def test_unusable_directory_falls_back_to_temp(
         self,
@@ -162,36 +100,22 @@ class TestConfiguredDirectory:
 
 
 class TestRetention:
-    def test_file_count_limit_keeps_the_newest(self, dump_dir, monkeypatch):
-        _disable_limits(monkeypatch)
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILES", "3")
-        for index in range(5):
+    def test_file_count_limit_keeps_the_newest(self, dump_dir):
+        for index in range(dump_mod._MAX_FILES + 2):
             _make_dump(dump_dir, f"old{index}", age_seconds=1000 - index)
 
         newest = _write_dump()
 
-        remaining = sorted(dump_dir.glob("qwenpaw_query_error_*.json"))
-        assert len(remaining) == 3
+        remaining = _dumps(dump_dir)
+        assert len(remaining) == dump_mod._MAX_FILES
         assert newest in [str(path) for path in remaining]
-
-    def test_age_limit_removes_expired_dumps(self, dump_dir, monkeypatch):
-        _disable_limits(monkeypatch)
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_AGE_DAYS", "1")
-        expired = _make_dump(dump_dir, "expired", age_seconds=10 * 86400)
-        fresh = _make_dump(dump_dir, "fresh", age_seconds=60)
-
-        _write_dump()
-
-        assert not expired.exists()
-        assert fresh.exists()
 
     def test_total_size_limit_removes_oldest_first(
         self,
         dump_dir,
         monkeypatch,
     ):
-        _disable_limits(monkeypatch)
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_TOTAL_MB", "1")
+        monkeypatch.setattr(dump_mod, "_MAX_TOTAL_BYTES", 1024**2)
         old = _make_dump(
             dump_dir,
             "old",
@@ -215,8 +139,7 @@ class TestRetention:
         dump_dir,
         monkeypatch,
     ):
-        _disable_limits(monkeypatch)
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILES", "1")
+        monkeypatch.setattr(dump_mod, "_MAX_FILES", 1)
         unrelated = dump_dir / "someone_elses_file.json"
         unrelated.write_text("{}", encoding="utf-8")
         lookalike = dump_dir / "notes_qwenpaw_query_error_.json"
@@ -228,281 +151,136 @@ class TestRetention:
         assert unrelated.exists()
         assert lookalike.exists()
 
-    def test_newest_dump_survives_even_over_the_total_budget(
+    def test_new_dump_counts_first_when_others_look_newer(
         self,
         dump_dir,
         monkeypatch,
     ):
-        _disable_limits(monkeypatch)
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_TOTAL_MB", "1")
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILES", "1")
-        old = _make_dump(dump_dir, "old", size=5 * 1024**2, age_seconds=600)
+        monkeypatch.setattr(dump_mod, "_MAX_FILES", 2)
+        for name in ("skewed_a", "skewed_b"):
+            _make_dump(dump_dir, name, age_seconds=-3600)
 
         newest = _write_dump()
 
-        assert os.path.isfile(newest)
-        assert not old.exists()
+        remaining = _dumps(dump_dir)
+        assert len(remaining) == 2
+        assert newest in [str(path) for path in remaining]
 
-    def test_a_burst_of_writes_is_still_bounded(
-        self,
-        dump_dir,
-        monkeypatch,
-    ):
-        _disable_limits(monkeypatch)
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILES", "2")
-        monkeypatch.setenv(
-            "QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS",
-            "0",
+
+class TestEveryFailureGetsItsOwnDump:
+    def test_users_sharing_a_session_get_their_own_dump(self, dump_dir):
+        alice = SimpleNamespace(session_id="group-1", user_id="alice")
+        bob = SimpleNamespace(session_id="group-1", user_id="bob")
+
+        alice_path = _write_dump(request=alice)
+        bob_path = _write_dump(request=bob)
+
+        assert alice_path != bob_path
+        assert len(_dumps(dump_dir)) == 2
+        assert _read(alice_path)["request_info"]["user_id"] == "alice"
+        assert _read(bob_path)["request_info"]["user_id"] == "bob"
+
+
+class TestRecordContents:
+    def _request(self, text="private message text"):
+        return AgentRequest(
+            session_id="cron:daily",
+            user_id="cron",
+            input=[
+                {
+                    "role": "user",
+                    "type": "message",
+                    "content": [{"type": "text", "text": text}],
+                },
+            ],
+            channel="console",
+            session_source="cron",
         )
 
-        for index in range(5):
-            assert _write_dump(message=f"failure {index}")
-
-        assert len(list(dump_dir.glob("qwenpaw_query_error_*.json"))) == 2
-
-
-class TestThrottle:
-    def test_identical_error_reuses_the_previous_dump(
-        self,
-        dump_dir,
-        monkeypatch,
-    ):
-        monkeypatch.setenv(
-            "QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS",
-            "600",
-        )
-
-        first = _write_dump()
-        second = _write_dump()
-
-        assert first == second
-        assert len(list(dump_dir.glob("qwenpaw_query_error_*.json"))) == 1
-
-    def test_different_message_creates_a_new_dump(
-        self,
-        dump_dir,
-        monkeypatch,
-    ):
-        monkeypatch.setenv(
-            "QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS",
-            "600",
-        )
-
-        first = _write_dump(message="connection reset")
-        second = _write_dump(message="dns lookup failed")
-
-        assert first != second
-        assert len(list(dump_dir.glob("qwenpaw_query_error_*.json"))) == 2
-
-    def test_zero_interval_disables_throttling(
-        self,
-        dump_dir,
-        monkeypatch,
-    ):
-        monkeypatch.setenv(
-            "QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS",
-            "0",
-        )
-
-        first = _write_dump()
-        second = _write_dump()
-
-        assert first != second
-
-    def test_expired_entry_creates_a_new_dump(
-        self,
-        dump_dir,
-        monkeypatch,
-    ):
-        monkeypatch.setenv(
-            "QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS",
-            "600",
-        )
-        first = _write_dump()
-        key = next(iter(dump_mod._recent_dumps))
-        recorded, path = dump_mod._recent_dumps[key]
-        dump_mod._recent_dumps[key] = (recorded - 601, path)
-
-        second = _write_dump()
-
-        assert first != second
-
-    def test_deleted_dump_is_written_again(self, dump_dir, monkeypatch):
-        monkeypatch.setenv(
-            "QWENPAW_QUERY_ERROR_DUMP_MIN_INTERVAL_SECONDS",
-            "600",
-        )
-        first = _write_dump()
-        os.unlink(first)
-
-        second = _write_dump()
-
-        assert second != first
-        assert os.path.isfile(second)
-
-
-class TestAgentStateToggle:
-    def test_state_is_not_collected_when_disabled(
-        self,
-        dump_dir,
-        monkeypatch,
-    ):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_AGENT_STATE", "false")
-        collected = []
-
-        class Agent:
-            def state_dict(self):
-                collected.append(True)
-                return {"history": "x"}
-
-        payload = _read(_write_dump(Agent()))
-
-        assert payload["agent_state"] is None
-        assert collected == []
-
-    @pytest.mark.parametrize("value", ["1", "true", "YES", "on"])
-    def test_truthy_values_enable_state(self, monkeypatch, value):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_AGENT_STATE", value)
-        assert dump_mod._resolve_policy().include_agent_state is True
-
-    @pytest.mark.parametrize("value", ["0", "false", "NO", "off"])
-    def test_falsey_values_disable_state(self, monkeypatch, value):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_AGENT_STATE", value)
-        assert dump_mod._resolve_policy().include_agent_state is False
-
-
-class TestPerFileSizeCap:
-    def test_oversized_agent_state_is_replaced_by_a_summary(
-        self,
-        dump_dir,
-        monkeypatch,
-    ):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILE_MB", "1")
-
-        class Agent:
-            def state_dict(self):
-                return {"history": "x" * (3 * 1024**2)}
-
-        path = _write_dump(Agent())
+    def test_message_content_is_left_out(self, dump_dir):
+        path = _write_dump(request=self._request())
 
         payload = _read(path)
-        assert os.path.getsize(path) <= 1024**2
-        assert payload["agent_state"]["_omitted"]
-        assert payload["agent_state"]["_bytes"] > 1024**2
+        assert "input" not in payload["request"]
+        assert payload["request"]["session_source"] == "cron"
+        assert payload["request_info"] == {
+            "session_id": "cron:daily",
+            "user_id": "cron",
+            "channel": "console",
+        }
+        assert "truncated" not in payload
+        with open(path, encoding="utf-8") as handle:
+            assert "private message text" not in handle.read()
+
+    def test_long_message_and_identifiers_are_clipped(self, dump_dir):
+        huge = "界" * (1024**2)
+        request = SimpleNamespace(session_id=huge, body=huge)
+
+        path = _write_dump(message=huge, request=request, model_name=huge)
+
+        payload = _read(path)
+        assert os.path.getsize(path) < 64 * 1024
+        assert payload["exception_type"] == "ValueError"
+        message = payload["exception_message"].encode("utf-8")
+        assert dump_mod._MESSAGE_BYTES - 3 < len(message)
+        assert len(message) <= dump_mod._MESSAGE_BYTES
+        # 256 bytes hold 85 three-byte characters; the split one is dropped.
+        assert payload["request_info"]["session_id"] == huge[:85]
+        assert payload["model_name"] == huge[:85]
+        assert payload["request"]["_bytes"] > dump_mod._REQUEST_MAX_BYTES
+        trace = payload["trace"].encode("utf-8")
+        assert len(trace) <= dump_mod._TRACE_TAIL_BYTES
+        assert payload["request"]["_omitted"]
         assert payload["truncated"] is True
 
-    def test_small_dumps_are_written_verbatim(self, dump_dir, monkeypatch):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILE_MB", "1")
+    def test_long_traceback_keeps_its_tail(self, dump_dir, monkeypatch):
+        monkeypatch.setattr(dump_mod, "_TRACE_TAIL_BYTES", 200)
+        try:
+            raise ValueError("deep failure")
+        except ValueError as caught:
+            saved = caught
+
+        # Written after the except block: the trace comes from the
+        # exception itself, not from the exception being handled.
+        path = dump_mod.write_query_error_dump(None, saved)
+
+        payload = _read(path)
+        assert len(payload["trace"].encode("utf-8")) == 200
+        assert payload["trace"].rstrip().endswith("ValueError: deep failure")
+        assert payload["truncated"] is True
+
+
+class TestErrorHook:
+    def test_hook_writes_a_dump_without_reading_agent_state(self, dump_dir):
+        calls = []
 
         class Agent:
+            model = SimpleNamespace(model_name="qwen3.8-max")
+
             def state_dict(self):
-                return {"turns": 2}
+                calls.append(True)
+                return {"history": "x" * 1024}
 
-        payload = _read(_write_dump(Agent()))
-
-        assert payload["agent_state"] == {"turns": 2}
-        assert "truncated" not in payload
-
-    def test_zero_file_limit_disables_the_cap(self, dump_dir, monkeypatch):
-        monkeypatch.setenv("QWENPAW_QUERY_ERROR_DUMP_MAX_FILE_MB", "0")
-
-        class Agent:
-            def state_dict(self):
-                return {"history": "x" * (2 * 1024**2)}
-
-        path = _write_dump(Agent())
-
-        assert os.path.getsize(path) > 1024**2
-        assert _read(path)["agent_state"]["history"]
-
-
-class TestShrinkPayload:
-    def _payload(self):
-        return {
-            "trace": "t" * 100_000,
-            "exception_type": "ConnectionError",
-            "exception_message": "upstream down",
-            "request_info": {"session_id": "s"},
-            "request": {"body": "r" * 100_000},
-            "agent_state": {"history": "a" * 100_000},
-        }
-
-    def test_payload_within_budget_is_unchanged(self):
-        payload = self._payload()
-        assert dump_mod._shrink_payload(
-            payload,
-            payload["trace"],
-            10**9,
-        ) == (payload)
-
-    def test_zero_budget_disables_shrinking(self):
-        payload = self._payload()
-        assert (
-            dump_mod._shrink_payload(payload, payload["trace"], 0) == payload
+        try:
+            raise ConnectionError("Connection error.")
+        except ConnectionError as caught:
+            error = caught
+        ctx = SimpleNamespace(
+            error=error,
+            agent=Agent(),
+            request=SimpleNamespace(session_id="s", user_id="u"),
+            extras={},
         )
 
-    def test_agent_state_is_dropped_first(self):
-        payload = self._payload()
-        shrunk = dump_mod._shrink_payload(
-            payload,
-            payload["trace"],
-            250_000,
-        )
+        asyncio.run(ErrorNormalizeHook().run(ctx))
 
-        assert shrunk["agent_state"]["_omitted"]
-        assert shrunk["trace"] == payload["trace"]
-        assert shrunk["truncated"] is True
-        assert dump_mod._json_text_size(shrunk) <= 250_000
-
-    def test_trace_is_truncated_before_the_request_is_dropped(self):
-        payload = self._payload()
-        payload["agent_state"] = None
-        payload["request"] = {"body": "r" * 10_000}
-        shrunk = dump_mod._shrink_payload(
-            payload,
-            payload["trace"],
-            45_000,
-        )
-
-        assert len(shrunk["trace"]) == dump_mod._TRACE_TAIL_CHARS
-        assert shrunk["request"] == payload["request"]
-        assert dump_mod._json_text_size(shrunk) <= 45_000
-
-    def test_oversized_request_is_dropped(self):
-        payload = self._payload()
-        payload["agent_state"] = None
-        payload["trace"] = "short trace"
-        shrunk = dump_mod._shrink_payload(
-            payload,
-            payload["trace"],
-            5_000,
-        )
-
-        assert shrunk["request"]["_omitted"]
-        assert dump_mod._json_text_size(shrunk) <= 5_000
-
-    def test_tiny_budget_falls_back_to_identifying_fields(self):
-        payload = self._payload()
-        shrunk = dump_mod._shrink_payload(
-            payload,
-            payload["trace"],
-            2_000,
-        )
-
-        assert set(shrunk) == {
-            "trace",
-            "exception_type",
-            "exception_message",
-            "request_info",
-            "request",
-            "agent_state",
-            "ts_utc",
-            "truncated",
-        }
-        assert shrunk["trace"] == payload["trace"][-1000:]
-        assert shrunk["request"] is None
-        assert shrunk["agent_state"] is None
-        assert dump_mod._json_text_size(shrunk) <= 2_000
+        assert calls == []
+        paths = _dumps(dump_dir)
+        assert len(paths) == 1
+        assert f"[dump: {paths[0]}]" in ctx.extras["_error_text"]
+        payload = _read(paths[0])
+        assert payload["model_name"] == "qwen3.8-max"
+        assert "agent_state" not in payload
 
 
 class TestFailureHandling:
