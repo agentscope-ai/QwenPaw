@@ -72,7 +72,10 @@ class ChannelRuntime:
         verify_digest = bool(packet.get("verify_source_digest", True))
         if not verify_digest and self._verified_contract is not None:
             return self._verified_contract
-        root = Path(packet["code_root"])
+        root = boot._absolute_existing_directory(
+            packet["code_root"],
+            "code_root",
+        )
         if verify_digest:
             if boot._hash_code_root(root) != packet["source_revision"]:
                 raise boot.BootstrapError(

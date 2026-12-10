@@ -2363,10 +2363,19 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 handle = self._channel_handle(new_channel)
                 self._replace_binding(key, old, handle)
         if reconcile_cfg is not None:
-            await self.apply_channel_config(key, reconcile_cfg)
+            await self.apply_channel_config(
+                key,
+                reconcile_cfg,
+                drain_wait_timeout=_CHANNEL_DRAIN_TIMEOUT,
+            )
             follow_up = self._config_apply_tasks.get(key)
             if follow_up is not None:
                 await asyncio.gather(follow_up, return_exceptions=True)
+            status = self._config_apply_statuses.get(key)
+            if status is not None and status.state == "failed":
+                raise RuntimeError(
+                    status.error or f"Channel '{key}' reload failed",
+                )
         elif mark_applied:
             lingering = self._config_apply_targets.get(key)
             if lingering is not None:

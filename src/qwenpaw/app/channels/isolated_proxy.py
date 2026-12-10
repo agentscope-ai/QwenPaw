@@ -585,7 +585,7 @@ class IsolatedChannelProxy(BaseChannel):
         self._text_merge_stopping = True
         if self._admission_wakeup is not None:
             self._admission_wakeup()
-        await self.channel_process.stop()
+        await self.channel_process.stop(timeout=2.0)
 
     async def stop(self):
         self.last_stop_result = None

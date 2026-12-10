@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import os
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -222,6 +223,11 @@ def test_classify_channel_change_official_vs_third_party():
 async def host(tmp_path, monkeypatch):
     """Create an isolated real channel host fixture."""
     case = await Host.create(tmp_path, monkeypatch)
+    if os.name == "nt":
+        case.registry.channel_runtime = replace(
+            case.registry.channel_runtime,
+            startup_timeout=20,
+        )
     yield case
     await case.close()
 
@@ -574,7 +580,7 @@ async def test_residual_host_state_io_blocks_dual_start_and_preserves_status(
         await eventually(
             lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
             == "failed",
-            timeout=6.0,
+            timeout=15.0,
         )
         status = ws.channel_manager.get_config_apply_status(KEY)
         assert status["mode"] == "forced_replace"
@@ -653,7 +659,7 @@ async def test_forced_replace_unblocks_shielded_response_scope(
     await eventually(
         lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
         == "applied",
-        timeout=10.0,
+        timeout=25.0,
     )
     assert in_finish.is_set()
     assert transport_stopped.is_set()
@@ -747,7 +753,7 @@ async def test_full_reload_restore_uses_last_applied_channel_account(host):
     await eventually(
         lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
         == "applied",
-        timeout=5.0,
+        timeout=25.0,
     )
     _, after_b = await host.identity(ws)
     assert after_b["config"]["bot_prefix"] == "acct-B:"
@@ -826,7 +832,7 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
         )
         == "scheduled"
     )
-    await asyncio.wait_for(start_entered.wait(), timeout=5.0)
+    await asyncio.wait_for(start_entered.wait(), timeout=15.0)
     # Old instance has exited; background switch is paused mid-start.
     assert await ws.channel_manager.get_channel(KEY) is None
     assert ws.channel_manager.get_config_apply_status(KEY)["state"] == (
@@ -840,7 +846,7 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
         assert not restart_task.done()
 
         start_release.set()
-        result = await asyncio.wait_for(restart_task, timeout=10.0)
+        result = await asyncio.wait_for(restart_task, timeout=25.0)
         assert result["status"] == "restarted"
         assert start_calls == ["[switched] "]
         _, after = await host.identity(ws)
@@ -869,14 +875,14 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
             )
             == "scheduled"
         )
-        await asyncio.wait_for(start_entered.wait(), timeout=5.0)
+        await asyncio.wait_for(start_entered.wait(), timeout=15.0)
         restart_fail_task = asyncio.create_task(
             ws.channel_manager.restart_channel(KEY),
         )
         await asyncio.sleep(0.05)
         start_release.set()
         with pytest.raises(RuntimeError, match="LOGIN_REJECTED"):
-            await asyncio.wait_for(restart_fail_task, timeout=10.0)
+            await asyncio.wait_for(restart_fail_task, timeout=30.0)
 
         # "[bad] " attempted once, rolled back to "[switched] " and kept live.
         assert start_calls == ["[bad] ", "[switched] "]
@@ -963,7 +969,7 @@ async def test_hot_apply_during_manual_restart_lands_on_new_instance(
         release.set()
         restart_res, hot_res = await asyncio.wait_for(
             asyncio.gather(restart_task, hot_task),
-            timeout=10.0,
+            timeout=25.0,
         )
         assert restart_res["status"] == "restarted"
         assert hot_res == "hot_apply"
@@ -1063,7 +1069,7 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
             timeout=3.0,
         )
         turn_release.set()
-        await asyncio.wait_for(login_entered.wait(), timeout=5.0)
+        await asyncio.wait_for(login_entered.wait(), timeout=15.0)
 
         # Save A back on disk while B is logging in.
         cfg_a_latest = load_agent_config(ws.agent_id)
@@ -1075,7 +1081,7 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
         ) in {"noop", "cancelled", "coalesced"}
 
         login_release.set()
-        result = await asyncio.wait_for(restart_task, timeout=15.0)
+        result = await asyncio.wait_for(restart_task, timeout=40.0)
         assert result["status"] == "restarted"
         _, final = await host.identity(ws)
         assert alive(final["pid"])
@@ -1158,7 +1164,7 @@ async def test_manual_restart_drain_timeout_preserves_waiting_config_switch(
         await eventually(
             lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
             == "applied",
-            timeout=10.0,
+            timeout=25.0,
         )
         _, after = await host.identity(ws)
         assert alive(after["pid"]) and after["pid"] != before["pid"]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace as dataclass_replace
 import inspect
 import json
 import logging
@@ -245,9 +246,9 @@ class BaseChannel(ABC):
             display_source,
             show_tool_details=effective_details,
         )
-        new_style = RenderStyle(
+        new_style = dataclass_replace(
+            self._render_style,
             display_config=new_display,
-            internal_tools=self._render_style.internal_tools,
         )
         self._display_config = new_display
         self._render_style = new_style

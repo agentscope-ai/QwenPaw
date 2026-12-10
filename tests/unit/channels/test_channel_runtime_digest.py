@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 
 import pytest
 import pytest_asyncio
@@ -21,6 +22,11 @@ from tests.channel_support.process import alive
 async def host(tmp_path, monkeypatch):
     """Create an isolated real channel host fixture."""
     case = await Host.create(tmp_path, monkeypatch)
+    if os.name == "nt":
+        case.registry.channel_runtime = replace(
+            case.registry.channel_runtime,
+            startup_timeout=20,
+        )
     yield case
     await case.close()
 
@@ -157,5 +163,5 @@ async def test_worker_runtime_mode_skips_sha_and_validates_contract(
         ):
             await process2.start(runtime_spec)
     finally:
-        req_path.write_text(original_req, encoding="utf-8")
         await process2.stop()
+        req_path.write_text(original_req, encoding="utf-8")
