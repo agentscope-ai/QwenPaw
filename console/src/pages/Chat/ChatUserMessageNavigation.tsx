@@ -24,6 +24,7 @@ import {
 } from "./userMessageNavigation";
 import { useUserMessageIndex } from "./useUserMessageIndex";
 import { revealCachedMessage } from "./MeasuredMessageWindow";
+import { useSteerStore } from "../../stores/steerStore";
 import styles from "./HistoryMessageWindow.module.less";
 
 export function ChatUserMessageNavigation({
@@ -35,9 +36,10 @@ export function ChatUserMessageNavigation({
   onNavigate: (item: HistoryUserMessage) => void;
   onCancel: () => void;
 }) {
+  const receipts = useSteerStore((state) => state.receipts);
   // Assistant deltas must not trigger directory renders or network requests.
   const usersKey = useContextSelector(ChatAnywhereMessagesContext, (value) =>
-    JSON.stringify(getNavigationUsers(value.messages)),
+    JSON.stringify(getNavigationUsers(value.messages, receipts)),
   );
   const visible = useMemo<HistoryUserMessage[]>(
     () => JSON.parse(usersKey),
@@ -67,8 +69,8 @@ export function ChatUserMessageNavigation({
       ? directory.items
       : currentWindow?.userMessages ?? [];
   const historyUsers = useMemo(
-    () => getNavigationUsers(currentWindow?.turnRows.flat() ?? []),
-    [currentWindow?.turnRows],
+    () => getNavigationUsers(currentWindow?.turnRows.flat() ?? [], receipts),
+    [currentWindow?.turnRows, receipts],
   );
   // Keep DOM IDs resolvable after deduplication retains the server entry.
   const clientIds = useMemo(
@@ -186,9 +188,18 @@ export function ChatUserMessageNavigation({
 
   useEffect(() => {
     if (!host) return;
-    const cancel = () => {
+    const cancel = (event: Event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[aria-label="User message navigation"]')
+      )
+        return;
+
       navigationIntent.current += 1;
       locatedMessage.current = undefined;
+      getScroll()?.dispatchEvent(
+        new Event("chat-history-navigation-cancelled"),
+      );
       if (!pending.current) return;
       pending.current = undefined;
       onCancel();
@@ -215,7 +226,10 @@ export function ChatUserMessageNavigation({
         // A nested step window may measure its real height after navigation.
         // Keep the requested user visible until explicit user interaction.
         const delta = located.top - top;
-        if (Math.abs(delta) > 1) scroll.scrollTop += delta;
+        if (Math.abs(delta) > 1) {
+          scroll.scrollTop += delta;
+          scroll.dispatchEvent(new Event("chat-history-navigated"));
+        }
         setActive(located.id);
         return;
       }
@@ -294,11 +308,17 @@ export function ChatUserMessageNavigation({
   const found = items.findIndex(
     (item) => active !== undefined && matchesMessage(item, active),
   );
-  const index = active ? found : items.length - 1;
+  // An unindexed tail must not disable navigation into known history.
+  const index = active ? (found < 0 ? items.length : found) : items.length - 1;
   const navigateAdjacent = async (direction: -1 | 1) => {
-    const intent = ++navigationIntent.current;
+    const adjacent = items[index + direction];
+    if (adjacent) {
+      select(adjacent);
+      return;
+    }
     const target = items[index];
     if (!target) return;
+    const intent = ++navigationIntent.current;
     let entries = persisted;
     let position = entries.findIndex(
       (item) =>
@@ -323,18 +343,8 @@ export function ChatUserMessageNavigation({
       if (older.before === before) return;
       before = older.before;
     }
-    const entry =
-      position >= 0
-        ? entries[position + direction] ?? items[index + direction]
-        : items[index + direction];
-    if (entry) {
-      onCancel();
-      pending.current = entry;
-      setOpen(false);
-      if (locate(entry)) pending.current = undefined;
-      else if (!entry.anchor) currentWindow?.onReturnToLatest?.();
-      else onNavigate(entry);
-    }
+    const entry = position >= 0 ? entries[position + direction] : undefined;
+    if (entry) select(entry);
   };
   return (
     <span ref={marker}>

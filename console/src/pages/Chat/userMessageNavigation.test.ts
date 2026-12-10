@@ -119,3 +119,112 @@ describe("Chat user directory", () => {
     ).toEqual(users);
   });
 });
+
+it("uses the bubble projection for submitting, accepted and applied steers", () => {
+  const receipt = {
+    turn_id: "turn",
+    client_message_id: "client",
+    user_message_id: "",
+    append_seq: 1,
+    revision: 0,
+    status: "submitting",
+    created_at: 1700000000,
+    content: [{ type: "text", text: "correction" }],
+  };
+  const response = {
+    metadata: { turn_id: "turn", steer_scope: "scope" },
+    output: [] as Array<{
+      id: string;
+      role: string;
+      content: typeof receipt.content;
+      metadata: {
+        input_kind: string;
+        client_message_id: string;
+        timestamp: number;
+      };
+    }>,
+  };
+  const messages = [
+    {
+      id: "response",
+      role: "assistant",
+      cards: [{ code: "AgentScopeRuntimeResponseCard", data: response }],
+    },
+  ] as IAgentScopeRuntimeWebUIMessage[];
+  const pending = getNavigationUsers(messages, { scope: [receipt] });
+  expect(pending).toHaveLength(1);
+  expect(pending[0].messageId).toBe("client");
+  const accepted = {
+    ...receipt,
+    user_message_id: "server",
+    revision: 1,
+    status: "accepted",
+  };
+  const acceptedUsers = getNavigationUsers(messages, { scope: [accepted] });
+  expect(acceptedUsers[0].messageId).toBe("server");
+  expect(mergeNavigationUsers(acceptedUsers, pending)).toEqual(acceptedUsers);
+  response.output = [
+    {
+      id: "server",
+      role: "user",
+      content: receipt.content,
+      metadata: {
+        input_kind: "steer",
+        client_message_id: "client",
+        timestamp: receipt.created_at,
+      },
+    },
+  ];
+  expect(
+    getNavigationUsers(messages, {
+      scope: [{ ...accepted, revision: 2, status: "applied" }],
+    }),
+  ).toEqual(acceptedUsers);
+});
+
+it("keeps receipts scoped to the response turn and owning history fragment", () => {
+  const receipt = {
+    turn_id: "turn",
+    client_message_id: "c",
+    user_message_id: "s",
+    append_seq: 1,
+    revision: 1,
+    status: "accepted",
+    content: [{ type: "text", text: "fix" }],
+  };
+  const metadata = {
+    turn_id: "turn",
+    steer_scope: "scope",
+    qwenpaw_history: false,
+    steer_receipts_loaded: false,
+    steer_receipts: [receipt],
+  };
+  const messages = [
+    {
+      id: "response",
+      role: "assistant",
+      cards: [
+        {
+          code: "AgentScopeRuntimeResponseCard",
+          data: { metadata, output: [] },
+        },
+      ],
+    },
+  ] as IAgentScopeRuntimeWebUIMessage[];
+  const receipts = {
+    scope: [
+      receipt,
+      { ...receipt, turn_id: "other", user_message_id: "other" },
+    ],
+    unrelated: [{ ...receipt, user_message_id: "unrelated" }],
+  };
+  expect(
+    getNavigationUsers(messages, receipts).map((r) => r.messageId),
+  ).toEqual(["s"]);
+  metadata.qwenpaw_history = true;
+  expect(getNavigationUsers(messages, receipts)).toEqual([]);
+  metadata.steer_receipts_loaded = true;
+  expect(
+    getNavigationUsers(messages, receipts).map((r) => r.messageId),
+  ).toEqual(["s"]);
+});

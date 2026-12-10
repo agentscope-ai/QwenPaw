@@ -76,12 +76,15 @@ vi.mock("antd", () => ({
 }));
 import { ChatUserMessageNavigation } from "./ChatUserMessageNavigation";
 import { historyMessageWindow } from "./historyMessageWindowStore";
+import { useSteerStore } from "../../stores/steerStore";
+import { preserveReverseMessageViewport } from "./messageScroll";
 
 afterEach(() => {
   cleanup();
   historyMessageWindow.end();
   state.load.mockReset();
   state.messages = [];
+  useSteerStore.setState({ receipts: {}, retry: {}, historySync: {} });
 });
 
 describe("unified navigation across history and live rendering", () => {
@@ -448,3 +451,235 @@ describe("unified navigation across history and live rendering", () => {
     ).toBe("18");
   });
 });
+
+it.each([false, true])(
+  "keeps previous available at an unindexed tail, receipt=%s",
+  async (withReceipt) => {
+    const entries = [1, 2, 3].map((n) => ({
+      messageId: `u-${n}`,
+      preview: `input ${n}`,
+      createdAt: "",
+      anchor: `a-${n}`,
+    }));
+    state.load.mockResolvedValue({
+      items: entries,
+      total: 30,
+      before: "older",
+    });
+    state.messages = [
+      ...entries.map((item) => ({
+        id: item.messageId,
+        role: "user",
+        cards: [],
+      })),
+      {
+        id: "response",
+        role: "assistant",
+        cards: [
+          {
+            code: "AgentScopeRuntimeResponseCard",
+            data: {
+              metadata: { turn_id: "t", steer_scope: "scope" },
+              output: [],
+            },
+          },
+        ],
+      },
+    ] as IAgentScopeRuntimeWebUIMessage[];
+    const props = { sessionId: "chat", onNavigate: vi.fn(), onCancel: vi.fn() };
+    let fractionalOffset = 0;
+    const view = () => (
+      <div className="qwenpaw-chat-anywhere-layout-right">
+        <div className="qwenpaw-chat-anywhere-message-list-bubble-scroll">
+          {[...entries.map((item) => item.messageId), "steer"].map((id, i) => (
+            <div
+              key={id}
+              id={id}
+              data-role="user"
+              ref={(node) => {
+                if (node)
+                  node.getBoundingClientRect = () =>
+                    ({
+                      top:
+                        (i + 1) * 100 +
+                        fractionalOffset -
+                        (node.parentElement?.scrollTop ?? 0),
+                    }) as DOMRect;
+              }}
+            />
+          ))}
+        </div>
+        <ChatUserMessageNavigation {...props} />
+      </div>
+    );
+    const { container, rerender } = render(view());
+    const previous = await screen.findByRole("button", {
+      name: "Previous user message",
+    });
+    const next = screen.getByRole("button", { name: "Next user message" });
+    const receipt = {
+      turn_id: "t",
+      client_message_id: "client-steer",
+      user_message_id: "steer",
+      content: [{ type: "text", text: "correction" }],
+      append_seq: 1,
+      revision: 1,
+      status: "accepted",
+      created_at: 1700000000,
+    };
+    if (withReceipt)
+      act(() => useSteerStore.getState().merge("scope", [receipt]));
+    const scroll = container.querySelector<HTMLElement>(
+      ".qwenpaw-chat-anywhere-message-list-bubble-scroll",
+    )!;
+    Object.defineProperties(scroll, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 100 },
+    });
+    scroll.scrollTop = 900;
+    fireEvent.scroll(scroll);
+    expect(previous).not.toBeDisabled();
+    expect(next).toBeDisabled();
+    if (withReceipt) {
+      expect(screen.getByTestId("directory-ids").textContent).toBe(
+        "u-1,u-2,u-3,steer",
+      );
+      expect(screen.getByTestId("active-user").textContent).toBe("steer");
+      expect(
+        screen.getByRole("button", { name: "User message directory" }),
+      ).toHaveTextContent("31");
+    }
+    const calls = state.load.mock.calls.length;
+    fireEvent.click(previous);
+    expect(state.load.mock.calls.length).toBe(calls);
+    expect(scroll.scrollTop).toBe(276);
+    expect(props.onNavigate).not.toHaveBeenCalled();
+    if (withReceipt) {
+      expect(next).not.toBeDisabled();
+      fireEvent.click(next);
+      expect(scroll.scrollTop).toBe(376);
+      expect(next).toBeDisabled();
+      const response = state.messages[3].cards![0].data as {
+        output: unknown[];
+      };
+      response.output = [
+        {
+          id: "steer",
+          role: "user",
+          content: receipt.content,
+          metadata: {
+            input_kind: "steer",
+            client_message_id: "client-steer",
+            timestamp: new Date(receipt.created_at * 1000).toISOString(),
+          },
+        },
+      ];
+      act(() =>
+        useSteerStore
+          .getState()
+          .merge("scope", [{ ...receipt, status: "applied", revision: 2 }]),
+      );
+      rerender(view());
+      await act(async () => {});
+      expect(screen.getByTestId("directory-ids").textContent).toBe(
+        "u-1,u-2,u-3,steer",
+      );
+      expect(screen.getByTestId("active-user").textContent).toBe("steer");
+      expect(scroll.scrollTop).toBe(376);
+      expect(previous).not.toBeDisabled();
+      expect(next).toBeDisabled();
+      fractionalOffset = 0.5;
+      fireEvent.pointerDown(previous);
+      fireEvent.scroll(scroll);
+      fireEvent.click(previous);
+      expect(screen.getByTestId("active-user").textContent).toBe("u-3");
+      fireEvent.pointerDown(next);
+      fireEvent.scroll(scroll);
+      fireEvent.click(next);
+      expect(screen.getByTestId("active-user").textContent).toBe("steer");
+      expect(next).toBeDisabled();
+    } else {
+      expect(next).toBeDisabled();
+      fireEvent.click(previous);
+      expect(scroll.scrollTop).toBe(176);
+      expect(next).not.toBeDisabled();
+    }
+  },
+);
+
+it.each(["wheel", "keydown", "pointerdown", "touchstart"])(
+  "releases navigation through %s and resumes viewport preservation",
+  async (event) => {
+    const entries = [1, 2, 3].map((n) => ({
+      messageId: `u-${n}`,
+      preview: "input",
+      createdAt: "",
+      anchor: "",
+    }));
+    state.load.mockResolvedValue(entries);
+    state.messages = entries.map((item) => ({
+      id: item.messageId,
+      role: "user",
+      cards: [],
+    }));
+    const callbacks: Array<() => void> = [];
+    const observer = vi
+      .spyOn(globalThis, "ResizeObserver")
+      .mockImplementation(function (callback) {
+        callbacks.push(() => callback([], this));
+        return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() };
+      });
+    const { container } = render(
+      <div className="qwenpaw-chat-anywhere-layout-right">
+        <div className="qwenpaw-chat-anywhere-message-list-bubble-scroll bubble-list-order-desc">
+          {[3, 2, 1].map((n) => (
+            <div key={n} id={`u-${n}`} data-role="user" />
+          ))}
+        </div>
+        <textarea aria-label="composer" />
+        <ChatUserMessageNavigation
+          sessionId="chat"
+          onNavigate={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </div>,
+    );
+    const root = container.firstElementChild as HTMLElement;
+    const scroll = root.firstElementChild as HTMLElement;
+    let growth = 0;
+    Object.defineProperties(scroll, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+    });
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 600, 200);
+    [...scroll.children].forEach((node, index) => {
+      node.getBoundingClientRect = () =>
+        new DOMRect(0, -index * 100 + growth - scroll.scrollTop, 600, 100);
+    });
+    const dispose = preserveReverseMessageViewport(root);
+    try {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "select-u-2" }),
+      );
+      const pinned = scroll.scrollTop;
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Previous user message" }),
+      );
+      act(() => callbacks.forEach((callback) => callback()));
+      expect(scroll.scrollTop).toBe(pinned);
+      const target =
+        event === "pointerdown" ? screen.getByRole("textbox") : scroll;
+      fireEvent(target, new Event(event, { bubbles: true }));
+      scroll.scrollTop = -150;
+      fireEvent.scroll(scroll);
+      const reading = scroll.children[0].getBoundingClientRect().top;
+      growth = 40;
+      act(() => callbacks.forEach((callback) => callback()));
+      expect(scroll.children[0].getBoundingClientRect().top).toBe(reading);
+      expect(scroll.scrollTop).toBe(-110);
+    } finally {
+      dispose();
+      observer.mockRestore();
+    }
+  },
+);

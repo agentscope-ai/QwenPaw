@@ -33,6 +33,47 @@ describe("measured message window", () => {
     expect(scroller.scrollTop).toBe(80);
   });
 
+  it.each([0, -100])(
+    "does not pull bottom following away on streamed line breaks, top=%s",
+    (initialTop) => {
+      const scroller = document.createElement("div");
+      scroller.className =
+        "qwenpaw-chat-anywhere-message-list-bubble-scroll bubble-list-order-desc";
+      document.body.append(scroller);
+      let top = initialTop;
+      const writes: number[] = [];
+      Object.defineProperty(scroller, "scrollTop", {
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+          writes.push(value);
+        },
+      });
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect",
+      ).mockImplementation(function (this: HTMLElement) {
+        if (this.hasAttribute("data-window-row")) {
+          const height = (this.textContent?.split("\n").length ?? 1) * 20;
+          return new DOMRect(0, 500 - height - top, 600, height);
+        }
+        return new DOMRect(0, 0, 600, 500);
+      });
+      const view = (lines: number) => (
+        <MeasuredMessageWindow ids={["streaming"]}>
+          {() => <article>{Array(lines).fill("line").join("\n")}</article>}
+        </MeasuredMessageWindow>
+      );
+      const rendered = render(view(10), { container: scroller });
+      writes.length = 0;
+      for (const lines of [11, 12, 14]) {
+        rendered.rerender(view(lines));
+        expect(top).toBe(initialTop === 0 ? 0 : initialTop - (lines - 10) * 20);
+      }
+      if (initialTop === 0) expect(writes).toEqual([]);
+    },
+  );
+
   it("fills a tall viewport with short steps after measurement without another scroll", () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
