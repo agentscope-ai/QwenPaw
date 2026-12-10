@@ -85,6 +85,140 @@ afterEach(() => {
 });
 
 describe("unified navigation across history and live rendering", () => {
+  it.each(["sdk", "client", "server"])(
+    "keeps %s bubbles navigable as server identities arrive",
+    async (prefix) => {
+      const entries = [0, 1, 2, 3].map((i) => ({
+        messageId: `server-${i}`,
+        clientMessageId: `client-${i}`,
+        preview: "same input",
+        createdAt: "",
+        anchor: `cursor-${i}`,
+      }));
+      const message = (i: number): IAgentScopeRuntimeWebUIMessage => ({
+        id: `${prefix}-${i}`,
+        role: "user",
+        cards: [
+          {
+            code: "AgentScopeRuntimeRequestCard",
+            data: {
+              input: [
+                {
+                  metadata: { qwenpaw_client_message_id: `client-${i}` },
+                  content: [{ text: "same input" }],
+                },
+              ],
+            },
+          },
+        ],
+      });
+      state.messages = [0, 1, 2].map(message);
+      state.load.mockResolvedValue(entries.slice(0, 3));
+      const props = {
+        sessionId: "chat",
+        onNavigate: vi.fn(),
+        onCancel: vi.fn(),
+      };
+      const view = () => (
+        <div className="qwenpaw-chat-anywhere-layout-right">
+          <div className="qwenpaw-chat-anywhere-message-list-bubble-scroll">
+            {state.messages.map((item, i) => (
+              <div
+                key={item.id}
+                id={item.id}
+                data-role="user"
+                ref={(node) => {
+                  if (node)
+                    node.getBoundingClientRect = () =>
+                      ({
+                        top:
+                          (i + 1) * 100 - (node.parentElement?.scrollTop ?? 0),
+                      }) as DOMRect;
+                }}
+              />
+            ))}
+          </div>
+          <ChatUserMessageNavigation {...props} />
+        </div>
+      );
+      const { rerender, container } = render(view());
+      const scroll = container.querySelector<HTMLElement>(
+        ".qwenpaw-chat-anywhere-message-list-bubble-scroll",
+      )!;
+      Object.defineProperties(scroll, {
+        scrollHeight: { configurable: true, value: 1000 },
+        clientHeight: { value: 100 },
+      });
+      scroll.scrollTop = 900;
+      fireEvent.scroll(scroll);
+      const previous = await screen.findByRole("button", {
+        name: "Previous user message",
+      });
+      const next = screen.getByRole("button", { name: "Next user message" });
+      await waitFor(() =>
+        expect(screen.getByTestId("active-user").textContent).toBe("server-2"),
+      );
+      expect(previous).not.toBeDisabled();
+      expect(next).toBeDisabled();
+
+      // Add a live bubble before its server directory entry arrives.
+      let resolveIndex!: (value: typeof entries) => void;
+      state.load.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveIndex = resolve;
+          }),
+      );
+      state.messages = [...state.messages, message(3)];
+      rerender(view());
+      scroll.scrollTop = 900;
+      fireEvent.scroll(scroll);
+      await waitFor(() =>
+        expect(screen.getByTestId("active-user").textContent).toBe(
+          `${prefix}-3`,
+        ),
+      );
+      await act(async () => resolveIndex(entries));
+      await waitFor(() =>
+        expect(screen.getByTestId("active-user").textContent).toBe("server-3"),
+      );
+      expect(next).toBeDisabled();
+      expect(previous).not.toBeDisabled();
+
+      for (const i of [2, 1, 0]) {
+        fireEvent.click(previous);
+        fireEvent.scroll(scroll);
+        expect(screen.getByTestId("active-user").textContent).toBe(
+          `server-${i}`,
+        );
+        expect(scroll.scrollTop).toBe((i + 1) * 100 - 24);
+      }
+      expect(previous).toBeDisabled();
+      expect(next).not.toBeDisabled();
+      for (const i of [1, 2, 3]) {
+        fireEvent.click(next);
+        fireEvent.scroll(scroll);
+        expect(screen.getByTestId("active-user").textContent).toBe(
+          `server-${i}`,
+        );
+        expect(scroll.scrollTop).toBe((i + 1) * 100 - 24);
+      }
+      expect(next).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "select-server-1" }));
+      fireEvent.scroll(scroll);
+      expect(screen.getByTestId("active-user").textContent).toBe("server-1");
+      expect(scroll.scrollTop).toBe(176);
+      fireEvent.wheel(scroll);
+      scroll.scrollTop = 276;
+      fireEvent.scroll(scroll);
+      expect(screen.getByTestId("active-user").textContent).toBe("server-2");
+      expect(previous).not.toBeDisabled();
+      expect(next).not.toBeDisabled();
+      expect(props.onNavigate).not.toHaveBeenCalled();
+      expect(state.load).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("drops a superseded user after the index refreshes", async () => {
     const entry = (messageId: string) => ({
       messageId,

@@ -70,6 +70,23 @@ export function ChatUserMessageNavigation({
     () => getNavigationUsers(currentWindow?.turnRows.flat() ?? []),
     [currentWindow?.turnRows],
   );
+  // Keep DOM IDs resolvable after deduplication retains the server entry.
+  const clientIds = useMemo(
+    () =>
+      new Map(
+        [...historyUsers, ...visible].map((item) => [
+          item.messageId,
+          item.clientMessageId ?? item.messageId,
+        ]),
+      ),
+    [historyUsers, visible],
+  );
+  const matchesMessage = (item: HistoryUserMessage, id: string) =>
+    item.messageId === id ||
+    Boolean(
+      item.clientMessageId &&
+        item.clientMessageId === (clientIds.get(id) ?? id),
+    );
   const merged = mergeNavigationUsers(
     mergeNavigationUsers(persisted, historyUsers),
     visible,
@@ -130,17 +147,9 @@ export function ChatUserMessageNavigation({
   const locate = (item: HistoryUserMessage) => {
     const scroll = getScroll();
     if (!scroll) return false;
-    const alias = visible.find(
-      (entry) =>
-        entry.messageId === item.clientMessageId ||
-        (entry.clientMessageId &&
-          entry.clientMessageId === item.clientMessageId),
-    );
     const element = Array.from(
       scroll.querySelectorAll<HTMLElement>('[data-role="user"][id]'),
-    ).find(
-      (node) => node.id === item.messageId || node.id === alias?.messageId,
-    );
+    ).find((node) => matchesMessage(item, node.id));
     if (!element) return false;
     const top = scroll.getBoundingClientRect().top;
     const header = host?.querySelector<HTMLElement>(
@@ -283,9 +292,7 @@ export function ChatUserMessageNavigation({
     onNavigate(item);
   };
   const found = items.findIndex(
-    (item) =>
-      Boolean(active) &&
-      (item.messageId === active || item.clientMessageId === active),
+    (item) => active !== undefined && matchesMessage(item, active),
   );
   const index = active ? found : items.length - 1;
   const navigateAdjacent = async (direction: -1 | 1) => {
