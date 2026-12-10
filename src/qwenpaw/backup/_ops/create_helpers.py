@@ -264,10 +264,18 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
             return False
         ws = Path(ref.workspace_dir).expanduser().resolve()
         store = live_session_storage(ws)
-        selection = (
-            store.selection if store is not None else storage_config(ws)
-        )
-        if selection.backend != "sqlite":
+        try:
+            backend = (
+                store.selection if store is not None else storage_config(ws)
+            ).backend
+        except ConfigurationException:
+            logger.warning(
+                "Could not read session storage configuration for workspace %s; "
+                "backing up local SQLite files only",
+                ws,
+            )
+            backend = "sqlite"
+        if backend != "sqlite":
             if store is None:
                 raise ConfigurationException(
                     f"Start workspace '{aid}' before backing up plugin storage; "
