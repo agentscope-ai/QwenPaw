@@ -307,7 +307,7 @@ function n(e, i) {
   }
   return L[e][i];
 }
-const B = "1.0.1", N = {
+const B = "1.0.2", N = {
   version: B
 }, r = window.QwenPaw.host, a = r.React, {
   Badge: O,

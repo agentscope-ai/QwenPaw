@@ -18,6 +18,8 @@ import sys
 
 import pytest
 
+from qwenpaw.portability.compatibility_safety import redact_sensitive_text
+
 _SUBCOMMANDS = [
     "acp",
     "app",
@@ -158,9 +160,67 @@ def test_cli_env_list() -> None:
 @pytest.mark.integration
 @pytest.mark.p1
 def test_cli_doctor_runs(
-    app_server,  # pylint: disable=unused-argument
+    app_server,
+    tmp_path,
+    monkeypatch,
 ) -> None:
     """qwenpaw doctor performs read-only diagnostics."""
-    proc = _run_cli("doctor", "--timeout", "2", timeout=120)
-    # doctor may report warnings but must not crash
-    assert proc.returncode in (0, 1), proc.stderr
+    working_dir = tmp_path / "working"
+    working_dir.mkdir()
+    secret_dir = tmp_path / "secret"
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    # An existing empty provider store skips first-run free model selection.
+    (secret_dir / "providers").mkdir(parents=True)
+    monkeypatch.setenv("QWENPAW_WORKING_DIR", str(working_dir))
+    monkeypatch.setenv("QWENPAW_SECRET_DIR", str(secret_dir))
+    monkeypatch.setenv("QWENPAW_BACKUP_DIR", str(backup_dir))
+    monkeypatch.setenv("QWENPAW_CONFIG_FILE", "config.json")
+    monkeypatch.setenv("QWENPAW_RUNNING_IN_CONTAINER", "true")
+    monkeypatch.setenv("NO_PROXY", "*")
+    for key in (
+        "DASHSCOPE_API_KEY",
+        "QWENPAW_DASHSCOPE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "QWENPAW_HUB_MODEL_TOKEN",
+        "QWENPAW_HUB_MODEL_URL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    try:
+        proc = _run_cli(
+            "--host",
+            app_server.host,
+            "--port",
+            str(app_server.port),
+            "doctor",
+            "--timeout",
+            "2",
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout or ""
+        stderr = exc.stderr or ""
+        stdout_text = (
+            stdout.decode("utf-8", errors="replace")
+            if isinstance(stdout, bytes)
+            else stdout
+        )
+        stderr_text = (
+            stderr.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes)
+            else stderr
+        )
+        stdout_text = redact_sensitive_text(stdout_text[-3000:])
+        stderr_text = redact_sensitive_text(stderr_text[-3000:])
+        pytest.fail(
+            f"doctor timed out\nstdout:\n{stdout_text}\n"
+            f"stderr:\n{stderr_text}",
+        )
+
+    # Diagnostics may flag the intentionally unconfigured model.
+    assert proc.returncode == 1, proc.stderr
+    assert "no active LLM slot" in proc.stderr
+    health_url = f"{app_server.base_url}/api/healthz"
+    assert f"health ({health_url}, HTTP 200)" in proc.stdout
