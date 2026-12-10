@@ -20,6 +20,7 @@ import {
   Download,
   Gauge,
   Globe,
+  MessagesSquare,
   HeartPulse,
   Mic,
   Plug,
@@ -59,6 +60,7 @@ import {
 } from "@/layouts/registry/capabilities";
 import { useAgentStore } from "@/stores/agentStore";
 import { supportsPortabilityImport } from "@/utils/agentBackend";
+import { openExternalLink } from "@/utils/openExternalLink";
 import GeneralSettings from "./GeneralSettings";
 import SettingsAgentSelector from "./SettingsAgentSelector";
 import styles from "./index.module.less";
@@ -269,6 +271,15 @@ const SETTINGS_GROUPS: SettingsGroupDefinition[] = [
         descriptionFallback: "Runtime variables and secrets",
         routeId: "core.environments",
         Icon: Globe,
+      },
+      {
+        key: "community",
+        labelKey: "community.title",
+        fallback: "Community",
+        descriptionKey: "community.settingsDescription",
+        descriptionFallback: "Community account and inbox sync",
+        routeId: "core.community",
+        Icon: MessagesSquare,
       },
       {
         key: "security",
@@ -747,7 +758,7 @@ export default function SettingsCenter({
       return `${pathname}?${params}`;
     };
     if (destination.href) {
-      window.open(destination.href, "_blank", "noopener,noreferrer");
+      openExternalLink(destination.href);
       return;
     }
     if (destination.legacyPath) {

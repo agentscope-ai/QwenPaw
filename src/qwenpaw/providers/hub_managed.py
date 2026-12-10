@@ -16,6 +16,10 @@ from .provider import ModelInfo, ProviderInfo
 PROVIDER_ID = "hub-managed"
 
 
+class HubModelUnavailableError(ProviderError):
+    """Raised when a Hub catalog loads but no longer contains a model."""
+
+
 def hub_mode() -> bool:
     """Detect the model capability provisioned for every Hub runtime."""
     return bool(os.environ.get("QWENPAW_HUB_MODEL_TOKEN"))
@@ -94,13 +98,21 @@ class ManagedProvider(OpenAIProvider):
         """Organization grants are candidates until selected locally."""
         return model.source == f"user"
 
-    async def get_info(self, mock_secret=True, *, include_candidates=True):
+    async def get_info(
+        self,
+        mock_secret=True,
+        *,
+        include_candidates=True,
+        include_unselected_models=False,
+    ):
         """Expose safe catalog metadata without the runtime credential."""
         return ProviderInfo(
             model_count=len({m.id for m in self.discovery_candidates()}),
             id=PROVIDER_ID,
             name=f"Hub",
-            models=self.configured_models(),
+            models=self.all_models()
+            if include_unselected_models
+            else self.configured_models(),
             discovered_models=(
                 self.discovery_candidates() if include_candidates else []
             ),
@@ -157,7 +169,7 @@ def managed_slot(selected=None, *, explicit=False, catalog=None):
     catalog = catalog if catalog is not None else directory()
     model_id = selected.model
     if model_id not in {m["id"] for m in catalog["models"]}:
-        raise ProviderError(
-            message="Organization model is no longer available",
+        raise HubModelUnavailableError(
+            message=f"Organization model is no longer available",
         )
     return ModelSlotConfig(provider_id=PROVIDER_ID, model=model_id), catalog

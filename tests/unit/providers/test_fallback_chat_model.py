@@ -109,8 +109,8 @@ class FormattingFakeModel(FakeModel):
 class HttpError(Exception):
     """Exception carrying an HTTP status."""
 
-    def __init__(self, status_code: int) -> None:
-        super().__init__(f"HTTP {status_code}")
+    def __init__(self, status_code: int, message: str | None = None) -> None:
+        super().__init__(message or f"HTTP {status_code}")
         self.status_code = status_code
 
 
@@ -165,6 +165,42 @@ def _response_with_metadata() -> ChatResponse:
         "custom_field": "preserved",
     }
     return response
+
+
+def test_excluding_models_copies_nested_chain_and_preserves_policies():
+    primary = FakeModel("A", lambda: _response("ok"), provider_id="p")
+    memory = FakeModel("M", lambda: _response("ok"), provider_id="p")
+    other = FakeModel("B", lambda: _response("ok"), provider_id="p")
+    nested = FallbackChatModel([memory, other], fallback_on_any_error=True)
+    original = FallbackChatModel([primary, memory, nested])
+
+    filtered = original.without_models({("p", "M")})
+
+    assert filtered._models[0] is primary
+    assert filtered._fallback_on_any_error is False
+    assert filtered._models[1] is other
+    assert original._models == [primary, memory, nested]
+    assert nested._models == [memory, other]
+    assert original.without_models({("p", name) for name in "AMB"}) is None
+    assert original.without_models({("p", name) for name in "AM"}) is other
+
+
+@pytest.mark.parametrize("fallback_on_any_error", [False, True])
+def test_excluding_models_retains_multi_candidate_policy(
+    fallback_on_any_error,
+):
+    models = [
+        FakeModel(name, HttpError(401), provider_id="p") for name in "MAB"
+    ]
+    original = FallbackChatModel(
+        models,
+        fallback_on_any_error=fallback_on_any_error,
+    )
+
+    filtered = original.without_models({("p", "M")})
+
+    assert filtered._models == models[1:]
+    assert filtered._fallback_on_any_error is fallback_on_any_error
 
 
 async def test_falls_back_on_transient_error_before_output() -> None:
@@ -336,6 +372,23 @@ async def test_no_fallback_response_has_no_fallback_metadata() -> None:
     assert metadata["qwenpaw_actual_model"]["model_id"] == "only"
 
 
+async def test_forced_fallback_handles_runtime_auth_failure() -> None:
+    """A dedicated memory model may fall back on any pre-output failure."""
+    memory_model = FakeModel("memory", HttpError(401))
+    main_model = FakeModel("main", lambda: _stream(_response("ok")))
+    model = FallbackChatModel(
+        [memory_model, main_model],
+        fallback_on_any_error=True,
+    )
+
+    response = await model(messages=[], tools=[])
+    chunks = [chunk async for chunk in response]
+
+    assert chunks[0].content[0]["text"] == "ok"
+    assert memory_model.calls == 1
+    assert main_model.calls == 1
+
+
 async def test_stream_idle_timeout_falls_back_after_retries() -> None:
     _limiters.clear()
     state = {"closed": 0}
@@ -427,6 +480,68 @@ async def test_falls_back_when_primary_model_is_not_found() -> None:
             "fallback_chain_position": 1,
         },
     ]
+
+
+async def test_falls_back_when_primary_quota_returns_http_400() -> None:
+    primary = FakeModel(
+        "primary",
+        HttpError(400, "quota exceeded"),
+        provider_id="primary-provider",
+    )
+    fallback = FakeModel(
+        "fallback",
+        lambda: _response("fallback-ok"),
+        provider_id="fallback-provider",
+    )
+    model = FallbackChatModel([primary, fallback])
+
+    response = await model(messages=[], tools=[])
+
+    assert response.content[0]["text"] == "fallback-ok"
+    assert primary.calls == 1
+    assert fallback.calls == 1
+    assert response.metadata["qwenpaw_model_fallbacks"] == [
+        {
+            "type": "model_fallback",
+            "from_provider_id": "primary-provider",
+            "from_model_id": "primary",
+            "to_provider_id": "fallback-provider",
+            "to_model_id": "fallback",
+            "reason_kind": "quota_exceeded",
+        },
+    ]
+
+
+async def test_quota_400_falls_back_without_retrying_primary() -> None:
+    _limiters.clear()
+    try:
+        primary = FakeModel("primary", HttpError(400, "quota exceeded"))
+        retried_primary = RetryChatModel(
+            primary,
+            retry_config=RetryConfig(
+                enabled=True,
+                max_retries=3,
+                backoff_base=0.1,
+                backoff_cap=0.1,
+            ),
+            rate_limit_config=RateLimitConfig(
+                max_concurrent=1,
+                max_qpm=0,
+                pause_seconds=1.0,
+                jitter_range=0.0,
+                acquire_timeout=10.0,
+            ),
+        )
+        fallback = FakeModel("fallback", lambda: _response("fallback-ok"))
+        model = FallbackChatModel([retried_primary, fallback])
+
+        response = await model(messages=[], tools=[])
+
+        assert response.content[0]["text"] == "fallback-ok"
+        assert primary.calls == 1
+        assert fallback.calls == 1
+    finally:
+        _limiters.clear()
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Feishu channel helpers (session id, sender display, markdown, table)."""
 
+from collections.abc import Iterator
+from itertools import groupby
 import json
 import re
 from typing import Any, Dict, List, Optional
@@ -32,6 +34,8 @@ def extract_json_key(content: Optional[str], *keys: str) -> Optional[str]:
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
         return None
     for k in keys:
         v = data.get(k) or data.get(k.replace("_", "").lower())
@@ -248,34 +252,66 @@ def extract_interactive_text(content: Optional[str]) -> Optional[str]:
     return _extract_structured_text(content, blocks_key="elements")
 
 
+def _iter_post_items(content: Optional[str]) -> Iterator[dict[str, Any]]:
+    if not content:
+        return
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(data, dict):
+        return
+    content_blocks = data.get("content")
+    if not isinstance(content_blocks, list):
+        return
+    for block in content_blocks:
+        if not isinstance(block, list):
+            continue
+        for item in block:
+            if isinstance(item, dict):
+                yield item
+
+
 def _extract_post_keys(
     content: Optional[str],
     tag: str,
     key_name: str,
 ) -> list[str]:
     """Extract key_name values from items matching tag in post content."""
-    if not content:
-        return []
-    try:
-        data = json.loads(content)
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(data, dict):
-        return []
     keys: list[str] = []
-    content_blocks = data.get("content") or []
-    if isinstance(content_blocks, list):
-        for block in content_blocks:
-            if not isinstance(block, list):
-                continue
-            for item in block:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("tag") == tag:
-                    key = item.get(key_name)
-                    if isinstance(key, str) and key.strip():
-                        keys.append(key.strip())
+    for item in _iter_post_items(content):
+        if item.get("tag") == tag:
+            key = item.get(key_name)
+            if isinstance(key, str) and key.strip():
+                keys.append(key.strip())
     return keys
+
+
+_MENTION_ALL_TOKEN = re.compile(r"@_all(?![A-Za-z0-9_])")
+
+
+def has_broadcast_mention(message_type: str, content: str) -> bool:
+    """Detect Feishu broadcast mentions encoded in text or post content."""
+    if message_type == "text":
+        text = extract_json_key(content, "text") or ""
+        return bool(
+            _MENTION_ALL_TOKEN.search(text) or '<at user_id="all">' in text,
+        )
+    if message_type == "post":
+        for item in _iter_post_items(content):
+            tag = item.get("tag")
+            if tag == "at":
+                user_id = item.get("user_id")
+                if isinstance(user_id, str) and user_id.strip() in {
+                    "all",
+                    "@_all",
+                }:
+                    return True
+            elif tag == "text":
+                text = item.get("text")
+                if isinstance(text, str) and _MENTION_ALL_TOKEN.search(text):
+                    return True
+    return False
 
 
 def extract_post_image_keys(content: Optional[str]) -> list[str]:
@@ -286,17 +322,6 @@ def extract_post_image_keys(content: Optional[str]) -> list[str]:
 def extract_post_media_file_keys(content: Optional[str]) -> list[str]:
     """Extract file_key list from ``tag=media`` blocks in post content."""
     return _extract_post_keys(content, "media", "file_key")
-
-
-def normalize_feishu_md(text: str) -> str:
-    """
-    Light markdown normalization for Feishu post (avoid broken rendering).
-    """
-    if not text or not text.strip():
-        return text
-    # Ensure newline before code fence so Feishu parses it
-    text = re.sub(r"([^\n])(```)", r"\1\n\2", text)
-    return text
 
 
 def _parse_md_table(table_lines: List[str]) -> Optional[Dict[str, Any]]:
@@ -382,61 +407,160 @@ def _parse_md_table(table_lines: List[str]) -> Optional[Dict[str, Any]]:
     }
 
 
-def _convert_md_headings_to_bold(text: str) -> str:
-    """Convert Markdown headings (##, ###, etc.) to bold text."""
-    return re.sub(r"^#{1,6}\s+(.+)$", r"**\1**", text, flags=re.MULTILINE)
+_LINE_ENDING = re.compile(rf"(\r\n?|\n)")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_LIST_ITEM_RE = re.compile(rf"^ {{0,3}}(?:[-+*]|\d{{1,9}}[.)]) {{1,4}}")
+_INLINE_FENCE_RE = re.compile(
+    rf"(?<![\\`~])(`{{3,}}|~{{3,}})(?![`~])[ \t]*[\w.+#-]*[ \t]*$",
+)
+_CODE_SPAN_RE = re.compile(rf"(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)")
+_TABLE_ROW_RE = re.compile(r"^\s*\|")
+_HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$")
+
+_MarkdownLine = tuple[str, str, bool]
+
+
+def _next_fence(line: str, fence: str) -> str:
+    """Return the fence that is open after *line* ("" outside code)."""
+    match = _FENCE_RE.match(line)
+    if not match:
+        return fence
+    run, rest = match.group(1), match.group(2)
+    if fence:
+        closes = (
+            run[0] == fence[0] and len(run) >= len(fence) and not rest.strip()
+        )
+        return "" if closes else fence
+    if run[0] == "`" and "`" in rest:
+        return ""
+    return run
+
+
+def _attached_fence(line: str) -> re.Match[str] | None:
+    """Find a code fence appended to a label or bot prefix."""
+    match = _INLINE_FENCE_RE.search(line)
+    if match is None:
+        return None
+    prefix = line[: match.start()]
+    has_label = prefix.rstrip().endswith((f":", f"：", f"]"))
+    if not prefix.strip() or not (has_label or prefix.endswith(f"  ")):
+        return None
+    spans = _CODE_SPAN_RE.finditer(line)
+    if any(span.end() == match.end(1) for span in spans):
+        return None
+    return match
+
+
+def _has_attached_closer(lines: list[str], marker: str, indent: int) -> bool:
+    """Find a closer before leaving the list or starting another block."""
+    margin = f" " * indent
+    for line in lines:
+        if indent and line.strip() and not line.startswith(margin):
+            break
+        content = line[indent:]
+        if not _next_fence(content, marker):
+            return True
+        if _next_fence(content, f"").startswith(marker):
+            break
+    return False
+
+
+def _scan_markdown(text: str) -> list[_MarkdownLine]:
+    """Protect fences and quotes and split supported attached openers."""
+    parts = _LINE_ENDING.split(text)
+    lines = parts[::2]
+    endings = [*parts[1::2], f""]
+    result: list[_MarkdownLine] = []
+    fence = f""
+    indent = 0
+    for index, (line, ending) in enumerate(zip(lines, endings)):
+        if indent and line.strip() and not line.startswith(f" " * indent):
+            fence, indent = f"", 0
+        syntax = line[indent:]
+        if not fence and syntax.lstrip().startswith(f">"):
+            result.append((line, ending, True))
+            continue
+
+        item = _LIST_ITEM_RE.match(syntax) if not fence else None
+        item_indent = item.end() if item else 0
+        content = syntax[item_indent:]
+        next_fence = _next_fence(content, fence)
+        if not (fence or next_fence):
+            attached = _attached_fence(content)
+            if attached and _has_attached_closer(
+                lines[index + 1 :],
+                attached[1],
+                item_indent,
+            ):
+                offset = item_indent + attached.start()
+                result.append((line[:offset], ending, False))
+                line = f" " * item_indent + line[offset:]
+                next_fence = attached[1]
+        if next_fence and item:
+            indent = item_indent
+        result.append((line, ending, bool(fence or next_fence)))
+        fence = next_fence
+        if not fence:
+            indent = 0
+    return result
+
+
+def normalize_feishu_md(text: str) -> str:
+    """Normalize attached fences for the final streaming card."""
+    lines = _scan_markdown(text)
+    return f"".join(f"{line}{ending}" for line, ending, _ in lines)
+
+
+def _render_markdown(lines: list[_MarkdownLine], *, card: bool = False) -> str:
+    """Trim outer whitespace without stripping code lines."""
+    start, end = 0, len(lines)
+    while start < end and not (lines[start][2] or lines[start][0].strip()):
+        start += 1
+    while start < end and not (lines[end - 1][2] or lines[end - 1][0].strip()):
+        end -= 1
+    if start == end:
+        return f""
+
+    parts = []
+    for line, ending, protected in lines[start:end]:
+        if card and not protected:
+            line = _HEADING_RE.sub(rf"**\1**", line)
+        parts.append(f"{line}{ending}")
+    content = f"".join(parts).removesuffix(lines[end - 1][1])
+    if not lines[start][2]:
+        content = content.lstrip()
+    if not lines[end - 1][2]:
+        content = content.rstrip()
+    return content
 
 
 _MAX_TABLES_PER_CARD = 5
 
 
-def _build_elements(text: str) -> List[Dict[str, Any]]:
-    """Parse text into a list of card elements (table or markdown)."""
-    lines = text.split("\n")
+def _is_table_row(line: _MarkdownLine) -> bool:
+    return not line[2] and bool(_TABLE_ROW_RE.match(line[0]))
+
+
+def _card_elements(lines: list[_MarkdownLine]) -> List[Dict[str, Any]]:
+    """Interleave Markdown with the existing Feishu table components."""
     elements: List[Dict[str, Any]] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if re.match(r"^\s*\|", line):
-            table_block: List[str] = []
-            while i < len(lines) and re.match(
-                r"^\s*\|",
-                lines[i],
-            ):
-                table_block.append(lines[i])
-                i += 1
-            table_elem = _parse_md_table(table_block)
-            if table_elem:
-                elements.append(table_elem)
-            else:
-                fallback = _convert_md_headings_to_bold(
-                    "\n".join(table_block),
-                )
-                elements.append(
-                    {"tag": "markdown", "content": fallback},
-                )
-        else:
-            text_block: List[str] = []
-            while i < len(lines) and not re.match(
-                r"^\s*\|",
-                lines[i],
-            ):
-                text_block.append(lines[i])
-                i += 1
-            content = "\n".join(text_block).strip()
-            if content:
-                content = _convert_md_headings_to_bold(content)
-                elements.append(
-                    {"tag": "markdown", "content": content},
-                )
-    if not elements:
-        elements = [
-            {
-                "tag": "markdown",
-                "content": _convert_md_headings_to_bold(text),
-            },
-        ]
+    for is_table, group in groupby(lines, _is_table_row):
+        block = list(group)
+        if is_table:
+            table = _parse_md_table([line for line, _, _ in block])
+            if table:
+                elements.append(table)
+                continue
+        content = _render_markdown(block, card=True)
+        if content:
+            elements.append({f"tag": f"markdown", f"content": content})
     return elements
+
+
+def _build_elements(text: str) -> List[Dict[str, Any]]:
+    """Build card elements with a Markdown fallback for empty content."""
+    elements = _card_elements(_scan_markdown(text))
+    return elements or [{f"tag": f"markdown", f"content": text}]
 
 
 def _split_elements(
@@ -476,10 +600,27 @@ def build_interactive_content(text: str) -> str:
     return json.dumps(card, ensure_ascii=False)
 
 
-def build_interactive_content_chunks(text: str) -> List[str]:
-    """Build card JSONs, split when table count exceeds the limit."""
-    elements = _build_elements(text)
-    chunks = _split_elements(elements)
+def _card_chunks(elements: List[Dict[str, Any]]) -> list[str]:
     return [
-        json.dumps({"elements": chunk}, ensure_ascii=False) for chunk in chunks
+        json.dumps({f"elements": chunk}, ensure_ascii=False)
+        for chunk in _split_elements(elements)
     ]
+
+
+def build_interactive_content_chunks(text: str) -> list[str]:
+    """Build card JSON chunks from Markdown, with or without tables."""
+    return _card_chunks(_build_elements(text))
+
+
+def prepare_feishu_text(
+    text: str,
+    *,
+    allow_table_card: bool,
+) -> tuple[str, list[str]]:
+    """Prepare a rich-text post or card chunks from the same parsed source."""
+    lines = _scan_markdown(text)
+    if allow_table_card and any(_is_table_row(line) for line in lines):
+        elements = _card_elements(lines)
+        if any(element[f"tag"] == f"table" for element in elements):
+            return f"", _card_chunks(elements)
+    return _render_markdown(lines), []

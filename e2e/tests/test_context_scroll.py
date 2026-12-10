@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import logging
 import re
+import uuid
+from urllib.parse import urlsplit
 
 import pytest
-from playwright.sync_api import Page, expect, TimeoutError
+from playwright.sync_api import Page, expect
 
 from pages.chat_page import ChatPage
 from config.settings import config
@@ -124,6 +126,7 @@ class TestLongConversationCompression:
     def test_long_conversation_compression(
         self,
         clean_chat_page: ChatPage,
+        api_context,
         request: pytest.FixtureRequest,
     ):
         """
@@ -136,7 +139,7 @@ class TestLongConversationCompression:
         4. Verify compression log appears
         5. Send follow-up question referencing early messages
         6. Verify AI understands context (compression preserved key info)
-        7. Check token usage increased
+        7. Verify the full conversation history
         """
         test_name = request.node.name
         log_test_step("1. Open Chat page and create new chat")
@@ -145,19 +148,9 @@ class TestLongConversationCompression:
 
         log_test_step("2. Send 25 short messages rapidly")
         for i in range(25):
-            clean_chat_page.send_message(f"Message {i+1}: count to {i+1}")
-            # 2026-09-18: widened per-round budget. After upstream #7382
-            # (chat SDK 1.1.73 -> 1.2.0) a round can stall while an earlier
-            # one is cancelled by the queue stabiliser; the gate-2/3 window
-            # used to be hard-capped at 30 s inside wait_for_ai_response
-            # (stability_timeout = min(timeout, 30000)), so raising only the
-            # outer timeout had no effect. The shared helper now takes
-            # stability_cap_ms (default unchanged = 30 s for all other
-            # callers); this 25-round case opts into a 60 s window.
-            ai_response = clean_chat_page.wait_for_ai_response(
-                timeout=60000, stability_cap_ms=60000
-            )
-            assert ai_response is not None, f"AI response {i+1} timed out"
+            prompt = f"Message {i+1}: count to {i+1}"
+            clean_chat_page.send_message(prompt)
+            clean_chat_page.wait_for_reply_to(prompt, timeout=60000)
 
         log_test_step("3. Wait for compression to trigger")
         # Compression happens asynchronously, wait for log entry
@@ -175,167 +168,113 @@ class TestLongConversationCompression:
             logger.info("Compression log not visible (may be in backend)")
 
         log_test_step("5. Send follow-up question referencing early messages")
-        clean_chat_page.send_message(
-            "What was the first number I asked you to count to?"
-        )
-        ai_response = clean_chat_page.wait_for_ai_response(
-            timeout=60000, stability_cap_ms=60000
-        )
-        assert ai_response is not None, "Follow-up AI response timed out"
+        follow_up = "What was the first number I asked you to count to?"
+        clean_chat_page.send_message(follow_up)
+        ai_response = clean_chat_page.wait_for_reply_to(follow_up, timeout=60000)
 
         log_test_step("6. Verify AI understands context")
-        last_ai_msg = clean_chat_page.get_last_ai_message()
-        if last_ai_msg is not None:
-            response_text = last_ai_msg.inner_text()
-            # Strip the bubble scaffold before matching: the raw text always
-            # carries "Completed 1 steps" and an HH:MM:SS stamp, both of which
-            # contain "1", so asserting on it was true no matter what the model
-            # answered (see extract_answer_body for the proof and the cancelled
-            # variant, which made a queue-stabiliser cancellation pass too).
-            answer_body = extract_answer_body(response_text)
-            logger.info(
-                "compression follow-up: raw=%r answer_body=%r",
-                response_text[:200], answer_body[:200],
-            )
-            # An answer-less body is its own failure: it means the bubble the
-            # reader resolved carried nothing but scaffold, which is exactly the
-            # case the old assertion silently accepted.
-            assert answer_body, (
-                "AI bubble carried no answer body after stripping the "
-                f"step counter, timestamp and brand: raw={response_text[:200]!r}"
-            )
-            # AI should remember the first message asked to count to 1
-            assert "1" in answer_body or "one" in answer_body.lower(), \
-                f"AI lost context after compression: answer={answer_body[:200]!r}"
-        else:
-            logger.warning("Could not get last AI message")
+        response_text = ai_response.inner_text()
+        answer_body = extract_answer_body(response_text)
+        logger.info("Compression follow-up answer: %r", answer_body[:200])
+        assert answer_body, f"AI bubble carried no answer: {response_text[:200]!r}"
+        assert "1" in answer_body or "one" in answer_body.lower(), \
+            f"AI lost context after compression: answer={answer_body[:200]!r}"
 
-        log_test_step("7. Check token usage increased")
-        # Token usage is tracked in backend; verify via API if available
-        # For now, just verify conversation completed successfully
-        all_messages = clean_chat_page.get_all_messages()
-        assert len(all_messages) >= 50, "Message history incomplete"
+        log_test_step("7. Verify the full conversation history")
+        chat_id = urlsplit(clean_chat_page.page.url).path.rstrip("/").split("/")[-1]
+        history = api_context.get(f"/api/chats/{chat_id}?full_history=true")
+        assert history.ok, f"Could not read chat history: HTTP {history.status}"
+        roles = [message["role"] for message in history.json()["messages"]]
+        assert roles.count("user") >= 25, "User message history incomplete"
+        assert roles.count("assistant") >= 25, "Assistant message history incomplete"
 
         log_test_result(test_name, True, 0)
         logger.info(f"Test {test_name} passed")
 
 
 # ============================================================================
-# CS-002: Manual fold + prune + truncate
+# CS-002: Fold and truncate a large tool result in the chat history
 # ============================================================================
 
 @pytest.mark.integration
-@pytest.mark.requires_llm
 @pytest.mark.p1
 @pytest.mark.context_scroll
-class TestManualFoldPruneTruncate:
-    """
-    CS-002: Manual fold + prune + truncate.
+@pytest.mark.test_id("CS-002")
+def test_fold_and_truncate_tool_output(
+    page: Page, api_context, request: pytest.FixtureRequest,
+) -> None:
+    """Open a real tool card backed by a deterministic history response."""
+    created = api_context.post(
+        "/api/chats",
+        data={
+            "session_id": f"e2e-tool-output-{uuid.uuid4().hex}",
+            "user_id": "default",
+            "channel": "console",
+            "name": "Large tool output",
+        },
+    )
+    assert created.ok, f"Could not create chat: HTTP {created.status}"
+    chat_id = created.json()["id"]
+    chat_route = f"/api/chats/{chat_id}"
 
-    Coverage:
-    1. agents/context/fold.py
-    2. agents/context/prune.py
-    3. agents/context/truncate.py
+    def delete_chat() -> None:
+        deleted = api_context.delete(chat_route)
+        assert deleted.ok, f"Could not clean up chat: HTTP {deleted.status}"
 
-    Business scenario:
-    User manually folds a tool result to save space, prunes old messages,
-    and verifies long tool outputs are truncated with markers.
-    """
+    request.addfinalizer(delete_chat)
+    tool_call = {"call_id": "fixed-output", "name": "test_output"}
+    output = "\n".join(f"tool output row {i:04}" for i in range(1200))
+    messages = [
+        {
+            "id": "tool-request",
+            "role": "user",
+            "type": "message",
+            "content": [{"type": "text", "text": "Show the tool output"}],
+        },
+        {
+            "id": "tool-call",
+            "role": "assistant",
+            "type": "plugin_call",
+            "status": "completed",
+            "content": [{
+                "type": "data", "data": {**tool_call, "arguments": "{}"},
+            }],
+        },
+        {
+            "id": "tool-result",
+            "role": "tool",
+            "type": "plugin_call_output",
+            "status": "completed",
+            "content": [{
+                "type": "data", "data": {**tool_call, "output": output},
+            }],
+        },
+    ]
+    page.route(
+        re.compile(rf"{re.escape(chat_route)}(?:\?|$)"),
+        lambda route: route.fulfill(
+            json={"messages": messages, "status": "idle"},
+        ),
+    )
+    page.add_init_script(
+        "localStorage.setItem('language', 'en');"
+        "localStorage.setItem('qwenpaw_assistant_message_display_mode',"
+        "                     'expanded');",
+    )
+    ChatPage(page).goto(f"{config.server.base_url}/chat/{chat_id}")
 
-    @pytest.mark.test_id("CS-002")
-    def test_manual_fold_prune_truncate(
-        self,
-        clean_chat_page: ChatPage,
-        request: pytest.FixtureRequest,
-    ):
-        """
-        Verify manual fold, prune, and truncate operations.
-
-        Steps:
-        1. Open Chat page and create new chat
-        2. Send a message that triggers a tool call with long output
-        3. Wait for tool result
-        4. Fold the tool result (click fold button)
-        5. Verify folded state (collapsed view)
-        6. Send another message to trigger prune
-        7. Verify old messages are pruned (not visible but in history)
-        8. Send a message with very long output
-        9. Verify truncation marker appears
-        """
-        test_name = request.node.name
-        log_test_step("1. Open Chat page and create new chat")
-        clean_chat_page.open()
-        clean_chat_page.create_new_chat()
-
-        log_test_step("2. Send message triggering tool call with long output")
-        # Use a tool that returns long output (e.g., file read, web search)
-        clean_chat_page.send_message(
-            "Read the file /etc/hosts and show me all lines"
-        )
-        ai_response = clean_chat_page.wait_for_ai_response(timeout=60000)
-        assert ai_response is not None, "AI response timed out"
-
-        log_test_step("3. Wait for tool result")
-        clean_chat_page.page.wait_for_timeout(3000)
-
-        log_test_step("4. Fold the tool result")
-        # Look for fold button on tool result card
-        fold_btn = clean_chat_page.page.locator(
-            'button:has-text("Fold"), button:has-text("折叠"), '
-            '[class*="fold-btn"]'
-        ).first
-        if fold_btn.count() > 0 and fold_btn.is_visible():
-            fold_btn.click()
-            clean_chat_page.page.wait_for_timeout(1000)
-            logger.info("Tool result folded")
-        else:
-            logger.info("Fold button not found (tool result may be short)")
-
-        log_test_step("5. Verify folded state")
-        # Check for collapsed indicator
-        folded_indicator = clean_chat_page.page.locator(
-            '[class*="folded"], [class*="collapsed"]'
-        )
-        if folded_indicator.count() > 0:
-            logger.info("Folded state visible")
-        else:
-            logger.info("Folded state not visible")
-
-        log_test_step("6. Send another message to trigger prune")
-        clean_chat_page.send_message("What did we just do?")
-        ai_response = clean_chat_page.wait_for_ai_response(timeout=30000)
-        assert ai_response is not None, "Follow-up response timed out"
-
-        log_test_step("7. Verify old messages are pruned")
-        # Pruned messages are in backend history but may not be visible
-        all_messages = clean_chat_page.get_all_messages()
-        assert len(all_messages) >= 4, "Message history incomplete"
-
-        log_test_step("8. Send message with very long output")
-        clean_chat_page.send_message(
-            "Generate a list of 1000 numbers, one per line"
-        )
-        ai_response = clean_chat_page.wait_for_ai_response(timeout=60000)
-        assert ai_response is not None, "Long output response timed out"
-
-        log_test_step("9. Verify truncation marker appears")
-        # Look for truncation indicator
-        truncation_marker = clean_chat_page.page.locator(
-            '[class*="truncated"], [class*="truncation"]'
-        )
-        if truncation_marker.count() == 0:
-            # Try text-based locator
-            truncation_marker = clean_chat_page.page.locator(
-                'text="... (truncated)"'
-            )
-        if truncation_marker.count() == 0:
-            truncation_marker = clean_chat_page.page.locator(
-                'text="...（已截断）"'
-            )
-        if truncation_marker.count() > 0:
-            logger.info("Truncation marker visible")
-        else:
-            logger.info("Truncation marker not visible (output may be short)")
-
-        log_test_result(test_name, True, 0)
-        logger.info(f"Test {test_name} passed")
+    card = page.locator("details").filter(
+        has=page.locator("summary").filter(has_text="test_output"),
+    )
+    toggle = card.locator("summary").filter(has_text="test_output")
+    expect(card).to_have_js_property("open", False)
+    toggle.click()
+    expect(card).to_have_js_property("open", True)
+    preview = card.locator("pre").filter(has_text="700 lines omitted")
+    expect(preview).to_be_visible()
+    expect(preview).to_contain_text("tool output row 0000")
+    expect(preview).to_contain_text("tool output row 1199")
+    expect(preview).not_to_contain_text("tool output row 0500")
+    toggle.click()
+    expect(preview).to_be_hidden()
+    expect(card).to_have_js_property("open", False)

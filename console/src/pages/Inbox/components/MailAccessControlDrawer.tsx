@@ -1,3 +1,4 @@
+import { MCPFeatureStatus } from "@/components/MCPFeatureStatus";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Drawer,
@@ -88,6 +89,15 @@ export function MailAccessControlDrawer({
 }: MailAccessControlDrawerProps) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
+  const [mcpRecovery, setMcpRecovery] = useState<string[]>([]);
+  const recoverMCP = (error: unknown, agentIds: string[]) => {
+    if (
+      error instanceof Error &&
+      error.message.includes("mcp_plugin_unavailable")
+    ) {
+      setMcpRecovery([...new Set(agentIds)]);
+    }
+  };
 
   // --- Pending section state ---
   const [pending, setPending] = useState<MailPendingEntry[]>([]);
@@ -213,7 +223,8 @@ export function MailAccessControlDrawer({
       message.success(t(`inbox.${action}`));
       await fetchPending();
       await fetchLists();
-    } catch {
+    } catch (error) {
+      recoverMCP(error, [entry.agent_id]);
       message.error(t("common.operationFailed"));
     } finally {
       setActionLoading(null);
@@ -230,7 +241,11 @@ export function MailAccessControlDrawer({
       setSelectedPendingKeys([]);
       await fetchPending();
       await fetchLists();
-    } catch {
+    } catch (error) {
+      recoverMCP(
+        error,
+        selectedPendingEntries.map((entry) => entry.agent_id),
+      );
       message.error(t("common.operationFailed"));
     } finally {
       setBatchLoading(false);
@@ -504,8 +519,19 @@ export function MailAccessControlDrawer({
       width: 80,
       render: (_: unknown, record: MailACLUserEntry) => (
         <Popconfirm
-          title={t("inbox.confirmRemove")}
+          title={t(
+            activeTab === "whitelist"
+              ? "confirmation.removeFromAllowlist"
+              : "confirmation.removeFromBlocklist",
+          )}
+          description={`${record.agent_id}: ${record.address}`}
+          okText={t(
+            activeTab === "whitelist"
+              ? "confirmation.removeFromAllowlist"
+              : "confirmation.removeFromBlocklist",
+          )}
           onConfirm={() => handleRemoveFromList(record)}
+          okButtonProps={{ danger: true }}
         >
           <Button type="text" danger size="small" icon={<Trash2 size={14} />} />
         </Popconfirm>
@@ -523,6 +549,9 @@ export function MailAccessControlDrawer({
       onClose={onClose}
       destroyOnHidden
     >
+      {mcpRecovery.map((agentId) => (
+        <MCPFeatureStatus key={agentId} agentId={agentId} active={open} />
+      ))}
       {/* === Pending section === */}
       <div
         style={{
@@ -554,6 +583,7 @@ export function MailAccessControlDrawer({
           <Popconfirm
             title={t("inbox.confirmApprove")}
             onConfirm={() => handleBatchPendingAction("approve")}
+            okText={t("confirmation.approveSelected")}
           >
             <Button
               type="primary"
@@ -567,6 +597,8 @@ export function MailAccessControlDrawer({
           <Popconfirm
             title={t("inbox.confirmDeny")}
             onConfirm={() => handleBatchPendingAction("deny")}
+            okText={t("confirmation.blockSelected")}
+            okButtonProps={{ danger: true }}
           >
             <Button size="small" icon={<X size={14} />} loading={batchLoading}>
               {t("inbox.batchDeny")}
@@ -575,6 +607,7 @@ export function MailAccessControlDrawer({
           <Popconfirm
             title={t("inbox.confirmDismiss")}
             onConfirm={() => handleBatchPendingAction("dismiss")}
+            okText={t("confirmation.dismissSelected")}
           >
             <Button
               danger
@@ -655,8 +688,21 @@ export function MailAccessControlDrawer({
       {selectedListKeys.length > 0 && (
         <Space style={{ marginBottom: 8 }}>
           <Popconfirm
-            title={t("inbox.confirmRemove")}
+            title={t(
+              activeTab === "whitelist"
+                ? "confirmation.removeFromAllowlist"
+                : "confirmation.removeFromBlocklist",
+            )}
+            description={t("confirmation.selectionCount", {
+              count: selectedListKeys.length,
+            })}
+            okText={t(
+              activeTab === "whitelist"
+                ? "confirmation.removeFromAllowlist"
+                : "confirmation.removeFromBlocklist",
+            )}
             onConfirm={handleBatchRemove}
+            okButtonProps={{ danger: true }}
           >
             <Button
               danger

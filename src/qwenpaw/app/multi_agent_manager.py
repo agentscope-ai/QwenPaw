@@ -8,8 +8,13 @@ including lazy loading, lifecycle management, and hot reloading.
 import asyncio
 import logging
 import time
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
-from typing import Callable, Dict, Set
+from contextlib import (
+    AsyncExitStack,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
+from typing import Callable, Dict, Iterable, Iterator, Set
 
 from qwenpaw.exceptions import (
     ConfigurationException,
@@ -19,11 +24,6 @@ from .agent_startup import (
     AgentStartupStatus,
 )
 from .workspace import Workspace
-from .workspace.service_factories import history_service_path
-from ..agents.context.scroll.sync import (
-    PENDING_MIGRATION,
-    invalidate_agent_migration,
-)
 from ..constant import (
     BUILTIN_QA_AGENT_ID,
     CUSTOM_AGENT_STARTUP_CONCURRENCY,
@@ -38,6 +38,11 @@ logger = logging.getLogger(__name__)
 _OLD_WORKSPACE_TASK_WAIT_SECONDS = 60.0
 _OLD_WORKSPACE_TASK_MAX_WAIT_ROUNDS = 24 * 60
 _OLD_WORKSPACE_CLEANUP_RETRY_SECONDS = 5.0
+_DRIVER_RELOAD_PREPARE_TIMEOUT = 120.0
+
+
+class AgentRestoringError(RuntimeError):
+    """Raised when an agent cannot start or serve during backup restore."""
 
 
 class MultiAgentManager:
@@ -57,6 +62,10 @@ class MultiAgentManager:
         self.agents: Dict[str, Workspace] = {}
         self._lock = asyncio.Lock()
         self._pending_starts: Dict[str, asyncio.Event] = {}
+        self._workspace_readiness: dict[
+            int,
+            tuple[Workspace, asyncio.Future[None]],
+        ] = {}
         self._agent_startup_statuses: Dict[str, AgentStartupStatus] = {}
         self._agent_startup_tasks: Dict[str, asyncio.Task[bool]] = {}
         self._custom_startup_semaphore = asyncio.Semaphore(
@@ -64,12 +73,16 @@ class MultiAgentManager:
         )
         self._cleanup_tasks: Dict[asyncio.Task, Workspace] = {}
         self._retired_instances: Dict[int, Workspace] = {}
+        self._draining_instances: Dict[int, Workspace] = {}
+        self._uncommitted_cleanup_instances: Set[int] = set()
         self._retired_stop_tasks: Dict[int, asyncio.Task] = {}
         self._uninstalling_agents: Set[str] = set()
+        self._restoring_agents: Dict[str, int] = {}
+        self._restoring_all_count: int = 0
         self._agent_stop_tasks: Dict[int, asyncio.Task] = {}
         self._unloaded_stop_tasks: Dict[str, asyncio.Task] = {}
         self._reloading_agents: Dict[str, int] = {}
-        self._history_transition_agents: Set[str] = set()
+        self._driver_preparations: dict[str, asyncio.Task] = {}
         self._config_generations: Dict[str, int] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
         self._channel_delivery_locks: dict[str, asyncio.Lock] = {}
@@ -77,6 +90,60 @@ class MultiAgentManager:
         self._closing = False
         self.channel_qrcode_sessions = None
         logger.debug("MultiAgentManager initialized")
+
+    def _begin_workspace_startup(self, workspace):
+        self._workspace_readiness[id(workspace)] = (
+            workspace,
+            asyncio.get_running_loop().create_future(),
+        )
+
+    def _workspace_startup_future(self, workspace):
+        entry = self._workspace_readiness.get(id(workspace))
+        return entry[1] if entry is not None else None
+
+    def _fail_workspace_startup(self, workspace):
+        future = self._workspace_startup_future(workspace)
+        if future is not None and not future.done():
+            future.set_exception(
+                ConfigurationException(
+                    config_key="agent",
+                    message=f"Agent '{workspace.agent_id}' workspace is not ready",
+                ),
+            )
+            # Failure also has an owner when there are no waiting requests.
+            future.exception()
+            if self.agents.get(workspace.agent_id) is workspace:
+                self._agent_startup_statuses[
+                    workspace.agent_id
+                ] = AgentStartupStatus.FAILED
+
+    async def wait_workspace_ready(self, workspace: Workspace) -> None:
+        """Admit requests after this exact instance's activation commits."""
+        future = self._workspace_startup_future(workspace)
+        if future is not None:
+            await asyncio.shield(future)
+        self.assert_agent_available(workspace.agent_id)
+        if self._closing or (
+            self.agents.get(workspace.agent_id) is not workspace
+            and not self.is_workspace_draining(workspace)
+        ):
+            raise ConfigurationException(
+                config_key="agent",
+                message=f"Agent '{workspace.agent_id}' workspace is unavailable",
+            )
+        if self.agents.get(workspace.agent_id) is workspace:
+            self._check_startup_status(workspace.agent_id)
+
+    def is_workspace_draining(self, workspace: Workspace) -> bool:
+        """Keep outgoing runtime authority only until task draining ends."""
+        return (
+            self._draining_instances.get(id(workspace)) is workspace
+            and not self._closing
+            and not self.is_agent_restoring(workspace.agent_id)
+            and workspace.agent_id not in self._uninstalling_agents
+            and id(self.agents.get(workspace.agent_id))
+            not in self._agent_stop_tasks
+        )
 
     def note_agent_config_changed(self, agent_id: str) -> int:
         """Record that the agent's persisted configuration just changed.
@@ -105,17 +172,20 @@ class MultiAgentManager:
         """
         return Workspace(agent_id=agent_id, workspace_dir=workspace_dir)
 
-    @staticmethod
     async def _cleanup_failed_reload_candidate(
+        self,
         candidate: Workspace,
         agent_id: str,
         original_error: BaseException,
     ) -> None:
         """Stop an uncommitted candidate before propagating its failure."""
+        self._fail_workspace_startup(candidate)
         try:
-            await run_async_to_completion(
+            stopped = await run_async_to_completion(
                 candidate.stop(final=True, preserve_reused=True),
             )
+            if stopped is False:
+                raise RuntimeError(f"Agent {agent_id!r} cleanup is incomplete")
         except asyncio.CancelledError:
             # A later cancellation was delayed until stop() completed. Keep
             # the cancellation that originally aborted candidate startup.
@@ -127,6 +197,24 @@ class MultiAgentManager:
                 f"for {sanitize_log_value(agent_id)}",
                 exc_info=True,
             )
+            # A failed close still owns resources. Retain it for shutdown and
+            # retry final cleanup, preserving services borrowed on reload.
+            key = id(candidate)
+            self._retired_instances[key] = candidate
+            self._uncommitted_cleanup_instances.add(key)
+            task = asyncio.create_task(
+                self._retry_retired_instance(candidate, agent_id),
+            )
+            self._cleanup_tasks[task] = candidate
+
+            def completed(done):
+                self._cleanup_tasks.pop(done, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(completed)
+        finally:
+            self._workspace_readiness.pop(id(candidate), None)
 
     # Workspace preparation and recovery own the manager service internals.
     # pylint: disable=protected-access
@@ -159,7 +247,6 @@ class MultiAgentManager:
         candidate._defer_channel_start = True
         candidate.cron_start_paused = True
         candidate.set_manager(self)
-        await self._drain_history_writers(candidate)
         await candidate.start()
         await self._setup_workspace_plugins(candidate, str(workspace_dir))
         logger.info(
@@ -167,56 +254,8 @@ class MultiAgentManager:
         )
         return reusable
 
-    async def _drain_history_writers(self, candidate: Workspace) -> None:
-        """Finish outgoing saves before reconciling a different history sink."""
-        target = history_service_path(candidate)
-        if target is None:
-            return
-        pending = (candidate.workspace_dir / PENDING_MIGRATION).exists()
-        owners = {
-            instance
-            for instance in (
-                *self.agents.values(),
-                *self._retired_instances.values(),
-            )
-            if instance.agent_id == candidate.agent_id
-            and instance is not candidate
-            and (
-                pending
-                or instance.history_store is None
-                or not instance.history_store.matches_path(target)
-            )
-        }
-        if not owners:
-            return
-        self._history_transition_agents.add(candidate.agent_id)
-        # Even a previously used target must reconcile outgoing final saves.
-        await run_sync_io(invalidate_agent_migration, candidate.workspace_dir)
-        tasks = set()
-        for owner in owners:
-            tasks.update(
-                (
-                    await owner.task_tracker.snapshot_active_tasks(owner=owner)
-                ).values(),
-            )
-            if owner.cron_manager is not None:
-                tasks.update(
-                    owner.cron_manager.snapshot_active_tasks().values(),
-                )
-        if asyncio.current_task() in tasks:
-            raise RuntimeError("An active request must schedule its reload")
-        logger.info(
-            "Waiting for %d outgoing request(s) before Scroll migration: %s",
-            len(tasks),
-            candidate.agent_id,
-        )
-        await asyncio.gather(
-            *(asyncio.shield(task) for task in tasks),
-            return_exceptions=True,
-        )
-
-    @staticmethod
     async def _discard_reload_candidate(
+        self,
         candidate: Workspace,
         agent_id: str,
         reason: str,
@@ -233,8 +272,10 @@ class MultiAgentManager:
                 f"Discarding stale reload for {sanitize_log_value(agent_id)}: "
                 "configuration changed during rebuild",
             )
-        await run_async_to_completion(
-            candidate.stop(final=True, preserve_reused=True),
+        await self._cleanup_failed_reload_candidate(
+            candidate,
+            agent_id,
+            RuntimeError(reason),
         )
 
     def get_loaded_agent(self, agent_id: str) -> Workspace | None:
@@ -277,14 +318,27 @@ class MultiAgentManager:
             )
 
     async def get_agent(self, agent_id: str) -> Workspace:
-        self.assert_agent_available(agent_id)
-        self._check_startup_status(agent_id)
-        if self._closing:
-            raise RuntimeError("Workspace manager is stopping")
-        if agent_id in self.agents:
-            return self.agents[agent_id]
-        await self._wait_for_scheduled_startup(agent_id)
-        return await self._run_agent_operation(agent_id, self._get_agent)
+        while True:
+            self.assert_agent_available(agent_id)
+            self._check_startup_status(agent_id)
+            if self._closing:
+                raise RuntimeError("Workspace manager is stopping")
+            workspace = self.agents.get(agent_id)
+            if workspace is None:
+                await self._wait_for_scheduled_startup(agent_id)
+                workspace = await self._run_agent_operation(
+                    agent_id,
+                    self._get_agent,
+                )
+            try:
+                await self.wait_workspace_ready(workspace)
+            except ConfigurationException:
+                current = self.agents.get(agent_id)
+                if current is None or current is workspace:
+                    raise
+                continue
+            if self.agents.get(agent_id) is workspace:
+                return workspace
 
     async def _run_agent_operation(self, agent_id, operation):
         lock = self._operation_locks.setdefault(agent_id, asyncio.Lock())
@@ -384,16 +438,32 @@ class MultiAgentManager:
             logger.debug(
                 f"Creating new workspace: {sanitize_log_value(agent_id)}",
             )
+            from .mcp_plugin_upgrade import (
+                capture_workspace_usage,
+                bind_workspace_usage,
+            )
+
+            usage = await capture_workspace_usage(
+                agent_id,
+                agent_ref.workspace_dir,
+            )
             instance = self._create_workspace(
                 agent_id=agent_id,
                 workspace_dir=agent_ref.workspace_dir,
             )
+            self._begin_workspace_startup(instance)
+            bind_workspace_usage(instance, usage)
+            instance.cron_start_paused = True
             instance.set_manager(self)
             await instance.start()
 
             async with self._lock:
+                self.assert_agent_available(agent_id)
                 self.agents[agent_id] = instance
 
+            await run_async_to_completion(
+                self._complete_initial_workspace_startup(instance),
+            )
             elapsed = time.perf_counter() - t0
             logger.debug(
                 "Workspace created and started: "
@@ -412,6 +482,7 @@ class MultiAgentManager:
 
             return instance
         except BaseException as e:
+            self._fail_workspace_startup(instance)
             if (
                 instance is not None
                 and self.agents.get(agent_id) is not instance
@@ -462,6 +533,8 @@ class MultiAgentManager:
                 sanitize_log_value(agent_id),
                 exc_info=True,
             )
+        finally:
+            self._workspace_readiness.pop(id(instance), None)
 
     @staticmethod
     async def _run_workspace_hooks(
@@ -507,6 +580,129 @@ class MultiAgentManager:
             "workspace_created",
         )
 
+    @staticmethod
+    async def _activate_workspace_drivers(workspace):
+        """Open sources after the exact workspace instance is published."""
+        if service := getattr(workspace, "driver_manager", None):
+            await service.activate_registered_protocols()
+
+    async def _activate_ready_workspace(self, workspace):
+        """Release requests and scheduling at the same activation boundary."""
+        await self._activate_workspace_drivers(workspace)
+        self._publish_workspace_ready(workspace)
+
+    def _publish_workspace_ready(self, workspace):
+        future = self._workspace_startup_future(workspace)
+        if future is not None and future.done():
+            future.result()
+        if not self._resume_workspace_scheduling_if_current(workspace):
+            raise ConfigurationException(
+                config_key="agent",
+                message=f"Agent '{workspace.agent_id}' stopped during startup",
+            )
+        self._agent_startup_statuses[
+            workspace.agent_id
+        ] = AgentStartupStatus.RUNNING
+        if future is not None:
+            future.set_result(None)
+
+    def _resume_workspace_scheduling_if_current(self, workspace) -> bool:
+        """Release only the published, live owner; no await before resume."""
+        if (
+            self._closing
+            or self.agents.get(workspace.agent_id) is not workspace
+            or self.is_agent_restoring(workspace.agent_id)
+            or workspace.agent_id in self._uninstalling_agents
+            or id(workspace) in self._agent_stop_tasks
+        ):
+            return False
+        cron_manager = getattr(workspace, "cron_manager", None)
+        if cron_manager is not None:
+            cron_manager.resume_scheduling()
+        return True
+
+    async def _complete_initial_workspace_startup(self, workspace):
+        """Finish a published startup, including failure cleanup, on cancel."""
+        agent_id = workspace.agent_id
+        try:
+            await self._activate_ready_workspace(workspace)
+        except BaseException as error:
+            self._fail_workspace_startup(workspace)
+            owns_current = self.agents.get(agent_id) is workspace
+            stopping = (
+                self.is_agent_restoring(agent_id)
+                or agent_id in self._uninstalling_agents
+                or id(workspace) in self._agent_stop_tasks
+            )
+            if owns_current and not stopping:
+                self._agent_startup_statuses[
+                    agent_id
+                ] = AgentStartupStatus.FAILED
+            try:
+                # Select the exact owner again under the manager lock. A
+                # queued reload may have replaced it since activation failed.
+                stopped = await self._stop_agent(
+                    agent_id,
+                    expected_instance=workspace,
+                )
+                if (
+                    not stopped
+                    and id(workspace) not in self._retired_instances
+                ):
+                    await self._cleanup_failed_reload_candidate(
+                        workspace,
+                        agent_id,
+                        error,
+                    )
+            except BaseException:
+                logger.warning(
+                    "Failed to clean up initial workspace "
+                    f"{sanitize_log_value(agent_id)}",
+                    exc_info=True,
+                )
+            if (
+                owns_current
+                and not stopping
+                and self.agents.get(agent_id) in (None, workspace)
+            ):
+                self._agent_startup_statuses[
+                    agent_id
+                ] = AgentStartupStatus.FAILED
+            raise
+
+    async def _complete_reload_handoff(
+        self,
+        old_instance,
+        new_instance,
+        agent_id,
+        *,
+        drivers_prepared=False,
+    ):
+        """Finish both sides of a committed swap before caller cancellation."""
+        try:
+            if drivers_prepared:
+                await self._stop_old_config_watcher(old_instance, agent_id)
+            await self._graceful_stop_old_instance(old_instance, agent_id)
+            if not drivers_prepared:
+                await self._activate_ready_workspace(new_instance)
+            elif self.agents.get(agent_id) is new_instance:
+                try:
+                    from .mcp.feature_gate import is_mcp_ready
+
+                    if is_mcp_ready(
+                        workspace_id=agent_id,
+                        workspace=new_instance,
+                    ):
+                        await new_instance.sync_mcp_features(True)
+                except Exception:
+                    logger.warning(
+                        "Could not start MCP features after reload",
+                        exc_info=True,
+                    )
+        except BaseException:
+            self._fail_workspace_startup(new_instance)
+            raise
+
     @classmethod
     async def _setup_workspace_plugins(
         cls,
@@ -539,6 +735,7 @@ class MultiAgentManager:
     ) -> bool:
         """Attempt cleanup without stopping services transferred on reload."""
         key = id(instance)
+        self._draining_instances.pop(key, None)
         task = self._retired_stop_tasks.get(key)
         if task is None or task.done():
             task = asyncio.create_task(
@@ -561,7 +758,11 @@ class MultiAgentManager:
         agent_id: str,
     ) -> bool:
         try:
-            if await instance.stop(final=False) is False:
+            if id(instance) in self._uncommitted_cleanup_instances:
+                stopped = await instance.stop(final=True, preserve_reused=True)
+            else:
+                stopped = await instance.stop(final=False)
+            if stopped is False:
                 raise RuntimeError(f"Agent '{agent_id}' did not stop")
         except Exception as exc:
             logger.warning(
@@ -571,6 +772,8 @@ class MultiAgentManager:
             )
             return False
         self._retired_instances.pop(id(instance), None)
+        self._uncommitted_cleanup_instances.discard(id(instance))
+        self._workspace_readiness.pop(id(instance), None)
         return True
 
     async def _retry_retired_instance(
@@ -579,6 +782,7 @@ class MultiAgentManager:
         agent_id: str,
     ) -> None:
         """Keep the cleanup handle until retry succeeds or shutdown begins."""
+        self._draining_instances.pop(id(instance), None)
         while id(instance) in self._retired_instances:
             await asyncio.sleep(_OLD_WORKSPACE_CLEANUP_RETRY_SECONDS)
             if await self._stop_retired_instance(instance, agent_id):
@@ -711,10 +915,17 @@ class MultiAgentManager:
             f"Old instance cleanup scheduled in background.",
         )
 
+    def is_agent_restoring(self, agent_id: str) -> bool:
+        """Return whether backup restore is currently blocking *agent_id*."""
+        return (
+            self._restoring_all_count > 0
+            or self._restoring_agents.get(agent_id, 0) > 0
+        )
+
     def assert_agent_available(self, agent_id: str) -> None:
-        if agent_id in self._history_transition_agents:
-            raise RuntimeError(
-                f"Agent '{agent_id}' is switching to Scroll history",
+        if self.is_agent_restoring(agent_id):
+            raise AgentRestoringError(
+                f"Agent '{agent_id}' is being restored",
             )
         if agent_id in self._uninstalling_agents:
             raise RuntimeError(f"Agent '{agent_id}' is being uninstalled")
@@ -724,15 +935,79 @@ class MultiAgentManager:
         if instance is not None and id(instance) in self._agent_stop_tasks:
             raise RuntimeError(f"Agent '{agent_id}' is stopping")
 
+    def reserve_agent_restore(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> None:
+        """Block agent starts and reloads while backup restore runs."""
+        unique_ids = tuple(dict.fromkeys(agent_ids))
+        if all_agents:
+            self._restoring_all_count += 1
+            target_ids = set(self.list_active_agent_ids())
+            target_ids.update(self._driver_preparations)
+        else:
+            for agent_id in unique_ids:
+                self._restoring_agents[agent_id] = (
+                    self._restoring_agents.get(agent_id, 0) + 1
+                )
+            target_ids = set(unique_ids)
+
+        for agent_id in target_ids:
+            if preparing := self._driver_preparations.get(agent_id):
+                self.note_agent_config_changed(agent_id)
+                preparing.cancel()
+            self._fail_workspace_startup(self.agents.get(agent_id))
+
+    def release_agent_restore(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> None:
+        """Lift a previously reserved backup restore gate."""
+        if all_agents:
+            if self._restoring_all_count > 0:
+                self._restoring_all_count -= 1
+            return
+        for agent_id in dict.fromkeys(agent_ids):
+            remaining = self._restoring_agents.get(agent_id, 0) - 1
+            if remaining > 0:
+                self._restoring_agents[agent_id] = remaining
+            else:
+                self._restoring_agents.pop(agent_id, None)
+
+    @contextmanager
+    def restore_guard(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> Iterator[None]:
+        """Keep *agent_ids* (or all agents) blocked for a restore window."""
+        unique_ids = tuple(dict.fromkeys(agent_ids))
+        self.reserve_agent_restore(unique_ids, all_agents=all_agents)
+        try:
+            yield
+        finally:
+            self.release_agent_restore(unique_ids, all_agents=all_agents)
+
     def reserve_agent_uninstall(self, agent_ids) -> None:
         """Block new requests while plugin-owned agents are removed."""
         self._uninstalling_agents.update(agent_ids)
+        for agent_id in self._uninstalling_agents:
+            self._fail_workspace_startup(self.agents.get(agent_id))
 
     def release_agent_uninstall(self, agent_ids) -> None:
         self._uninstalling_agents.difference_update(agent_ids)
 
     async def stop_agent(self, agent_id: str) -> bool:
         instance = self.agents.get(agent_id)
+        if preparing := self._driver_preparations.get(agent_id):
+            self.note_agent_config_changed(agent_id)
+            preparing.cancel()
+        self._fail_workspace_startup(instance)
         task = self._unloaded_stop_tasks.get(
             agent_id,
         ) or self._agent_stop_tasks.get(id(instance))
@@ -768,7 +1043,12 @@ class MultiAgentManager:
 
         return await self._run_agent_operation(agent_id, stop_current)
 
-    async def _stop_agent(self, agent_id: str) -> bool:
+    async def _stop_agent(
+        self,
+        agent_id: str,
+        *,
+        expected_instance: Workspace | None = None,
+    ) -> bool:
         """Stop a specific agent instance.
 
         Args:
@@ -778,26 +1058,48 @@ class MultiAgentManager:
             bool: True if agent was stopped, False if not running
         """
         async with self._lock:
-            if agent_id not in self.agents:
-                logger.warning(
-                    f"Agent not running: {sanitize_log_value(agent_id)}",
-                )
+            if (
+                expected_instance is not None
+                and self.agents.get(agent_id) is not expected_instance
+            ):
                 return False
-
-            instance = self.agents[agent_id]
-            key = id(instance)
-            task = self._agent_stop_tasks.get(key)
-            if task is None or task.done():
-                task = asyncio.create_task(
-                    self._stop_agent_instance(agent_id, instance),
+            if agent_id not in self.agents:
+                has_retired = any(
+                    retired.agent_id == agent_id
+                    for retired in self._retired_instances.values()
                 )
-                self._agent_stop_tasks[key] = task
-                # A cancelled caller must not lose the worker's exception.
-                task.add_done_callback(
-                    lambda done: (
-                        None if done.cancelled() else done.exception()
-                    ),
+                if not has_retired:
+                    logger.warning(
+                        f"Agent not running: {sanitize_log_value(agent_id)}",
+                    )
+                    return False
+                instance = None
+                task = None
+            else:
+                instance = self.agents[agent_id]
+                key = id(instance)
+                task = self._agent_stop_tasks.get(key)
+                if task is None or task.done():
+                    task = asyncio.create_task(
+                        self._stop_agent_instance(agent_id, instance),
+                    )
+                    self._agent_stop_tasks[key] = task
+                    # A cancelled caller must not lose the worker's exception.
+                    task.add_done_callback(
+                        lambda done: (
+                            None if done.cancelled() else done.exception()
+                        ),
+                    )
+        if task is None:
+            await self._cancel_cleanup_tasks(agent_id)
+            if any(
+                retired.agent_id == agent_id
+                for retired in self._retired_instances.values()
+            ):
+                raise RuntimeError(
+                    f"Agent '{agent_id}' cleanup is incomplete",
                 )
+            return True
         return await asyncio.shield(task)
 
     async def _stop_agent_instance(
@@ -832,6 +1134,7 @@ class MultiAgentManager:
                     agent_id
                 ] = AgentStartupStatus.DISABLED
             self._agent_stop_tasks.pop(id(instance), None)
+            self._workspace_readiness.pop(id(instance), None)
         logger.info(
             f"Agent stopped and removed: {sanitize_log_value(agent_id)}",
         )
@@ -916,6 +1219,23 @@ class MultiAgentManager:
             if not self._reloading_agents[agent_id]:
                 self._reloading_agents.pop(agent_id)
 
+    async def _run_driver_preparation(self, agent_id, operation, *args):
+        async def prepare():
+            async with asyncio.timeout(_DRIVER_RELOAD_PREPARE_TIMEOUT):
+                await operation(*args)
+
+        task = asyncio.create_task(
+            prepare(),
+            name=f"driver-prepare:{agent_id}",
+        )
+        self._driver_preparations[agent_id] = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            raise RuntimeError("Driver preparation was stopped") from None
+
     # One transaction keeps the candidate/old ownership rollback explicit.
     # pylint: disable=too-many-branches,too-many-statements,protected-access
     async def _reload_agent(self, agent_id: str) -> bool:
@@ -985,10 +1305,20 @@ class MultiAgentManager:
         logger.info(
             f"Creating new workspace instance: {sanitize_log_value(agent_id)}",
         )
+        from .mcp_plugin_upgrade import (
+            capture_workspace_usage,
+            bind_workspace_usage,
+        )
+
+        usage = await capture_workspace_usage(
+            agent_id,
+            agent_ref.workspace_dir,
+        )
         new_instance = self._create_workspace(
             agent_id=agent_id,
             workspace_dir=agent_ref.workspace_dir,
         )
+        bind_workspace_usage(new_instance, usage)
 
         # Until the atomic swap commits, this manager exclusively owns the
         # candidate and must stop it on every exit path.
@@ -999,7 +1329,9 @@ class MultiAgentManager:
             [ch.channel for ch in old_manager.channels] if old_manager else []
         )
         handoff = AsyncExitStack()
+        prepared_driver = None
         try:
+            self._begin_workspace_startup(new_instance)
             reusable = await self._prepare_reload_candidate(
                 new_instance,
                 agent_id,
@@ -1008,15 +1340,36 @@ class MultiAgentManager:
 
             from ..plugins.registry import PluginRegistry
             from ..plugins.lifecycle import QuiescenceError
+            from .driver_runtime_service import LazyDriverService
+
+            def owns_preparation():
+                return (
+                    not self._closing
+                    and self.agents.get(agent_id) is old_instance
+                    and self._config_generations.get(agent_id, 0) == generation
+                    and not self.is_agent_restoring(agent_id)
+                    and agent_id not in self._uninstalling_agents
+                    and id(old_instance) not in self._agent_stop_tasks
+                )
+
+            driver = getattr(new_instance, "driver_manager", None)
+            if isinstance(driver, LazyDriverService):
+                await self._run_driver_preparation(
+                    agent_id,
+                    driver.prepare_reload,
+                    owns_preparation,
+                )
+                prepared_driver = driver
 
             if (
                 self.agents.get(agent_id) is not old_instance
                 or self._config_generations.get(agent_id, 0) != generation
+                or self.is_agent_restoring(agent_id)
             ):
                 await self._discard_reload_candidate(
                     new_instance,
                     agent_id,
-                    "stale",
+                    f"stale",
                 )
                 return False
             delivery_lock = self._channel_delivery_locks.setdefault(
@@ -1025,11 +1378,15 @@ class MultiAgentManager:
             )
             await handoff.enter_async_context(delivery_lock)
             if old_manager is not None:
-                if not await old_manager.quiesce():
+                # The delivery lock drains sends already using the old owner.
+                # Dynamically routed cron runs wait on it and resume against
+                # the committed (or restored) owner; waiting for them here
+                # would deadlock. All fixed-owner channel work still drains.
+                if not await old_manager.quiesce(channel_handoff=True):
                     raise QuiescenceError("CHANNEL_DRAIN_TIMEOUT")
                 # Rollback must also recover a partially stopped set.
                 old_channels_stopped = True
-                await old_manager.stop_all()
+                await old_manager.stop_all(channel_handoff=True)
             new_instance._defer_channel_start = False
             new_manager = getattr(new_instance, "channel_manager", None)
             if new_manager is not None:
@@ -1043,33 +1400,48 @@ class MultiAgentManager:
                 raise RuntimeError(
                     "Workspace config changed during channel handoff",
                 )
-            await self._stop_old_config_watcher(old_instance, agent_id)
+            if prepared_driver is not None:
+                await self._run_driver_preparation(
+                    agent_id,
+                    prepared_driver.verify_reload_snapshot,
+                )
+            else:
+                await self._stop_old_config_watcher(old_instance, agent_id)
 
             # Step 4: Atomic swap (minimal lock time). Do not await candidate
             # cleanup while holding this lock.
             discard_reason = None
             async with self._lock:
                 if (
-                    agent_id in self._uninstalling_agents
+                    self.is_agent_restoring(agent_id)
+                    or agent_id in self._uninstalling_agents
                     or id(self.agents.get(agent_id)) in self._agent_stop_tasks
                 ):
-                    discard_reason = "stopping"
+                    discard_reason = f"stopping"
                 elif agent_id not in self.agents:
                     discard_reason = "removed"
-                elif self._config_generations.get(agent_id, 0) != generation:
+                elif not owns_preparation():
                     discard_reason = "stale"
                 else:
+                    if prepared_driver is not None:
+                        prepared_driver.check_reload()
                     old_instance = self.agents[agent_id]
                     cron_manager = getattr(new_instance, "cron_manager", None)
                     if cron_manager is not None:
                         cron_manager.handoff_from(
                             getattr(old_instance, "cron_manager", None),
+                            resume=False,
                         )
+                    self._draining_instances[id(old_instance)] = old_instance
                     self.agents[agent_id] = new_instance
                     self._retired_instances[id(old_instance)] = old_instance
                     candidate_committed = True
+                    if prepared_driver is not None:
+                        prepared_driver.commit_reload()
+                        self._publish_workspace_ready(new_instance)
         except BaseException as error:
             if candidate_committed:
+                self._fail_workspace_startup(new_instance)
                 raise
 
             if isinstance(error, Exception):
@@ -1110,44 +1482,33 @@ class MultiAgentManager:
                     )
                 return False
         finally:
-            try:
-                if (
-                    agent_id in self._history_transition_agents
-                    and not candidate_committed
-                ):
-                    # A discarded candidate resumes outgoing writers.
-                    await run_async_to_completion(
-                        run_sync_io(
-                            invalidate_agent_migration,
-                            old_instance.workspace_dir,
-                        ),
-                    )
-            finally:
-                self._history_transition_agents.discard(agent_id)
-                await handoff.aclose()
+            self._driver_preparations.pop(agent_id, None)
+            await handoff.aclose()
 
         logger.info(
             f"Workspace instance replaced: {sanitize_log_value(agent_id)}",
-        )
-
-        # A reusable service can be rejected during startup when its class no
-        # longer matches the newly loaded configuration (for example, after a
-        # memory backend switch).  The old workspace must retain it for any
-        # in-flight requests, but it must not treat it as transferred forever
-        # or its eventual non-final shutdown would leak the old service.
-        self._mark_rejected_reusable_services_for_cleanup(
-            old_instance,
-            new_instance,
-            reusable,
         )
 
         # Once committed, cleanup must take ownership even if the reload
         # request is cancelled while capturing outgoing tasks.
         async def finish_handoff():
             try:
-                await self._graceful_stop_old_instance(old_instance, agent_id)
-            finally:
-                await new_instance.start_history_retention()
+                # Keep rejected reusable services owned by the outgoing
+                # instance until its in-flight requests finish.
+                self._mark_rejected_reusable_services_for_cleanup(
+                    old_instance,
+                    new_instance,
+                    reusable,
+                )
+                await self._complete_reload_handoff(
+                    old_instance,
+                    new_instance,
+                    agent_id,
+                    drivers_prepared=prepared_driver is not None,
+                )
+            except BaseException:
+                self._fail_workspace_startup(new_instance)
+                raise
 
         await run_async_to_completion(finish_handoff())
         return True
@@ -1191,6 +1552,9 @@ class MultiAgentManager:
         stop_retired: bool = True,
     ) -> None:
         """Release outgoing instances, optionally for just one agent."""
+        for key, instance in tuple(self._draining_instances.items()):
+            if agent_id is None or instance.agent_id == agent_id:
+                self._draining_instances.pop(key, None)
         if not self._cleanup_tasks and not self._retired_instances:
             return
 
@@ -1244,6 +1608,8 @@ class MultiAgentManager:
         from ..plugins.lifecycle import QuiescenceError
 
         self._closing = True
+        for workspace, _ in self._workspace_readiness.values():
+            self._fail_workspace_startup(workspace)
         if self.channel_qrcode_sessions is not None:
             await self.channel_qrcode_sessions.aclose()
         operations = [
@@ -1312,6 +1678,25 @@ class MultiAgentManager:
         """
         return list(self.agents.keys())
 
+    def list_active_agent_ids(self) -> list[str]:
+        """List agent IDs with loaded, starting, reloading, or retired work."""
+        active: list[str] = []
+        seen: set[str] = set()
+        candidates = (
+            *self.agents.keys(),
+            *self._pending_starts.keys(),
+            *self._reloading_agents.keys(),
+            *(
+                retired.agent_id
+                for retired in self._retired_instances.values()
+            ),
+        )
+        for agent_id in candidates:
+            if agent_id not in seen:
+                seen.add(agent_id)
+                active.append(agent_id)
+        return active
+
     def is_agent_loaded(self, agent_id: str) -> bool:
         """Check if agent is currently loaded.
 
@@ -1379,7 +1764,7 @@ class MultiAgentManager:
             or startup_task.done()
         ):
             return
-        if not await startup_task:
+        if not await asyncio.shield(startup_task):
             raise ConfigurationException(
                 config_key="agent",
                 message=f"Agent '{agent_id}' failed to initialize",
@@ -1389,6 +1774,16 @@ class MultiAgentManager:
 
     def schedule_agent_startup(self, agent_id: str) -> asyncio.Task[bool]:
         """Queue one custom agent through the shared startup limit."""
+        if self.is_agent_restoring(agent_id):
+
+            async def _restore_blocked() -> bool:
+                return False
+
+            return asyncio.create_task(
+                _restore_blocked(),
+                name=f"agent-startup:{agent_id}",
+            )
+
         existing_task = self._agent_startup_tasks.get(agent_id)
         if existing_task is not None and not existing_task.done():
             return existing_task
@@ -1415,9 +1810,13 @@ class MultiAgentManager:
 
     async def _start_agent_with_limit(self, agent_id: str) -> bool:
         """Start one custom agent inside the process-wide startup bound."""
+        if self.is_agent_restoring(agent_id):
+            return False
         if agent_id in self.agents:
             return not self._has_failed_owner(agent_id)
         async with self._custom_startup_semaphore:
+            if self.is_agent_restoring(agent_id):
+                return False
             return await self.preload_agent(agent_id)
 
     async def cancel_all_startup_tasks(self) -> None:

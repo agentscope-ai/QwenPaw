@@ -191,6 +191,70 @@ const APPROVAL_NOTIFICATION_KEYS = [
   "permission.insecure",
 ] as const;
 
+const APPROVAL_CARD_KEYS = [
+  "applicationId",
+  "risk",
+  "warning",
+  "allowTarget",
+  "allowPattern",
+  "allowOnce",
+  "allowApp",
+  "denyApp",
+  "appDenied",
+  "sessionRuleHint",
+  "sessionAppHint",
+  "onceHint",
+  "strictHint",
+  "unknownHint",
+  "target",
+  "pattern",
+  "session",
+  "submitting",
+  "submitUnconfirmed",
+  "submitRejected",
+  "unavailable",
+  "expired",
+  "waiting",
+  "dismiss",
+  "title",
+  "agent",
+  "ownerAgent",
+  "executingAgent",
+  "tool",
+  "severity",
+  "findings",
+  "reason",
+  "parameters",
+  "approve",
+  "deny",
+  "source",
+  "builtinSource",
+  "subSession",
+  "approved",
+  "denied",
+  "details",
+] as const;
+
+describe("approval card translations", () => {
+  afterEach(() => vi.resetModules());
+  it.each(["en", "zh", "ja", "ru", "pt-BR", "id", "vi"])(
+    "provides every visible approval string in %s without fallback",
+    async (language) => {
+      const { loadLocale } = await freshI18nModule();
+      const resource = await loadLocale(language);
+      for (const key of APPROVAL_CARD_KEYS) {
+        const value = readLocaleValue(resource, `approval.${key}`);
+        expect(typeof value, `${language}: ${key}`).toBe("string");
+        expect((value as string).trim(), `${language}: ${key}`).not.toBe("");
+      }
+      expect(
+        readLocaleValue(resource, "approval.submitRejected"),
+        `${language}: submitRejected interpolation`,
+      ).toContain("{{reason}}");
+    },
+  );
+});
+
 function readLocaleValue(
   resource: Record<string, unknown>,
   path: string,
@@ -200,6 +264,118 @@ function readLocaleValue(
     return (value as Record<string, unknown>)[key];
   }, resource);
 }
+
+const SETTINGS_CONFIRMATION_KEYS = [
+  "skillPool.importBuiltin",
+  "skillPool.importBuiltinHint",
+  "skillPool.importBuiltinAlertHint",
+  "skillPool.importBuiltinSuccess",
+  "skillPool.importBuiltinNoChanges",
+  "skillPool.importBuiltinFailed",
+  "skillPool.importBuiltinConflictTitle",
+  "skillPool.importBuiltinConflictContent",
+  "skillPool.importStatusMissing",
+  "skillPool.importStatusCurrent",
+  "skillPool.importStatusOutdated",
+  "skillPool.importStatusConflict",
+  "skillPool.importStatusLanguageSwitchTo",
+  "skillPool.statusRemoved",
+  "skillPool.builtinNoticeSummary",
+  "skillPool.builtinNoticeLineAdded",
+  "skillPool.builtinNoticeLineMissing",
+  "skillPool.builtinNoticeLineUpdated",
+  "skillPool.builtinNoticeLineRemoved",
+  "skillPool.sourceVersion",
+  "skillPool.currentVersion",
+  "skillPool.langDefault",
+  "skillPool.langDefaultTooltip",
+  "skillPool.langEn",
+  "skillPool.langZh",
+  "backup.deleteConfirm",
+  "backup.deleteTitle",
+  "backup.deleteWarning",
+  "backup.deleteSuccess",
+  "backup.preRestoreBackupTitle",
+  "confirmation.backupChoiceHint",
+  "confirmation.backupFirst",
+  "confirmation.skipBackup",
+  "confirmation.addSecurityRule",
+  "confirmation.saveSecurityRule",
+  "models.localDeleteModel",
+  "models.localDeleteConfirm",
+  "models.localModelDeleted",
+  "models.localDeleteFailed",
+] as const;
+
+describe("settings confirmation translations", () => {
+  afterEach(() => vi.resetModules());
+
+  it.each(["en", "zh", "ja", "ru", "pt-BR", "id", "vi"])(
+    "localizes settings confirmations in %s without English fallback",
+    async (language) => {
+      const { loadLocale } = await freshI18nModule();
+      const [resource, english] = await Promise.all([
+        loadLocale(language),
+        loadLocale("en"),
+      ]);
+      const placeholders = /{{\w+}}/g;
+
+      for (const key of SETTINGS_CONFIRMATION_KEYS) {
+        const value = readLocaleValue(resource, key);
+        const source = readLocaleValue(english, key);
+        const context = `${language}: ${key}`;
+        expect(value, context).toEqual(expect.stringMatching(/\S/));
+        if (language !== "en") {
+          expect(value, context).not.toBe(source);
+        }
+        expect(String(value).match(placeholders)?.sort(), context).toEqual(
+          String(source).match(placeholders)?.sort(),
+        );
+      }
+    },
+  );
+
+  it.each([
+    {
+      language: "en",
+      title: "Back up before restoring?",
+      overwrite: "overwrite current data in the selected scope",
+      irreversible: "cannot be undone",
+      skip: "If you skip the backup, no pre-restore snapshot will be created.",
+      addRule: "Add rule",
+      saveRule: "Save changes",
+    },
+    {
+      language: "zh",
+      title: "恢复前是否备份？",
+      overwrite: "覆盖所选范围内的当前数据",
+      irreversible: "无法撤销",
+      skip: "跳过备份，本次恢复前将不会创建快照。",
+      addRule: "添加规则",
+      saveRule: "保存修改",
+    },
+  ])(
+    "communicates restore risks and rule actions in $language",
+    async (copy) => {
+      const { loadLocale } = await freshI18nModule();
+      const resource = await loadLocale(copy.language);
+      const hint = readLocaleValue(resource, "confirmation.backupChoiceHint");
+
+      expect(readLocaleValue(resource, "backup.preRestoreBackupTitle")).toBe(
+        copy.title,
+      );
+      expect(hint).toContain(copy.overwrite);
+      expect(hint).toContain(copy.irreversible);
+      expect(hint).toContain(copy.skip);
+      expect(readLocaleValue(resource, "confirmation.addSecurityRule")).toBe(
+        copy.addRule,
+      );
+      expect(readLocaleValue(resource, "confirmation.saveSecurityRule")).toBe(
+        copy.saveRule,
+      );
+    },
+  );
+});
 
 describe("approval notification translations", () => {
   afterEach(() => {
@@ -223,6 +399,31 @@ describe("approval notification translations", () => {
 
       const body = readLocaleValue(resource, "approvalNotifications.body");
       expect(body, `${language}: body interpolation`).toContain("{{tool}}");
+    },
+  );
+});
+
+describe("chat completion notice translations", () => {
+  afterEach(() => {
+    localStorage.clear();
+    vi.resetModules();
+  });
+
+  it.each(["en", "zh", "ja", "ru", "pt-BR", "id", "vi"])(
+    "provides a localized output truncation notice in %s",
+    async (language) => {
+      const { default: i18n, i18nReady, loadLocale } = await freshI18nModule();
+      await i18nReady;
+      const resource = await loadLocale(language);
+      const value = readLocaleValue(resource, "chat.outputTruncated");
+
+      expect(typeof value, `${language}: chat.outputTruncated`).toBe("string");
+      expect((value as string).trim()).not.toBe("");
+
+      await i18n.changeLanguage(language);
+
+      expect(i18n.resolvedLanguage).toBe(language);
+      expect(i18n.t("chat.outputTruncated")).toBe(value);
     },
   );
 });

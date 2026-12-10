@@ -18,6 +18,7 @@ from fastapi import HTTPException
 
 from qwenpaw.app.routers import providers as providers_mod
 from qwenpaw.config.config import ModelSlotConfig
+from qwenpaw.exceptions import ProviderError
 from qwenpaw.providers.openrouter_provider import OpenRouterProvider
 from qwenpaw.providers.provider import (
     ExtendedModelInfo,
@@ -25,6 +26,7 @@ from qwenpaw.providers.provider import (
     Provider,
     ProviderInfo,
 )
+from qwenpaw.providers.services.aliyun import AliyunTokenPlanProvider
 
 
 def _make_manager() -> MagicMock:
@@ -135,6 +137,64 @@ class TestValidateModelSlot:
         manager.get_provider.return_value = provider
         providers_mod._validate_model_slot(manager, "p", "m")
         provider.validate_model_selection.assert_called_once_with("m", "chat")
+
+    def test_decision_slot_rejects_provider_without_systemone(self) -> None:
+        manager = _make_manager()
+        provider = OpenRouterProvider(id="openrouter", name="OpenRouter")
+        provider.models = [
+            ModelInfo(id="m", name="M", model_type="decision"),
+        ]
+        manager.get_provider.return_value = provider
+
+        with pytest.raises(HTTPException) as exc_info:
+            providers_mod._validate_model_slot(
+                manager,
+                "openrouter",
+                "m",
+                "decision",
+            )
+        assert exc_info.value.status_code == 400
+        assert "unsupported" in exc_info.value.detail
+
+    def test_aliyun_systemone_decision_slot_is_accepted(self) -> None:
+        manager = _make_manager()
+        provider = AliyunTokenPlanProvider(
+            id="aliyun-tokenplan",
+            name="Aliyun",
+            api_key="sk-test",
+        )
+        provider.models = [
+            ModelInfo(id="m", name="M", model_type="decision"),
+        ]
+        manager.get_provider.return_value = provider
+
+        providers_mod._validate_model_slot(
+            manager,
+            "aliyun-tokenplan",
+            "m",
+            "decision",
+        )
+
+    def test_decision_slot_rejects_missing_required_api_key(self) -> None:
+        manager = _make_manager()
+        provider = AliyunTokenPlanProvider(
+            id="aliyun-tokenplan",
+            name="Aliyun",
+        )
+        provider.models = [
+            ModelInfo(id="m", name="M", model_type="decision"),
+        ]
+        manager.get_provider.return_value = provider
+
+        with pytest.raises(HTTPException) as exc_info:
+            providers_mod._validate_model_slot(
+                manager,
+                "aliyun-tokenplan",
+                "m",
+                "decision",
+            )
+        assert exc_info.value.status_code == 400
+        assert "API key" in exc_info.value.detail
 
 
 # ---------------------------------------------------------------------------
@@ -628,6 +688,306 @@ class TestGetActiveModels:
             agent_id=None,
         )
         assert result.active_llm == global_slot
+
+    async def test_effective_scope_falls_back_when_agent_provider_disabled(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"agent-m",
+        )
+        global_slot = ModelSlotConfig(
+            provider_id=f"enabled-p",
+            model=f"global-m",
+        )
+        disabled_provider = MagicMock(enabled=False)
+        enabled_provider = MagicMock(enabled=True)
+        enabled_provider.get_context_size.return_value = 65536
+        providers = {
+            f"disabled-p": disabled_provider,
+            f"enabled-p": enabled_provider,
+        }
+        manager = _make_manager()
+        manager.get_active_model.return_value = global_slot
+        manager.default_models[f"chat"] = global_slot
+        manager.get_provider.side_effect = providers.get
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        result = await providers_mod.get_active_models(
+            request=MagicMock(),
+            manager=manager,
+            scope=f"effective",
+            agent_id=None,
+        )
+        assert result.active_llm == global_slot
+        assert result.effective_max_input_length == 65536
+
+    async def test_effective_scope_returns_none_when_no_enabled_fallback(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"agent-m",
+        )
+        manager = _make_manager()
+        manager.get_active_model.return_value = None
+        manager.default_models[f"chat"] = None
+        manager.get_provider.return_value = MagicMock(enabled=False)
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        result = await providers_mod.get_active_models(
+            request=MagicMock(),
+            manager=manager,
+            scope=f"effective",
+            agent_id=None,
+        )
+        assert result.active_llm is None
+
+    async def test_effective_scope_falls_back_to_hub_managed_single_fetch(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"agent-m",
+        )
+        hub_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-m",
+        )
+        manager = _make_manager()
+        manager.active_model = hub_slot
+        manager.default_models[f"chat"] = hub_slot
+        manager.get_provider.return_value = MagicMock(enabled=False)
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        catalog = {
+            f"models": [
+                {
+                    f"id": f"org-m",
+                    f"name": f"Org Model",
+                    f"supports_image": False,
+                    f"input_token_limit": 32000,
+                    f"output_token_limit": 4096,
+                    f"supports_agent_thinking": False,
+                },
+            ],
+        }
+        directory_mock = MagicMock(return_value=catalog)
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        monkeypatch.setattr(providers_mod, f"directory", directory_mock)
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        result = await providers_mod.get_active_models(
+            request=MagicMock(),
+            manager=manager,
+            scope=f"effective",
+            agent_id=None,
+        )
+        assert result.active_llm == hub_slot
+        assert result.effective_max_input_length == 32000
+        directory_mock.assert_called_once()
+
+    async def test_effective_scope_propagates_hub_directory_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-m",
+        )
+        personal_global = ModelSlotConfig(
+            provider_id=f"personal-p",
+            model=f"personal-m",
+        )
+        manager = _make_manager()
+        manager.active_model = personal_global
+        manager.get_active_model.return_value = personal_global
+        manager.default_models[f"chat"] = personal_global
+        manager.get_provider.return_value = MagicMock(enabled=True)
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        monkeypatch.setattr(
+            providers_mod,
+            f"directory",
+            MagicMock(
+                side_effect=ProviderError(
+                    message=f"Organization model directory unavailable",
+                ),
+            ),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        with pytest.raises(
+            ProviderError,
+            match=f"Organization model directory unavailable",
+        ):
+            await providers_mod.get_active_models(
+                request=MagicMock(),
+                manager=manager,
+                scope=f"effective",
+                agent_id=None,
+            )
+
+    async def test_hub_active_models_info_uses_single_worker_hop(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        hub_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-m",
+        )
+        manager = _make_manager()
+        manager.default_models[f"chat"] = hub_slot
+        catalog = {
+            f"models": [
+                {
+                    f"id": f"org-m",
+                    f"name": f"Org Model",
+                    f"supports_image": False,
+                    f"input_token_limit": 32000,
+                    f"output_token_limit": 4096,
+                    f"supports_agent_thinking": False,
+                },
+            ],
+        }
+        hops = []
+        real_run_sync_io = providers_mod.run_sync_io
+
+        async def counting_run_sync_io(func, *args, **kwargs):
+            hops.append(func)
+            return await real_run_sync_io(func, *args, **kwargs)
+
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        monkeypatch.setattr(
+            providers_mod,
+            f"directory",
+            MagicMock(return_value=catalog),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"run_sync_io",
+            counting_run_sync_io,
+        )
+        result = await providers_mod._hub_active_models_info(manager, hub_slot)
+        assert result.active_llm == hub_slot
+        assert result.effective_max_input_length == 32000
+        assert len(hops) == 1
+
+    async def test_agent_scope_keeps_persisted_disabled_agent_model(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent_slot = ModelSlotConfig(
+            provider_id=f"disabled-p",
+            model=f"agent-m",
+        )
+        manager = _make_manager()
+        manager.get_provider.return_value = MagicMock(
+            enabled=False,
+            get_context_size=MagicMock(return_value=8192),
+        )
+        workspace = SimpleNamespace(agent_id=f"agent-1")
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(return_value=workspace),
+        )
+        monkeypatch.setattr(
+            providers_mod,
+            f"load_agent_config",
+            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+        )
+        result = await providers_mod.get_active_models(
+            request=MagicMock(),
+            manager=manager,
+            scope=f"agent",
+            agent_id=f"agent-1",
+        )
+        assert result.active_llm == agent_slot
+
+    @pytest.mark.parametrize(
+        (f"status_code", f"detail"),
+        [
+            (404, f"Agent 'missing-agent' not found"),
+            (403, f"Agent 'disabled-agent' is disabled"),
+        ],
+    )
+    async def test_hub_effective_scope_propagates_agent_http_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        status_code: int,
+        detail: str,
+    ) -> None:
+        hub_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-m",
+        )
+        manager = _make_manager()
+        manager.active_model = hub_slot
+        manager.default_models[f"chat"] = hub_slot
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        monkeypatch.setattr(
+            providers_mod,
+            f"get_agent_for_request",
+            AsyncMock(
+                side_effect=HTTPException(
+                    status_code=status_code,
+                    detail=detail,
+                ),
+            ),
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            await providers_mod.get_active_models(
+                request=MagicMock(),
+                manager=manager,
+                scope=f"effective",
+                agent_id=f"target-agent",
+            )
+        assert exc_info.value.status_code == status_code
+        assert exc_info.value.detail == detail
 
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -41,6 +42,8 @@ from .formatting import (
 )
 from .media import QQMedia
 
+logger = logging.getLogger(__name__)
+
 OP_DISPATCH, OP_HEARTBEAT, OP_IDENTIFY = 0, 1, 2
 OP_RESUME, OP_RECONNECT, OP_INVALID_SESSION = 6, 7, 9
 OP_HELLO, OP_HEARTBEAT_ACK = 10, 11
@@ -57,9 +60,15 @@ RATE_LIMIT_DELAY, QUICK_DISCONNECT_THRESHOLD, MAX_QUICK_DISCONNECT_COUNT = (
 )
 DEFAULT_API_BASE = "https://api.sgroup.qq.com"
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
+_IP_WHITELIST_ERROR_CODES = {11298, 40023002}
 _MESSAGE_EVENT_SPECS = {
     "C2C_MESSAGE_CREATE": ("c2c", ("user_openid", "id"), ()),
     "GROUP_AT_MESSAGE_CREATE": (
+        "group",
+        ("member_openid", "id"),
+        ("group_openid",),
+    ),
+    "GROUP_MESSAGE_CREATE": (
         "group",
         ("member_openid", "id"),
         ("group_openid",),
@@ -83,6 +92,30 @@ def _get_api_base():
 
 def _get_token_url():
     return os.getenv("QQ_TOKEN_URL", TOKEN_URL)
+
+
+def _log_api_failure(operation, status, data):
+    fields = data if isinstance(data, dict) else {}
+    code, err_code = fields.get(f"code"), fields.get(f"err_code")
+    code = code if type(code) is int else None
+    err_code = err_code if type(err_code) is int else None
+    message = fields.get(f"message")
+    ip_rejected = bool(_IP_WHITELIST_ERROR_CODES & {code, err_code})
+    if isinstance(message, str):
+        ip_rejected |= f"接口访问源IP不在白名单" in f"".join(message.split()).upper()
+    hint = f" 接口访问源 IP 不在 QQ 开放平台白名单，请检查公网出口 IP。" if ip_rejected else f""
+    trace = fields.get(f"trace_id")
+    trace_hint = f""
+    if (
+        isinstance(trace, str)
+        and len(trace) == 32
+        and all(char in f"0123456789abcdefABCDEF" for char in trace)
+    ):
+        trace_hint = f", trace_id={trace}"
+    logger.warning(
+        f"QQ {operation} failed: HTTP {status}, "
+        f"code={code}, err_code={err_code}{trace_hint}.{hint}",
+    )
 
 
 def _is_recoverable_ws_os_error(exc):
@@ -143,8 +176,11 @@ class _HeartbeatController:
                         {"op": OP_HEARTBEAT, "d": self._state.last_seq},
                     ),
                 )
-        except Exception:
-            pass
+                logger.debug(f"QQ heartbeat sent")
+        except Exception as exc:
+            logger.warning(
+                f"QQ heartbeat send failed ({type(exc).__name__})",
+            )
         finally:
             self._schedule()
 
@@ -162,6 +198,11 @@ class _HeartbeatController:
                 timer.join(max(0, deadline - time.monotonic()))
         if any(timer.is_alive() for timer in self._timers):
             raise RuntimeError("QQ_HEARTBEAT_STOP_INCOMPLETE")
+
+    def is_alive(self):
+        """Return whether this controller still owns a live timer thread."""
+        with self._lock:
+            return any(timer.is_alive() for timer in self._timers)
 
 
 class SequenceRegistry:
@@ -325,6 +366,9 @@ class QQPlatform:
         except QQDeliveryError:
             raise
         except httpx.RequestError as exc:
+            logger.debug(
+                f"QQ {method} transport failed ({type(exc).__name__})",
+            )
             raise QQDeliveryError(
                 "PLATFORM_RESULT_UNKNOWN",
                 side_effect_possible=True,
@@ -346,12 +390,18 @@ class QQPlatform:
         except ValueError:
             data = {}
         if response.status_code >= 400:
+            _log_api_failure(f"API {method}", response.status_code, data)
             raise QQApiError(path=path, status=response.status_code, data=data)
         if not isinstance(data, dict):
             raise QQDeliveryError(
                 "PLATFORM_RESULT_UNKNOWN",
                 side_effect_possible=True,
             )
+        if any(
+            type(data.get(field)) is int and data[field] != 0
+            for field in (f"code", f"err_code")
+        ):
+            _log_api_failure(f"API {method}", response.status_code, data)
         plan = self._plan.get()
         if plan is not None and method not in {"GET", "HEAD"}:
             plan.effected = True
@@ -389,8 +439,21 @@ class QQPlatform:
                 "clientSecret": self.config["client_secret"],
             },
         )
-        response.raise_for_status()
-        return self._save_token(response.json())
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if (
+            not response.is_success
+            or not isinstance(data, dict)
+            or not data.get(f"access_token")
+        ):
+            raise QQApiError(
+                path=f"getAppAccessToken",
+                status=response.status_code,
+                data=data,
+            )
+        return self._save_token(data)
 
     async def _get_access_token_async(self):
         token = self._cached_token()
@@ -408,10 +471,33 @@ class QQPlatform:
                 },
             )
             if response.status_code >= 400:
+                try:
+                    data = response.json()
+                except ValueError:
+                    data = {}
+                _log_api_failure(
+                    f"access token request",
+                    response.status_code,
+                    data,
+                )
                 raise QQDeliveryError("QQ_TOKEN_REJECTED")
+            data = {}
             try:
-                return self._save_token(response.json())
+                data = response.json()
+                return self._save_token(data)
+            except QQDeliveryError:
+                _log_api_failure(
+                    f"access token result",
+                    response.status_code,
+                    data,
+                )
+                raise
             except (ValueError, TypeError, AttributeError) as exc:
+                _log_api_failure(
+                    f"access token result",
+                    response.status_code,
+                    data,
+                )
                 raise QQDeliveryError("QQ_TOKEN_INVALID") from exc
         finally:
             self._plan.reset(plan_token)
@@ -479,19 +565,138 @@ class QQPlatform:
             return await self._dispatch_text(route, text, markdown)
         except QQApiError as exc:
             if exc.side_effect_possible:
+                logger.warning(
+                    f"QQ text delivery may have succeeded; skipping fallback",
+                )
                 raise
             if markdown and not _should_plaintext_fallback_from_markdown(exc):
+                logger.debug(f"QQ Markdown rejection has no safe fallback")
                 raise
             if markdown:
-                plain, _ = _sanitize_qq_text(text)
+                logger.info(f"QQ retrying rejected Markdown as plain text")
+                plain, changed = _sanitize_qq_text(text)
+                logger.debug(f"QQ fallback adjusted links={changed}")
                 try:
                     return await self._dispatch_text(route, plain, False)
                 except QQApiError as second:
                     exc = second
             if 400 <= exc.status < 500 and _is_url_content_error(exc):
+                logger.info(f"QQ retrying after URL content rejection")
                 plain, _ = _aggressive_sanitize_qq_text(text)
                 return await self._dispatch_text(route, plain, False)
             raise exc
+        except QQDeliveryError as exc:
+            if exc.side_effect_possible:
+                logger.warning(
+                    f"QQ text delivery may be uncertain; skipping fallback",
+                )
+            raise
+
+    @staticmethod
+    def _stream_path(route):
+        """Return the C2C ``stream_messages`` path, or ``None``.
+
+        The official stream API is documented for single chat only, so
+        group / guild / dm routes are never streamed.
+        """
+        if route.get("message_type") != "c2c":
+            return None
+        sender_id = str(route.get("sender_id") or "")
+        return f"/v2/users/{sender_id}/stream_messages" if sender_id else None
+
+    @staticmethod
+    def _stream_body(
+        text,
+        input_state,
+        index,
+        markdown,
+        msg_id="",
+        msg_seq=None,
+        stream_msg_id="",
+    ):
+        body = {
+            "input_mode": "replace",
+            "input_state": input_state,
+            "index": index,
+            "content_type": "markdown" if markdown else "text",
+            "content_raw": text,
+        }
+        if msg_id:
+            body["msg_id"] = msg_id
+        if msg_seq is not None:
+            body["msg_seq"] = msg_seq
+        if stream_msg_id:
+            body["stream_msg_id"] = stream_msg_id
+        return body
+
+    async def start_stream(self, route, text, markdown=True):
+        """Open a stream message; return the first-slice resource.
+
+        The response ``id`` of the first slice is the ``stream_msg_id``
+        every later slice must carry.
+        """
+        path = self._stream_path(route)
+        if path is None:
+            raise QQDeliveryError(
+                "STREAM_ROUTE_UNSUPPORTED",
+                side_effect_possible=False,
+            )
+        msg_id = str(route.get("message_id") or "")
+        msg_seq = self._next_seq(route, msg_id, path)
+        body = self._stream_body(
+            text,
+            1,
+            0,
+            markdown,
+            msg_id,
+            msg_seq,
+        )
+        data = await self._api_request_async("POST", path, body)
+        stream_msg_id = str(data.get("id") or "")
+        if not stream_msg_id:
+            raise QQDeliveryError(
+                "PLATFORM_RESULT_UNKNOWN",
+                side_effect_possible=True,
+            )
+        return {
+            "stream_msg_id": stream_msg_id,
+            "path": path,
+            "msg_id": msg_id,
+            "msg_seq": str(msg_seq),
+            "index": "0",
+            # Effective native content, so cleanup closes the stream with the
+            # text QQ is actually showing.
+            "text": text,
+        }
+
+    async def update_stream(
+        self,
+        route,
+        resource,
+        text,
+        *,
+        index,
+        markdown=True,
+        final=False,
+    ):
+        """Send one ``replace``-mode slice; ``final`` closes the stream."""
+        path = str(resource.get("path") or "") or self._stream_path(route)
+        stream_msg_id = str(resource.get("stream_msg_id") or "")
+        if not path or not stream_msg_id:
+            raise QQDeliveryError(
+                "OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            )
+        body = self._stream_body(
+            text,
+            10 if final else 1,
+            index,
+            markdown,
+            str(resource.get("msg_id") or ""),
+            int(resource.get("msg_seq") or 0) or None,
+            stream_msg_id,
+        )
+        await self._api_request_async("POST", path, body)
 
     @staticmethod
     def _receipt(route, ids):
@@ -534,7 +739,9 @@ class QQPlatform:
         inline = []
         if source == "direct":
             if not markdown:
-                body, _ = _sanitize_qq_text(body)
+                body, changed = _sanitize_qq_text(body)
+                if changed:
+                    logger.debug(f"QQ adjusted links for plain text")
             inline = _IMAGE_TAG_PATTERN.findall(body)
             body = _IMAGE_TAG_PATTERN.sub("", body).strip()
         ids = []
@@ -609,6 +816,7 @@ class QQPlatform:
             or isinstance(native_id, bool)
             or not str(native_id)
         ):
+            logger.warning(f"QQ approval card send returned no receipt")
             raise QQDeliveryError(
                 "APPROVAL_SOURCE_UNKNOWN",
                 side_effect_possible=True,
@@ -625,6 +833,7 @@ class QQPlatform:
             identity.generation,
         )
         self._staged_cards[params.delivery_id] = binding
+        logger.info(f"QQ approval card accepted by platform")
         return self._receipt(route, [str(native_id)])
 
     def complete_card_delivery(self, delivery_id, acknowledged):
@@ -646,6 +855,7 @@ class QQPlatform:
 
     async def _ack_interaction(self, interaction_id, code=0):
         if not interaction_id:
+            logger.debug(f"QQ card ACK skipped: interaction ID is missing")
             return
         try:
             await self._api_request_async(
@@ -654,7 +864,9 @@ class QQPlatform:
                 {"code": code},
             )
         except QQDeliveryError:
-            pass
+            logger.debug(f"QQ card ACK failed: code={code}")
+        else:
+            logger.debug(f"QQ card ACK sent: code={code}")
 
     def _native_callback_route(self, event, actor):
         if event.get("group_openid"):
@@ -685,6 +897,7 @@ class QQPlatform:
     async def _handle_approval(self, event, parsed):
         actor = self._operator(event)
         if not actor:
+            logger.warning(f"QQ card action rejected: operator is missing")
             await self._ack_interaction(str(event.get("id") or ""), 4)
             return False
         nonce = str(parsed["session_ctx"].get("bid") or "")
@@ -717,6 +930,7 @@ class QQPlatform:
                 if native_mid and str(native_mid) != binding.message_id:
                     valid = False
         if valid and nonce in self._cards._processed_requests:
+            logger.debug(f"QQ already processed card action skipped")
             await self._ack_interaction(str(event.get("id") or ""), 3)
             return True
         await self._ack_interaction(str(event.get("id") or ""))
@@ -724,6 +938,7 @@ class QQPlatform:
             try:
                 route = self._native_callback_route(event, actor)
             except ValueError:
+                logger.warning(f"QQ card action has no route")
                 return False
         meta = {
             **route,
@@ -750,7 +965,18 @@ class QQPlatform:
         }
         if valid:
             value.update(approval_binding_id=nonce, approval_actor_id=actor)
-        return await self.on_callback(value)
+        try:
+            accepted = await self.on_callback(value)
+        except Exception as exc:
+            logger.warning(
+                f"QQ card callback admission failed ({type(exc).__name__})",
+            )
+            raise
+        action = parsed["action"]
+        logger.info(
+            f"QQ card action {action}: bound={valid} admitted={accepted}",
+        )
+        return accepted
 
     async def resolve_approval(self, route, params):
         result = params.approval_resolution
@@ -777,6 +1003,9 @@ class QQPlatform:
                 )
             )
         if not valid or result.outcome.value not in {"approved", "denied"}:
+            logger.debug(
+                f"QQ approval result uses ordinary reply: bound={valid}",
+            )
             return await self.send_parts(
                 route,
                 params.content_parts,
@@ -795,11 +1024,19 @@ class QQPlatform:
             route.get("operator_display") or result.actor_user_id[-6:],
         )
         # The decision stays committed even if this separate presentation is unknown.
-        return await self.send_parts(
-            {**source, "response_handle": params.to_handle},
-            [{"type": "text", "text": text}],
-            ContentSource.DIRECT,
-        )
+        try:
+            reply = await self.send_parts(
+                {**source, "response_handle": params.to_handle},
+                [{"type": "text", "text": text}],
+                ContentSource.DIRECT,
+            )
+        except QQDeliveryError as exc:
+            logger.warning(
+                f"QQ approval result reply failed: reason={exc.reason_code}",
+            )
+            raise
+        logger.info(f"QQ approval result reply acknowledged: action={action}")
+        return reply
 
     async def _message(self, event_type, data, epoch):
         self._check_epoch(epoch)
@@ -830,22 +1067,42 @@ class QQPlatform:
             )
         )
         if event_id in self._seen_event_ids:
+            logger.debug(f"QQ replayed {event_type} message skipped")
             return True
+        self_mentions = [
+            mention
+            for mention in data.get(f"mentions") or []
+            if event_type == f"GROUP_MESSAGE_CREATE"
+            and mention.get(f"is_you") is True
+        ]
         meta = {
             "message_type": kind,
             "message_id": msg_id,
             "sender_id": actor,
             "user_name": author.get("username", ""),
             "is_group": kind in {"group", "guild"},
+            f"bot_mentioned": (
+                event_type
+                in {f"GROUP_AT_MESSAGE_CREATE", f"AT_MESSAGE_CREATE"}
+                or bool(self_mentions)
+            ),
             "incoming_raw": data,
             "attachments": data.get("attachments") or [],
         }
         meta.update({k: str(data.get(k) or "") for k in extra_keys})
+        for mention in self_mentions:
+            openid = mention.get(f"member_openid") or mention.get(f"id")
+            if openid:
+                text = text.replace(f"<@{openid}>", f"").strip()
         parts, texts = [], []
         quoted = _find_quoted_element(data)
         if quoted is not None:
             quoted_text = (quoted.get("content") or "").strip()
             attachments = quoted.get("attachments") or []
+            logger.debug(
+                f"QQ quoted message: has_text={bool(quoted_text)} "
+                f"attachments={len(attachments)}",
+            )
             if quoted_text:
                 texts.insert(0, f"[quoted message: {quoted_text}]")
             if attachments:
@@ -864,6 +1121,8 @@ class QQPlatform:
         parts.extend(
             await self.media.parse_attachments(data.get("attachments")),
         )
+        if not parts:
+            return True
         self._check_epoch(epoch)
         session = resolve_session_id(actor, meta)
         accepted = await self.on_event(
@@ -910,7 +1169,9 @@ class QQPlatform:
         self._ack_tasks.discard(task)
         self._cancelled_tasks.discard(task)
         if not task.cancelled():
-            task.exception()
+            error = task.exception()
+            if error is not None:
+                logger.debug(f"QQ message ACK failed ({type(error).__name__})")
 
     def _check_epoch(self, epoch):
         if self._stopping or self._stop_event.is_set() or epoch != self._epoch:
@@ -961,9 +1222,11 @@ class QQPlatform:
             and state.last_seq is not None
             and seq <= state.last_seq
         ):
+            logger.debug(f"QQ replayed gateway dispatch skipped")
             return None
         if op == OP_HELLO:
             if state.session_id and state.last_seq is not None:
+                logger.info(f"QQ resuming gateway session")
                 ws.send(
                     json.dumps(
                         {
@@ -985,6 +1248,7 @@ class QQPlatform:
                 )
                 if state.identify_fail_count < 3:
                     intents |= INTENT_DIRECT_MESSAGE | INTENT_GROUP_AND_C2C
+                logger.debug(f"QQ identifying with intents={intents}")
                 ws.send(
                     json.dumps(
                         {
@@ -1006,7 +1270,9 @@ class QQPlatform:
                 state.identify_fail_count = state.reconnect_attempts = 0
                 state.last_connect_time = time.time()
                 self._bridge(self.on_state("connected"), epoch)
+                logger.info(f"QQ gateway event {event_type}")
             elif event_type == "INTERACTION_CREATE":
+                logger.info(f"QQ gateway event INTERACTION_CREATE")
                 ident = (data or {}).get("id")
                 event_id = (
                     "interaction:" + str(ident)
@@ -1029,8 +1295,13 @@ class QQPlatform:
                     )
                     if accepted:
                         self._seen_event_ids.append(event_id)
+                else:
+                    logger.debug(f"QQ replayed card interaction skipped")
             elif event_type in _MESSAGE_EVENT_SPECS:
-                accepted = self._bridge(
+                logger.info(f"QQ gateway event {event_type}")
+                # Permanent Core rejections consume the sequence; retryable
+                # admission failures raise and retain the previous sequence.
+                self._bridge(
                     self._message(
                         event_type,
                         {**(data or {}), "_qq_seq": seq},
@@ -1040,12 +1311,19 @@ class QQPlatform:
                 )
             self._check_epoch(epoch)
             if not accepted:
+                logger.warning(
+                    f"QQ gateway event admission failed; reconnecting",
+                )
                 return "break"
             if seq is not None:
                 state.last_seq = seq
+        elif op == OP_HEARTBEAT_ACK:
+            logger.debug(f"QQ heartbeat acknowledged")
         elif op == OP_RECONNECT:
+            logger.info(f"QQ server requested reconnect")
             return "break"
         elif op == OP_INVALID_SESSION:
+            logger.warning(f"QQ invalid session: can_resume={bool(data)}")
             if not data:
                 state.session_id = state.last_seq = None
                 state.identify_fail_count += 1
@@ -1062,6 +1340,9 @@ class QQPlatform:
         if elapsed is not None and elapsed < QUICK_DISCONNECT_THRESHOLD:
             state.quick_disconnect_count += 1
             if state.quick_disconnect_count >= MAX_QUICK_DISCONNECT_COUNT:
+                logger.warning(
+                    f"QQ gateway disconnected repeatedly; backing off",
+                )
                 state.session_id = state.last_seq = None
                 state.should_refresh_token = True
                 state.quick_disconnect_count = 0
@@ -1076,19 +1357,73 @@ class QQPlatform:
             min(state.reconnect_attempts, len(RECONNECT_DELAYS) - 1)
         ]
 
-    def _wait_and_check_reconnect(self, state):
-        delay = RECONNECT_DELAYS[
-            min(state.reconnect_attempts, len(RECONNECT_DELAYS) - 1)
-        ]
+    def _wait_and_check_reconnect(self, state, delay=None):
+        if self._stop_event.is_set():
+            return False
+        if delay is None:
+            delay = RECONNECT_DELAYS[
+                min(state.reconnect_attempts, len(RECONNECT_DELAYS) - 1)
+            ]
         state.reconnect_attempts += 1
         maximum = self.config.get("max_reconnect_attempts", 100)
         if maximum != -1 and state.reconnect_attempts >= maximum:
+            logger.error(f"QQ max reconnect attempts reached ({maximum})")
             return False
+        logger.info(
+            f"QQ reconnecting in {delay}s, attempt {state.reconnect_attempts}",
+        )
         return not self._stop_event.wait(delay)
+
+    def _reap_heartbeats(self):
+        """Release exited controllers while retaining live stop ownership."""
+        with self._heartbeat_lock:
+            self._heartbeats = {hb for hb in self._heartbeats if hb.is_alive()}
+
+    def _release_ws(self, graceful=False):
+        """Keep ownership until the WebSocket has released its socket."""
+        ws = self._ws
+        if ws is None:
+            return
+        try:
+            if graceful:
+                ws.close()
+        finally:
+            # A peer CLOSE can clear connected before closing the socket.
+            if ws.sock is not None:
+                ws.shutdown()
+            if ws.sock is not None:
+                raise RuntimeError(f"QQ_SOCKET_STOP_INCOMPLETE")
+            self._ws = None
+
+    def _cleanup_ws(self, graceful=False):
+        try:
+            self._release_ws(graceful)
+        except Exception as exc:
+            if self._stop_event.is_set():
+                self._close_errors.append(exc)
+            else:
+                logger.warning(
+                    f"QQ socket cleanup failed; continuing reconnect",
+                    exc_info=True,
+                )
 
     def _ws_connect_once(self, state, websocket):
         if self._stop_event.is_set():
             return False
+        self._reap_heartbeats()
+        if self._ws is not None:
+            try:
+                self._release_ws()
+            except Exception:
+                if self._stop_event.is_set():
+                    return False
+                logger.warning(
+                    f"QQ previous socket is still open; retrying cleanup",
+                    exc_info=True,
+                )
+                return self._wait_and_check_reconnect(state)
+            if self._stop_event.is_set():
+                return False
         if state.should_refresh_token:
             self._clear_token_cache()
             state.should_refresh_token = False
@@ -1101,21 +1436,43 @@ class QQPlatform:
                     "Content-Type": "application/json",
                 },
             )
-            response.raise_for_status()
-            url = response.json().get("url")
-            if not url:
-                raise ValueError("QQ_GATEWAY_INVALID")
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            url = data.get(f"url")
+            if not response.is_success or not url:
+                raise QQApiError(
+                    path=f"/gateway",
+                    status=response.status_code,
+                    data=data,
+                )
+            logger.info(f"QQ connecting to gateway")
             ws = websocket.create_connection(
                 url,
                 timeout=15,
                 enable_multithread=True,
             )
+            self._ws = ws
             ws.settimeout(1)
-        except Exception:
+        except QQApiError as exc:
+            operation = (
+                f"gateway lookup"
+                if exc.path == f"/gateway"
+                else f"access token request"
+            )
+            _log_api_failure(operation, exc.status, exc.data)
+            return self._wait_and_check_reconnect(state)
+        except Exception as exc:
+            logger.warning(
+                f"QQ gateway connection failed ({type(exc).__name__})",
+            )
+            self._cleanup_ws()
             return self._wait_and_check_reconnect(state)
         self._epoch += 1
         epoch = self._epoch
-        self._ws = ws
         hb = _HeartbeatController(ws, self._stop_event, state)
         with self._heartbeat_lock:
             self._heartbeats.add(hb)
@@ -1139,43 +1496,43 @@ class QQPlatform:
                 ):
                     break
         except websocket.WebSocketConnectionClosedException:
-            pass
+            logger.info(f"QQ gateway connection closed")
         except OSError as exc:
             if (
                 not self._stop_event.is_set()
                 and not _is_recoverable_ws_os_error(exc)
             ):
                 raise
-        except Exception:
+            if not self._stop_event.is_set():
+                logger.warning(
+                    f"QQ gateway connection lost ({type(exc).__name__})",
+                )
+        except Exception as exc:
             # Admission failure fences the rest of this connection. Resume from
             # the last committed disposition; never skip the failed sequence.
-            pass
+            logger.warning(f"QQ gateway receive failed ({type(exc).__name__})")
         finally:
             try:
                 hb.join()
-            except Exception as exc:
-                self._close_errors.append(exc)
+            except Exception:
+                # _stop_owned() retains and retries this controller; caching
+                # its error here would make later stop() calls reuse failure.
+                logger.warning(
+                    f"QQ heartbeat cleanup failed; continuing reconnect",
+                    exc_info=True,
+                )
             else:
                 with self._heartbeat_lock:
                     self._heartbeats.discard(hb)
-            try:
-                ws.close()
-                if ws.connected:
-                    raise RuntimeError("QQ_SOCKET_STOP_INCOMPLETE")
-            except Exception as exc:
-                self._close_errors.append(exc)
-            else:
-                self._ws = None
+            self._cleanup_ws(graceful=True)
             if not self._stop_event.is_set():
                 self._bridge(self.on_state("disconnected"), epoch)
-        if self._close_errors:
+        if self._stop_event.is_set():
             return False
-        delay = self._compute_reconnect_delay(state)
-        state.reconnect_attempts += 1
-        maximum = self.config.get("max_reconnect_attempts", 100)
-        if maximum != -1 and state.reconnect_attempts >= maximum:
-            return False
-        return not self._stop_event.wait(delay)
+        return self._wait_and_check_reconnect(
+            state,
+            self._compute_reconnect_delay(state),
+        )
 
     def _run_ws_forever(self):
         try:
@@ -1186,6 +1543,15 @@ class QQPlatform:
                 pass
         except Exception as exc:
             self._thread_error = exc
+            if (
+                isinstance(exc, ModuleNotFoundError)
+                and exc.name == f"websocket"
+            ):
+                logger.error(f"QQ gateway requires the websocket-client SDK")
+            else:
+                logger.error(
+                    f"QQ gateway thread failed ({type(exc).__name__})",
+                )
         finally:
             if self._sync_http is not None:
                 try:
@@ -1196,8 +1562,12 @@ class QQPlatform:
                 try:
                     self._bridge(self.on_state("failed"), self._epoch)
                 except Exception:
-                    pass
+                    logger.warning(
+                        f"QQ failed to publish platform failure state",
+                        exc_info=True,
+                    )
             self._stop_event.set()
+            logger.info(f"QQ gateway thread stopped")
 
     async def stop(self):
         if self._stop_task is None or (
@@ -1221,10 +1591,11 @@ class QQPlatform:
             if not task.done() and task not in self._cancelled_tasks:
                 self._cancelled_tasks.add(task)
                 task.cancel()
-        if self._ws is not None:
+        ws = self._ws
+        if ws is not None:
             try:
                 # Public abort interrupts native recv; close completes handshake.
-                self._ws.abort()
+                ws.abort()
             except Exception as exc:
                 self._close_errors.append(exc)
         if pending or self._io_tasks:
@@ -1239,10 +1610,24 @@ class QQPlatform:
             await self._file_io(thread.join, 16)
             if thread.is_alive():
                 raise RuntimeError("QQ_THREAD_STOP_INCOMPLETE")
+        if self._ws is not None:
+            try:
+                await self._file_io(self._release_ws)
+            except Exception as exc:
+                self._close_errors.append(exc)
         with self._heartbeat_lock:
             heartbeats = tuple(self._heartbeats)
+        # Keep heartbeat failures retryable on the next stop().
+        heartbeat_error = None
         for heartbeat in heartbeats:
-            await self._file_io(heartbeat.join)
+            try:
+                await self._file_io(heartbeat.join)
+            except Exception as exc:
+                if heartbeat_error is None:
+                    heartbeat_error = exc
+            else:
+                with self._heartbeat_lock:
+                    self._heartbeats.discard(heartbeat)
         if (
             self._http is not None
             and not self._http_closed
@@ -1255,6 +1640,8 @@ class QQPlatform:
                 self._close_errors.append(exc)
             else:
                 self._http_closed = True
+        if heartbeat_error is not None:
+            raise heartbeat_error
         if self._close_errors:
             raise RuntimeError("QQ_NATIVE_CLOSE_FAILED")
         if self._sync_http is not None and not self._sync_http.is_closed:
@@ -1263,4 +1650,3 @@ class QQPlatform:
             if any(not future.done() for future in self._bridges):
                 raise RuntimeError("QQ_CALLBACK_STOP_INCOMPLETE")
         self._http = self._sync_http = self._ws_thread = None
-        self._heartbeats.clear()

@@ -219,14 +219,20 @@ export function useSkillPool() {
     [builtinNotice, builtinNoticeAck],
   );
   const builtinNoticeTotal = builtinNotice?.total_changes || 0;
+  const hasBuiltinVersionUpdates = [
+    ...(builtinNotice?.added || []),
+    ...(builtinNotice?.updated || []),
+  ].some((skill) => skill.status === "outdated");
 
   const confirmOverwrite = useCallback(
-    (title: string, content: ReactNode) =>
+    (title: string, okText: string, content: ReactNode) =>
       new Promise<boolean>((resolve) => {
         Modal.confirm({
           title,
           content,
-          okText: t("common.confirm"),
+          okText,
+          okButtonProps: { danger: true },
+          autoFocusButton: "cancel",
           cancelText: t("common.cancel"),
           onOk: () => resolve(true),
           onCancel: () => resolve(false),
@@ -637,6 +643,13 @@ export function useSkillPool() {
           : t("skillPool.overwriteTargetsContent");
         const confirmed = await confirmOverwrite(
           title,
+          t(
+            allBuiltinUpgrades
+              ? "confirmation.updateSkills"
+              : allLanguageSwitch
+              ? "confirmation.changeSkillLanguage"
+              : "confirmation.overwriteSkills",
+          ),
           <div style={{ display: "grid", gap: 8 }}>
             <div>{subtitle}</div>
             {conflicts.map((conflict) => (
@@ -812,7 +825,9 @@ export function useSkillPool() {
               ))}
             </div>
           ),
-          okText: t("common.confirm"),
+          okText: t("confirmation.useSourceVersion"),
+          okButtonProps: { danger: true },
+          autoFocusButton: "cancel",
           cancelText: t("common.cancel"),
           onOk: async () => {
             await handleImportBuiltins(selections, true);
@@ -836,6 +851,7 @@ export function useSkillPool() {
       if (skill.builtin_language === normalized) return;
       const confirmed = await confirmOverwrite(
         t("skillPool.builtinLanguageChangeTitle"),
+        t("confirmation.changeSkillLanguage"),
         t("skillPool.builtinLanguageChangeContent", {
           name: skill.name,
           language:
@@ -869,21 +885,14 @@ export function useSkillPool() {
   );
 
   const handleAutomationQuickAction = useCallback(
-    async (skill: PoolSkillSpec) => {
-      const builtin = isSkillBuiltin(skill.source);
-      const autoSync = Boolean(skill.auto_sync);
-      if (builtin && autoSync !== Boolean(skill.auto_update)) {
-        await openEdit(skill);
-        return;
-      }
-
+    async (skill: PoolSkillSpec, setting: "auto_sync" | "auto_update") => {
       setAutomationPendingSkills((current) => new Set(current).add(skill.name));
       try {
-        const enabled = !autoSync;
+        const enabled = !skill[setting];
         const response = await api.updatePoolSkillAutomation(
           skill.name,
-          builtin
-            ? { auto_update: enabled, auto_sync: { enabled } }
+          setting === "auto_update"
+            ? { auto_update: enabled }
             : { auto_sync: { enabled } },
         );
         const issueCount = countAutomationAttentionItems(response);
@@ -892,14 +901,13 @@ export function useSkillPool() {
             t("skillPool.automationNeedsAttention", { count: issueCount }),
           );
         } else {
-          const successKey = builtin
-            ? enabled
-              ? "skillPool.automationEnabled"
-              : "skillPool.automationDisabled"
-            : enabled
-            ? "skillPool.autoSyncEnabled"
-            : "skillPool.autoSyncDisabled";
-          message.success(t(successKey, { name: skill.name }));
+          message.success(
+            `${t(
+              setting === "auto_update"
+                ? "skillPool.builtinAutoUpdate"
+                : "skillPool.autoSync",
+            )}: ${t(enabled ? "common.enabled" : "common.disabled")}`,
+          );
         }
         invalidateSkillCache({ pool: true, workspaces: true });
         await loadData(true);
@@ -917,7 +925,7 @@ export function useSkillPool() {
         });
       }
     },
-    [loadData, message, openEdit, t],
+    [loadData, message, t],
   );
 
   const handleSavePoolSkill = async () => {
@@ -963,6 +971,7 @@ export function useSkillPool() {
       if (affected.length > 0) {
         const confirmed = await confirmOverwrite(
           t("skillPool.renameAffectsTitle"),
+          t("confirmation.renameAndSync"),
           <div style={{ display: "grid", gap: 8 }}>
             <div>
               {t("skillPool.renameAffectsContent", {
@@ -1083,6 +1092,7 @@ export function useSkillPool() {
       if (mode === "edit" && detail?.reason === "conflict") {
         const confirmed = await confirmOverwrite(
           t("skillPool.overwriteConfirm"),
+          t("confirmation.overwritePoolSkills"),
           <div style={{ display: "grid", gap: 8 }}>
             <div>{t("skills.overwriteExistingList")}</div>
             <ul style={{ margin: 0, paddingLeft: 20 }}>
@@ -1137,7 +1147,9 @@ export function useSkillPool() {
         : skill.source === "builtin"
         ? t("skillPool.deleteBuiltinConfirm")
         : t("skillPool.deleteConfirm"),
-      okText: t("common.delete"),
+      okText: t("confirmation.deletePoolSkill"),
+      autoFocusButton: "cancel",
+      cancelText: t("common.cancel"),
       okType: "danger",
       onOk: async () => {
         await api.deleteSkillPoolSkill(skill.name);
@@ -1293,8 +1305,9 @@ export function useSkillPool() {
             )}
           </>
         ),
-        okText: t("common.delete"),
+        okText: t("confirmation.deleteSelectedSkills"),
         okType: "danger",
+        autoFocusButton: "cancel",
         cancelText: t("common.cancel"),
         onOk: () => resolve(true),
         onCancel: () => resolve(false),
@@ -1348,6 +1361,7 @@ export function useSkillPool() {
     builtinNotice,
     builtinNoticeTotal,
     hasUnseenBuiltinNotice,
+    hasBuiltinVersionUpdates,
     importBuiltinLoading,
     importModalOpen,
     importing,

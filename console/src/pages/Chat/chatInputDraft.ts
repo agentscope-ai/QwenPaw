@@ -24,7 +24,13 @@
  * - #8272: sending clears only the current conversation's draft.
  */
 
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useLoopStore } from "../../stores/loopStore";
 import { setTextareaValue } from "./utils";
 
@@ -106,9 +112,23 @@ export function getPendingComposerId(agentId?: string): string {
   return id;
 }
 
-/** Start a different pre-creation composer. The previous slot is left intact. */
-export function rotatePendingComposer(agentId?: string): string {
+/** Start a different pre-creation composer, optionally with an imported draft. */
+export function rotatePendingComposer(
+  agentId?: string,
+  initialText?: string,
+): string {
   const id = createPendingComposerId();
+  if (initialText) {
+    const cursor = initialText.length;
+    localStorage.setItem(
+      getPendingDraftStorageKey(agentId, id),
+      JSON.stringify({
+        value: initialText,
+        selectionStart: cursor,
+        selectionEnd: cursor,
+      }),
+    );
+  }
   sessionStorage.setItem(pendingComposerStorageKey(agentId), id);
   window.dispatchEvent(
     new CustomEvent(PENDING_COMPOSER_ROTATED_EVENT, {
@@ -116,6 +136,10 @@ export function rotatePendingComposer(agentId?: string): string {
     }),
   );
   return id;
+}
+
+function getPendingDraftStorageKey(agentId: string | undefined, id: string) {
+  return `${getLegacyDraftStorageKey(agentId)}_pending_${id}`;
 }
 
 /**
@@ -132,11 +156,10 @@ export function getDraftStorageKey(
   agentId?: string,
   sessionId?: string,
 ): string {
-  const base = getLegacyDraftStorageKey(agentId);
   if (isBlankDraftSession(sessionId)) {
-    return `${base}_pending_${getPendingComposerId(agentId)}`;
+    return getPendingDraftStorageKey(agentId, getPendingComposerId(agentId));
   }
-  return `${base}_${sessionId}`;
+  return `${getLegacyDraftStorageKey(agentId)}_${sessionId}`;
 }
 
 /**
@@ -210,6 +233,28 @@ export function useChatInputDraft(
   const blank = isBlankDraftSession(sessionId);
   const [, bumpPendingComposer] = useState(0);
   const storageKey = getDraftStorageKey(agentId, sessionId);
+  const submitScope = useRef<{
+    storageKey: string;
+    visit: number;
+    handoffKey?: string;
+  }>({ storageKey, visit: 0 });
+  useLayoutEffect(() => {
+    const previous = submitScope.current;
+    if (previous.storageKey === storageKey) return;
+    submitScope.current = {
+      storageKey,
+      // Allocating a session for the current draft is not a new visit.
+      visit: previous.visit + (previous.handoffKey === storageKey ? 0 : 1),
+    };
+  }, [storageKey]);
+  const getSubmitScope = useCallback(() => submitScope.current.visit, []);
+  const handoverComposerDraft = useCallback(
+    (agentId: string, sessionId: string) => {
+      handoverDraftToSession(agentId, sessionId);
+      submitScope.current.handoffKey = getDraftStorageKey(agentId, sessionId);
+    },
+    [],
+  );
 
   useEffect(() => {
     const onRotated = (event: Event) => {
@@ -322,4 +367,6 @@ export function useChatInputDraft(
       // with a cleared/remounted composer (including another browser tab).
     };
   }, [active, agentId, storageKey]);
+
+  return { getSubmitScope, handoverComposerDraft };
 }
