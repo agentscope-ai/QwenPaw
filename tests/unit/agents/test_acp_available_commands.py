@@ -323,6 +323,85 @@ async def test_prompt_returns_usage_for_all_model_calls_in_each_turn(
         assert response.usage.total_tokens == 360
 
 
+async def test_background_memory_usage_stays_out_of_other_acp_turn(
+    monkeypatch,
+    tmp_path,
+):
+    from types import SimpleNamespace
+
+    from qwenpaw.agents.memory.dummy import NoopMemoryManager
+    from qwenpaw.app.agent_context import scoped_session_id
+    from qwenpaw.token_usage import model_wrapper
+
+    memory = NoopMemoryManager(working_dir=str(tmp_path), agent_id="default")
+    wrapper = model_wrapper.TokenRecordingModelWrapper(
+        "test",
+        SimpleNamespace(model="stub"),
+    )
+    events = []
+    monkeypatch.setattr(
+        model_wrapper,
+        "get_token_usage_manager",
+        lambda: SimpleNamespace(enqueue=events.append),
+    )
+    worker_submitted = asyncio.Event()
+    background_done = asyncio.Event()
+    session_a, session_b = "memory-usage-a", "memory-usage-b"
+
+    def record(session_id, input_tokens, output_tokens):
+        with scoped_session_id(session_id):
+            wrapper._record_usage(
+                SimpleNamespace(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                ),
+            )
+
+    async def auto_memory(messages, *, session_id):
+        if session_id == session_b:
+            record(session_b, 70, 20)
+            background_done.set()
+        return ""
+
+    class _FakeWorkspace:
+        async def stream_query(self, request):
+            if request.session_id == session_a:
+                record(session_a, 7, 3)
+                memory.submit_auto_memory([], session_id=session_a)
+                worker_submitted.set()
+            else:
+                await worker_submitted.wait()
+                memory.submit_auto_memory([], session_id=session_b)
+            await background_done.wait()
+            yield SimpleNamespace(object="content", text="done")
+
+    monkeypatch.setattr(memory, "auto_memory", auto_memory)
+    agent = QwenPawACPAgent(agent_id="default")
+    agent.on_connect(_FakeConn())
+    monkeypatch.setattr(agent, "_require_mcp", AsyncMock())
+    monkeypatch.setattr(
+        agent,
+        "_ensure_workspace",
+        AsyncMock(return_value=_FakeWorkspace()),
+    )
+    prompt = [{"type": "text", "text": "hello"}]
+    try:
+        response_a, response_b = await asyncio.wait_for(
+            asyncio.gather(
+                agent.prompt(prompt, session_id=session_a),
+                agent.prompt(prompt, session_id=session_b),
+            ),
+            timeout=5,
+        )
+    finally:
+        await memory.close()
+
+    assert response_a.usage is not None
+    assert response_a.usage.total_tokens == 10
+    assert response_b.usage is None
+    assert sum(e.prompt_tokens + e.completion_tokens for e in events) == 100
+
+
 async def test_report_prompt_error_is_sent_to_client():
     from qwenpaw.exceptions import AppBaseException
 

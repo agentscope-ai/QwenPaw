@@ -10,6 +10,7 @@ from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
 from agentscope.model._model_usage import ChatUsage
 
+from ..runtime.turn_context import current_acp_turn_token_counts
 from ..utils.model_response import safe_attr
 from .buffer import _UsageEvent
 from .counter import record_session_tokens
@@ -63,10 +64,6 @@ _scoped_usage: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
     "scoped_turn_usage",
     default=None,
 )
-_turn_token_counts: ContextVar[dict[str, int] | None] = ContextVar(
-    "turn_token_counts",
-    default=None,
-)
 
 
 @contextmanager
@@ -78,11 +75,11 @@ def capture_turn_token_counts() -> Iterator[dict[str, int]]:
         "cached_read_tokens": 0,
         "cached_write_tokens": 0,
     }
-    token = _turn_token_counts.set(counts)
+    token = current_acp_turn_token_counts.set(counts)
     try:
         yield counts
     finally:
-        _turn_token_counts.reset(token)
+        current_acp_turn_token_counts.reset(token)
 
 
 def has_isolated_turn_usage() -> bool:
@@ -289,7 +286,7 @@ class TokenRecordingModelWrapper(ChatModelBase):
             cache_read,
             cache_write,
         )
-        counts = _turn_token_counts.get()
+        counts = current_acp_turn_token_counts.get()
         if counts is not None:
             counts["input_tokens"] += (
                 full_prompt_tokens - cache_read - cache_write
