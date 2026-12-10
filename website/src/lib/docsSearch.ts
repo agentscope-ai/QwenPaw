@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import Fuse from "fuse.js";
+import { BASE_URL } from "@/lib/base-path";
 
 export interface IndexHeading {
   text: string;
@@ -60,7 +61,7 @@ export function useDocSearch(
   const [index, setIndex] = useState<IndexEntry[] | null>(null);
 
   useEffect(() => {
-    const base = (import.meta.env.BASE_URL ?? "/").replace(/\/$/, "") || "";
+    const base = BASE_URL.replace(/\/$/, "") || "";
     fetch(`${base}/search-index.json`)
       .then((r) => (r.ok ? r.json() : []))
       .then((data: IndexEntry[]) => setIndex(data))
