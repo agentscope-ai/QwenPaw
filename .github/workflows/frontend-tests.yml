@@ -71,6 +71,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-node@v4
         with:
@@ -80,6 +82,14 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Reject new non-Lucide Console icon imports
+        if: github.event_name == 'pull_request'
+        # On pull_request, checkout uses the test merge commit. Its first
+        # parent is the exact target-branch baseline for that result.
+        run: |
+          git rev-parse --verify HEAD^2 > /dev/null
+          npm run verify:ui-icons -- HEAD^1
 
       # A single vitest pass: runs the full suite AND enforces the coverage
       # ratchet (fails on test failures or coverage regression). The previous

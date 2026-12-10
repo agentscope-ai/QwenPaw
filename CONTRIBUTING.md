@@ -83,6 +83,7 @@ docs(skills): document Skills Hub import
   cd website && npm run format
   ```
 - **Documentation:** Update docs and README when you add or change user-facing behavior. The docs live under `website/public/docs/`.
+- **Console UI:** Follow the [Console instructions](console/AGENTS.md), including the shared UI Skill and [design language](design.md), whether or not you use an AI coding tool. Include validation evidence in the PR and review it before approval.
 
 ---
 

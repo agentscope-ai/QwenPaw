@@ -12,6 +12,7 @@
     "format": "tsc -b --noEmit && prettier --write --cache .",
     "format:check": "tsc -b --noEmit && prettier --check .",
     "lint": "eslint .",
+    "verify:ui-icons": "node scripts/verify-ui-icons.mjs",
     "verify:monaco-css": "node scripts/verify-monaco-css.mjs",
     "precompress": "node scripts/precompress-assets.mjs",
     "verify:initial-bundle": "node scripts/verify-initial-bundle.mjs",

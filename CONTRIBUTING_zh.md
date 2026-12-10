@@ -83,6 +83,7 @@ docs(skills): document Skills Hub import
   cd website && npm run format
   ```
 - **文档：** 当你添加或更改面向用户的行为时，更新文档和 README。文档位于 `website/public/docs/` 下。
+- **Console 界面：** 无论是否使用 AI 编程工具，都应遵守 [Console 仓库指令](console/AGENTS.md) 及其中的共享 Skill 和 [设计规范](design.md)。提交 PR 时提供验证证据，评审通过前核对证据。
 
 ---
 
