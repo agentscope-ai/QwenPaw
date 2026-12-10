@@ -6,26 +6,12 @@ from __future__ import annotations
 import ntpath
 import os
 import posixpath
-from pathlib import Path, PureWindowsPath
 
 from urllib.parse import unquote, urlparse
-
-from .sqlite_uri import strip_windows_extended_prefix
 
 _REMOTE_MEDIA_SCHEMES = frozenset(
     {"data", "ftp", "gs", "http", "https", "oss", "s3"},
 )
-
-
-def attachment_file_uri(value: str) -> str:
-    """Convert a raw absolute attachment path to a file URI on any host."""
-    if value.startswith(("\\\\", "//")) or ntpath.splitdrive(value)[0]:
-        path = PureWindowsPath(strip_windows_extended_prefix(value))
-        if path.is_absolute():
-            return path.as_uri()
-    elif value.startswith(("/", "~")):
-        return Path(value).expanduser().resolve().as_uri()
-    return value
 
 
 def file_url_to_path(url: str) -> str:

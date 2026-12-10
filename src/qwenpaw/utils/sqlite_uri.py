@@ -10,7 +10,7 @@ _VERBATIM_PREFIX = "\\\\?\\"
 _UNC_VERBATIM_PREFIX = "\\\\?\\UNC\\"
 
 
-def strip_windows_extended_prefix(value: str) -> str:
+def _strip_windows_extended_prefix(value: str) -> str:
     """Remove the filesystem-only verbatim prefix before URI encoding."""
     if value[:8].casefold() == _UNC_VERBATIM_PREFIX.casefold():
         return "\\\\" + value[8:]
@@ -26,7 +26,7 @@ def sqlite_uri(
     """Encode an absolute POSIX, drive or UNC path with an empty authority."""
     text = str(path)
     if isinstance(path, PureWindowsPath):
-        path = PureWindowsPath(strip_windows_extended_prefix(text))
+        path = PureWindowsPath(_strip_windows_extended_prefix(text))
     # Unsupported verbatim volume roots become relative after stripping too.
     if not path.is_absolute():
         raise ValueError(

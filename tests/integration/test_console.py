@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import os
 import uuid
+from pathlib import Path
 
 import pytest
 from helpers import default_http_timeout
@@ -82,6 +84,7 @@ def test_agent_scoped_console_upload_small_file(app_server) -> None:
     """
     agent_id = "integ_console_upload_01"
     payload = b"integration-console-upload\n"
+    workspace = app_server.working_dir / "workspaces" / agent_id
 
     create_agent = app_server.api_request(
         "POST",
@@ -89,6 +92,10 @@ def test_agent_scoped_console_upload_small_file(app_server) -> None:
         json={
             "id": agent_id,
             "name": "Console upload agent",
+            # Windows desktop can supply a verbatim workspace path.
+            "workspace_dir": (
+                rf"\\?\{workspace}" if os.name == "nt" else str(workspace)
+            ),
             "description": "",
         },
     )
@@ -120,6 +127,8 @@ def test_agent_scoped_console_upload_small_file(app_server) -> None:
         body = resp.json()
         assert body.get("file_name") == "integ-upload.txt"
         assert body.get("size") == len(payload)
-        assert "url" in body
+        uploaded = Path(body["url"])
+        assert uploaded.parent == workspace / "media"
+        assert uploaded.read_bytes() == payload
     finally:
         app_server.api_request("DELETE", f"/api/agents/{agent_id}")

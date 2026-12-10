@@ -97,7 +97,7 @@ export function filePathFromPreviewUrl(rawUrl: string): string | null {
   if (!encodedPath) return null;
   try {
     const decoded = decodeURIComponent(encodedPath).replace(/\\/g, "/");
-    if (decoded.startsWith("//") || /^[a-z]:\//i.test(decoded)) return decoded;
+    if (/^[a-z]:\//i.test(decoded)) return decoded;
     return `/${decoded.replace(/^\/+/, "")}`;
   } catch {
     return null;

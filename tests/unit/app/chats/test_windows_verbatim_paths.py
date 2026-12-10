@@ -18,7 +18,7 @@ from qwenpaw.app.chats.transcript_catalog import (
     resolve_session_database_path,
 )
 from qwenpaw.backup._ops.create_helpers import _session_manifest
-from qwenpaw.constant import normalize_resolved_path
+from qwenpaw.constant import _normalize_resolved_path
 
 
 @pytest.mark.skipif(
@@ -50,7 +50,7 @@ def test_normalize_resolved_path_strips_windows_verbatim_prefix(
     raw: str,
     expected: str,
 ) -> None:
-    assert str(normalize_resolved_path(Path(raw))) == expected
+    assert str(_normalize_resolved_path(Path(raw))) == expected
 
 
 @pytest.mark.skipif(

@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { toDisplayUrl, toStoredName } from "../../utils/attachmentUrl";
 import { chatApi, sessionApi } from "./chat";
 
 // chat.ts uses both fetch (uploadFile) and the request wrapper (others) — mock both
@@ -58,39 +57,6 @@ describe("chatApi.filePreviewUrl", () => {
   it("strips leading / from path", () => {
     const result = chatApi.filePreviewUrl("/img.png");
     expect(result).toBe("/api/files/preview/img.png");
-  });
-
-  it.each([
-    "/home/用户/media #1/literal%20?.png",
-    String.raw`C:\Users\Test User\media #1\literal%20.png`,
-    String.raw`\\server\share\media #1\image.png`,
-    String.raw`\\?\C:\Users\Test User\media #1\image.png`,
-    String.raw`\\?\UNC\server\share\media\image.png`,
-  ])("round-trips attachment path %s", (path) => {
-    vi.mocked(getApiToken).mockReturnValueOnce("preview-token");
-    const preview = new URL(
-      chatApi.filePreviewUrl(path),
-      "https://console.example",
-    );
-
-    expect(preview.searchParams.get("token")).toBe("preview-token");
-    expect(decodeURIComponent(preview.pathname)).toBe(
-      `/api/files/preview/${path.replace(/^\/(?!\/)/, "")}`,
-    );
-    expect(toStoredName(preview.href)).toBe(path);
-  });
-
-  it.each([
-    [
-      "file:///home/u/media%20%231/literal%2520.png",
-      "/home/u/media #1/literal%20.png",
-    ],
-    [
-      "file://server/share/media%231/image.png",
-      "//server/share/media#1/image.png",
-    ],
-  ])("preserves an existing file URI %s", (uri, path) => {
-    expect(toStoredName(toDisplayUrl(uri))).toBe(path);
   });
 
   it("appends ?token= param when token is present", () => {

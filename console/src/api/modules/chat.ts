@@ -14,7 +14,7 @@ import type {
   Session,
 } from "../types";
 
-/** Response from POST /console/upload. `url` is the stored file path. */
+/** Response from POST /console/upload. url = filename only; agent_id from header. */
 export interface ChatUploadResponse {
   url: string;
   file_name: string;
@@ -64,13 +64,9 @@ export const chatApi = {
     if (!filename) return "";
     if (filename.startsWith("http://") || filename.startsWith("https://"))
       return filename;
-    // The router restores one leading slash for POSIX paths. Keep UNC roots.
-    const previewPath = filename
-      .replace(/^\/(?!\/)/, "")
-      .split("/")
-      .map(encodeURIComponent)
-      .join("/");
-    const url = getApiUrl(`${FILES_PREVIEW}/${previewPath}`);
+    const cleaned = filename.replace(/^\/+/, "");
+    const path = `${FILES_PREVIEW}/${cleaned}`;
+    const url = getApiUrl(path);
 
     const token = getApiToken();
     if (token) {

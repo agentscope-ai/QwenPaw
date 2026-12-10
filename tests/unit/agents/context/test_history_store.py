@@ -25,7 +25,7 @@ from qwenpaw.agents.context.scroll.history import (
     validate_history_database,
 )
 from qwenpaw.agents.context.types import LogEntry
-from qwenpaw.utils.sqlite_uri import strip_windows_extended_prefix
+from qwenpaw.utils.sqlite_uri import _strip_windows_extended_prefix
 
 
 @pytest.fixture
@@ -1154,16 +1154,16 @@ def _extended_length(path: Path) -> Path:
 
 def test_strip_windows_extended_prefix_handles_drive_and_unc():
     assert (
-        strip_windows_extended_prefix("\\\\?\\C:\\tmp\\a.db")
+        _strip_windows_extended_prefix("\\\\?\\C:\\tmp\\a.db")
         == "C:\\tmp\\a.db"
     )
     assert (
-        strip_windows_extended_prefix(
+        _strip_windows_extended_prefix(
             "\\\\?\\UNC\\srv\\share\\a.db",
         )
         == "\\\\srv\\share\\a.db"
     )
-    assert strip_windows_extended_prefix("/tmp/a.db") == "/tmp/a.db"
+    assert _strip_windows_extended_prefix("/tmp/a.db") == "/tmp/a.db"
 
 
 def test_history_store_opens_extended_length_path(tmp_path: Path):
