@@ -243,6 +243,57 @@ class TestStageSkillPool:
 
 
 class TestStageAgents:
+    def test_rejects_mismatched_session_before_directory_swap(
+        self,
+        tmp_path,
+    ):
+        import sqlite3
+        from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+        from qwenpaw.backup.models import BackupValidationError
+
+        source = tmp_path / "source"
+        store = TranscriptCatalog(source)
+        storage_id = store.register_session(
+            session_id="session",
+            user_id="user",
+            channel="console",
+            storage_id="original",
+        )
+        store.close()
+        with sqlite3.connect(
+            source / "transcripts" / f"{storage_id}.db",
+        ) as db:
+            db.execute(
+                "UPDATE transcript_sessions SET user_id = 'wrong-owner'",
+            )
+        db.close()
+        archive = tmp_path / "bad.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for path in source.rglob("*.db"):
+                zf.write(
+                    path,
+                    f"{PREFIX_WORKSPACES}a/{path.relative_to(source).as_posix()}",
+                )
+        dst = tmp_path / "destination"
+        dst.mkdir()
+        (dst / "keep.txt").write_text("live")
+        with zipfile.ZipFile(archive) as zf:
+            with pytest.raises(
+                BackupValidationError,
+                match="session snapshot failed",
+            ):
+                restore._stage_agents(
+                    zf,
+                    ["a"],
+                    {"a"},
+                    {"a": (dst, False)},
+                    [],
+                    {},
+                    [],
+                )
+        assert (dst / "keep.txt").read_text() == "live"
+        assert not dst.with_name("destination.restore_tmp").exists()
+
     def test_stages_requested_agent(self, backup_zip, tmp_path):
         dst = tmp_path / "ws_default"
         dst.mkdir()

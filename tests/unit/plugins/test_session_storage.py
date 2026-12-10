@@ -2,6 +2,8 @@
 """Selected storage uses plugin ownership and survives portable backup."""
 
 import json
+import asyncio
+import threading
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -43,12 +45,6 @@ class Storage:
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
-
-    def export_workspace_snapshot(self, destination):
-        self.inner.export_workspace_snapshot(destination)
-        chats = self.context.workspace_dir / "chats.json"
-        if chats.exists():
-            (destination / "chats.json").write_bytes(chats.read_bytes())
 
     def close(self):
         if (self.directory / "fail-close").exists():
@@ -170,6 +166,89 @@ async def test_secondary_consumers_borrow_live_plugin_and_never_open_another(
     assert not fresh_registry.session_storages
 
 
+async def test_stats_resolves_secondary_storage_off_event_loop(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.agent_stats import service
+
+    threads = []
+    original = service.storage_config
+
+    def read_config(path):
+        threads.append(threading.get_ident())
+        return original(path)
+
+    monkeypatch.setattr(service, "storage_config", read_config)
+    await service.AgentStatsService().get_summary(
+        tmp_path,
+        date(2026, 1, 1),
+        date(2026, 1, 1),
+        include_token_overlay=False,
+    )
+    assert threads and all(t != threading.get_ident() for t in threads)
+
+
+async def test_default_sqlite_chat_registration_remains_lazy(
+    tmp_path,
+    fresh_registry,
+):
+    from qwenpaw.app.chats.manager import ChatManager
+    from qwenpaw.app.chats.models import ChatSpec
+    from qwenpaw.app.chats.repo import JsonChatRepository
+
+    store = create_transcript_catalog(tmp_path)
+    live = SimpleNamespace(workspace_dir=tmp_path, transcript_store=store)
+    fresh_registry.projector.track_workspace(live)
+    try:
+        manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))
+        chat = await manager.create_chat(
+            ChatSpec(session_id="legacy", user_id="u"),
+        )
+        assert not store.has_session(
+            session_id=chat.session_id,
+            user_id=chat.user_id,
+            channel=chat.channel,
+        )
+        assert not list((tmp_path / "transcripts").glob("*.db"))
+    finally:
+        fresh_registry.projector.forget_workspace(live)
+        store.close()
+
+
+async def test_cancelled_stats_acquisition_closes_owned_storage(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.agent_stats import service
+
+    entered, release = threading.Event(), threading.Event()
+    store = SimpleNamespace(close=Mock())
+
+    def acquire(*_):
+        entered.set()
+        assert release.wait(5)
+        return store, True
+
+    monkeypatch.setattr(service, "_summary_storage", acquire)
+    task = asyncio.create_task(
+        service.AgentStatsService().get_summary(
+            tmp_path,
+            date(2026, 1, 1),
+            date(2026, 1, 1),
+            include_token_overlay=False,
+        ),
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    store.close.assert_called_once()
+
+
 async def test_unsupported_storage_version_does_not_invoke_factory(tmp_path):
     source = SOURCE.replace(
         '"external", Storage,',
@@ -223,7 +302,14 @@ def test_missing_provider_does_not_open_sqlite(tmp_path):
     assert not (tmp_path / "transcript_catalog.db").exists()
 
 
-async def test_plugin_selection_history_checkpoint_backup_and_close(tmp_path):
+@pytest.mark.parametrize("storage_first", [False, True])
+async def test_plugin_selection_history_checkpoint_backup_and_close(
+    tmp_path,
+    storage_first,
+):
+    from qwenpaw.app.chats.manager import ChatManager
+    from qwenpaw.app.chats.repo import JsonChatRepository
+    from qwenpaw.agents.context.scroll.history import HistoryStore
     from qwenpaw.app.chats.history_store import TranscriptHistoryStore
     from qwenpaw.app.chats.models import ChatSpec
     from qwenpaw.backup._ops.create_helpers import add_files_to_zip
@@ -243,10 +329,18 @@ async def test_plugin_selection_history_checkpoint_backup_and_close(tmp_path):
                     "id": "test",
                     "name": "Test",
                     "session_storage": selection.model_dump(),
+                    "running": {
+                        "light_context_config": {
+                            "scroll_config": {
+                                "db_filename": "../shared-history.db",
+                            },
+                        },
+                    },
                 },
             ),
         )
         await prepare_storage(selection)
+        HistoryStore(tmp_path / "shared-history.db").close()
         store = create_transcript_catalog(workspace)
         registry = host._loader.registry
         live = SimpleNamespace(workspace_dir=workspace, transcript_store=store)
@@ -262,7 +356,21 @@ async def test_plugin_selection_history_checkpoint_backup_and_close(tmp_path):
                 role="user",
                 content=[TextContent(text="saved")],
             ).completed()
-            store.start_turn(**identity, turn_id="turn")
+            manager = ChatManager(
+                repo=JsonChatRepository(workspace / "chats.json"),
+            )
+            if storage_first:
+                store.start_turn(**identity, turn_id="turn")
+            chat = await manager.create_chat(ChatSpec(**identity, name="Test"))
+            assert (
+                await manager.create_chat(ChatSpec(**identity))
+            ).storage_id == chat.storage_id
+            assert (
+                store.register_session(**identity, storage_id="retry-proposal")
+                == chat.storage_id
+            )
+            if not storage_first:
+                store.start_turn(**identity, turn_id="turn")
             store.commit_turn(
                 **identity,
                 turn_id="turn",
@@ -288,14 +396,7 @@ async def test_plugin_selection_history_checkpoint_backup_and_close(tmp_path):
             )
             store.restore_session_database(checkpoint, **identity)
             assert store.read_runtime_state(**identity).state == {"answer": 42}
-            chat = ChatSpec(**identity, storage_id=storage_id, name="Test")
-            (workspace / "chats.json").write_text(
-                json.dumps(
-                    {
-                        "chats": [chat.model_dump(mode="json")],
-                    },
-                ),
-            )
+            assert chat.storage_id == storage_id
             archive = tmp_path / "backup.zip"
             metadata = BackupMeta(
                 name="Plugin",
@@ -312,6 +413,9 @@ async def test_plugin_selection_history_checkpoint_backup_and_close(tmp_path):
                 ) == ["test"]
             assert metadata.sqlite_session_exports == ["test"]
             with zipfile.ZipFile(archive) as source:
+                assert source.read(
+                    "data/workspaces/test/history.db",
+                ).startswith(b"SQLite format 3")
                 source.extractall(tmp_path / "restore")
             restored_dir = (
                 tmp_path / "restore" / "data" / "workspaces" / "test"

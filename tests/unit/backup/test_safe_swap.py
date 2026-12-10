@@ -49,6 +49,22 @@ def _snapshot(root: Path) -> dict[str, str]:
     }
 
 
+def test_extract_rejects_case_collisions_before_writing(tmp_path):
+    dst = tmp_path / "workspace"
+    dst.mkdir()
+    (dst / "keep.txt").write_text("live")
+    with _make_zip(
+        {
+            "workspace/transcripts/CaseId.db": "first",
+            "workspace/transcripts/caseid.db": "second",
+        },
+    ) as archive:
+        with pytest.raises(ValueError, match="path collision"):
+            extract_to_tmp(archive, "workspace/", dst)
+    assert (dst / "keep.txt").read_text() == "live"
+    assert not list(tmp_path.rglob("*.db"))
+
+
 def _tmp_dir(dst: Path) -> Path:
     return dst.with_name(dst.name + _RESTORE_TMP_SUFFIX)
 
