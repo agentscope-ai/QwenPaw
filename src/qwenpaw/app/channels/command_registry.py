@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Command registry for priority-based message routing.
+"""Route channel commands to the session host or the runtime dispatcher.
 
 This module provides a centralized command registration system that maps
 commands to priority levels. It supports flexible priority assignment
@@ -17,7 +17,72 @@ from __future__ import annotations
 import logging
 from typing import Dict, Callable
 
+from ...runtime.slash_command_registry import (
+    SESSION_COMMAND_INTENTS,
+    split_slash_command,
+)
+
 logger = logging.getLogger(__name__)
+
+
+def session_command(query: str) -> tuple[str, str] | None:
+    command = split_slash_command(query)
+    if command and command[0] in SESSION_COMMAND_INTENTS:
+        return command
+    return None
+
+
+def session_command_request(request, command):
+    """Strip the prefix from its text block, preserving authored content and IDs."""
+    name, body = command
+    first, *rest = request.input
+    parts = list(first.content)
+    for index, part in enumerate(parts):
+        if getattr(part, "type", None) == "text" and part.text.strip():
+            if body:
+                parts[index] = part.model_copy(update={"text": body})
+            else:
+                del parts[index]
+            break
+    messages = [first.model_copy(update={"content": parts}), *rest]
+    has_body = any(
+        getattr(part, "type", None) != "text" or part.text.strip()
+        for message in messages
+        for part in message.content
+    )
+    if name == "stop" and has_body:
+        return request, "unexpected_stop_arguments"
+    if name != "stop" and not has_body:
+        return request, "missing_command_body"
+    request = request.model_copy(update={"input": messages})
+    request._channel_command_parsed = True
+    return request, None
+
+
+def session_command_error(command, reason):
+    if reason == "steer_not_applied":
+        return "The task could not use this addition. You can send it as a new message."
+    if reason == "previous_stop_failed":
+        return (
+            "The previous task could not stop. This message was not started."
+        )
+    if not command:
+        return reason
+    if reason == "missing_command_body":
+        return f"Usage: /{command[0]} <message>"
+    return {
+        "unexpected_stop_arguments": "Usage: /stop",
+        "no_active_run": "There is no active task for this command.",
+        "stale_run": "The targeted task has already ended.",
+        "run_not_accepting_steering": "This task cannot accept the requested input.",
+        "unauthorized_source": "You cannot control this task from this conversation.",
+        "run_control_denied": "You cannot control this task from this conversation.",
+        "stop_failed": "The task did not finish stopping.",
+        "busy": "The current task is stopping.",
+        "run_already_stopping": "The current task is already stopping.",
+        "capacity": "The agent is at capacity. Please try again later.",
+        "inbox_full": "The session queue is full.",
+    }.get(reason, reason)
 
 
 class CommandRegistry:
@@ -140,6 +205,8 @@ class CommandRegistry:
 
         # Register to lookup table
         prefix_lower = command_prefix.lower()
+        if owner and prefix_lower.lstrip("/") in SESSION_COMMAND_INTENTS:
+            raise ValueError(f"{prefix_lower} is a built-in session command")
         if owner is not None and prefix_lower in self._command_to_level:
             existing = self._command_owners.get(prefix_lower)
             occupant = existing or "core"

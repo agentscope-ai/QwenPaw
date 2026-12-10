@@ -400,6 +400,46 @@ async def test_stream_card_separates_table_from_paragraph(native):
     assert updates[-1][f"isFull"] and updates[-1][f"isFinalize"]
 
 
+@pytest.mark.parametrize(
+    ("outcome", "terminal_label"),
+    [
+        ("cancelled", None),
+        ("completed", "🥳Done"),
+        ("failed", "☹️Error"),
+    ],
+)
+async def test_response_feedback_matches_outcome(
+    native,
+    outcome,
+    terminal_label,
+):
+    rt = native
+    event = await ingress(rt, message("feedback"))
+    handle = event["response_handle"]
+    prepare = {
+        **rt.identity,
+        "response_handle": handle,
+        "delivery_id": hashlib.sha256(
+            (handle + ":prepare").encode(),
+        ).hexdigest(),
+    }
+    assert (await rt.peer.methods["channel.response.prepare"](prepare, None))[
+        "state"
+    ] == "acknowledged"
+    finish = ResponseFinishParams.from_mapping(
+        {**rt.identity, "response_handle": handle, "outcome": outcome},
+    )
+    await rt.peer.methods["channel.response.finish"](finish, None)
+    reactions = [
+        row["emotionName"] for kind, row in rt.rows if kind == "emotion"
+    ]
+    recalls = [row["emotionName"] for kind, row in rt.rows if kind == "recall"]
+    assert recalls == ["🤔Thinking"]
+    assert reactions == ["🤔Thinking"] + (
+        [terminal_label] if terminal_label else []
+    )
+
+
 async def test_failed_feedback_archives_current_receipt_and_replays(
     native,
     monkeypatch,

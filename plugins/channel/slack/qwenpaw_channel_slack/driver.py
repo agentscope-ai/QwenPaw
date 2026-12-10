@@ -243,6 +243,6 @@ class SlackDriver(SharedResponseDriver):
     async def _perform_stream_cleanup(self, ref, resource, sequence):
         await self._require_connected().update_stream(
             resource,
-            resource.get("text") or "...",
+            "",
             final=True,
         )

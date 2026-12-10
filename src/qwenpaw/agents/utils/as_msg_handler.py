@@ -71,11 +71,11 @@ class AsMsgHandler:
             return data_url_tokens
         return await self._count_text_with_data_urls(url)
 
-    async def _format_tool_result_output(
+    async def _stat_embedded_content(
         self,
         output: str | list[dict],
     ) -> tuple[str, int]:
-        """Convert tool result output to (text, token_count)."""
+        """Measure text and media embedded in a tool result or SDK hint."""
         if isinstance(output, str):
             return output, await self._count_text_with_data_urls(output)
 
@@ -124,7 +124,7 @@ class AsMsgHandler:
                 else:
                     logger.warning(
                         f"Unsupported block type '{block_type}' in "
-                        f"tool result, skipped.",
+                        f"embedded content, skipped.",
                     )
 
             except Exception as e:
@@ -226,13 +226,23 @@ class AsMsgHandler:
                     ),
                 )
 
+            elif block_type == "hint":
+                text, tokens = await self._stat_embedded_content(block["hint"])
+                blocks.append(
+                    AsBlockStat(
+                        block_type="hint",
+                        text=text,
+                        token_count=tokens,
+                    ),
+                )
+
             elif block_type == "tool_result":
                 tool_name = block.get("name", "")
                 output = block.get("output", "")
                 (
                     formatted_output,
                     token_count,
-                ) = await self._format_tool_result_output(output)
+                ) = await self._stat_embedded_content(output)
                 blocks.append(
                     AsBlockStat(
                         block_type=block_type,

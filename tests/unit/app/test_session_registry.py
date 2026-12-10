@@ -14,6 +14,8 @@ import pytest
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.events import REPLAY_END_SSE
 from qwenpaw.app.sessions.runtime import RunRequest
+from qwenpaw.exceptions import ReplyDeliveryError
+from qwenpaw.schemas import Event, RunStatus
 
 
 async def _drain(queue: asyncio.Queue, n: int) -> list:
@@ -24,7 +26,7 @@ async def _drain(queue: asyncio.Queue, n: int) -> list:
     return items
 
 
-def _make_stream(events: list[str]):
+def _make_stream(events: list):
     async def stream(_payload):
         for ev in events:
             await asyncio.sleep(0)  # cooperate
@@ -298,11 +300,11 @@ async def test_reports_completion_before_becoming_idle():
         completions.append((run_key, finished_at))
         assert await registry.get_status(run_key) == "running"
 
-    event = {"object": "response", "status": "completed"}
-    terminal = f"data: {json.dumps(event)}\n\n"
+    event = Event(object="response", status=RunStatus.Completed)
+    terminal = f"data: {event.model_dump_json()}\n\n"
     queue = registry.start_if_idle(
         "run-with-callback",
-        RunRequest(None, _make_stream([terminal]), finished=on_finished),
+        RunRequest(None, _make_stream([event]), finished=on_finished),
     ).events.subscribe()
     assert await asyncio.wait_for(queue.get(), timeout=1) == terminal
     assert await asyncio.wait_for(queue.get(), timeout=1) is None
@@ -341,7 +343,12 @@ async def test_completion_callback_requires_successful_response(
         "completion-test",
         RunRequest(
             None,
-            _make_stream([f"data: {json.dumps(event)}\n\n"]),
+            _make_stream(
+                [
+                    SimpleNamespace(**event),
+                    'data: {"object":"response","status":"completed"}\n\n',
+                ],
+            ),
             finished=callback,
         ),
     ).events.subscribe()
@@ -353,17 +360,24 @@ async def test_completion_callback_requires_successful_response(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel", [False, True])
-async def test_failed_or_canceled_producer_does_not_mark_completion(cancel):
+@pytest.mark.parametrize(
+    ("failure", "completed"),
+    [
+        (asyncio.CancelledError(), False),
+        (RuntimeError("stream failed"), False),
+        (ReplyDeliveryError("reply delivery failed"), True),
+    ],
+)
+async def test_terminal_result_distinguishes_execution_and_delivery_failure(
+    failure,
+    completed,
+):
     registry = SessionRegistry()
     callback = AsyncMock()
 
     async def stream(_payload):
-        event = {"object": "response", "status": "completed"}
-        yield f"data: {json.dumps(event)}\n\n"
-        if cancel:
-            raise asyncio.CancelledError()
-        raise RuntimeError("stream failed")
+        yield Event(object="response", status=RunStatus.Completed)
+        raise failure
 
     queue = registry.start_if_idle(
         "interrupted-test",
@@ -372,7 +386,7 @@ async def test_failed_or_canceled_producer_does_not_mark_completion(cancel):
     async for _ in registry.stream_from_queue(queue, "interrupted-test"):
         pass
 
-    callback.assert_not_awaited()
+    assert callback.await_count == int(completed)
     assert await registry.get_status("interrupted-test") == "idle"
 
 
@@ -387,8 +401,7 @@ async def test_client_disconnect_waits_for_actual_background_completion():
     async def stream(_payload):
         started.set()
         await release.wait()
-        event = {"object": "response", "status": "completed"}
-        yield f"data: {json.dumps(event)}\n\n"
+        yield Event(object="response", status=RunStatus.Completed)
 
     queue = registry.start_if_idle(
         "detached-completion",

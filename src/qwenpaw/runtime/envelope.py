@@ -180,6 +180,13 @@ class Envelope:
         self._completed_message.metadata[QWENPAW_MEDIA_OMITTED_KEY] = notice
 
     def _tag_seq(self, obj: Any) -> Any:
+        if obj is self._completed_message and obj._segment is None:
+            obj._segment = schemas.TextSegment()
+        elif (
+            isinstance(obj, schemas.TextContent)
+            and obj.msg_id == self._message_id
+        ):
+            obj._segment = self._completed_message._segment
         if isinstance(obj, schemas.Message) and self.input_anchor:
             metadata = dict(obj.metadata or {})
             if self.steer_scope:
@@ -212,7 +219,7 @@ class Envelope:
         )
 
     async def _finalize_text_message(self) -> AsyncGenerator[Any, None]:
-        """Finalize the current text message before a tool call starts."""
+        """Finish this assistant segment and rotate to a fresh message."""
         from ..schemas import RunStatus
 
         self._completed_message.status = RunStatus.Completed
@@ -237,6 +244,10 @@ class Envelope:
     async def close_input_segment(self) -> AsyncGenerator[Any, None]:
         """Seal text before applying an input at a completed agent step."""
         if self._should_finalize_text_message():
+            self._completed_message.metadata = {
+                **(self._completed_message.metadata or {}),
+                "segment_end": "steering",
+            }
             async for item in self._finalize_text_message():
                 yield item
 
@@ -268,11 +279,18 @@ class Envelope:
             "initial_user_message_id": anchor,
         }
 
-    def publish_steer(self, hint_id, message, prefix):
+    def publish_input_boundary(self, hint_id, prefix):
+        """Release a sealed segment at the SDK event that applied the input."""
+        for message in prefix:
+            if message._segment is not None:
+                message._segment.superseded = True
+        self._steer_events[hint_id] = prefix
+
+    def publish_steer(self, hint_id, message):
         """Publish the authored message at the corresponding SDK hint event."""
         self._response.output.append(message)
         self.input_anchor = message.id
-        self._steer_events[hint_id] = [*prefix, message]
+        self._steer_events.setdefault(hint_id, []).append(message)
 
     # ------------------------------------------------------------------
     # Event translation

@@ -341,17 +341,20 @@ export const chatApi = {
     inputId: string,
     content: Array<Record<string, unknown>>,
     agentId: string,
-    approvalLevel?: string,
-    submittedDuringRunId?: string,
+    admission: {
+      intent: "auto" | "follow_up";
+      approvalLevel?: string;
+      duringRunId?: string;
+    },
   ) =>
     request<InputReceipt>("/console/chat/input", {
       method: "POST",
       headers: { "X-Agent-Id": agentId },
       body: JSON.stringify({
         chat_id: chatId,
-        intent: "auto",
-        submitted_during_run_id: submittedDuringRunId,
-        approval_level: approvalLevel,
+        intent: admission.intent,
+        submitted_during_run_id: admission.duringRunId,
+        approval_level: admission.approvalLevel,
         input_id: inputId,
         input: [
           {

@@ -141,11 +141,7 @@ def register(plugin, spec):
                     workspace,
                 )
                 if engine is not None:
-                    engine._query_waiters.add(cleanup_task)
-                    try:
-                        await engine.query_gate.wait()
-                    finally:
-                        engine._query_waiters.discard(cleanup_task)
+                    await engine.wait_for_query_access(cleanup_task)
                 return await invoke(scheduled, arguments)
             except Exception as exc:
                 # A business failure belongs to scheduler logging, not an

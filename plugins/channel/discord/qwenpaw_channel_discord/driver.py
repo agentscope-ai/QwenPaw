@@ -269,7 +269,7 @@ class DiscordDriver(SharedResponseDriver):
         platform = self._require_connected()
         await platform.update_stream(
             resource,
-            resource.get("text") or "...",
+            "",
             final=True,
         )
 

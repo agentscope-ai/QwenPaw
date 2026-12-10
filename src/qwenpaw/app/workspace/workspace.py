@@ -523,6 +523,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             owner=self,
         )
         run = current_run.get()
+        owner = None
         if isinstance(request, AgentRequest):
             # Session-owned adapters either pass the original request or
             # build it in their stream (app tasks and cron).
@@ -552,6 +553,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 self._stream_query(request),
             ) as stream:
                 async for event in stream:
+                    if owner is not None:
+                        owner.observe_response(event)
                     yield event
         finally:
             if isinstance(request, AgentRequest):
@@ -1392,6 +1395,8 @@ class Workspace:  # pylint: disable=too-many-public-methods
             # Keep services available until request persistence and cleanup
             # complete. Reloads drain naturally and must not cancel requests.
             await self.cancel_active_requests()
+        else:
+            self.sessions.discard_owned_notices(self)
 
         # Revoke this instance's plugin bindings while its managers are alive.
         # Reload candidates and draining old instances may share an agent id.

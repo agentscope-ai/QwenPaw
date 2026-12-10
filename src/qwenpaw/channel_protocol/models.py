@@ -1285,7 +1285,7 @@ def _validate_send_fields(
 
 @dataclass(frozen=True)
 class SendParams(IdentityParams):
-    """Platform-independent outbound operation DTO."""
+    """Outbound operation. An empty stream.end closes the existing preview."""
 
     delivery_id: str
     to_handle: str

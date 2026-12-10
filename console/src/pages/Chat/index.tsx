@@ -192,6 +192,7 @@ import {
 import {
   applyChatPayloadTransforms,
   buildAttachmentContentItems,
+  chatRequestOptions,
   DEFAULT_USER_ID,
   DEFAULT_CHANNEL,
 } from "./chatPayload";
@@ -351,6 +352,7 @@ import {
   useMessageQueueStore,
   getQueueKey,
   isDraftQueueKey,
+  isQueuePaused,
   recoverLegacyDraftQueue,
   type QueueItem,
   type QueueItemInput,
@@ -592,6 +594,12 @@ function canSubmitHostInput(
     !input.images?.length &&
     !input.mentions?.length &&
     !input.quote &&
+    Object.keys(input.requestContext ?? {}).every(
+      (key) => key === "approval_level",
+    ) &&
+    Object.keys(input.bizParams ?? {}).every((key) =>
+      ["session_id", "user_id", "channel"].includes(key),
+    ) &&
     !chatExtensions.getListSnapshot()[ChatList.requestPayloadTransforms].length
   );
 }
@@ -2709,8 +2717,8 @@ export default function ChatPage() {
     async (
       chatId: string,
       item: QueueItem,
-      text: string,
       duringRunId?: string,
+      intent: "auto" | "follow_up" = "auto",
     ) => {
       const store = useMessageQueueStore.getState();
       const inputId = item.clientMessageId ?? item.id;
@@ -2726,12 +2734,18 @@ export default function ChatPage() {
               chatId,
               inputId,
               [
-                ...(text.trim() ? [{ type: "text", text }] : []),
+                ...(item.text.trim()
+                  ? [{ type: "text", text: item.text }]
+                  : []),
                 ...buildAttachmentContentItems(item.attachments),
               ],
               agentId,
-              typeof approvalLevel === "string" ? approvalLevel : undefined,
-              duringRunId,
+              {
+                intent,
+                approvalLevel:
+                  typeof approvalLevel === "string" ? approvalLevel : undefined,
+                duringRunId,
+              },
             );
             if (
               receipt.disposition !== "rejected" &&
@@ -2760,14 +2774,31 @@ export default function ChatPage() {
   );
 
   const enqueueComposerInput = useCallback(
-    (input: QueueItemInput, runningChatId?: string, duringRunId?: string) => {
+    (
+      input: QueueItemInput,
+      runningChatId?: string,
+      duringRunId?: string,
+      intent: "auto" | "follow_up" = "auto",
+    ) => {
+      const store = useMessageQueueStore.getState();
+      const queue = store.getDispatchQueue(queueKey);
+      // An explicit follow-up must wait behind earlier local or unconfirmed work.
+      const canAppend =
+        intent === "auto" ||
+        (!isQueuePaused(queue, store.getRunState(queueKey)) &&
+          queue.every(
+            (item) =>
+              item.hostInput === "pending" || item.hostInput === "claimed",
+          ));
       // When the running reply has not identified itself yet, keep the input
       // in the browser's queue so Stop can still pause it.
       const hostChat =
-        duringRunId && canSubmitHostInput(input, supportsConsoleInput)
+        canAppend &&
+        duringRunId &&
+        canSubmitHostInput(input, supportsConsoleInput)
           ? runningChatId
           : undefined;
-      const item = useMessageQueueStore.getState().enqueue(queueKey, {
+      const item = store.enqueue(queueKey, {
         ...input,
         text:
           usesQwenPawBackend && !hostChat
@@ -2780,7 +2811,7 @@ export default function ChatPage() {
         return false;
       }
       if (hostChat)
-        void submitHostChatInput(hostChat, item, input.text, duringRunId);
+        void submitHostChatInput(hostChat, item, duringRunId, intent);
       return true;
     },
     [
@@ -3070,7 +3101,7 @@ export default function ChatPage() {
             return;
           }
           if (hostChat) {
-            await submitHostChatInput(hostChat, fresh, fresh.text, duringRunId);
+            await submitHostChatInput(hostChat, fresh, duringRunId);
           } else if (!duringReply)
             await withSendLock(queueKey, () => executeQueuedItem(fresh, true), {
               ifAvailable: false,
@@ -4140,10 +4171,7 @@ export default function ChatPage() {
         user_id: requestSnapshot.userId || DEFAULT_USER_ID,
         channel: requestSnapshot.channel || DEFAULT_CHANNEL,
         stream: true,
-        ...(Object.keys(requestSnapshot.context).length > 0
-          ? { request_context: requestSnapshot.context }
-          : {}),
-        ...biz_params,
+        ...chatRequestOptions(requestSnapshot.context, biz_params),
       };
 
       requestBody = applyChatPayloadTransforms(
@@ -5251,6 +5279,9 @@ export default function ChatPage() {
       // A canceled switch also invalidates the original submission.
       if (!sessionSwitch.canSubmit(switchVersion)) return false;
       const sameVisit = queueVisitRef.current === admissionVisit;
+      // A peer can update the shared queue before this tab receives its broadcast.
+      if (forceQueue || !backendRunning)
+        useMessageQueueStore.getState().loadFromStorage(queueKey);
       if (forceQueue || backendRunning || !sameVisit || queueBusy()) {
         if (!val && queueAttachments.length === 0) return false;
         const enqueued = enqueueComposerInput(
@@ -5268,10 +5299,11 @@ export default function ChatPage() {
               ...buildSubmissionBizParams(enqueueIdentity),
             },
           },
-          !forceQueue && sameVisit && (backendRunning || chatLoadingRef.current)
+          sameVisit && (backendRunning || chatLoadingRef.current)
             ? backendChatId
             : undefined,
           observedRunId,
+          forceQueue ? "follow_up" : "auto",
         );
         if (!enqueued) return false;
         if (
@@ -6453,6 +6485,7 @@ export default function ChatPage() {
     sdkSessionAdapter,
     isSessionTransition,
     queueKey,
+    queueVisit,
     recoverReplayOverflow,
     restoreLatestHistory,
   ]);

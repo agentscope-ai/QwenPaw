@@ -439,7 +439,13 @@ async def test_channel_stop_closes_actual_overflow_stream_before_owner_exit(
         "call_with_overflow_recovery",
         remember_actual_stream,
     )
+    # Keep the provider open after visible output while the channel sends it.
     source = SOURCE.replace(
+        '                if "hold-first" in text:',
+        '                yield ModelChunk((ContentBlock(text="partial"),))\n'
+        '                if "hold-first" in text:',
+    )
+    source = source.replace(
         "            async def send(self, ctx, message):",
         """            async def on_stream(self, ctx, event):
                 if event.phase == 'start':
@@ -466,7 +472,7 @@ async def test_channel_stop_closes_actual_overflow_stream_before_owner_exit(
         try:
             await host.receive_channel(
                 CHANNEL,
-                incoming("stop-at-content", "overflow"),
+                incoming("hold-first", "overflow"),
             )
             await wait_for(
                 lambda: ctx.storage.read_json("stream-started.json", False),
@@ -512,7 +518,168 @@ async def test_channel_stop_closes_actual_overflow_stream_before_owner_exit(
             )
         finally:
             release.set()
-            # Failed assertions still close the test-held real stream; this is
-            # cleanup only and never part of the passing ownership assertion.
-            for stream in streams:
-                await stream.aclose()
+
+
+async def test_interrupt_while_sync_channel_send_waits_for_its_thread(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.app.sessions.registry import SessionRegistry
+    from qwenpaw.app.sessions.runtime import RunRequest
+    from qwenpaw.schemas import AgentRequest, FileContent, Message, TextContent
+
+    async with PluginTestHost(tmp_path / "host") as host:
+        await setup(host, tmp_path)
+        channel = await (
+            await host._workspace("test")
+        ).channel_manager.get_channel(CHANNEL)
+        queued, release = asyncio.Event(), asyncio.Event()
+        sent = []
+        registry = SessionRegistry()
+        request = AgentRequest(session_id="one", user_id="alice")
+
+        def send(_ctx, message):
+            sent.append([part.type for part in message.content])
+
+        async def source(_):
+            yield Message(
+                role="assistant",
+                object="message",
+                content=[
+                    TextContent(text="stock"),
+                    FileContent(file_url="file:///quote.csv"),
+                ],
+            ).completed()
+            await asyncio.Event().wait()
+
+        original = asyncio.to_thread
+
+        async def to_thread(callback, *args, **kwargs):
+            queued.set()
+            await release.wait()
+            return await original(callback, *args, **kwargs)
+
+        monkeypatch.setattr(channel._backend, "send", send)
+        # Keep lifecycle/storage I/O outside the single controlled callback.
+        monkeypatch.setattr(channel, "_process", source)
+        monkeypatch.setattr(channel._backend, "on_run", None)
+        with monkeypatch.context() as worker:
+            worker.setattr(asyncio, "to_thread", to_thread)
+            run = registry.start_if_idle(
+                "one",
+                RunRequest(request, channel._stream_session_response),
+            )
+            try:
+                async with asyncio.timeout(WAIT_TIMEOUT):
+                    await queued.wait()
+                    assert registry.begin_stop("one", run.run_id) is run
+                    run.cancel("user")
+                    release.set()
+                    await run.wait()
+            finally:
+                release.set()
+                run.cancel("test cleanup")
+                await asyncio.wait_for(run.wait(), WAIT_TIMEOUT)
+        assert sent == [["file"]]
+
+
+async def test_sdk_send_deadline_releases_callback_with_unknown_outcome(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.exceptions import ReplyDeliveryError
+
+    async with PluginTestHost(tmp_path / "host") as host:
+        await setup(host, tmp_path)
+        channel = await (
+            await host._workspace("test")
+        ).channel_manager.get_channel(CHANNEL)
+        calls = []
+        released = asyncio.Event()
+
+        async def send(context, message):
+            calls.append((context.deadline, message.target))
+            try:
+                await asyncio.Event().wait()
+            finally:
+                released.set()
+
+        monkeypatch.setattr(channel, "_send_timeout", 0.05)
+        monkeypatch.setattr(channel._backend, "send", send)
+        async with asyncio.timeout(WAIT_TIMEOUT):
+            with pytest.raises(
+                ReplyDeliveryError,
+                match="platform result unknown",
+            ):
+                await channel.send("original", "stock")
+        assert len(calls) == 1 and calls[0][0] is not None
+        assert calls[0][1] == "original" and released.is_set()
+        assert not channel._calls
+
+
+async def test_interrupt_after_stream_final_handoff_sends_attachment_once(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.app.sessions.registry import SessionRegistry
+    from qwenpaw.app.sessions.runtime import RunRequest
+    from qwenpaw.schemas import AgentRequest, FileContent, Message, TextContent
+
+    async with PluginTestHost(tmp_path / "host") as host:
+        await setup(host, tmp_path)
+        channel = await (
+            await host._workspace("test")
+        ).channel_manager.get_channel(CHANNEL)
+        entered, release = asyncio.Event(), asyncio.Event()
+        deliveries = []
+
+        async def stream(_ctx, update):
+            if update.phase == "end":
+                deliveries.append([part.type for part in update.event.content])
+                entered.set()
+                await release.wait()
+
+        async def send(_ctx, message):
+            deliveries.append([part.type for part in message.content])
+
+        async def source(_):
+            message = Message(role="assistant", object="message", content=[])
+            yield message.in_progress()
+            yield message.model_copy(
+                update={
+                    "content": [
+                        TextContent(text="stock"),
+                        FileContent(file_url="file:///quote.csv"),
+                    ],
+                },
+            ).completed()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(channel, "streaming_enabled", True)
+        monkeypatch.setattr(
+            channel._backend,
+            "on_stream",
+            stream,
+            raising=False,
+        )
+        monkeypatch.setattr(channel._backend, "on_run", None)
+        monkeypatch.setattr(channel._backend, "send", send)
+        monkeypatch.setattr(channel, "_process", source)
+        registry = SessionRegistry()
+        request = AgentRequest(session_id="one", user_id="alice")
+        run = registry.start_if_idle(
+            "one",
+            RunRequest(request, channel._stream_session_response),
+        )
+        try:
+            async with asyncio.timeout(WAIT_TIMEOUT):
+                await entered.wait()
+                assert registry.begin_stop("one", run.run_id) is run
+                run.cancel("user")
+                release.set()
+                await run.wait()
+        finally:
+            release.set()
+            run.cancel("test cleanup")
+            await asyncio.wait_for(run.wait(), WAIT_TIMEOUT)
+        assert deliveries == [["text", "file"]]

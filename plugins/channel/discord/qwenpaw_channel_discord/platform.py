@@ -492,6 +492,8 @@ class DiscordPlatform:
             )
 
     async def update_stream(self, resource, text, final=False):
+        if final and not text:
+            return resource
         async with self._effect():
             target = await self.resolve_target(resource)
             message = target.get_partial_message(int(resource["message_id"]))

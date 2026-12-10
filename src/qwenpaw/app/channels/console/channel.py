@@ -548,7 +548,11 @@ class ConsoleChannel(BaseChannel):
 
                 if obj == "message" and status == RunStatus.Completed:
                     parts = self._message_to_content_parts(event)
-                    self._print_parts(parts, ev_type)
+                    self._print_parts(
+                        parts,
+                        ev_type,
+                        role=getattr(event, "role", None),
+                    )
 
                 elif obj == "response":
                     last_response = event
@@ -732,17 +736,21 @@ class ConsoleChannel(BaseChannel):
         self,
         parts: List[OutgoingContentPart],
         ev_type: Optional[str] = None,
+        role: Optional[str] = None,
     ) -> None:
-        """Print outgoing content parts to stdout."""
+        """Print a completed message with its author and content."""
         ts = _ts()
         label = f" ({ev_type})" if ev_type else ""
+        is_user = role == "user"
+        icon, author = ("👤", "User") if is_user else ("🤖", "Bot")
+        prefix = "" if is_user else self.bot_prefix
         self._safe_print(
-            f"\n{_GREEN}{_BOLD}🤖 [{ts}] Bot{label}{_RESET}",
+            f"\n{_GREEN}{_BOLD}{icon} [{ts}] {author}{label}{_RESET}",
         )
         for p in parts:
             t = getattr(p, "type", None)
             if t == ContentType.TEXT and getattr(p, "text", None):
-                self._safe_print(f"{self.bot_prefix}{p.text}")
+                self._safe_print(f"{prefix}{p.text}")
             elif t == ContentType.REFUSAL and getattr(p, "refusal", None):
                 self._safe_print(f"{_RED}⚠ Refusal: {p.refusal}{_RESET}")
             elif t == ContentType.IMAGE and getattr(p, "image_url", None):

@@ -2568,35 +2568,39 @@ describe("ChatPage coverage", () => {
     );
   });
 
+  async function renderBusySdkComposer() {
+    const chatId = "75590000-0000-4000-8000-000000000006";
+    mockSdkInput.loading = true;
+    mockGetChatStatus.mockResolvedValue({
+      status: "running",
+      run_id: "active-run",
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: [`/chat/${chatId}`],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    const { AgentScopeRuntimeWebUI } = await vi.importActual<
+      typeof import("@agentscope-ai/chat")
+    >("@agentscope-ai/chat");
+    return renderWithProviders(
+      <AgentScopeRuntimeWebUI
+        options={{
+          ...capturedOptions,
+          sender: { ...capturedOptions.sender, allowSpeech: false },
+          theme: {
+            narrowMode: true,
+            rightHeader: capturedOptions.theme.rightHeader,
+          },
+        }}
+      />,
+    );
+  }
+
   it.each(["Enter", "Send"])(
     "submits busy %s using only the SDK's completed attachments",
     async (action) => {
-      const chatId = "75590000-0000-4000-8000-000000000006";
-      mockSdkInput.loading = true;
-      mockGetChatStatus.mockResolvedValue({
-        status: "running",
-        run_id: "active-run",
-      });
-      renderWithProviders(<ChatPage />, {
-        initialEntries: [`/chat/${chatId}`],
-      });
-      await screen.findByTestId("chat-ui");
-      await act(async () => window.dispatchEvent(new Event("online")));
-      const { AgentScopeRuntimeWebUI } = await vi.importActual<
-        typeof import("@agentscope-ai/chat")
-      >("@agentscope-ai/chat");
-      const view = renderWithProviders(
-        <AgentScopeRuntimeWebUI
-          options={{
-            ...capturedOptions,
-            sender: { ...capturedOptions.sender, allowSpeech: false },
-            theme: {
-              narrowMode: true,
-              rightHeader: capturedOptions.theme.rightHeader,
-            },
-          }}
-        />,
-      );
+      const view = await renderBusySdkComposer();
       const textarea = view.container.querySelector("textarea")!;
       fireEvent.change(textarea, { target: { value: "read attachment" } });
       let uploaded!: (value: { url: string }) => void;
@@ -2644,20 +2648,60 @@ describe("ChatPage coverage", () => {
           : [text],
       );
       expect(mockQueueEnqueue).toHaveBeenCalledOnce();
-      if (action === "Enter") {
-        fireEvent.change(textarea, { target: { value: "save for later" } });
-        fireEvent.keyDown(textarea, {
-          key: "Enter",
-          code: "Enter",
-          ctrlKey: true,
-        });
-        await waitFor(() => expect(mockQueueEnqueue).toHaveBeenCalledTimes(2));
-        expect(mockQueueEnqueue.mock.lastCall?.[1]).toMatchObject({
-          text: "save for later",
-          hostInput: undefined,
-        });
-        expect(mockSubmitChatInput).toHaveBeenCalledOnce();
-      }
+    },
+  );
+
+  it.each(["ready", "paused", "earlier local input"] as const)(
+    "keeps explicit follow-ups in order when the queue is %s",
+    async (queue) => {
+      const view = await renderBusySdkComposer();
+      const textarea = view.container.querySelector("textarea")!;
+      const { useMessageQueueStore } = await import(
+        "@/stores/messageQueueStore"
+      );
+      const state = useMessageQueueStore.getState();
+      await vi.mocked(useMessageQueueStore.getState).withImplementation(
+        () => ({
+          ...state,
+          getRunState: () => (queue === "paused" ? "paused" : "running"),
+          getDispatchQueue: () =>
+            queue === "earlier local input"
+              ? [
+                  {
+                    id: "earlier",
+                    text: "/compact",
+                    status: "pending",
+                    retryCount: 0,
+                    createdAt: 1,
+                  },
+                ]
+              : [],
+        }),
+        async () => {
+          fireEvent.change(textarea, { target: { value: "save for later" } });
+          fireEvent.keyDown(textarea, {
+            key: "Enter",
+            code: "Enter",
+            ctrlKey: true,
+          });
+          await waitFor(() => expect(mockQueueEnqueue).toHaveBeenCalledOnce());
+          expect(mockQueueEnqueue.mock.lastCall?.[1]).toMatchObject({
+            text: "save for later",
+            hostInput: queue === "ready" ? "submitting" : undefined,
+          });
+          if (queue === "ready") {
+            await waitFor(() =>
+              expect(mockSubmitChatInput).toHaveBeenCalledOnce(),
+            );
+            expect(mockSubmitChatInput.mock.lastCall?.[4]).toMatchObject({
+              intent: "follow_up",
+              duringRunId: "active-run",
+            });
+          } else {
+            expect(mockSubmitChatInput).not.toHaveBeenCalled();
+          }
+        },
+      );
     },
   );
 

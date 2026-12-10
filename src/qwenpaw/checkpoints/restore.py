@@ -128,64 +128,29 @@ class WorkspaceMutationGuard:
         sessions = getattr(self.workspace, "sessions", None)
         if sessions is None:
             sessions = getattr(self.workspace, "task_tracker", None)
-        if sessions is not None and hasattr(
-            sessions,
-            "has_active_tasks_excluding",
-        ):
-            try:
-                async with asyncio.timeout(self.timeout):
+        if sessions is None:
+            return
+        try:
+            async with asyncio.timeout(self.timeout):
+                if hasattr(sessions, "has_active_tasks_excluding"):
                     await self._wait_for_other_tasks(
                         sessions,
                         asyncio.current_task(),
                     )
-            except TimeoutError as exc:
-                raise CheckpointError(
-                    "Checkpoint restore was cancelled because workspace "
-                    f"tasks did not become idle within {self.timeout:.1f}s.",
-                ) from exc
-            except Exception as exc:
-                raise CheckpointError(
-                    "Checkpoint restore was cancelled because active tasks "
-                    "could not be inspected.",
-                ) from exc
-        elif sessions is not None and hasattr(
-            sessions,
-            "wait_all_idle",
-        ):
-            try:
-                await asyncio.wait_for(
-                    sessions.wait_all_idle(),
-                    timeout=self.timeout,
-                )
-            except asyncio.TimeoutError as exc:
-                raise CheckpointError(
-                    "Checkpoint restore was cancelled because workspace "
-                    f"tasks did not become idle within {self.timeout:.1f}s.",
-                ) from exc
-            except Exception as exc:
-                raise CheckpointError(
-                    "Checkpoint restore was cancelled because workspace "
-                    "idle state could not be verified.",
-                ) from exc
-        elif sessions is not None and hasattr(
-            sessions,
-            "list_active_tasks",
-        ):
-            try:
-                await asyncio.wait_for(
-                    self._wait_for_no_active_tasks(sessions),
-                    timeout=self.timeout,
-                )
-            except asyncio.TimeoutError as exc:
-                raise CheckpointError(
-                    "Checkpoint restore was cancelled because workspace "
-                    f"tasks did not become idle within {self.timeout:.1f}s.",
-                ) from exc
-            except Exception as exc:
-                raise CheckpointError(
-                    "Checkpoint restore was cancelled because active tasks "
-                    "could not be inspected.",
-                ) from exc
+                elif hasattr(sessions, "wait_all_idle"):
+                    await sessions.wait_all_idle()
+                elif hasattr(sessions, "list_active_tasks"):
+                    await self._wait_for_no_active_tasks(sessions)
+        except TimeoutError as exc:
+            raise CheckpointError(
+                "Checkpoint restore was cancelled because workspace "
+                f"tasks did not become idle within {self.timeout:.1f}s.",
+            ) from exc
+        except Exception as exc:
+            raise CheckpointError(
+                "Checkpoint restore was cancelled because active tasks "
+                "could not be inspected.",
+            ) from exc
 
     async def _wait_for_other_tasks(
         self,

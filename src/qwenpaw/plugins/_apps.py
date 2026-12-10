@@ -594,8 +594,9 @@ class Services:  # pylint: disable=protected-access
                     owned.closing = True
                     current_run_streams.reset(token)
             # Public task subscribers read the persisted snapshot separately.
-            terminal = {"object": "response", "status": outcome}
-            yield f"data: {json.dumps(terminal)}\n\n"
+            from ..schemas import Event
+
+            yield Event(object="response", status=outcome)
 
         from .custody import stop_task
         from ..app.sessions.runtime import RunRequest

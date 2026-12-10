@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Input, Tooltip } from "antd";
 import { IconButton } from "@agentscope-ai/design";
@@ -111,52 +111,34 @@ export default function MessageQueuePanel({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const dragItemRef = useRef<string | null>(null);
 
-  const handleDragStart = useCallback((id: string) => {
-    dragItemRef.current = id;
-  }, []);
+  function movableSource(target: number) {
+    const from = items.findIndex((item) => item.id === dragItemRef.current);
+    if (from < 0 || from === target || items[from].hostInput) return -1;
+    // Paused host items in a mixed queue are released in display order.
+    const movable = items
+      .slice(Math.min(from, target), Math.max(from, target) + 1)
+      .every((item) =>
+        item.hostInput
+          ? item.hostInput === "paused" && !item.resumeRequested
+          : item.status !== "sending",
+      );
+    return movable ? from : -1;
+  }
 
-  const dragOverIdRef = useRef<string | null>(null);
-  const handleDragOver = useCallback((e: React.DragEvent, id: string) => {
-    e.preventDefault();
-    if (
-      dragItemRef.current &&
-      dragItemRef.current !== id &&
-      dragOverIdRef.current !== id
-    ) {
-      dragOverIdRef.current = id;
-      setDragOverId(id);
-    }
-  }, []);
-
-  const handleDrop = useCallback(
-    (targetId: string) => {
-      const fromId = dragItemRef.current;
-      if (!fromId || fromId === targetId) {
-        setDragOverId(null);
-        return;
-      }
-      const fromIdx = items.findIndex((it) => it.id === fromId);
-      const toIdx = items.findIndex((it) => it.id === targetId);
-      if (fromIdx === -1 || toIdx === -1) {
-        setDragOverId(null);
-        return;
-      }
-      const next = [...items];
-      const [moved] = next.splice(fromIdx, 1);
-      next.splice(toIdx, 0, moved);
-      onReorder(next);
-      setDragOverId(null);
-      dragItemRef.current = null;
-      dragOverIdRef.current = null;
-    },
-    [items, onReorder],
-  );
-
-  const handleDragEnd = useCallback(() => {
+  function handleDragEnd() {
     setDragOverId(null);
     dragItemRef.current = null;
-    dragOverIdRef.current = null;
-  }, []);
+  }
+
+  function handleDrop(target: number) {
+    const from = movableSource(target);
+    handleDragEnd();
+    if (from < 0) return;
+    const next = [...items];
+    const [moved] = next.splice(from, 1);
+    next.splice(target, 0, moved);
+    onReorder(next);
+  }
 
   if (items.length === 0) return null;
 
@@ -297,7 +279,7 @@ export default function MessageQueuePanel({
       )}
 
       {/* Queue rows */}
-      {items.map((item) => {
+      {items.map((item, index) => {
         const statusColor =
           item.status === "failed"
             ? "var(--app-error-text)"
@@ -308,6 +290,8 @@ export default function MessageQueuePanel({
         const withdrawing = withdrawingIds?.has(item.id);
         const isDraft = item.status === "draft";
         const isEditing = isDraft && editingId === item.id;
+        const draggable =
+          !isEditing && !item.hostInput && item.status !== "sending";
         const uploading = uploadingDraftIds.has(item.id);
         const emptyDraft = isDraft && !hasQueueItemContent(item);
         const editInQueue =
@@ -323,7 +307,7 @@ export default function MessageQueuePanel({
         return (
           <div
             key={item.id}
-            draggable={!isEditing && item.status !== "sending"}
+            draggable={draggable}
             onMouseDown={(event) => {
               // Keep the editor and its buttons in place through the click.
               if (
@@ -333,9 +317,18 @@ export default function MessageQueuePanel({
               )
                 event.preventDefault();
             }}
-            onDragStart={() => handleDragStart(item.id)}
-            onDragOver={(e) => handleDragOver(e, item.id)}
-            onDrop={() => handleDrop(item.id)}
+            onDragStart={() => {
+              dragItemRef.current = draggable ? item.id : null;
+            }}
+            onDragOver={(event) => {
+              if (movableSource(index) < 0) {
+                setDragOverId(null);
+                return;
+              }
+              event.preventDefault();
+              setDragOverId(item.id);
+            }}
+            onDrop={() => handleDrop(index)}
             onDragEnd={handleDragEnd}
             onMouseEnter={() => setHoveredId(item.id)}
             onMouseLeave={() =>
@@ -354,7 +347,7 @@ export default function MessageQueuePanel({
                   : isHovered
                   ? hoverBg
                   : rowBg,
-              cursor: isEditing ? "default" : "grab",
+              cursor: draggable ? "grab" : "default",
               transition: "background 0.15s ease",
               position: "relative",
               overflow: "hidden",
@@ -375,20 +368,22 @@ export default function MessageQueuePanel({
             />
 
             {/* Drag handle */}
-            <Tooltip title={t("chat.queue.dragSort")} mouseEnterDelay={0.8}>
-              <span
-                style={{
-                  color: mutedColor,
-                  cursor: "grab",
-                  paddingLeft: 6,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  flexShrink: 0,
-                }}
-              >
-                <SparkDragDotLine size="1em" style={{ fontSize: 13 }} />
-              </span>
-            </Tooltip>
+            {draggable && (
+              <Tooltip title={t("chat.queue.dragSort")} mouseEnterDelay={0.8}>
+                <span
+                  style={{
+                    color: mutedColor,
+                    cursor: "grab",
+                    paddingLeft: 6,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <SparkDragDotLine size="1em" style={{ fontSize: 13 }} />
+                </span>
+              </Tooltip>
+            )}
 
             {/* Content: editing or display */}
             {isEditing ? (
