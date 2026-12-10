@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 from urllib.parse import unquote
 
@@ -49,6 +49,15 @@ def _ensure_url_scheme(url: str) -> str:
     filename on disk.  Encode ``#`` after normalization so it cannot
     become a URI fragment, while leaving non-ASCII characters readable.
     """
+    if url.startswith("\\\\?\\"):
+        # The verbatim prefix is filesystem syntax, not a URI authority.
+        raw = url[4:]
+        if raw[:4].upper() == "UNC\\":
+            raw = "\\\\" + raw[4:]
+        path = PureWindowsPath(raw)
+        if path.is_absolute():
+            return path.as_uri()
+
     if url.startswith(("/", "~")):
         resolved = str(Path(unquote(url)).expanduser().resolve())
     elif len(url) >= 3 and url[1] == ":" and url[2] in ("/", "\\"):
