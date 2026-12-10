@@ -395,6 +395,7 @@ class QwenPawACPAgent(Agent):
         self._sessions: dict[str, dict[str, Any]] = {}
         self._cancel_events: dict[str, asyncio.Event] = {}
         self._prompt_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._hermesh_client = False
         self._workspace: Any | None = None
         self._workspace_ready = False
         self._workspace_lock = asyncio.Lock()
@@ -758,6 +759,9 @@ class QwenPawACPAgent(Agent):
         client_info: Implementation | None = None,
         **kwargs: Any,
     ) -> InitializeResponse:
+        self._hermesh_client = (
+            client_info is not None and client_info.name == "hermesh"
+        )
         logger.info(
             "ACP initialize: version=%d client=%s",
             protocol_version,
@@ -1470,18 +1474,17 @@ class QwenPawACPAgent(Agent):
                 await asyncio.gather(permission_task, return_exceptions=True)
 
         option_id = self._permission_option_id(response)
-        if option_id == "allow_once":
-            decision = ApprovalDecision.APPROVED
+        scope = None
+        if self._hermesh_client:
+            if option_id == "allow_this_call":
+                scope = ApprovalScope.ONCE
+        elif option_id == "allow_once":
             scope = ApprovalScope.EXACT
         elif option_id == "allow_always":
-            decision = ApprovalDecision.APPROVED
             scope = ApprovalScope.SIMILAR
-        else:
-            decision = ApprovalDecision.DENIED
-            scope = None
         await svc.resolve_request(
             pending.request_id,
-            decision,
+            ApprovalDecision.APPROVED if scope else ApprovalDecision.DENIED,
             scope=scope,
             actor=actor,
         )
@@ -1505,9 +1508,21 @@ class QwenPawACPAgent(Agent):
             pass
         return "resolved"
 
-    @staticmethod
-    def _approval_options(pending: Any) -> list[PermissionOption]:
+    def _approval_options(self, pending: Any) -> list[PermissionOption]:
         """Build ACP permission options for a pending QwenPaw approval."""
+        if self._hermesh_client:
+            return [
+                PermissionOption(
+                    option_id="allow_this_call",
+                    name="Allow Once",
+                    kind="allow_once",
+                ),
+                PermissionOption(
+                    option_id="deny",
+                    name="Deny",
+                    kind="reject_once",
+                ),
+            ]
         display = QwenPawACPAgent._approval_display(pending)
         if (
             display.get("is_generalized")

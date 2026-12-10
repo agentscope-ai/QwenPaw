@@ -15,7 +15,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from acp.schema import AllowedOutcome, RequestPermissionResponse
+from acp.schema import (
+    AllowedOutcome,
+    Implementation,
+    RequestPermissionResponse,
+)
 
 from qwenpaw.agents.acp.meta import ACP_APPROVAL_EXPIRES_AT_META_KEY
 from qwenpaw.agents.acp.server import (
@@ -376,7 +380,8 @@ async def test_report_prompt_error_shows_details_for_local_diagnostics():
     assert update.field_meta == {ACP_ERROR_META_KEY: True}
 
 
-async def test_approval_bridge_resolves_pending_approval(monkeypatch):
+@pytest.mark.parametrize("hermesh", [False, True])
+async def test_approval_bridge_resolves_pending_approval(monkeypatch, hermesh):
     from qwenpaw.app.approvals.service import ApprovalService
     from qwenpaw.security.tool_guard.approval import (
         ApprovalDecision,
@@ -396,8 +401,14 @@ async def test_approval_bridge_resolves_pending_approval(monkeypatch):
     )
 
     agent = QwenPawACPAgent(agent_id="default")
-    conn = _ApprovalConn()
+    option = "allow_this_call" if hermesh else "allow_once"
+    conn = _ApprovalConn(option)
     agent.on_connect(conn)
+    if hermesh:
+        await agent.initialize(
+            1,
+            client_info=Implementation(name="hermesh", version="2.0.0"),
+        )
 
     result = ToolGuardResult(
         tool_name="execute_shell_command",
@@ -458,13 +469,13 @@ async def test_approval_bridge_resolves_pending_approval(monkeypatch):
             pending.created_at + pending.timeout_seconds
         ),
     }
-    assert {option.option_id for option in request["options"]} == {
-        "allow_once",
-        "deny",
+    assert {o.option_id: o.name for o in request["options"]} == {
+        option: "Allow Once" if hermesh else "Allow Exact This Session",
+        "deny": "Deny",
     }
-    names = {option.option_id: option.name for option in request["options"]}
-    assert names["allow_once"] == "Allow Exact This Session"
-    assert pending.scope is ApprovalScope.EXACT
+    assert pending.scope is (
+        ApprovalScope.ONCE if hermesh else ApprovalScope.EXACT
+    )
 
 
 async def test_approval_bridge_resolves_pattern_scope(monkeypatch):
