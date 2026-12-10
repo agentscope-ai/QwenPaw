@@ -785,13 +785,30 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
     start_entered = asyncio.Event()
     start_release = asyncio.Event()
     original_start_one = ws.channel_manager._start_one_unlocked
-    gated = {"done": False}
+    start_calls: list[str] = []
+    fail_prefixes: set[str] = set()
+    gate_prefix = {"value": "[switched] "}
 
     async def gated_start_one(key, config, **kwargs):
-        if key == KEY and not gated["done"]:
-            gated["done"] = True
-            start_entered.set()
-            await start_release.wait()
+        if key == KEY:
+            channels_obj = config.channels
+            raw_ch = (
+                channels_obj.get(KEY)
+                if isinstance(channels_obj, dict)
+                else getattr(channels_obj, KEY, None)
+            )
+            prefix = (
+                raw_ch.get("bot_prefix", "")
+                if isinstance(raw_ch, dict)
+                else getattr(raw_ch, "bot_prefix", "")
+            )
+            start_calls.append(prefix)
+            if gate_prefix["value"] == prefix:
+                gate_prefix["value"] = ""
+                start_entered.set()
+                await start_release.wait()
+            if prefix in fail_prefixes:
+                raise RuntimeError("LOGIN_REJECTED")
         return await original_start_one(key, config, **kwargs)
 
     monkeypatch.setattr(
@@ -816,6 +833,7 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
     )
 
     restart_task = asyncio.create_task(ws.channel_manager.restart_channel(KEY))
+    restart_fail_task: asyncio.Task[dict[str, Any]] | None = None
     try:
         await asyncio.sleep(0.05)
         assert not restart_task.done()
@@ -823,15 +841,65 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
         start_release.set()
         result = await asyncio.wait_for(restart_task, timeout=10.0)
         assert result["status"] == "restarted"
+        assert start_calls == ["[switched] "]
         _, after = await host.identity(ws)
         assert alive(after["pid"]) and after["pid"] != before["pid"]
         assert after["config"]["bot_prefix"] == "[switched] "
         assert ws.channel_manager.get_config_apply_status(KEY)["state"] == (
             "applied"
         )
+
+        # Now switch to a rejected target while a concurrent restart arrives:
+        # restart must report failure without stopping rolled-back channel.
+        bad_cfg = load_agent_config(ws.agent_id)
+        getattr(bad_cfg.channels, KEY).bot_prefix = "[bad] "
+        save_agent_config(ws.agent_id, bad_cfg)
+        start_calls.clear()
+        fail_prefixes.add("[bad] ")
+        start_entered.clear()
+        start_release.clear()
+        gate_prefix["value"] = "[bad] "
+
+        assert (
+            await ws.channel_manager.apply_channel_config(
+                KEY,
+                bad_cfg,
+                drain_wait_timeout=1.0,
+            )
+            == "scheduled"
+        )
+        await asyncio.wait_for(start_entered.wait(), timeout=5.0)
+        restart_fail_task = asyncio.create_task(
+            ws.channel_manager.restart_channel(KEY),
+        )
+        await asyncio.sleep(0.05)
+        start_release.set()
+        with pytest.raises(RuntimeError, match="LOGIN_REJECTED"):
+            await asyncio.wait_for(restart_fail_task, timeout=10.0)
+
+        # "[bad] " attempted once, rolled back to "[switched] " and kept live.
+        assert start_calls == ["[bad] ", "[switched] "]
+        _, preserved = await host.identity(ws)
+        assert alive(preserved["pid"])
+        assert preserved["config"]["bot_prefix"] == "[switched] "
+        assert (
+            ws.channel_manager.get_config_apply_status(KEY)["rolled_back"]
+            is True
+        )
+
+        # Subsequent standalone restart retries cleanly once target recovers.
+        fail_prefixes.clear()
+        retried = await ws.channel_manager.restart_channel(KEY)
+        assert retried["status"] == "restarted"
+        _, recovered = await host.identity(ws)
+        assert alive(recovered["pid"])
+        assert recovered["config"]["bot_prefix"] == "[bad] "
     finally:
         start_release.set()
-        await asyncio.gather(restart_task, return_exceptions=True)
+        pending = [restart_task]
+        if restart_fail_task is not None:
+            pending.append(restart_fail_task)
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -920,3 +988,100 @@ async def test_hot_apply_during_manual_restart_lands_on_new_instance(
         if hot_task is not None:
             pending_tasks.append(hot_task)
         await asyncio.gather(*pending_tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_save_back_to_a_while_manual_restart_connecting_b(
+    host,
+    monkeypatch,
+):
+    """Saving A while manual restart is logging in B converges worker to A."""
+    ws = await host.workspace("restart-login-revert")
+    cfg_a = load_agent_config(ws.agent_id)
+    getattr(cfg_a.channels, KEY).bot_prefix = "acct-A:"
+    save_agent_config(ws.agent_id, cfg_a)
+    getattr(ws._config.channels, KEY).bot_prefix = "acct-A:"
+    getattr(
+        ws.channel_manager._workspace_config.channels,
+        KEY,
+    ).bot_prefix = "acct-A:"
+    await host.loader.load_plugin_from_path(host.artifact())
+    _, before = await host.identity(ws)
+    assert before["config"]["bot_prefix"] == "acct-A:"
+
+    # Put A in an active turn, save B -> waiting_drain.
+    turn_started = asyncio.Event()
+    turn_release = asyncio.Event()
+
+    async def busy_stream(_payload):
+        turn_started.set()
+        await turn_release.wait()
+        yield "data: done\n\n"
+
+    await ws.task_tracker.attach_or_start(
+        "active-reply",
+        None,
+        busy_stream,
+        owner=ws,
+        channel_id=KEY,
+    )
+    await turn_started.wait()
+
+    cfg_b = load_agent_config(ws.agent_id)
+    getattr(cfg_b.channels, KEY).bot_prefix = "acct-B:"
+    save_agent_config(ws.agent_id, cfg_b)
+    assert (
+        await ws.channel_manager.apply_channel_config(
+            KEY,
+            cfg_b,
+            drain_wait_timeout=10.0,
+        )
+        == "scheduled"
+    )
+
+    # Gate _start_owned while B is already registered and logging in.
+    login_entered = asyncio.Event()
+    login_release = asyncio.Event()
+    original_start_owned = ws.channel_manager._start_owned
+    gated = {"done": False}
+
+    async def gated_start_owned(channel):
+        if channel.channel == KEY and not gated["done"]:
+            gated["done"] = True
+            login_entered.set()
+            await login_release.wait()
+        return await original_start_owned(channel)
+
+    monkeypatch.setattr(ws.channel_manager, "_start_owned", gated_start_owned)
+
+    restart_task = asyncio.create_task(ws.channel_manager.restart_channel(KEY))
+    try:
+        await eventually(
+            lambda: not ws.channel_manager.has_pending_config_applies(),
+            timeout=3.0,
+        )
+        turn_release.set()
+        await asyncio.wait_for(login_entered.wait(), timeout=5.0)
+
+        # Save A back on disk while B is logging in; dispatch sees noop.
+        cfg_a_latest = load_agent_config(ws.agent_id)
+        getattr(cfg_a_latest.channels, KEY).bot_prefix = "acct-A:"
+        save_agent_config(ws.agent_id, cfg_a_latest)
+        assert (
+            await ws.channel_manager.apply_channel_config(KEY, cfg_a_latest)
+            == "noop"
+        )
+
+        login_release.set()
+        result = await asyncio.wait_for(restart_task, timeout=15.0)
+        assert result["status"] == "restarted"
+        _, final = await host.identity(ws)
+        assert alive(final["pid"])
+        assert final["config"]["bot_prefix"] == "acct-A:"
+        assert ws.channel_manager.get_config_apply_status(KEY)["state"] == (
+            "applied"
+        )
+    finally:
+        turn_release.set()
+        login_release.set()
+        await asyncio.gather(restart_task, return_exceptions=True)

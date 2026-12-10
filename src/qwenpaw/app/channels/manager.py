@@ -2132,14 +2132,19 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
     async def _settle_pending_config_apply_for_restart(
         self,
         channel_name: str,
-    ) -> None:
-        """Take over waiting_drain or wait out switching before restart."""
+    ) -> bool:
+        """Take over waiting_drain or wait out switching before restart.
+
+        Returns ``True`` when an in-flight ``switching`` attempt was awaited.
+        """
+        waited_for_switch = False
         while True:
             existing_task = self._config_apply_tasks.get(channel_name)
             pending = self._config_apply_targets.get(channel_name)
             if existing_task is None or existing_task.done():
-                return
+                return waited_for_switch
             if pending is not None and pending.phase == "switching":
+                waited_for_switch = True
                 lock = self._channel_lifecycle_locks.setdefault(
                     channel_name,
                     asyncio.Lock(),
@@ -2152,13 +2157,50 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
 
     async def restart_channel(self, channel_name: str) -> Dict[str, Any]:
         """Replace the current generation through the workspace factory."""
-        await self._settle_pending_config_apply_for_restart(channel_name)
+        waited_for_switch = (
+            await self._settle_pending_config_apply_for_restart(channel_name)
+        )
+        from ...config.config import load_agent_config
+        from ...utils.io_utils import run_sync_io
+
+        workspace = self._workspace
+        if waited_for_switch and (
+            workspace is not None or self._workspace_config is not None
+        ):
+            latest_cfg = (
+                await run_sync_io(load_agent_config, workspace.agent_id)
+                if workspace is not None
+                else self._workspace_config
+            )
+            latest_target = canonicalize_channel_config(
+                channel_cfg_for_key(latest_cfg, channel_name),
+            )
+            status = self._config_apply_statuses.get(channel_name)
+            if (
+                status is not None
+                and status.state == "failed"
+                and self._failed_target_configs.get(channel_name)
+                == latest_target
+            ):
+                raise RuntimeError(
+                    status.error or f"Channel '{channel_name}' reload failed",
+                )
+            if (
+                status is not None
+                and status.state == "applied"
+                and self._applied_channel_configs.get(channel_name)
+                == latest_target
+            ):
+                if self._find_channel(channel_name) is None:
+                    raise KeyError(f"Channel not found: {channel_name}")
+                return {
+                    "channel": channel_name,
+                    "status": "restarted",
+                    "detail": "Channel restarted",
+                }
         self._failed_target_configs.pop(channel_name, None)
         if self._find_channel(channel_name) is None:
             raise KeyError(f"Channel not found: {channel_name}")
-        from ...config.config import load_agent_config
-
-        workspace = self._workspace
         if workspace is None and self._workspace_config is None:
             raise RuntimeError("Cannot restart channel: workspace not set")
         config_loader = (
@@ -2249,6 +2291,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         if old is not None and self._pending_channel_starts(old):
             raise RuntimeError(f"Channel '{key}' is still starting")
         lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
+        reconcile_cfg: Any = None
         async with lock:
             if self._stopping:
                 raise RuntimeError("CHANNEL_STOPPING")
@@ -2271,26 +2314,28 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             )
             if isinstance(new_channel, str):
                 cfg = channel_cfg_for_key(config, key)
+                applied: dict[str, Any] | None = None
                 if cfg is None or not channel_enabled(cfg):
                     self._sync_projector_binding(key, old, None)
                     applied = canonicalize_channel_config(cfg)
                     self._applied_channel_configs[key] = applied
+                else:
+                    await self._start_one_unlocked(
+                        key,
+                        config,
+                        replace_from=old,
+                    )
+                    applied = self._applied_channel_configs.get(key)
+                if applied is not None:
                     self._sync_workspace_channel_config(key, applied)
-                    if mark_applied:
-                        self._config_apply_statuses[key] = ChannelApplyStatus(
-                            state="applied",
-                            mode="graceful_replace",
-                        )
-                    return
-                await self._start_one_unlocked(
-                    key,
-                    config,
-                    replace_from=old,
-                )
-                applied_after = self._applied_channel_configs.get(key)
-                if applied_after is not None:
-                    self._sync_workspace_channel_config(key, applied_after)
-                if mark_applied:
+                if config_loader is not None:
+                    latest_cfg = await run_sync_io(config_loader)
+                    latest_target = canonicalize_channel_config(
+                        channel_cfg_for_key(latest_cfg, key),
+                    )
+                    if latest_target != applied:
+                        reconcile_cfg = latest_cfg
+                if mark_applied and reconcile_cfg is None:
                     self._config_apply_statuses[key] = ChannelApplyStatus(
                         state="applied",
                         mode="graceful_replace",
@@ -2314,6 +2359,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     raise
                 handle = self._channel_handle(new_channel)
                 self._replace_binding(key, old, handle)
+        if reconcile_cfg is not None:
+            outcome = await self.apply_channel_config(key, reconcile_cfg)
+            if outcome == "scheduled":
+                follow_up = self._config_apply_tasks.get(key)
+                if follow_up is not None:
+                    await asyncio.gather(follow_up, return_exceptions=True)
 
     def _resolve_agent_language(self, workspace_config: Any = None) -> str:
         language = getattr(workspace_config, "language", None)
@@ -3069,27 +3120,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     canonicalize_channel_config(None),
                 ),
             )
-            action = classify_channel_change(
-                key,
-                applied_cfg=previous_applied,
-                target_cfg=target_cfg,
-                is_running=old is not None,
-            )
-            if action == "noop":
-                status = self._config_apply_statuses.get(key)
-                if status is None or status.state != "applied":
-                    self._config_apply_statuses[key] = ChannelApplyStatus(
-                        state="idle",
-                        mode="none",
-                    )
-                return "done"
-            if action == "hot_apply" and old is not None:
-                await self._apply_host_config_to_channel(
-                    old,
-                    target_cfg,
-                    show_tool_details=show_tool_details,
-                )
-                return "done"
 
             self._config_apply_statuses[key] = ChannelApplyStatus(
                 state="switching",
