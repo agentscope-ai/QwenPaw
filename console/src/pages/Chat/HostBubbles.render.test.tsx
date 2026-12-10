@@ -820,7 +820,7 @@ it("keeps streaming content and all attachment previews through steer receipt st
   ];
   const originalContent = structuredClone(content);
   const expectedUrls = [
-    "C:/media/clipboard.png",
+    "C%3A/media/clipboard.png",
     "media/report.pdf",
     "media/report.docx",
     "media/report.xlsx",

@@ -1,3 +1,5 @@
+import { toStoredName } from "@/utils/attachmentUrl";
+
 function decodeFilename(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -13,12 +15,11 @@ export function mediaFilenameFromUrl(
   if (url.startsWith("data:") || url.startsWith("blob:")) {
     return fallbackFilename;
   }
+  const stored = toStoredName(url);
+  if (stored !== url && /^(?:[a-z]:[\\/]|[/\\]{2})/i.test(stored)) {
+    return stored.split(/[\\/]/).pop() || fallbackFilename;
+  }
   const path = url.split(/[?#]/, 1)[0].replace(/\\/g, "/");
   const filename = path.split("/").pop();
-  if (!filename) return fallbackFilename;
-  const decoded = decodeFilename(filename);
-  // A native Windows upload can occupy one encoded URL segment.
-  if (/^(?:[a-z]:\\|\\\\)/i.test(decoded))
-    return decoded.split("\\").pop() || fallbackFilename;
-  return decoded;
+  return filename ? decodeFilename(filename) : fallbackFilename;
 }
