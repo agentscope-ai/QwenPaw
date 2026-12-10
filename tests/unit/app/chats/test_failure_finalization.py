@@ -2,6 +2,7 @@
 """Failure finalization must preserve live ownership and durable receipts."""
 
 import sqlite3
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -66,6 +67,13 @@ async def test_workspace_failure_keeps_terminal_and_releases_ownership(
         AsyncMock(return_value=SimpleNamespace(backend="qwenpaw")),
     )
     original = TranscriptStore.commit_turn
+    original_lease = store.recording_lease
+
+    def checked_lease(**kwargs):
+        assert threading.current_thread() is not threading.main_thread()
+        return original_lease(**kwargs)
+
+    monkeypatch.setattr(store, "recording_lease", checked_lease)
 
     def commit(self, **kwargs):
         if failure == "commit":
