@@ -368,6 +368,7 @@ class TranscriptCatalog:
         create: bool,
         storage_id: str | None = None,
         initialize_identity: bool = False,
+        initialize_migration: bool = False,
     ) -> sqlite3.Row | None:
         row = self._catalog_row(
             session_id=session_id,
@@ -405,7 +406,8 @@ class TranscriptCatalog:
                     prefix=".recording-",
                     dir=self._transcript_dir,
                 )
-                if initialize_identity and not target.exists()
+                if (initialize_identity or initialize_migration)
+                and not target.exists()
                 else nullcontext(None)
             )
             with staging as directory:
@@ -421,7 +423,13 @@ class TranscriptCatalog:
                         or store.is_pristine()
                     ):
                         raise ValueError("orphan transcript identity mismatch")
-                    if initialize_identity:
+                    if initialize_migration:
+                        store.record_legacy_migration(
+                            session_id=session_id,
+                            user_id=user_id,
+                            channel=channel,
+                        )
+                    elif initialize_identity:
                         store.ensure_session_identity(
                             session_id=session_id,
                             user_id=user_id,
@@ -483,6 +491,7 @@ class TranscriptCatalog:
         create: bool,
         storage_id: str | None = None,
         initialize_identity: bool = False,
+        initialize_migration: bool = False,
     ) -> Iterator[_SessionHandle | None]:
         handle: _SessionHandle | None = None
         with self._condition:
@@ -495,6 +504,7 @@ class TranscriptCatalog:
                 create=create,
                 storage_id=storage_id,
                 initialize_identity=initialize_identity,
+                initialize_migration=initialize_migration,
             )
             resolved_storage_id = None
             if row is not None:
@@ -838,6 +848,7 @@ class TranscriptCatalog:
             user_id=kwargs["user_id"],
             channel=kwargs["channel"],
             create=True,
+            initialize_migration=True,
         ) as handle:
             if handle is None:
                 raise RuntimeError("failed to create migration session")
