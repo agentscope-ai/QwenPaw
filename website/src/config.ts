@@ -1,3 +1,5 @@
+import { BASE_URL } from "@/lib/base-path";
+
 export interface SiteConfig {
   projectName: string;
   projectTaglineEn: string;
@@ -26,12 +28,18 @@ export const defaultConfig: SiteConfig = {
 
 let cached: SiteConfig | null = null;
 
+/**
+ * Client-side fallback loader. During static export the config is read from
+ * disk at build time (see `lib/content.ts#getSiteConfig`) and injected via the
+ * SiteConfigProvider, so this runtime fetch is only a safety net.
+ */
 export async function loadSiteConfig(): Promise<SiteConfig> {
   if (cached) return cached;
+  if (typeof window === "undefined") return defaultConfig;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 4000);
   try {
-    const r = await fetch(`${import.meta.env.BASE_URL}site.config.json`, {
+    const r = await fetch(`${BASE_URL}site.config.json`, {
       signal: controller.signal,
     });
     if (r.ok) {
