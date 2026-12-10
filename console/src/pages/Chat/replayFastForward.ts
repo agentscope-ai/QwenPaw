@@ -1,25 +1,12 @@
 /**
- * Reconnect fast-forward for replayed SSE streams.
- *
- * On reconnect the backend replays every buffered event of the running
- * turn and then emits a `{"type": "replay_end"}` marker before switching
- * to live events. Feeding the replayed events to the SDK one by one
- * re-animates the whole reply token by token from scratch. This wrapper
- * re-frames the stream on SSE event boundaries, buffers everything until
- * the marker and hands the replayed section to the SDK as a single chunk,
- * so the already-generated part renders instantly; live events after the
- * marker stream through untouched.
- *
- * The marker itself is stripped here at the byte level and never reaches
- * the SDK: its response builder dereferences `data.object` on every
- * parsed event, and an unknown payload throws mid-stream, killing all
- * subsequent live tokens.
- *
- * Backends without the marker are handled by an idle-timeout fallback:
- * when no new chunk arrives within `idleFlushMs` while still buffering,
- * the buffered events are flushed and the stream degrades to passthrough
- * (late markers are still filtered out).
+ * Ordinary fetches retain byte batching and their idle flush. A known
+ * materialized reconnect instead folds runtime events with the SDK builder
+ * and publishes one response at replay_end. Partial replay must not replace
+ * the answer already on screen. Control events pass through immediately;
+ * live events after the boundary retain their original order.
  */
+import AgentScopeRuntimeResponseBuilder from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/AgentScopeRuntime/Response/Builder";
+import { AgentScopeRuntimeRunStatus } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/AgentScopeRuntime/types";
 
 /** Exact SSE event emitted by the backend at the end of a replay. */
 const REPLAY_END_EVENT = 'data: {"type": "replay_end"}';
@@ -50,7 +37,7 @@ function splitEvents(buf: string): { events: string[]; rest: string } {
 
 export function wrapReplayFastForward(
   response: Response,
-  idleFlushMs: number = DEFAULT_IDLE_FLUSH_MS,
+  idleFlushMs: number | "materialized" = DEFAULT_IDLE_FLUSH_MS,
   onReconnectRequired?: () => void,
 ): Response {
   const body = response.body;
@@ -65,6 +52,19 @@ export function wrapReplayFastForward(
   let replayEvents: string[] = [];
   let buffering = true;
   let reconnectNotified = false;
+  let cancelled = false;
+  const materialized = idleFlushMs === "materialized";
+  let sawPrefix = false;
+  let sawRuntime = false;
+  // A fresh builder folds only this replay, never the old SDK display. Joining
+  // SSE frames into one byte chunk still lets the SDK publish partial output.
+  let builder = materialized
+    ? new AgentScopeRuntimeResponseBuilder({
+        id: "",
+        status: AgentScopeRuntimeRunStatus.Created,
+        created_at: 0,
+      })
+    : undefined;
 
   const observeEvents = (events: string[]) => {
     if (
@@ -81,6 +81,42 @@ export function wrapReplayFastForward(
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      const acceptMaterialized = (event: string) => {
+        if (!buffering) {
+          observeEvents([event]);
+          if (!isMarker(event)) controller.enqueue(encodeEvents([event]));
+          return;
+        }
+        const payload = JSON.parse(event.trim().replace(/^data:\s*/, ""));
+        // The console reports a failed durable-prefix read as an error SSE
+        // envelope. It is not a complete failed response or a control event.
+        if (!payload.object && !payload.type && "error" in payload) {
+          throw new Error(String(payload.error));
+        }
+        if (payload.type === "replay_end") {
+          buffering = false;
+          if (sawRuntime) {
+            controller.enqueue(
+              encodeEvents([`data: ${JSON.stringify(builder!.data)}`]),
+            );
+          }
+          builder = undefined;
+          return;
+        }
+        sawPrefix = true;
+        if (
+          ["response", "message", "content"].includes(payload.object) &&
+          payload.type !== "heartbeat"
+        ) {
+          builder!.handle(payload);
+          sawRuntime = true;
+        } else {
+          // Usage/notices must retain their order, and resync must run even
+          // when an overflowing stream cannot supply a replay_end marker.
+          observeEvents([event]);
+          controller.enqueue(encodeEvents([event]));
+        }
+      };
       const flushReplay = () => {
         buffering = false;
         const out = replayEvents.filter((e) => !isMarker(e));
@@ -100,7 +136,7 @@ export function wrapReplayFastForward(
           pendingRead = readPromise;
 
           let result: ReadableStreamReadResult<Uint8Array>;
-          if (buffering) {
+          if (buffering && typeof idleFlushMs === "number") {
             let timer: ReturnType<typeof setTimeout> | undefined;
             const timeout = new Promise<typeof IDLE_TIMEOUT>((resolve) => {
               timer = setTimeout(() => resolve(IDLE_TIMEOUT), idleFlushMs);
@@ -118,12 +154,21 @@ export function wrapReplayFastForward(
             result = await readPromise;
           }
           pendingRead = null;
+          if (cancelled) return;
 
           if (result.done) {
             // Emit everything still held: buffered replay events, any
             // complete events in the tail, and the partial tail as-is.
             textBuf += decoder.decode();
             const { events, rest } = splitEvents(textBuf);
+            if (materialized) {
+              events.forEach(acceptMaterialized);
+              if (buffering && (sawPrefix || rest.trim())) {
+                throw new Error("Materialized replay ended before replay_end");
+              }
+              if (rest) controller.enqueue(encoder.encode(rest));
+              break;
+            }
             observeEvents(events);
             const out = [...replayEvents, ...events].filter(
               (e) => !isMarker(e),
@@ -137,6 +182,10 @@ export function wrapReplayFastForward(
           textBuf += decoder.decode(result.value, { stream: true });
           const { events, rest } = splitEvents(textBuf);
           textBuf = rest;
+          if (materialized) {
+            events.forEach(acceptMaterialized);
+            continue;
+          }
           observeEvents(events);
 
           if (buffering) {
@@ -153,10 +202,15 @@ export function wrapReplayFastForward(
         }
         controller.close();
       } catch (err) {
-        controller.error(err);
+        if (!cancelled) controller.error(err);
+      } finally {
+        builder = undefined;
+        await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
       }
     },
     cancel(reason) {
+      cancelled = true;
       return reader.cancel(reason);
     },
   });

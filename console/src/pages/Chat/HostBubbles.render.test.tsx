@@ -8,11 +8,13 @@ import {
 } from "@agentscope-ai/chat";
 import {
   DeferredHistoryContent,
+  EagerHistoryContent,
   HostRequestCard,
   HostResponseCard,
 } from "./HostBubbles";
 import { TurnForkAction } from "./TurnForkAction";
-import type { CopyableResponse } from "./utils";
+import { getApiUrl } from "../../api/config";
+import { contentToRequestParts, type CopyableResponse } from "./utils";
 import * as assistantMarkdown from "./AssistantMarkdown";
 import { ChatScalar, ChatList } from "../../plugins/registry/slotKeys";
 import {
@@ -63,7 +65,9 @@ vi.mock("@agentscope-ai/chat/lib/Bubble", () => ({
       cards,
     }: {
       cards?: Array<{
-        data: { content?: string } | Array<{ name?: string; url?: string }>;
+        data:
+          | { content?: string }
+          | Array<{ name?: string; url?: string; src?: string }>;
       }>;
     }) => (
       <div>
@@ -71,7 +75,7 @@ vi.mock("@agentscope-ai/chat/lib/Bubble", () => ({
           <span key={index}>
             {Array.isArray(card.data)
               ? card.data.map((file) => (
-                  <a key={file.url} href={file.url}>
+                  <a key={file.url || file.src} href={file.url || file.src}>
                     {file.name}
                   </a>
                 ))
@@ -186,6 +190,141 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+});
+
+describe("response rendering continuity", () => {
+  let callbacks: IntersectionObserverCallback[];
+  beforeEach(() => {
+    callbacks = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          callbacks.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+      ({ content }) => <span>{content}</span>,
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  function response(history: boolean, status: string, steer = false) {
+    const output = [
+      {
+        id: "continuity-answer",
+        type: "message",
+        role: "assistant",
+        status,
+        content: [{ type: "text", text: "already rendered answer" }],
+        metadata: { qwenpaw_history: history, after_user_message_id: "u1" },
+      },
+    ];
+    if (steer)
+      output.unshift({
+        ...output[0],
+        id: "continuity-steer",
+        role: "user",
+        content: [{ type: "text", text: "steer instruction" }],
+      });
+    return {
+      id: "continuity-response",
+      status,
+      output,
+      metadata: {
+        turn_id: "continuity-turn",
+        steer_scope: "continuity-scope",
+        initial_user_message_id: "u1",
+        qwenpaw_history: history,
+        steer_receipts_loaded: true,
+      },
+    };
+  }
+
+  function card(data: ReturnType<typeof response>, id = "continuity-response") {
+    return provider(<HostResponseCard id={id} data={data as never} />);
+  }
+
+  it.each([
+    [false, "completed"],
+    [true, "completed"],
+    [false, "canceled"],
+    [true, "canceled"],
+  ] as const)(
+    "keeps rendered text at terminal (steer=%s, status=%s)",
+    (steer, status) => {
+      const view = render(card(response(false, "in_progress", steer)));
+      expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+      view.rerender(card(response(true, status, steer)));
+      expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+    },
+  );
+
+  it("renders an assistant-only historical fragment when generation resumes", () => {
+    const view = render(card(response(true, "completed")));
+    expect(screen.queryByText("already rendered answer")).toBeNull();
+    view.rerender(card(response(true, "in_progress")));
+    expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+    view.rerender(card(response(true, "completed")));
+    expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+  });
+
+  it.each(["message", "turn", "unmount"])(
+    "resets live rendering for a new %s identity",
+    (identity) => {
+      const view = render(card(response(false, "in_progress")));
+      expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+      const saved = response(true, "completed");
+      if (identity === "turn") saved.metadata.turn_id = "another-turn";
+      if (identity === "unmount") view.rerender(provider(null));
+      view.rerender(
+        card(saved, identity === "message" ? "another-response" : undefined),
+      );
+      expect(screen.queryByText("already rendered answer")).toBeNull();
+      act(() =>
+        callbacks.forEach((callback) =>
+          callback(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            {} as IntersectionObserver,
+          ),
+        ),
+      );
+      expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+    },
+  );
+
+  it.each([false, true])("keeps cold history deferred (steer=%s)", (steer) => {
+    render(card(response(true, "completed", steer)));
+    expect(screen.queryByText("already rendered answer")).toBeNull();
+    act(() =>
+      callbacks.forEach((callback) =>
+        callback(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        ),
+      ),
+    );
+    expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+  });
+
+  it("inherits eager history rendering from its parent", () => {
+    render(
+      provider(
+        <EagerHistoryContent>
+          <HostResponseCard
+            id="continuity-response"
+            data={response(true, "completed") as never}
+          />
+        </EagerHistoryContent>,
+      ),
+    );
+    expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+    expect(callbacks).toHaveLength(0);
+  });
 });
 
 describe("merged host bubbles behavior", () => {
@@ -575,54 +714,76 @@ describe("merged host bubbles behavior", () => {
   });
 });
 
-it("renders a committed steer as a separate user row between assistant segments", () => {
-  vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
-    ({ content }) => <span>{content}</span>,
-  );
-  setAssistantMessageDisplayPreference("expanded");
-  const output = [
-    {
-      id: "a1",
-      role: "assistant",
-      content: [{ type: "text", text: "before steer" }],
-      metadata: { after_user_message_id: "u1" },
-    },
-    {
-      id: "s1",
-      role: "user",
-      content: [{ type: "text", text: "change direction" }],
-      metadata: {
-        input_kind: "steer",
-        client_message_id: "c1",
-        timestamp: "2026-11-27T06:37:14.385Z",
+it.each([false, true])(
+  "renders committed steer attachments (history=%s)",
+  (history) => {
+    vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+      ({ content }) => <span>{content}</span>,
+    );
+    setAssistantMessageDisplayPreference("expanded");
+    const output = [
+      {
+        id: "a1",
+        role: "assistant",
+        content: [{ type: "text", text: "before steer" }],
+        metadata: { after_user_message_id: "u1" },
       },
-    },
-    {
-      id: "a2",
-      role: "assistant",
-      content: [{ type: "text", text: "after steer" }],
-      metadata: { after_user_message_id: "s1" },
-    },
-  ].map((m) => ({ ...m, type: "message", status: "completed" }));
-  const view = render(
-    provider(
-      <HostResponseCard
-        id="turn"
-        data={{ id: "r", status: "completed", output } as never}
-      />,
-    ),
-  );
-  expect(view.getByLabelText("chat.steer.user").textContent).toContain(
-    "change direction",
-  );
-  expect(view.getAllByTestId("response-actions")).toHaveLength(1);
-  expect(view.getByTestId("request-actions")).toHaveAttribute(
-    "data-created-at",
-    String(Date.parse("2026-11-27T06:37:14.385Z") / 1000),
-  );
-});
+      {
+        id: "s1",
+        role: "user",
+        content: [
+          { type: "text", text: "change direction" },
+          { type: "image", image_url: "/media/183b00d_image.png" },
+        ],
+        metadata: {
+          input_kind: "steer",
+          client_message_id: "c1",
+          timestamp: "2026-11-27T06:37:14.385Z",
+        },
+      },
+      {
+        id: "a2",
+        role: "assistant",
+        content: [{ type: "text", text: "after steer" }],
+        metadata: { after_user_message_id: "s1" },
+      },
+    ].map((m) => ({ ...m, type: "message", status: "completed" }));
+    const view = render(
+      provider(
+        <HostResponseCard
+          id="turn"
+          data={
+            {
+              id: "r",
+              status: "completed",
+              output,
+              metadata: { qwenpaw_history: history },
+            } as never
+          }
+        />,
+      ),
+    );
+    expect(view.getByLabelText("chat.steer.user").textContent).toContain(
+      "change direction",
+    );
+    expect(
+      view.getByLabelText("chat.steer.user").querySelector("a"),
+    ).toHaveAttribute(
+      "href",
+      getApiUrl("/files/preview/media/183b00d_image.png"),
+    );
+    expect(output[1].content[1]).toMatchObject({
+      image_url: "/media/183b00d_image.png",
+    });
+    expect(view.getAllByTestId("response-actions")).toHaveLength(1);
+    expect(view.getByTestId("request-actions")).toHaveAttribute(
+      "data-created-at",
+      String(Date.parse("2026-11-27T06:37:14.385Z") / 1000),
+    );
+  },
+);
 
-it("keeps the original assistant DOM mounted when the first steer is accepted", async () => {
+it("keeps streaming content and all attachment previews through steer receipt states", async () => {
   const { useSteerStore } = await import("../../stores/steerStore");
   vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
     ({ content }) => <span>{content}</span>,
@@ -647,30 +808,99 @@ it("keeps the original assistant DOM mounted when the first steer is accepted", 
       },
     ],
   };
+  const content = [
+    { type: "text", text: "fix next step" },
+    { type: "image", image_url: "C:/media/clipboard.png" },
+    { type: "file", file_url: "/media/report.pdf", file_name: "report.pdf" },
+    { type: "file", file_url: "/media/report.docx", file_name: "report.docx" },
+    { type: "file", file_url: "/media/report.xlsx", file_name: "report.xlsx" },
+    { type: "file", file_url: "/media/archive.zip", file_name: "archive.zip" },
+    { type: "audio", data: "/media/audio.mp3" },
+    { type: "video", video_url: "/media/video.mp4" },
+  ];
+  const originalContent = structuredClone(content);
+  const expectedUrls = [
+    "C:/media/clipboard.png",
+    "media/report.pdf",
+    "media/report.docx",
+    "media/report.xlsx",
+    "media/archive.zip",
+    "media/audio.mp3",
+    "media/video.mp4",
+  ].map((path) => getApiUrl(`/files/preview/${path}`));
+  const chat = (response: ReactNode) =>
+    provider(
+      <>
+        <div data-testid="previous-user">
+          <HostRequestCard
+            data={{
+              input: [
+                { role: "user", content: contentToRequestParts(content) },
+              ],
+            }}
+          />
+        </div>
+        {response}
+      </>,
+    );
   const view = render(
-    provider(<HostResponseCard id="t-stable" data={data as never} />),
+    chat(<HostResponseCard id="t-stable" data={data as never} />),
   );
   const original = view.getByText("original running text");
-  act(() =>
-    useSteerStore.getState().merge("scope-stable", [
-      {
-        turn_id: "t-stable",
-        client_message_id: "c",
-        user_message_id: "s1",
-        content: [{ type: "text", text: "fix next step" }],
-        status: "accepted",
-        revision: 1,
-        append_seq: 1,
-      },
-    ]),
+  const previousLinks = Array.from(
+    view.getByTestId("previous-user").querySelectorAll("a"),
   );
+  expect(previousLinks.map((a) => a.getAttribute("href"))).toEqual(
+    expectedUrls,
+  );
+  for (const [revision, status] of [
+    "submitting",
+    "unknown",
+    "accepted",
+    "applied",
+    "sync_failed",
+    "failed",
+  ].entries()) {
+    act(() =>
+      useSteerStore.getState().merge("scope-stable", [
+        {
+          turn_id: "t-stable",
+          client_message_id: "c",
+          user_message_id:
+            status === "submitting" || status === "unknown" ? "" : "s1",
+          content,
+          status,
+          revision,
+          append_seq: 1,
+        },
+      ]),
+    );
+    const row = view.getByLabelText("chat.steer.user");
+    expect(
+      Array.from(row.querySelectorAll("a"), (a) => a.getAttribute("href")),
+    ).toEqual(expectedUrls);
+    const currentLinks = Array.from(
+      view.getByTestId("previous-user").querySelectorAll("a"),
+    );
+    expect(currentLinks.map((a) => a.getAttribute("href"))).toEqual(
+      expectedUrls,
+    );
+    currentLinks.forEach((link, index) =>
+      expect(link).toBe(previousLinks[index]),
+    );
+    expect(content).toEqual(originalContent);
+    expect(
+      useSteerStore.getState().receipts["scope-stable"][0].content,
+    ).toEqual(originalContent);
+    expect(view.getByText("original running text")).toBe(original);
+  }
   expect(view.getByText("original running text")).toBe(original);
   expect(view.getByLabelText("chat.steer.user").textContent).toContain(
     "fix next step",
   );
   expect(view.getAllByTestId("response-actions")).toHaveLength(1);
   view.rerender(
-    provider(
+    chat(
       <HostResponseCard
         id="t-stable"
         data={{ ...data, status: "canceled" } as never}
@@ -686,7 +916,7 @@ it("keeps the original assistant DOM mounted when the first steer is accepted", 
   ).toBeTruthy();
   expect(view.getByText("original running text")).toBe(original);
   view.rerender(
-    provider(
+    chat(
       <HostResponseCard
         id="t-stable"
         data={
@@ -704,7 +934,7 @@ it("keeps the original assistant DOM mounted when the first steer is accepted", 
   expect(view.getAllByTestId("response-actions")).toHaveLength(1);
   act(() => setAssistantMessageDisplayPreference("result-collapsed"));
   view.rerender(
-    provider(
+    chat(
       <HostResponseCard
         id="t-stable"
         data={
@@ -876,7 +1106,7 @@ it.each([false, true])(
     );
     expect(view.getByRole("link", { name: "probe.txt" })).toHaveAttribute(
       "href",
-      "/media/probe.txt",
+      getApiUrl("/files/preview/media/probe.txt"),
     );
     expect(view.getAllByText("interrupted")).toHaveLength(1);
     expect(view.queryByTestId("response-actions")).toBeNull();

@@ -13,9 +13,12 @@ import {
 import { createPortal } from "react-dom";
 import {
   Bubble,
+  useChatAnywhereSessionsState,
   type IAgentScopeRuntimeWebUIMessage,
 } from "@agentscope-ai/chat";
 import { ArrowDown, LocateFixed } from "lucide-react";
+import { useContextSelector } from "use-context-selector";
+import { ChatAnywhereMessagesContext } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereMessagesContext";
 import { useTranslation } from "react-i18next";
 import { FixedSizeList } from "react-window";
 import { EagerHistoryContent } from "./HostBubbles";
@@ -37,6 +40,10 @@ import {
   type HistoryUserMessage,
 } from "./historyMessageWindowStore";
 import styles from "./HistoryMessageWindow.module.less";
+import {
+  historyPagingId,
+  projectLiveHistoryResponse,
+} from "./chatHistoryRefresh";
 
 const EDGE_TOLERANCE_PX = 1;
 const WHEEL_GESTURE_IDLE_MS = 160;
@@ -430,7 +437,19 @@ export function HistoryMessageWindowCard() {
   const directScrollRef = useRef(false);
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const turnRows = current?.turnRows ?? EMPTY_TURN_ROWS;
-  const messages = useMemo(() => turnRows.flat(), [turnRows]);
+  const sdkMessages = useContextSelector(
+    ChatAnywhereMessagesContext,
+    (state) => state.messages,
+  );
+  const { currentSessionId } = useChatAnywhereSessionsState();
+  const liveVisit = current?.liveVisit;
+  const messages = useMemo(() => {
+    const stored = turnRows.flat();
+    if (currentSessionId !== current?.sessionId) return stored;
+    return stored.map((message) =>
+      projectLiveHistoryResponse(message, sdkMessages, liveVisit),
+    );
+  }, [turnRows, sdkMessages, liveVisit, currentSessionId, current?.sessionId]);
   const latestUser = current?.userMessages[current.userMessages.length - 1];
 
   const followBottom = useCallback(() => {
@@ -496,6 +515,17 @@ export function HistoryMessageWindowCard() {
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
+    if (
+      !scroll ||
+      !current?.focusOnMount ||
+      !historyMessageWindow.consumeFocusOnMount(current.sessionId)
+    )
+      return;
+    scroll.focus({ preventScroll: true });
+  }, [current?.focusOnMount, current?.sessionId, portalTarget]);
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
     if (!scroll) return;
     // Window measurements can change the bottom distance without scrolling.
     const update = () =>
@@ -534,10 +564,7 @@ export function HistoryMessageWindowCard() {
       .find((item) => item.role === "user");
     // Optimistic SDK identities cannot be used as durable history cursors.
     // Keep the live response mounted and return to it only at the viewport edge.
-    const liveBoundary =
-      current.onReturnToLatest &&
-      (lastUser as { history?: boolean } | undefined)?.history !== true;
-    if (liveBoundary || current.canLoadNewer === false) {
+    if (!historyPagingId(lastUser) || current.canLoadNewer === false) {
       const scroll = scrollRef.current;
       if (
         scroll &&
@@ -712,6 +739,7 @@ export function HistoryMessageWindowCard() {
                 className={`${styles.list} qwenpaw-bubble-list-scroll qwenpaw-bubble-list`}
                 data-history-message-window="true"
                 data-history-loading={String(current.loading)}
+                tabIndex={0}
                 onScroll={updateActiveMessage}
               >
                 <HistoryContents

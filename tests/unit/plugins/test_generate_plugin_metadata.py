@@ -332,12 +332,14 @@ def test_real_harness_archives_contain_own_entries_and_frontends(
 
     assert not failed
     expected = {"codex", "qoder"}
-    assert set(index["platforms"]["harness"]["versions"]) == {
-        f"qwenpaw-harness-{vendor}-1.0.0" for vendor in expected
-    }
+    expected_versions = set()
     for vendor in expected:
         plugin_id = f"qwenpaw-harness-{vendor}"
-        archive_path = dist / "harness" / plugin_id / f"{plugin_id}-1.0.0.zip"
+        manifest_path = plugins_root / "harness" / vendor / "plugin.json"
+        version = json.loads(manifest_path.read_text())["version"]
+        release_id = f"{plugin_id}-{version}"
+        expected_versions.add(release_id)
+        archive_path = dist / "harness" / plugin_id / f"{release_id}.zip"
         with zipfile.ZipFile(archive_path) as archive:
             names = set(archive.namelist())
             requirements = archive.read(
@@ -361,7 +363,8 @@ def test_real_harness_archives_contain_own_entries_and_frontends(
         other = (expected - {vendor}).pop()
         assert not any(other in name for name in names)
         assert other not in requirements
-        assert index["files"][f"{plugin_id}-1.0.0"]["platform"] == "harness"
+        assert index["files"][release_id]["platform"] == "harness"
+    assert set(index["platforms"]["harness"]["versions"]) == expected_versions
 
 
 def test_channel_template_packages_named_dependencies_and_public_entry(
@@ -446,6 +449,45 @@ def test_release_content_digest_uses_delivered_paths_and_bytes(tmp_path):
     assert plugin_content_digest(source, manifest) != original
 
 
+def test_nightly_archive_check_detects_bundled_shared_harness_css(tmp_path):
+    from check_plugin_versions import compare_release_archives
+
+    plugin_id = "qwenpaw-harness-codex"
+    harness = tmp_path / "plugins/harness"
+    plugin = harness / "codex"
+    bundle = plugin / "frontend/dist/index.js"
+    bundle.parent.mkdir(parents=True)
+    shared_css = harness / "_shared/ui/Settings.css"
+    shared_css.parent.mkdir(parents=True)
+    manifest = {
+        "id": plugin_id,
+        "entry": {"frontend": "frontend/dist/index.js"},
+    }
+    baseline = tmp_path / "baseline"
+    candidate = tmp_path / "candidate"
+
+    def pack(root, version):
+        manifest["version"] = version
+        (plugin / "plugin.json").write_text(json.dumps(manifest))
+        bundle.write_text(
+            f"export default {json.dumps(shared_css.read_text())}",
+        )
+        archive = root / "harness" / plugin_id / f"{plugin_id}-{version}.zip"
+        _zip_plugin(plugin, archive, manifest)
+        return archive
+
+    shared_css.write_text(".settings { color: red; }")
+    pack(baseline, "1.0.1")
+    shared_css.write_text(".settings { color: blue; }")
+    unchanged_version = pack(candidate, "1.0.1")
+    with pytest.raises(ValueError, match=f"{plugin_id}.*without a bump"):
+        compare_release_archives(baseline, candidate)
+
+    unchanged_version.unlink()
+    pack(candidate, "1.0.2")
+    compare_release_archives(baseline, candidate)
+
+
 @pytest.mark.parametrize("failure", [None, "content", "read", "race"])
 def test_immutable_release_keeps_original_artifact_and_identity(
     tmp_path,
@@ -527,6 +569,72 @@ def test_immutable_release_keeps_original_artifact_and_identity(
         published = json.loads(index_path.read_text())["files"][archive.stem]
         assert published["sha256"] == hashlib.sha256(original).hexdigest()
         assert published["size_bytes"] == len(original)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "error"),
+    [
+        ("new", ""),
+        ("conflict", "immutable version has different content"),
+        ("missing_credentials", "OSS credentials are required"),
+    ],
+)
+def test_immutable_release_check_only(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    scenario,
+    error,
+):
+    import check_plugin_versions
+
+    class ReadOnlyStore:
+        def read(self, key):
+            if scenario == "conflict" and key.endswith(
+                "/demo-plugin/1.0.0.json",
+            ):
+                return b"{}"
+            return None
+
+    source = _make_plugin_tree(tmp_path)
+    manifest = _demo_manifest()
+    (source / "plugin.json").write_text(json.dumps(manifest))
+    dist = tmp_path / "dist"
+    archive = dist / "tool/demo-plugin/demo-plugin-1.0.0.zip"
+    _zip_plugin(source, archive, manifest)
+    monkeypatch.setenv("OSS_ENDPOINT", "oss.example.test")
+    for name in ("OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET"):
+        if scenario == "missing_credentials":
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, "test")
+    monkeypatch.setattr(
+        check_plugin_versions,
+        "OSSStore",
+        lambda bucket: ReadOnlyStore(),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "check_plugin_versions.py",
+            "release",
+            "--artifacts-root",
+            str(dist),
+            "--check-only",
+        ],
+    )
+
+    if scenario == "missing_credentials":
+        with pytest.raises(SystemExit, match="2"):
+            check_plugin_versions.main()
+    else:
+        assert check_plugin_versions.main() == (1 if error else 0)
+    stderr = capsys.readouterr().err
+    if error:
+        assert error in stderr
+    else:
+        assert not stderr
 
 
 @pytest.mark.parametrize(

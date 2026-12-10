@@ -1666,7 +1666,8 @@ async def test_channel_worker_forwards_sdk_and_plugin_logs(
             assert f"omitted " not in output()
     finally:
         logger.removeHandler(handler)
-        logging.getLogger(f"apscheduler").removeHandler(handler)
+        for name in ("apscheduler", "agentscope", "as"):
+            logging.getLogger(name).removeHandler(handler)
         handler.close()
 
 
