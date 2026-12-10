@@ -782,12 +782,13 @@ async def test_failed_target_rollback_dedup_clear_and_double_failure_recovery(
             == "noop"
         )
 
-        # User reverts to v1 -> clears v2 failure marker -> retry v2 succeeds.
+        # User reverts to v1 -> clears failed marker & status -> retry works.
         env.disk_state["profile"] = profile_v1
         assert (
             await env.mgr.apply_agent_config_change("agent", reason="watcher")
             == "noop"
         )
+        assert env.cm.get_config_apply_status("qq")["state"] == "idle"
         fail_ids.clear()
         env.disk_state["profile"] = profile_v2
         assert (

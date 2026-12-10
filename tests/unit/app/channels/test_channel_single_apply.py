@@ -20,6 +20,7 @@ from qwenpaw.app.channels.config_apply import (
 from qwenpaw.app.channels.manager import ChannelManager, _ChannelStartContext
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.config.config import load_agent_config, save_agent_config
 from tests.channel_support.host import Host, KEY
 from tests.channel_support.process import alive, eventually
 
@@ -764,3 +765,158 @@ async def test_full_reload_restore_uses_last_applied_channel_account(host):
     _, restored = await host.identity(ws)
     assert alive(restored["pid"])
     assert restored["config"]["bot_prefix"] == "acct-B:"
+
+
+@pytest.mark.asyncio
+async def test_restart_channel_during_switching_waits_and_keeps_running(
+    host,
+    monkeypatch,
+):
+    """Manual restart during switching waits for swap instead of 404/stuck."""
+    ws = await host.workspace("restart-mid-switch")
+    await host.loader.load_plugin_from_path(host.artifact())
+    _, before = await host.identity(ws)
+    assert alive(before["pid"])
+
+    disk_cfg = load_agent_config(ws.agent_id)
+    getattr(disk_cfg.channels, KEY).bot_prefix = "[switched] "
+    save_agent_config(ws.agent_id, disk_cfg)
+
+    start_entered = asyncio.Event()
+    start_release = asyncio.Event()
+    original_start_one = ws.channel_manager._start_one_unlocked
+    gated = {"done": False}
+
+    async def gated_start_one(key, config, **kwargs):
+        if key == KEY and not gated["done"]:
+            gated["done"] = True
+            start_entered.set()
+            await start_release.wait()
+        return await original_start_one(key, config, **kwargs)
+
+    monkeypatch.setattr(
+        ws.channel_manager,
+        "_start_one_unlocked",
+        gated_start_one,
+    )
+
+    assert (
+        await ws.channel_manager.apply_channel_config(
+            KEY,
+            disk_cfg,
+            drain_wait_timeout=1.0,
+        )
+        == "scheduled"
+    )
+    await asyncio.wait_for(start_entered.wait(), timeout=5.0)
+    # Old instance has exited; background switch is paused mid-start.
+    assert await ws.channel_manager.get_channel(KEY) is None
+    assert ws.channel_manager.get_config_apply_status(KEY)["state"] == (
+        "switching"
+    )
+
+    restart_task = asyncio.create_task(ws.channel_manager.restart_channel(KEY))
+    try:
+        await asyncio.sleep(0.05)
+        assert not restart_task.done()
+
+        start_release.set()
+        result = await asyncio.wait_for(restart_task, timeout=10.0)
+        assert result["status"] == "restarted"
+        _, after = await host.identity(ws)
+        assert alive(after["pid"]) and after["pid"] != before["pid"]
+        assert after["config"]["bot_prefix"] == "[switched] "
+        assert ws.channel_manager.get_config_apply_status(KEY)["state"] == (
+            "applied"
+        )
+    finally:
+        start_release.set()
+        await asyncio.gather(restart_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_hot_apply_during_manual_restart_lands_on_new_instance(
+    host,
+    monkeypatch,
+):
+    """Hot-applying ACL during manual restart updates the final new PID."""
+    ws = await host.workspace("hot-apply-during-restart")
+    await host.loader.load_plugin_from_path(host.artifact())
+    old_channel, before = await host.identity(ws)
+    assert alive(before["pid"])
+    assert old_channel.access_control_group is False
+
+    stale_cfg = load_agent_config(ws.agent_id)
+    updated_cfg = load_agent_config(ws.agent_id)
+    getattr(updated_cfg.channels, KEY).access_control_group = True
+    save_agent_config(ws.agent_id, updated_cfg)
+
+    # Simulate restart starting with the pre-save snapshot while draining old.
+    monkeypatch.setattr(
+        "qwenpaw.config.config.load_agent_config",
+        lambda _aid: stale_cfg,
+    )
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def busy_stream(_payload):
+        started.set()
+        await release.wait()
+        yield "data: done\n\n"
+
+    await ws.task_tracker.attach_or_start(
+        "restart-drain",
+        None,
+        busy_stream,
+        owner=ws,
+        channel_id=KEY,
+    )
+    await started.wait()
+
+    restart_task = asyncio.create_task(ws.channel_manager.restart_channel(KEY))
+    hot_task: asyncio.Task[str] | None = None
+    try:
+        await eventually(
+            lambda: KEY in ws.channel_manager._channel_lifecycle_locks
+            and ws.channel_manager._channel_lifecycle_locks[KEY].locked(),
+            timeout=5.0,
+        )
+
+        # Save ACL=True while manual restart is holding the lifecycle lock.
+        hot_task = asyncio.create_task(
+            ws.channel_manager.apply_channel_config(KEY, updated_cfg),
+        )
+        await asyncio.sleep(0.05)
+        assert not hot_task.done()
+        assert old_channel.access_control_group is False
+
+        release.set()
+        restart_res, hot_res = await asyncio.wait_for(
+            asyncio.gather(restart_task, hot_task),
+            timeout=10.0,
+        )
+        assert restart_res["status"] == "restarted"
+        assert hot_res == "hot_apply"
+
+        new_channel, after = await host.identity(ws)
+        assert new_channel is not old_channel
+        assert alive(after["pid"]) and after["pid"] != before["pid"]
+        assert new_channel.access_control_group is True
+        assert (
+            ws.channel_manager._applied_channel_configs[KEY][
+                "access_control_group"
+            ]
+            is True
+        )
+        assert getattr(ws._config.channels, KEY).access_control_group is True
+        assert (
+            await ws.channel_manager.apply_channel_config(KEY, updated_cfg)
+            == "noop"
+        )
+    finally:
+        release.set()
+        pending_tasks = [restart_task]
+        if hot_task is not None:
+            pending_tasks.append(hot_task)
+        await asyncio.gather(*pending_tasks, return_exceptions=True)

@@ -1409,11 +1409,11 @@ class MultiAgentManager:
         target_channels: Collection[str] | None,
         agent_config: Any,
         show_tool_details: bool | None,
-    ) -> tuple[str, bool]:
+    ) -> str:
         """Serialize latest-config read, digest dedup, and target dispatch."""
         workspace = self._can_apply_config(agent_id)
         if workspace is None:
-            return "noop", False
+            return "noop"
 
         latest_config = (
             await run_sync_io(load_agent_config, agent_id)
@@ -1426,14 +1426,14 @@ class MultiAgentManager:
 
         workspace = self._can_apply_config(agent_id)
         if workspace is None:
-            return "noop", False
+            return "noop"
 
         digest = agent_config_digest(latest_config)
         if self._is_reload_in_progress(agent_id):
             if self._inflight_reload_digests.get(agent_id) == digest:
-                return "noop", False
+                return "noop"
             self._reserve_full_reload(agent_id, digest)
-            return "reload", True
+            return "reload"
 
         if agent_id not in self._applied_non_channel_configs:
             self._record_applied_workspace_config(agent_id, workspace)
@@ -1451,7 +1451,7 @@ class MultiAgentManager:
             )
             self._reserve_full_reload(agent_id, digest)
             await self._cancel_channel_config_applies(agent_id)
-            return "reload", True
+            return "reload"
 
         candidate_keys = self._collect_changed_channel_keys(
             cm,
@@ -1467,7 +1467,7 @@ class MultiAgentManager:
             )
             if outcome != "noop":
                 applied_any = True
-        return ("channel_applied" if applied_any else "noop"), False
+        return "channel_applied" if applied_any else "noop"
 
     async def apply_agent_config_change(
         self,
@@ -1490,14 +1490,14 @@ class MultiAgentManager:
             asyncio.Lock(),
         )
         async with dispatch_lock:
-            result, needs_reload = await self._dispatch_config_locked(
+            result = await self._dispatch_config_locked(
                 agent_id,
                 reason=reason,
                 target_channels=target_channels,
                 agent_config=agent_config,
                 show_tool_details=show_tool_details,
             )
-        if not needs_reload:
+        if result != "reload":
             return result
         if not wait_for_reload:
             task = asyncio.create_task(
