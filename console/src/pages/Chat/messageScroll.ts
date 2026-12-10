@@ -1,11 +1,15 @@
+import type { MouseEvent } from "react";
+
 const MESSAGE_SCROLL_SELECTOR =
   '[class*="chat-anywhere-message-list-bubble-scroll"]';
 const REVERSE_MESSAGE_SCROLL_SELECTOR = `${MESSAGE_SCROLL_SELECTOR}[class*="bubble-list-order-desc"]`;
+const MESSAGE_CONTROL_SELECTOR =
+  'a[href], button, input, select, textarea, label, summary, [contenteditable], [role="button"], [role="link"], [tabindex]';
 
 const LINE_HEIGHT_PX = 16;
 const SCROLL_TOLERANCE_PX = 1;
 const BOTTOM_TOLERANCE_PX = 2;
-const SCROLL_TO_LATEST_EVENT = "qwenpaw:chat-scroll-to-latest";
+export const SCROLL_TO_LATEST_EVENT = "qwenpaw:chat-scroll-to-latest";
 
 function clampReverseScroll(scroller: HTMLElement, scrollTop: number): number {
   return Math.min(
@@ -98,6 +102,10 @@ function observeViewport(scroller: HTMLElement) {
   updateChildren();
   return {
     updateChildren,
+    restoreDetached() {
+      if (viewport.anchor && scroller.scrollTop === viewport.scrollTop)
+        restore();
+    },
     disconnect() {
       resizeObserver.disconnect();
       scroller.removeEventListener("scroll", handleScroll);
@@ -118,9 +126,16 @@ export function preserveReverseMessageViewport(root: HTMLElement): () => void {
     if (!scroller || !root.contains(scroller)) bind();
     else if (mutations.some(({ target }) => target === scroller)) {
       viewport?.updateChildren();
+    } else if (mutations.some(({ target }) => scroller?.contains(target))) {
+      // Streamed text can move a reverse-list anchor before resize delivery.
+      viewport?.restoreDetached();
     }
   });
-  observer.observe(root, { childList: true, subtree: true });
+  observer.observe(root, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
   bind();
   return () => {
     observer.disconnect();
@@ -130,6 +145,22 @@ export function preserveReverseMessageViewport(root: HTMLElement): () => void {
 
 export function getMessageScroller(root: HTMLElement): HTMLElement | null {
   return root.querySelector<HTMLElement>(MESSAGE_SCROLL_SELECTOR);
+}
+
+export function focusMessageScrollerOnClick(event: MouseEvent<HTMLDivElement>) {
+  const { target, currentTarget, defaultPrevented, detail } = event;
+  if (defaultPrevented || detail !== 1 || !(target instanceof Element)) return;
+  const content = target.closest(".qwenpaw-bubble-content");
+  const scroller = content?.closest<HTMLElement>(".qwenpaw-bubble-list-scroll");
+  if (!scroller || !currentTarget.contains(scroller)) return;
+
+  const control = target.closest(MESSAGE_CONTROL_SELECTOR);
+  if (control && control !== scroller && scroller.contains(control)) return;
+  const selection = scroller.ownerDocument.getSelection();
+  if (selection && !selection.isCollapsed) return;
+
+  // Keep native scrolling and leave the viewport where the reader clicked.
+  scroller.focus({ preventScroll: true });
 }
 
 export function needsHistoryFill(scroller: HTMLElement): boolean {
@@ -186,8 +217,11 @@ export function restoreMessageScrollAnchor(
   scroller: HTMLElement,
   anchor: MessageScrollAnchor,
 ): boolean {
-  const element = document.getElementById(anchor.id);
-  if (!element || !scroller.contains(element)) return false;
+  // Live and history trees may briefly contain bubbles with the same ID.
+  const element = Array.from(
+    scroller.querySelectorAll<HTMLElement>("[id][data-role]"),
+  ).find((item) => item.id === anchor.id);
+  if (!element) return false;
   const offsetTop =
     element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
   scroller.scrollTop += offsetTop - anchor.offsetTop;

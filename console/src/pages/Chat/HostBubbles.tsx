@@ -1,4 +1,4 @@
-import type { CopyableResponse } from "./utils";
+import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
 import {
   projectTurnTimeline,
@@ -170,12 +170,13 @@ export function DeferredHistoryContent({
     return () => observer.disconnect();
   }, [enabled, nearViewport]);
 
+  const showContent = !enabled || nearViewport;
   return (
     <div
       ref={rootRef}
-      className={nearViewport ? undefined : styles.deferredHistoryContent}
+      className={showContent ? undefined : styles.deferredHistoryContent}
     >
-      {nearViewport ? children : null}
+      {showContent ? children : null}
     </div>
   );
 }
@@ -702,14 +703,17 @@ function SteerResponseCard(
               <VendorRequestCard
                 data={
                   {
+                    created_at: row.createdAt,
                     input: [
                       {
                         role: "user",
                         type: AgentScopeRuntimeMessageType.MESSAGE,
-                        content: row.content || [],
+                        content: contentToRequestParts(row.content || []),
                       },
                     ],
-                  } as React.ComponentProps<typeof VendorRequestCard>["data"]
+                  } as unknown as React.ComponentProps<
+                    typeof VendorRequestCard
+                  >["data"]
                 }
                 contentAppend={
                   row.status !== "applied" ? (
@@ -848,6 +852,14 @@ function HostResponseCardContent(props: {
   data: ChatResponseData;
   isLast?: boolean;
 }) {
+  const deferHistoryContent = React.useContext(DeferHistoryContentContext);
+  const running = AgentScopeRuntimeResponseBuilder.maybeGenerating(
+    props.data as unknown as IAgentScopeRuntimeResponse,
+  );
+  // Terminal snapshots may remount the timeline body. Do not defer it again.
+  // The response/turn key below bounds this state to one rendered response.
+  const [renderedLive, setRenderedLive] = useState(running);
+  if (running && !renderedLive) setRenderedLive(true);
   const extScalar = useChatScalarSnapshot();
   const extLists = useChatListSnapshot();
 
@@ -890,13 +902,17 @@ function HostResponseCardContent(props: {
     );
 
   const fallback = () => (
-    <SteerResponseCard
-      data={props.data as unknown as IAgentScopeRuntimeResponse}
-      messageId={props.id}
-      isLast={props.isLast}
-      contentPrepend={contentPrepend}
-      contentAppend={contentAppend}
-    />
+    <DeferHistoryContentContext.Provider
+      value={deferHistoryContent && !renderedLive && !running}
+    >
+      <SteerResponseCard
+        data={props.data as unknown as IAgentScopeRuntimeResponse}
+        messageId={props.id}
+        isLast={props.isLast}
+        contentPrepend={contentPrepend}
+        contentAppend={contentAppend}
+      />
+    </DeferHistoryContentContext.Provider>
   );
 
   if (renderFn) {
@@ -926,6 +942,7 @@ export function HostResponseCard(props: {
 }) {
   const parentMemory = React.useContext(MessageWindowStateContext);
   const localMemory = useRef(createMessageWindowState());
+  const turnId = (props.data as unknown as CopyableResponse).metadata?.turn_id;
   // Tool cards cannot tell a running call from one whose turn was interrupted
   // because both lack a result message. Wrapping the whole card publishes the
   // turn state without re-rendering its body: the memoized content bails out
@@ -937,7 +954,10 @@ export function HostResponseCard(props: {
       <ToolCallTurnBoundary
         data={props.data as unknown as IAgentScopeRuntimeResponse}
       >
-        <MemoizedHostResponseCard {...props} />
+        <MemoizedHostResponseCard
+          key={JSON.stringify([props.id, turnId])}
+          {...props}
+        />
         <ForkBoundary data={props.data as unknown as CopyableResponse} />
       </ToolCallTurnBoundary>
     </MessageWindowStateContext.Provider>

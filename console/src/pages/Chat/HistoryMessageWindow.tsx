@@ -13,14 +13,24 @@ import {
 import { createPortal } from "react-dom";
 import {
   Bubble,
+  useChatAnywhereSessionsState,
   type IAgentScopeRuntimeWebUIMessage,
 } from "@agentscope-ai/chat";
 import { ArrowDown, LocateFixed } from "lucide-react";
+import { useContextSelector } from "use-context-selector";
+import { ChatAnywhereMessagesContext } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereMessagesContext";
 import { useTranslation } from "react-i18next";
 import { FixedSizeList } from "react-window";
 import { EagerHistoryContent } from "./HostBubbles";
-import { MeasuredMessageWindow } from "./MeasuredMessageWindow";
-import { followInitialHistoryBottom } from "./initialHistoryBottom";
+import {
+  MeasuredMessageWindow,
+  revealCachedMessage,
+} from "./MeasuredMessageWindow";
+import {
+  followInitialHistoryBottom,
+  followInitialHistoryPosition,
+} from "./initialHistoryBottom";
+import { restoreMessageScrollAnchor } from "./messageScroll";
 import {
   createMessageWindowState,
   MessageWindowStateContext,
@@ -30,11 +40,16 @@ import {
   type HistoryUserMessage,
 } from "./historyMessageWindowStore";
 import styles from "./HistoryMessageWindow.module.less";
+import {
+  historyPagingId,
+  projectLiveHistoryResponse,
+} from "./chatHistoryRefresh";
 
 const EDGE_TOLERANCE_PX = 1;
 const WHEEL_GESTURE_IDLE_MS = 160;
 // One user bubble and one reply, with their gaps.
 const ESTIMATED_TURN_HEIGHT = 528;
+const MAX_SCROLL_RESERVE = 1_000_000;
 const EMPTY_TURN_ROWS: IAgentScopeRuntimeWebUIMessage[][] = [];
 
 function turnSequence(message: IAgentScopeRuntimeWebUIMessage) {
@@ -227,6 +242,7 @@ interface ScrollAnchor {
   offset: number;
   fromStart: number;
   fromEnd: number;
+  progress: number;
 }
 
 // Capture the actual visible DOM before React inserts a page.
@@ -235,6 +251,7 @@ class HistoryContents extends PureComponent<ContentsProps> {
   private windowState = createMessageWindowState();
   private before = 0;
   private after = 0;
+  private rangeAfter = 0;
   private latestTurn = 0;
 
   private reserve(before: number, after: number) {
@@ -244,7 +261,10 @@ class HistoryContents extends PureComponent<ContentsProps> {
       "--history-space-before",
       `${this.before}px`,
     );
-    this.content?.style.setProperty("--history-space-after", `${this.after}px`);
+    this.content?.style.setProperty(
+      "--history-space-after",
+      `${this.after + this.rangeAfter}px`,
+    );
   }
 
   private estimateSpace() {
@@ -257,13 +277,33 @@ class HistoryContents extends PureComponent<ContentsProps> {
     this.latestTurn = Math.max(this.latestTurn, newest);
     // Stay below browser layout limits even for unusually long sessions.
     const estimate = (count: number) =>
-      Math.min(count * ESTIMATED_TURN_HEIGHT, 1_000_000);
+      Math.min(count * ESTIMATED_TURN_HEIGHT, MAX_SCROLL_RESERVE);
     return [estimate(oldest - 1), estimate(this.latestTurn - newest)] as const;
   }
 
   componentDidMount() {
     this.reserve(...this.estimateSpace());
+    this.content?.parentElement?.addEventListener("scroll", this.releaseTail);
   }
+
+  componentWillUnmount() {
+    this.content?.parentElement?.removeEventListener(
+      "scroll",
+      this.releaseTail,
+    );
+  }
+
+  private releaseTail = () => {
+    const scroll = this.content?.parentElement;
+    if (!scroll || !this.rangeAfter || this.props.canLoadNewer) return;
+    if (
+      scroll.scrollTop + EDGE_TOLERANCE_PX >=
+      historyScrollEdges(scroll).end
+    ) {
+      this.rangeAfter = 0;
+      this.reserve(this.before, this.after);
+    }
+  };
 
   getSnapshotBeforeUpdate(): ScrollAnchor | null {
     const content = this.content;
@@ -284,11 +324,14 @@ class HistoryContents extends PureComponent<ContentsProps> {
       offset: anchorTop - viewport.top,
       fromStart: anchorTop - bounds.top,
       fromEnd: bounds.bottom - anchorTop,
+      progress:
+        scroll.scrollTop /
+        Math.max(1, scroll.scrollHeight - scroll.clientHeight),
     };
   }
 
   componentDidUpdate(
-    _previous: ContentsProps,
+    previous: ContentsProps,
     _state: unknown,
     anchor: ScrollAnchor | null,
   ) {
@@ -300,21 +343,48 @@ class HistoryContents extends PureComponent<ContentsProps> {
     ).find((item) => item.id === anchor?.messageId);
     const estimate = this.estimateSpace();
     if (!element || !anchor) {
+      this.rangeAfter = 0;
       this.reserve(...estimate);
       return;
     }
     const bounds = content.getBoundingClientRect();
     const anchorTop = element.getBoundingClientRect().top;
-    // Replace reserves with real content without moving the visible message
-    // or changing the native scroll range when a page is inserted or evicted.
+    // Replace reserves with real content while keeping the message in view.
+    const growth = anchorTop - bounds.top - anchor.fromStart;
+    let before = this.before - growth;
+    const first =
+      this.props.messages[0] && turnSequence(this.props.messages[0]);
+    const previousFirst =
+      previous.messages[0] && turnSequence(previous.messages[0]);
+    const prepend = first && previousFirst && first < previousFirst;
+    if (prepend && growth > 0 && before < growth && this.props.canLoadOlder) {
+      // If another page this tall would exhaust the leading space, estimate
+      // the remaining turns using the height that was actually inserted.
+      const perTurn = growth / (previousFirst - first);
+      before = Math.max(
+        before,
+        Math.min(MAX_SCROLL_RESERVE, perTurn * (first - 1)),
+      );
+    }
     this.reserve(
-      this.before + anchor.fromStart - (anchorTop - bounds.top),
+      before,
       this.after + anchor.fromEnd - (bounds.bottom - anchorTop),
     );
     const offset =
       element.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
     if (Math.abs(offset - anchor.offset) > 0.5) {
       scroll.scrollTop += offset - anchor.offset;
+    }
+    // Moving the reader's anchor forward by one pixel per added pixel of
+    // padding needs a corresponding adjustment to the available scroll range.
+    if (prepend && anchor.progress > 0 && anchor.progress < 1) {
+      const extra =
+        scroll.scrollTop / anchor.progress -
+        (scroll.scrollHeight - scroll.clientHeight);
+      if (extra > 1) {
+        this.rangeAfter = Math.min(MAX_SCROLL_RESERVE, this.rangeAfter + extra);
+        this.reserve(this.before, this.after);
+      }
     }
   }
 
@@ -367,7 +437,19 @@ export function HistoryMessageWindowCard() {
   const directScrollRef = useRef(false);
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const turnRows = current?.turnRows ?? EMPTY_TURN_ROWS;
-  const messages = useMemo(() => turnRows.flat(), [turnRows]);
+  const sdkMessages = useContextSelector(
+    ChatAnywhereMessagesContext,
+    (state) => state.messages,
+  );
+  const { currentSessionId } = useChatAnywhereSessionsState();
+  const liveVisit = current?.liveVisit;
+  const messages = useMemo(() => {
+    const stored = turnRows.flat();
+    if (currentSessionId !== current?.sessionId) return stored;
+    return stored.map((message) =>
+      projectLiveHistoryResponse(message, sdkMessages, liveVisit),
+    );
+  }, [turnRows, sdkMessages, liveVisit, currentSessionId, current?.sessionId]);
   const latestUser = current?.userMessages[current.userMessages.length - 1];
 
   const followBottom = useCallback(() => {
@@ -414,9 +496,33 @@ export function HistoryMessageWindowCard() {
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll || !current?.sessionId) return;
-    followBottom();
+    const initialAnchor = current.initialScrollAnchor;
+    if (initialAnchor) {
+      let cached: boolean | undefined;
+      stopBottomFollowRef.current = followInitialHistoryPosition(scroll, () => {
+        if (restoreMessageScrollAnchor(scroll, initialAnchor)) return;
+        cached ??= revealCachedMessage(scroll, initialAnchor.id);
+        if (!cached) scroll.scrollTop = scroll.scrollHeight;
+      });
+    } else followBottom();
     return () => stopBottomFollowRef.current?.();
-  }, [current?.sessionId, portalTarget, followBottom]);
+  }, [
+    current?.initialScrollAnchor,
+    current?.sessionId,
+    portalTarget,
+    followBottom,
+  ]);
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (
+      !scroll ||
+      !current?.focusOnMount ||
+      !historyMessageWindow.consumeFocusOnMount(current.sessionId)
+    )
+      return;
+    scroll.focus({ preventScroll: true });
+  }, [current?.focusOnMount, current?.sessionId, portalTarget]);
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
@@ -458,10 +564,7 @@ export function HistoryMessageWindowCard() {
       .find((item) => item.role === "user");
     // Optimistic SDK identities cannot be used as durable history cursors.
     // Keep the live response mounted and return to it only at the viewport edge.
-    const liveBoundary =
-      current.onReturnToLatest &&
-      (lastUser as { history?: boolean } | undefined)?.history !== true;
-    if (liveBoundary || current.canLoadNewer === false) {
+    if (!historyPagingId(lastUser) || current.canLoadNewer === false) {
       const scroll = scrollRef.current;
       if (
         scroll &&
@@ -636,6 +739,7 @@ export function HistoryMessageWindowCard() {
                 className={`${styles.list} qwenpaw-bubble-list-scroll qwenpaw-bubble-list`}
                 data-history-message-window="true"
                 data-history-loading={String(current.loading)}
+                tabIndex={0}
                 onScroll={updateActiveMessage}
               >
                 <HistoryContents

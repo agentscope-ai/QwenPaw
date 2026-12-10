@@ -1,4 +1,5 @@
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
+import type { MessageScrollAnchor } from "./messageScroll";
 
 export const HISTORY_MESSAGE_WINDOW_CARD = "QwenPawHistoryMessageWindow";
 
@@ -54,12 +55,15 @@ export function boundHistoryRows(
 
 export interface HistoryWindowSnapshot {
   sessionId: string;
+  liveVisit?: object;
   turnRows: IAgentScopeRuntimeWebUIMessage[][];
   activeMessageId?: string;
+  initialScrollAnchor?: MessageScrollAnchor;
   loading: boolean;
   canLoadOlder: boolean;
   canLoadNewer?: boolean;
   newerLoadFailed?: boolean;
+  focusOnMount?: boolean;
   userMessages: HistoryUserMessage[];
   onLoadOlder: (target: HTMLElement) => void;
   onFillOlder: (target: HTMLElement) => void;
@@ -114,6 +118,12 @@ export const historyMessageWindow = {
     if (snapshot?.sessionId === sessionId && snapshot.loading !== loading) {
       publish({ ...snapshot, loading });
     }
+  },
+  consumeFocusOnMount(sessionId: string) {
+    if (snapshot?.sessionId !== sessionId || !snapshot.focusOnMount)
+      return false;
+    publish({ ...snapshot, focusOnMount: false });
+    return true;
   },
   setActiveMessage(sessionId: string, activeMessageId: string | undefined) {
     if (
