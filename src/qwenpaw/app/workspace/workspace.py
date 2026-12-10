@@ -612,7 +612,13 @@ class Workspace:  # pylint: disable=too-many-public-methods
         )
 
         def acquire_lease() -> None:
-            nonlocal lease_entered
+            nonlocal lease, lease_entered
+            lease = transcript_store.recording_lease(
+                session_id=recorder._session_id,
+                user_id=recorder._user_id,
+                channel=recorder._channel,
+                turn_id=recorder.turn_id,
+            )
             lease.__enter__()
             lease_entered = True
 
@@ -676,12 +682,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
         try:
             if transcript_store is not None:
-                lease = transcript_store.recording_lease(
-                    session_id=recorder._session_id,
-                    user_id=recorder._user_id,
-                    channel=recorder._channel,
-                    turn_id=recorder.turn_id,
-                )
                 await run_sync_io(acquire_lease)
             await recorder.start()
             if (

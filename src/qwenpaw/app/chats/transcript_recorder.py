@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from typing import Any
@@ -334,29 +333,21 @@ class TranscriptRecorder:
         )
 
     async def _write(self, method: Any, **kwargs: Any) -> Any:
-        task = asyncio.create_task(asyncio.to_thread(method, **kwargs))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
+        def write():
             try:
-                await task
+                return method(**kwargs)
             except Exception:
                 self._degraded = True
                 logger.warning(
-                    "Transcript recording degraded during cancellation for "
-                    "session %s",
+                    "Transcript recording degraded for session %s",
                     self._session_id,
                     exc_info=True,
                 )
-            raise
-        except Exception:
-            self._degraded = True
-            logger.warning(
-                "Transcript recording degraded for session %s",
-                self._session_id,
-                exc_info=True,
-            )
-            raise
+                raise
+
+        # Log failures inside the worker even when cancellation takes priority
+        # over its exception. Drain through repeated cancellation before return.
+        return await run_sync_io(write)
 
     @staticmethod
     def _resolve_turn_id(request: Any) -> str:

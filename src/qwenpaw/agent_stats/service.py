@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 from datetime import date, timedelta
 from pathlib import Path
@@ -28,6 +29,20 @@ from .models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _summary_storage(workspace_dir: Path, has_chats: bool):
+    """Resolve ownership and all filesystem predicates in one worker."""
+    live = live_session_storage(workspace_dir)
+    if live is not None:
+        return live, False
+    if (
+        storage_config(workspace_dir).backend != "sqlite"
+        or (workspace_dir / "transcript_catalog.db").exists()
+        or (has_chats and (workspace_dir / "sessions").exists())
+    ):
+        return open_secondary_storage(workspace_dir)
+    return None, False
 
 
 def _workspace_backend(workspace_dir: Path) -> str:
@@ -303,17 +318,20 @@ class AgentStatsService:
         catalog = transcript_catalog
         owns_catalog = False
         if catalog is None:
+
+            def open_catalog():
+                nonlocal catalog, owns_catalog
+                catalog, owns_catalog = _summary_storage(
+                    workspace_dir,
+                    bool(chats),
+                )
+
             try:
-                catalog = live_session_storage(workspace_dir)
-                if catalog is None and (
-                    storage_config(workspace_dir).backend != "sqlite"
-                    or (workspace_dir / "transcript_catalog.db").exists()
-                    or (chats and sessions_dir.exists())
-                ):
-                    catalog, owns_catalog = await run_sync_io(
-                        open_secondary_storage,
-                        workspace_dir,
-                    )
+                await run_sync_io(open_catalog)
+            except asyncio.CancelledError:
+                if owns_catalog:
+                    await run_sync_io(catalog.close)
+                raise
             except Exception as exc:
                 logger.warning("Failed to open transcript catalog: %s", exc)
         if catalog is not None:

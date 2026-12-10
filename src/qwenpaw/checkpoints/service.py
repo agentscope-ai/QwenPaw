@@ -15,6 +15,7 @@ import tempfile
 import time
 import weakref
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 
 from ..utils.io_utils import run_sync_io
@@ -53,6 +54,22 @@ from .restore import RestoreService
 from .repository import CheckpointRepository
 
 logger = logging.getLogger("qwenpaw.checkpoints")
+
+
+def _storage_errors(operation):
+    """Map provider I/O failures, including acquisition and owned close."""
+
+    @wraps(operation)
+    def wrapped(*args, **kwargs):
+        try:
+            return operation(*args, **kwargs)
+        except SessionStorageError as exc:
+            raise CheckpointError(
+                "Session storage is unavailable; retry checkpoint",
+            ) from exc
+
+    return wrapped
+
 
 _REF_FIELD_SEPARATOR = "\x1f"
 _REF_RECORD_SEPARATOR = "\x1e"
@@ -447,6 +464,7 @@ class CheckpointService:
             timestamp_ms=now_ms,
         )
 
+    @_storage_errors
     def _ensure_checkpoint_session(
         self,
         *,
@@ -466,6 +484,8 @@ class CheckpointService:
                     user_id=user_id,
                     channel=channel,
                 )
+        except SessionStorageError:
+            raise
         except (
             KeyError,
             OSError,
@@ -480,6 +500,7 @@ class CheckpointService:
             if owned:
                 store.close()
 
+    @_storage_errors
     def _runtime_snapshot(
         self,
         *,
@@ -526,8 +547,14 @@ class CheckpointService:
         session = getattr(self.workspace, "session", None)
         migrate = getattr(session, "ensure_legacy_migrated", None)
         if migrate is not None:
-            await migrate(**identity)
+            try:
+                await migrate(**identity)
+            except SessionStorageError as exc:
+                raise CheckpointError(
+                    "Session storage is unavailable; retry checkpoint",
+                ) from exc
 
+    @_storage_errors
     def _session_database_snapshot(
         self,
         *,
@@ -546,7 +573,6 @@ class CheckpointService:
             KeyError,
             OSError,
             sqlite3.Error,
-            SessionStorageError,
             ValueError,
         ) as exc:
             raise CheckpointError(
@@ -556,6 +582,7 @@ class CheckpointService:
             if owned:
                 store.close()
 
+    @_storage_errors
     def restore_session_database(
         self,
         blob: bytes,
@@ -577,7 +604,6 @@ class CheckpointService:
             KeyError,
             OSError,
             sqlite3.Error,
-            SessionStorageError,
             ValueError,
         ) as exc:
             raise CheckpointError(
@@ -587,6 +613,7 @@ class CheckpointService:
             if owned:
                 store.close()
 
+    @_storage_errors
     def restore_legacy_session_state(
         self,
         blob: bytes,

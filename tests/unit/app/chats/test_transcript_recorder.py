@@ -277,6 +277,36 @@ async def test_write_failure_is_visible_without_false_terminal_state(
 
 
 @pytest.mark.asyncio
+async def test_repeated_cancellation_drains_admitted_write():
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    store = Mock(spec=TranscriptStore)
+    recorder = TranscriptRecorder(store=store, request=_request())
+
+    def write(**_):
+        entered.set()
+        assert release.wait(5)
+        finished.set()
+
+    store.start_turn.side_effect = write
+    task = asyncio.create_task(recorder.start())
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        assert not finished.is_set()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert finished.is_set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "expected_ids"),
     [
