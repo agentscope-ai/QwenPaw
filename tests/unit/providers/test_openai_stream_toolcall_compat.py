@@ -8,9 +8,10 @@ from typing import Any
 
 import pytest
 from agentscope.credential import OpenAICredential
-from agentscope.message import ToolCallBlock
+from agentscope.message import Msg, ToolCallBlock, ToolResultBlock
 from agentscope.model._model_response import ChatResponse
 
+from qwenpaw.agents.utils.tool_message_utils import _sanitize_tool_messages
 from qwenpaw.providers.openai_chat_model_compat import (
     OpenAIChatModelCompat,
     _sanitize_tool_call,
@@ -429,3 +430,137 @@ async def test_multiple_tagged_tool_calls_have_unique_ids() -> None:
     ]
     assert [block.name for block in tool_blocks] == ["first", "second"]
     assert len({block.id for block in tool_blocks}) == 2
+
+
+@pytest.mark.parametrize(
+    ("use_reasoning", "id_prefix"),
+    [
+        (False, "text_call_"),
+        (True, "think_call_"),
+    ],
+)
+async def test_tagged_tool_calls_across_turns_survive_sanitization(
+    use_reasoning: bool,
+    id_prefix: str,
+) -> None:
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    first_tag = (
+        '<tool_call>{"name":"get_current_time","arguments":{}}</tool_call>'
+    )
+    second_tag = (
+        '<tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}'
+        "</tool_call>"
+    )
+
+    def _chunk(tagged: str) -> Any:
+        if use_reasoning:
+            return _make_chunk(reasoning_content=tagged)
+        return _make_chunk(content=tagged)
+
+    turn1 = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream([_chunk(first_tag)]),
+    )
+    turn2 = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream([_chunk(second_tag)]),
+    )
+
+    call1 = next(
+        block
+        for response in turn1
+        for block in response.content
+        if isinstance(block, ToolCallBlock)
+    )
+    call2 = next(
+        block
+        for response in turn2
+        for block in response.content
+        if isinstance(block, ToolCallBlock)
+    )
+
+    assert call1.id.startswith(id_prefix)
+    assert call2.id.startswith(id_prefix)
+    assert call1.id != call2.id
+
+    history = [
+        Msg(
+            name="assistant",
+            role="assistant",
+            content=[
+                call1,
+                ToolResultBlock(
+                    id=call1.id,
+                    name=call1.name,
+                    output="2026-12-09T12:00:00Z",
+                ),
+            ],
+        ),
+        Msg(
+            name="assistant",
+            role="assistant",
+            content=[
+                call2,
+                ToolResultBlock(
+                    id=call2.id,
+                    name=call2.name,
+                    output="file contents",
+                ),
+            ],
+        ),
+    ]
+
+    sanitized = _sanitize_tool_messages(history)
+    remaining_calls = [
+        block
+        for msg in sanitized
+        for block in msg.content
+        if isinstance(block, ToolCallBlock)
+    ]
+    remaining_results = [
+        block
+        for msg in sanitized
+        for block in msg.content
+        if isinstance(block, ToolResultBlock)
+    ]
+    assert [block.name for block in remaining_calls] == [
+        "get_current_time",
+        "read_file",
+    ]
+    assert [block.id for block in remaining_results] == [call1.id, call2.id]
+
+
+async def test_tagged_tool_calls_across_model_instances_have_unique_ids() -> (
+    None
+):
+    tagged = '<tool_call>{"name":"ping","arguments":{}}</tool_call>'
+    ids: list[str] = []
+    for _ in range(2):
+        model = CompatHarnessOpenAIChatModel(
+            credential=OpenAICredential(
+                api_key="sk-test",
+                base_url="https://api.openai.com/v1",
+            ),
+            model="dummy",
+            stream=True,
+        )
+        responses = await model.parse_stream_for_test(
+            datetime.now(),
+            FakeAsyncStream([_make_chunk(content=tagged)]),
+        )
+        block = next(
+            b
+            for response in responses
+            for b in response.content
+            if isinstance(b, ToolCallBlock)
+        )
+        ids.append(block.id)
+
+    assert len(set(ids)) == 2
