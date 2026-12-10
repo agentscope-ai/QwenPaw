@@ -59,6 +59,16 @@ describe("mediaFilenameFromUrl", () => {
     ).toBe("recording one.mp3");
   });
 
+  it("uses the basename of an encoded Windows preview path", () => {
+    const path = String.raw`C:\media #1\pasted.png`;
+    expect(
+      mediaFilenameFromUrl(
+        `/api/files/preview/${encodeURIComponent(path)}`,
+        "file",
+      ),
+    ).toBe("pasted.png");
+  });
+
   it("uses the fallback for inline media URLs", () => {
     expect(mediaFilenameFromUrl("data:audio/mp3;base64,abc", "audio.mp3")).toBe(
       "audio.mp3",

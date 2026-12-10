@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from urllib.parse import unquote
 from fastapi import APIRouter, HTTPException
 from starlette.responses import FileResponse
 
@@ -69,7 +68,7 @@ def preview_file(
     filepath: str,
 ):
     """Preview file."""
-    normalized = unquote(filepath)
+    normalized = filepath  # ASGI has already decoded this URL path.
 
     # Normalize /C:/... to C:/... on Windows.
     if (

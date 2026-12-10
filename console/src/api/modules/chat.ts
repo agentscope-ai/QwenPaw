@@ -64,11 +64,12 @@ export const chatApi = {
     if (!filename) return "";
     if (filename.startsWith("http://") || filename.startsWith("https://"))
       return filename;
-    const cleaned = filename.replace(/^\/+/, "");
-    // The question mark in a Windows extended-length path is part of the path.
-    const previewPath = cleaned.startsWith("\\\\?\\")
-      ? encodeURIComponent(cleaned)
-      : cleaned;
+    // The router restores one leading slash for POSIX paths. Keep UNC roots.
+    const previewPath = filename
+      .replace(/^\/(?!\/)/, "")
+      .split("/")
+      .map(encodeURIComponent)
+      .join("/");
     const url = getApiUrl(`${FILES_PREVIEW}/${previewPath}`);
 
     const token = getApiToken();

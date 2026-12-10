@@ -4,6 +4,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .utils.sqlite_uri import strip_windows_extended_prefix
+
 # Load .env file from project root before reading any env vars
 _env_path = Path(__file__).resolve().parent.parent.parent / ".env"
 if not os.environ.get("QWENPAW_RUNTIME_ID") and _env_path.exists():
@@ -79,22 +81,12 @@ CUSTOM_AGENT_STARTUP_CONCURRENCY = EnvVarLoader.get_int(
 )
 
 
-def _normalize_resolved_path(path: Path) -> Path:
-    """Strip Windows verbatim prefixes so resolved paths stay standard."""
-    if os.name != "nt":
-        return path
-    raw = str(path)
-    if raw[:8].casefold() == "\\\\?\\unc\\":
-        return Path(f"\\\\{raw[8:]}")
-    if raw.startswith("\\\\?\\"):
-        rest = raw[4:]
-        if (
-            len(rest) >= 3
-            and rest[0].isalpha()
-            and rest[1] == ":"
-            and rest[2] in ("\\", "/")
-        ):
-            return Path(rest)
+def normalize_resolved_path(path: Path) -> Path:
+    """Use a standard Windows drive or UNC path when it names the same root."""
+    if os.name == "nt":
+        standard = Path(strip_windows_extended_prefix(str(path)))
+        if standard.is_absolute():
+            return standard
     return path
 
 
@@ -104,15 +96,15 @@ def _normalize_resolved_path(path: Path) -> Path:
 # 3. Default → ~/.qwenpaw
 _explicit_working_dir = EnvVarLoader.get_str("QWENPAW_WORKING_DIR")
 if _explicit_working_dir:
-    WORKING_DIR = _normalize_resolved_path(
+    WORKING_DIR = normalize_resolved_path(
         Path(_explicit_working_dir).expanduser().resolve(),
     )
 else:
     _legacy_copaw_dir = Path("~/.copaw").expanduser()
     if _legacy_copaw_dir.exists():
-        WORKING_DIR = _normalize_resolved_path(_legacy_copaw_dir.resolve())
+        WORKING_DIR = normalize_resolved_path(_legacy_copaw_dir.resolve())
     else:
-        WORKING_DIR = _normalize_resolved_path(
+        WORKING_DIR = normalize_resolved_path(
             Path("~/.qwenpaw").expanduser().resolve(),
         )
 # Load user-level .env (e.g. ~/.qwenpaw/.env) after WORKING_DIR is resolved.

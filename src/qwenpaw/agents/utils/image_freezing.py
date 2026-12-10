@@ -78,7 +78,7 @@ def _local_path_from_url(url: str) -> Path | None:
             raw_path = f"//{parsed.netloc}{parsed.path}"
         else:
             raw_path = parsed.path
-        return Path(url2pathname(unquote(raw_path)))
+        return Path(url2pathname(raw_path))
     if parsed.scheme == "":
         return Path(unquote(url)).expanduser()
     if len(parsed.scheme) == 1 and parsed.scheme.isalpha():

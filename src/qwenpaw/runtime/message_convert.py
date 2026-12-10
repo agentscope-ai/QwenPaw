@@ -13,7 +13,7 @@ from ..constant import (
     QWENPAW_MESSAGE_TAG_KEY,
     QWENPAW_USER_CONTENT_KEY,
 )
-from .._compat.message import _ensure_url_scheme
+from ..utils.media_paths import attachment_file_uri
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ def _request_input_to_msgs(
                     or getattr(c, "url", None)
                 )
                 if url:
-                    url = _ensure_url_scheme(str(url))
+                    url = attachment_file_uri(str(url))
                     url_path = urlparse(url).path
                     guessed, _ = mimetypes.guess_type(url_path)
                     if guessed and guessed.startswith(
@@ -152,7 +152,7 @@ def _request_input_to_msgs(
             elif ctype == "file":
                 url = getattr(c, "file_url", None) or getattr(c, "url", None)
                 if url:
-                    url = _ensure_url_scheme(str(url))
+                    url = attachment_file_uri(str(url))
                     try:
                         blocks.append(
                             DataBlock(

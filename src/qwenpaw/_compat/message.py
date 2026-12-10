@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import unquote
 
@@ -28,7 +28,7 @@ from agentscope.message import (
     URLSource,
 )
 
-from ..utils.media_paths import media_basename
+from ..utils.media_paths import attachment_file_uri, media_basename
 
 _MODALITY_DEFAULT_MIME = {
     "image": "image/*",
@@ -44,19 +44,14 @@ def _ensure_url_scheme(url: str) -> str:
     (e.g. ``C:\\`` or ``C:/``) and Windows UNC paths
     (e.g. ``\\\\server\\share\\x.png`` → ``file://server/share/x.png``).
 
-    Always ``unquote()`` first so percent-encoded non-ASCII characters
+    Keep verbatim Windows paths literal. Decode other legacy paths so
+    percent-encoded non-ASCII characters
     (e.g. ``%E6%B5%8B%E8%AF%95`` → ``测试``) resolve to the real
     filename on disk.  Encode ``#`` after normalization so it cannot
     become a URI fragment, while leaving non-ASCII characters readable.
     """
     if url.startswith("\\\\?\\"):
-        # The verbatim prefix is filesystem syntax, not a URI authority.
-        raw = url[4:]
-        if raw[:4].upper() == "UNC\\":
-            raw = "\\\\" + raw[4:]
-        path = PureWindowsPath(raw)
-        if path.is_absolute():
-            return path.as_uri()
+        return attachment_file_uri(url)
 
     if url.startswith(("/", "~")):
         resolved = str(Path(unquote(url)).expanduser().resolve())

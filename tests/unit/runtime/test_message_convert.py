@@ -116,6 +116,11 @@ def test_local_attachment_hash_round_trips(tmp_path, content_type, encoded):
 @pytest.mark.parametrize(
     ("path", "uri"),
     [
+        (
+            r"C:\媒体 #1\a%20.png",
+            "file:///C:/%E5%AA%92%E4%BD%93%20%231/a%2520.png",
+        ),
+        (r"\\server\share\a%20.png", "file://server/share/a%2520.png"),
         (r"\\?\C:\media #1\a.png", "file:///C:/media%20%231/a.png"),
         (
             r"\\?\UNC\server\share\media #1\a.png",
@@ -123,7 +128,7 @@ def test_local_attachment_hash_round_trips(tmp_path, content_type, encoded):
         ),
     ],
 )
-def test_windows_extended_image_path_reaches_model_as_file_uri(path, uri):
+def test_windows_image_path_reaches_model_as_file_uri(path, uri):
     image = {"type": "image", "image_url": path}
     [message] = _request_input_to_msgs(
         [Message(role=Role.USER, content=[image])],
@@ -135,7 +140,7 @@ def test_windows_extended_image_path_reaches_model_as_file_uri(path, uri):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows file access")
 def test_extended_windows_upload_is_read_for_model_input(tmp_path):
-    path = tmp_path / "pasted #1.png"
+    path = tmp_path / "pasted #1 %20.png"
     Image.new("RGB", (2, 3)).save(path)
     extended = "\\\\?\\" + str(path.resolve()).removeprefix("\\\\?\\")
     image = {"type": "image", "image_url": extended}

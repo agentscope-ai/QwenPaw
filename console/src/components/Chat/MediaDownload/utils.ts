@@ -15,5 +15,10 @@ export function mediaFilenameFromUrl(
   }
   const path = url.split(/[?#]/, 1)[0].replace(/\\/g, "/");
   const filename = path.split("/").pop();
-  return filename ? decodeFilename(filename) : fallbackFilename;
+  if (!filename) return fallbackFilename;
+  const decoded = decodeFilename(filename);
+  // A native Windows upload can occupy one encoded URL segment.
+  if (/^(?:[a-z]:\\|\\\\)/i.test(decoded))
+    return decoded.split("\\").pop() || fallbackFilename;
+  return decoded;
 }

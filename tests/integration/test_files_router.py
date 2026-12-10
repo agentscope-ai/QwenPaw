@@ -7,6 +7,8 @@ valid files, sensitive files, outside workspace, non-existent files.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import pytest
 from helpers import default_http_timeout
 
@@ -102,3 +104,14 @@ def test_files_preview_outside_workspace_default_blocked(app_server) -> None:
         timeout=_FILES_TIMEOUT,
     )
     assert resp.status_code in (200, 403, 404), app_server.logs_tail()
+
+
+def test_preview_preserves_literal_percent_escape(app_server) -> None:
+    path = app_server.working_dir / "pasted #1 %20.txt"
+    path.write_bytes(b"requested attachment")
+    target = quote(path.as_posix().lstrip("/"), safe="/")
+    response = app_server.client.get(
+        f"{app_server.base_url}/api/files/preview/{target}",
+    )
+    assert response.status_code == 200
+    assert response.content == path.read_bytes()
