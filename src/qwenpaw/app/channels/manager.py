@@ -134,6 +134,7 @@ class _PendingChannelTarget:
     show_tool_details: bool | None
     deadline: float
     deadline_epoch: float
+    wait_budget: float = CHANNEL_CONFIG_DRAIN_WAIT_TIMEOUT
     revision: int = 1
     phase: str = "waiting_drain"
     wake: asyncio.Event = field(default_factory=asyncio.Event)
@@ -1883,6 +1884,16 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         if channel is not None and (
             expected is None or expected.channel is channel
         ):
+            apply_task = self._config_apply_tasks.get(key)
+            if (
+                apply_task is not None
+                and apply_task is not asyncio.current_task()
+                and not apply_task.done()
+            ):
+                self._config_apply_tasks.pop(key, None)
+                self._config_apply_targets.pop(key, None)
+                apply_task.cancel()
+                await asyncio.gather(apply_task, return_exceptions=True)
             self._close_ingress(channel)
             for task in self._pending_channel_starts(channel):
                 if task is not asyncio.current_task():
@@ -1934,6 +1945,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         key: str,
         *,
         channel_handoff: bool = False,
+        allow_rebind: bool = True,
     ) -> StopReceipt:
         async with self._lock:
             channel = self._find_channel(key)
@@ -1968,7 +1980,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             _CHANNEL_DRAIN_TIMEOUT,
             channel_handoff=channel_handoff,
         ):
-            if not self._stopping:
+            if allow_rebind and not self._stopping:
                 self._bind_enqueue(channel)
             return self._stop_receipt(channel, False, "CHANNEL_DRAIN_TIMEOUT")
         if isinstance(channel, IsolatedChannelProxy):
@@ -2237,7 +2249,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                         key
                     ] = canonicalize_channel_config(cfg)
                     return
-                handle = await self._start_one_unlocked(
+                await self._start_one_unlocked(
                     key,
                     config,
                     replace_from=old,
@@ -2260,7 +2272,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     await run_async_to_completion(self._stop_one_unlocked(key))
                     raise
                 handle = self._channel_handle(new_channel)
-            self._replace_binding(key, old, handle)
+                self._replace_binding(key, old, handle)
 
     def _resolve_agent_language(self, workspace_config: Any = None) -> str:
         language = getattr(workspace_config, "language", None)
@@ -2314,6 +2326,34 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             key: deepcopy(value)
             for key, value in self._applied_channel_configs.items()
         }
+
+    def config_for_restore(self, key: str) -> Any:
+        """Return isolated config for *key* from its last applied snapshot."""
+        applied = self._applied_channel_configs.get(key)
+        if applied is None:
+            return self._workspace_config
+        return self._build_single_channel_config(
+            self._workspace_config,
+            key,
+            applied,
+        )
+
+    def reconcile_failed_targets(
+        self,
+        new_channels: dict[str, dict[str, Any]],
+    ) -> set[str]:
+        """Clear failed markers when config moves away; return recovery keys."""
+        recovery_keys: set[str] = set()
+        for key, failed_cfg in list(self._failed_target_configs.items()):
+            target_cfg = canonicalize_channel_config(new_channels.get(key))
+            if target_cfg == failed_cfg:
+                continue
+            self._failed_target_configs.pop(key, None)
+            if bool(target_cfg.get("enabled", False)) and not self.has_channel(
+                key,
+            ):
+                recovery_keys.add(key)
+        return recovery_keys
 
     def get_config_apply_status(self, key: str) -> dict[str, Any]:
         """Return observable single-channel config apply state for *key*."""
@@ -2416,7 +2456,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         key: str,
         applied_cfg: dict[str, Any],
     ) -> None:
-        """Keep ws._config.channels aligned for gate checks after commit."""
+        """Update only *key* on ws._config.channels, preserving siblings."""
         ws_cfg = getattr(self._workspace, "_config", None)
         channels: Any = getattr(ws_cfg, "channels", None)
         if channels is None:
@@ -2424,17 +2464,27 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         if isinstance(channels, dict):
             dict.__setitem__(channels, key, deepcopy(applied_cfg))
             return
-        if hasattr(channels, "model_dump"):
-            from ...config.config import ChannelConfig
-
-            try:
-                current = channels.model_dump()
-                current[key] = deepcopy(applied_cfg)
-                ws_cfg.channels = ChannelConfig.model_validate(current)
-            except Exception:  # noqa: BLE001
-                logger.debug(
-                    f"Skipping ws._config.channels sync for channel={key}",
-                )
+        raw_fields = getattr(type(channels), "model_fields", None)
+        if not isinstance(raw_fields, dict):
+            return
+        field_info = dict(raw_fields).get(key)
+        try:
+            if field_info is not None:
+                field_type = getattr(field_info, "annotation", None)
+                if field_type is not None and hasattr(
+                    field_type,
+                    "model_validate",
+                ):
+                    validated = field_type.model_validate(
+                        deepcopy(applied_cfg),
+                    )
+                    setattr(channels, key, validated)
+                    return
+            setattr(channels, key, deepcopy(applied_cfg))
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                f"Skipping ws._config.channels sync for channel={key}",
+            )
 
     async def _apply_host_config_to_channel(
         self,
@@ -2590,6 +2640,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             show_tool_details=show_tool_details,
             deadline=time.monotonic() + wait_budget,
             deadline_epoch=time.time() + wait_budget,
+            wait_budget=wait_budget,
         )
         self._config_apply_targets[key] = target
         self._config_apply_statuses[key] = ChannelApplyStatus(
@@ -2772,17 +2823,21 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     and latest.revision != started_revision
                     and not self._stopping
                 ):
+                    latest.deadline = time.monotonic() + latest.wait_budget
+                    latest.deadline_epoch = time.time() + latest.wait_budget
                     continue
                 return
         except Exception as exc:  # noqa: BLE001
             logger.exception(
                 f"Channel {key} background config apply failed",
             )
-            self._config_apply_statuses[key] = ChannelApplyStatus(
-                state="failed",
-                mode="graceful_replace",
-                error=str(exc),
-            )
+            existing_status = self._config_apply_statuses.get(key)
+            if existing_status is None or existing_status.state != "failed":
+                self._config_apply_statuses[key] = ChannelApplyStatus(
+                    state="failed",
+                    mode="graceful_replace",
+                    error=str(exc),
+                )
         finally:
             current = asyncio.current_task()
             if self._config_apply_tasks.get(key) is current:
@@ -2819,7 +2874,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             interrupted = await self._force_interrupt_channel(key, old)
 
         receipt = await run_async_to_completion(
-            self._stop_one_unlocked(key, channel_handoff=True),
+            self._stop_one_unlocked(
+                key,
+                channel_handoff=True,
+                allow_rebind=not forced,
+            ),
         )
         if not receipt.stopped and not await self._retire_reaped_channel(
             old,

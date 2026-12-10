@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+import hashlib
+import json
 import time
 from typing import Any, Literal
 
@@ -116,6 +118,36 @@ def canonicalize_non_channel_config(workspace_config: Any) -> dict[str, Any]:
         for key, value in vars(workspace_config).items()
         if not key.startswith("_") and key != "channels"
     }
+
+
+def agent_config_digest(agent_config: Any) -> bytes:
+    """Return a stable content digest for *agent_config*.
+
+    Reuses ``AgentProfileConfig.source_digest()`` when captured on disk load
+    and falls back to a canonical JSON SHA-256 digest for synthetic configs.
+    """
+    source_digest_fn = getattr(agent_config, "source_digest", None)
+    if callable(source_digest_fn):
+        digest = source_digest_fn()
+        if isinstance(digest, (bytes, bytearray)):
+            return bytes(digest)
+    if hasattr(agent_config, "model_dump"):
+        payload: Any = agent_config.model_dump(mode="json")
+    elif isinstance(agent_config, dict):
+        payload = agent_config
+    else:
+        payload = {
+            key: value
+            for key, value in vars(agent_config).items()
+            if not key.startswith("_")
+        }
+    encoded = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).digest()
 
 
 def diff_channel_config(

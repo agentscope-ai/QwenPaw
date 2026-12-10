@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,7 +17,8 @@ from qwenpaw.app.channels.config_apply import (
     classify_channel_change,
     canonicalize_channel_config,
 )
-from qwenpaw.app.channels.manager import ChannelManager
+from qwenpaw.app.channels.manager import ChannelManager, _ChannelStartContext
+from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.task_tracker import TaskTracker
 from tests.channel_support.host import Host, KEY
 from tests.channel_support.process import alive, eventually
@@ -613,6 +615,10 @@ async def test_forced_replace_unblocks_shielded_response_scope(
     monkeypatch,
 ):
     """60s expiry stops hung worker transport so shielded _response_scope exits."""
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.manager.CHANNEL_FORCE_CANCEL_GRACE_TIMEOUT",
+        0.2,
+    )
     ws = await host.workspace("shielded-rpc")
     await host.loader.load_plugin_from_path(host.artifact())
     channel, before = await host.identity(ws)
@@ -685,3 +691,252 @@ async def test_forced_replace_unblocks_shielded_response_scope(
     assert ws.channel_manager.get_config_apply_status(KEY)["mode"] == (
         "forced_replace"
     )
+
+
+@pytest.mark.asyncio
+async def test_console_hot_apply_preserves_starting_sibling_channel(
+    host,
+    monkeypatch,
+):
+    """Blocker 3: Console hot-apply must not invalidate Feishu startup ref."""
+    ws = await host.workspace("sibling-hot-apply")
+    feishu_ref_before = getattr(ws._config.channels, KEY)
+
+    entered = threading.Event()
+    release = threading.Event()
+    original_prepare = _ChannelStartContext.prepare
+
+    def gated_prepare(self):
+        if self.key == KEY:
+            entered.set()
+            assert release.wait(timeout=5.0)
+        return original_prepare(self)
+
+    monkeypatch.setattr(_ChannelStartContext, "prepare", gated_prepare)
+
+    load_task = asyncio.create_task(
+        host.loader.load_plugin_from_path(host.artifact()),
+    )
+    try:
+        await asyncio.wait_for(asyncio.to_thread(entered.wait, 5.0), 6.0)
+        assert not load_task.done()
+
+        # Hot-apply Console while Feishu is paused mid-prepare.
+        console_cfg = ws._config.channels.console.model_dump()
+        console_cfg["show_tool_calls"] = False
+        console_cfg["tool_call_max_length"] = 90
+        console_update = SimpleNamespace(
+            id=ws.agent_id,
+            language="zh",
+            show_tool_details=True,
+            channels={"console": console_cfg},
+        )
+        outcome = await ws.channel_manager.apply_channel_config(
+            "console",
+            console_update,
+        )
+        assert outcome == "hot_apply"
+
+        # Sibling Feishu config object identity must stay untouched.
+        assert getattr(ws._config.channels, KEY) is feishu_ref_before
+        release.set()
+        await load_task
+
+        feishu_channel, info = await host.identity(ws)
+        assert feishu_channel is not None and alive(info["pid"])
+        console_channel = await ws.channel_manager.get_channel("console")
+        assert console_channel is not None
+        assert console_channel._display_config.show_tool_calls is False
+        assert console_channel._display_config.tool_call_max_length == 90
+    finally:
+        release.set()
+        await asyncio.gather(load_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_full_reload_restore_uses_last_applied_channel_account(host):
+    """Blocker 4: Failed full reload restores account B, not boot A or disk C."""
+    ws = await host.workspace("restore-applied-account")
+    getattr(ws._config.channels, KEY).bot_prefix = "acct-A:"
+    getattr(
+        ws.channel_manager._workspace_config.channels,
+        KEY,
+    ).bot_prefix = "acct-A:"
+    await host.loader.load_plugin_from_path(host.artifact())
+    _, before = await host.identity(ws)
+    assert before["config"]["bot_prefix"] == "acct-A:"
+
+    # Switch Feishu via single-channel apply from acct-A to acct-B.
+    cfg_b = getattr(ws._config.channels, KEY).model_dump()
+    cfg_b["bot_prefix"] = "acct-B:"
+    ws_cfg_b = SimpleNamespace(
+        id=ws.agent_id,
+        language="zh",
+        show_tool_details=True,
+        channels={KEY: cfg_b},
+    )
+    assert (
+        await ws.channel_manager.apply_channel_config(
+            KEY,
+            ws_cfg_b,
+            drain_wait_timeout=1.0,
+        )
+        == "scheduled"
+    )
+    await eventually(
+        lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
+        == "applied",
+        timeout=5.0,
+    )
+    _, after_b = await host.identity(ws)
+    assert after_b["config"]["bot_prefix"] == "acct-B:"
+
+    # Mutate boot _workspace_config back to A and ws._config to unapplied C
+    # (simulating stale manager boot config + newer unapplied disk config).
+    getattr(
+        ws.channel_manager._workspace_config.channels,
+        KEY,
+    ).bot_prefix = "acct-A:"
+    getattr(ws._config.channels, KEY).bot_prefix = "acct-C:"
+
+    # Simulate full reload stopping old channels then failing and restoring.
+    await ws.channel_manager.stop_all(channel_handoff=True)
+    mgr = MultiAgentManager()
+    await mgr._restore_channels(ws, [KEY])
+
+    _, restored = await host.identity(ws)
+    assert alive(restored["pid"])
+    assert restored["config"]["bot_prefix"] == "acct-B:"
+
+
+@pytest.mark.asyncio
+async def test_forced_replace_failure_preserves_forced_mode_and_count(
+    host,
+    monkeypatch,
+):
+    """Outer exception handler must preserve forced_replace + interrupted_count."""
+    host.registry.channel_runtime = replace(
+        host.registry.channel_runtime,
+        shutdown_timeout=0.4,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.manager.CHANNEL_FORCE_CANCEL_GRACE_TIMEOUT",
+        0.2,
+    )
+    ws = await host.workspace("forced-residual-status")
+    await host.loader.load_plugin_from_path(host.artifact())
+    channel, _ = await host.identity(ws)
+
+    # Make the channel busy so expiry enters the forced interrupt branch.
+    started = asyncio.Event()
+
+    async def busy_stream(_payload):
+        started.set()
+        await asyncio.sleep(60.0)
+        yield "data: never\n\n"
+
+    await ws.task_tracker.attach_or_start(
+        "busy-1",
+        None,
+        busy_stream,
+        owner=ws,
+        channel_id=KEY,
+    )
+    await ws.task_tracker.attach_or_start(
+        "busy-2",
+        None,
+        busy_stream,
+        owner=ws,
+        channel_id=KEY,
+    )
+    await started.wait()
+
+    updated_cfg = getattr(ws._config.channels, KEY).model_dump()
+    updated_cfg["bot_prefix"] = "[forced-fail] "
+    new_ws_cfg = SimpleNamespace(
+        id=ws.agent_id,
+        language="zh",
+        show_tool_details=True,
+        channels={KEY: updated_cfg},
+    )
+
+    async with channel._state_lock:
+        assert (
+            await ws.channel_manager.apply_channel_config(
+                KEY,
+                new_ws_cfg,
+                drain_wait_timeout=0.1,
+            )
+            == "scheduled"
+        )
+        await eventually(
+            lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
+            == "failed",
+            timeout=6.0,
+        )
+        status = ws.channel_manager.get_config_apply_status(KEY)
+        assert status["mode"] == "forced_replace"
+        assert status["interrupted_count"] >= 2
+        assert status["rolled_back"] is False
+
+    # Recover cleanly after releasing _state_lock so teardown succeeds.
+    await ws.channel_manager.restart_channel(KEY)
+
+
+@pytest.mark.asyncio
+async def test_stop_one_cancels_pending_waiting_drain_on_plugin_disable(host):
+    """Disabling/stopping a channel during waiting_drain cancels pending apply."""
+    ws = await host.workspace("disable-during-wait")
+    await host.loader.load_plugin_from_path(host.artifact())
+    channel, _ = await host.identity(ws)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def busy_stream(_payload):
+        started.set()
+        await release.wait()
+        yield "data: done\n\n"
+
+    await ws.task_tracker.attach_or_start(
+        "busy-disable",
+        None,
+        busy_stream,
+        owner=ws,
+        channel_id=KEY,
+    )
+    await started.wait()
+
+    updated_cfg = getattr(ws._config.channels, KEY).model_dump()
+    updated_cfg["bot_prefix"] = "[pending] "
+    new_ws_cfg = SimpleNamespace(
+        id=ws.agent_id,
+        language="zh",
+        show_tool_details=True,
+        channels={KEY: updated_cfg},
+    )
+    assert (
+        await ws.channel_manager.apply_channel_config(
+            KEY,
+            new_ws_cfg,
+            drain_wait_timeout=10.0,
+        )
+        == "scheduled"
+    )
+    assert ws.channel_manager.has_pending_config_applies()
+
+    # Disable/stop the channel via stop_one(expected=...) WHILE waiting_drain
+    # is still active, then let the in-flight turn finish draining cleanly.
+    handle = ws.channel_manager._channel_handle(channel)
+    stop_task = asyncio.create_task(
+        ws.channel_manager.stop_one(KEY, expected=handle),
+    )
+    await eventually(
+        lambda: not ws.channel_manager.has_pending_config_applies(),
+        timeout=3.0,
+    )
+    release.set()
+    receipt = await stop_task
+    assert receipt.stopped is True
+    assert not ws.channel_manager.has_pending_config_applies()
+    assert await ws.channel_manager.get_channel(KEY) is None

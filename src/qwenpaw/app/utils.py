@@ -210,23 +210,6 @@ def schedule_agent_reload(
     return True
 
 
-def schedule_agent_config_apply(
-    request: "Request",
-    agent_id: str,
-    *,
-    target_channels: Collection[str] | None = None,
-    on_complete: Callable[[bool], Awaitable[None]] | None = None,
-) -> bool:
-    """Convenience alias scheduling unified single-channel or full reload."""
-    return schedule_agent_reload(
-        request,
-        agent_id,
-        on_complete=on_complete,
-        target_channels=target_channels,
-        prefer_channel_apply=True,
-    )
-
-
 def check_upload_size(data: bytes) -> None:
     """Raise HTTP 400 if *data* exceeds the configured upload size limit.
 
