@@ -17,6 +17,7 @@ from uuid import uuid4
 from ...utils.sqlite_uri import sqlite_uri
 from .repo.json_repo import JsonChatRepository
 from .models import ChatSpec, session_storage_identity
+from .legacy_status import migration_status, validate_source_binding
 from .transcript import (
     RuntimeSnapshot,
     TranscriptCursor,
@@ -118,6 +119,7 @@ class TranscriptCatalog:
         self._recover_orphaned_turns = recover_orphaned_turns
         self._handles: dict[str, _SessionHandle] = {}
         self._staged_deletions: set[str] = set()
+        self._migration_resets: set[tuple[str, str, str]] = set()
         self._conn = sqlite3.connect(
             str(self._path),
             check_same_thread=False,
@@ -320,13 +322,13 @@ class TranscriptCatalog:
             channel,
         )
 
-    def _chat_storage_id(
+    def _chat_spec(
         self,
         *,
         session_id: str,
         user_id: str,
         channel: str,
-    ) -> str | None:
+    ) -> ChatSpec | None:
         path = self._workspace_dir / "chats.json"
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -340,8 +342,22 @@ class TranscriptCatalog:
                 chat.get("user_id", ""),
                 chat.get("channel", ""),
             ) == session_storage_identity(session_id, user_id, channel):
-                return ChatSpec.model_validate(chat).storage_id
+                return ChatSpec.model_validate(chat)
         return None
+
+    def _chat_storage_id(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> str | None:
+        chat = self._chat_spec(
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        )
+        return chat.storage_id if chat is not None else None
 
     def _ensure_catalog_session(
         self,
@@ -352,6 +368,7 @@ class TranscriptCatalog:
         create: bool,
         storage_id: str | None = None,
         initialize_identity: bool = False,
+        initialize_migration: bool = False,
     ) -> sqlite3.Row | None:
         row = self._catalog_row(
             session_id=session_id,
@@ -389,7 +406,8 @@ class TranscriptCatalog:
                     prefix=".recording-",
                     dir=self._transcript_dir,
                 )
-                if initialize_identity and not target.exists()
+                if (initialize_identity or initialize_migration)
+                and not target.exists()
                 else nullcontext(None)
             )
             with staging as directory:
@@ -405,7 +423,13 @@ class TranscriptCatalog:
                         or store.is_pristine()
                     ):
                         raise ValueError("orphan transcript identity mismatch")
-                    if initialize_identity:
+                    if initialize_migration:
+                        store.record_legacy_migration(
+                            session_id=session_id,
+                            user_id=user_id,
+                            channel=channel,
+                        )
+                    elif initialize_identity:
                         store.ensure_session_identity(
                             session_id=session_id,
                             user_id=user_id,
@@ -450,6 +474,13 @@ class TranscriptCatalog:
                     channel=identity["channel"],
                 )
 
+    def _wait_for_migration_reset(self, key) -> None:
+        """Wait under the condition without allowing a new database lease."""
+        while key in self._migration_resets and not self._closed:
+            self._condition.wait()
+        if self._closed:
+            raise RuntimeError("transcript catalog is closed")
+
     @contextmanager
     def _lease(
         self,
@@ -460,11 +491,12 @@ class TranscriptCatalog:
         create: bool,
         storage_id: str | None = None,
         initialize_identity: bool = False,
+        initialize_migration: bool = False,
     ) -> Iterator[_SessionHandle | None]:
         handle: _SessionHandle | None = None
         with self._condition:
-            if self._closed:
-                raise RuntimeError("transcript catalog is closed")
+            key = session_storage_identity(session_id, user_id, channel)
+            self._wait_for_migration_reset(key)
             row = self._ensure_catalog_session(
                 session_id=session_id,
                 user_id=user_id,
@@ -472,6 +504,7 @@ class TranscriptCatalog:
                 create=create,
                 storage_id=storage_id,
                 initialize_identity=initialize_identity,
+                initialize_migration=initialize_migration,
             )
             resolved_storage_id = None
             if row is not None:
@@ -491,18 +524,18 @@ class TranscriptCatalog:
                             create=False,
                         ),
                     )
-                    if initialize_identity:
-                        try:
+                    try:
+                        if initialize_identity:
                             handle.store.ensure_session_identity(
                                 session_id=session_id,
                                 user_id=user_id,
                                 channel=channel,
                             )
-                        except BaseException:
-                            handle.close()
-                            raise
-                    if self._recover_orphaned_turns:
-                        handle.store.recover_running_turns()
+                        if self._recover_orphaned_turns:
+                            handle.store.recover_running_turns()
+                    except BaseException:
+                        handle.close()
+                        raise
                     self._handles[resolved_storage_id] = handle
                 handle.active += 1
         if handle is None:
@@ -815,21 +848,151 @@ class TranscriptCatalog:
             user_id=kwargs["user_id"],
             channel=kwargs["channel"],
             create=True,
-            initialize_identity=True,
+            initialize_migration=True,
         ) as handle:
             if handle is None:
                 raise RuntimeError("failed to create migration session")
             return handle.store.record_legacy_migration(**kwargs)
 
+    def reset_incomplete_migration(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        provider_binding: dict | None = None,
+    ) -> bool:
+        """Discard failed import storage after its source has been validated."""
+        identity = {
+            "session_id": session_id,
+            "user_id": user_id,
+            "channel": channel,
+        }
+        key = session_storage_identity(session_id, user_id, channel)
+        with self._condition:
+            self._wait_for_migration_reset(key)
+            row = self._catalog_row(**identity)
+            chat = self._chat_spec(**identity) if row is None else None
+            storage_id = (
+                str(row["storage_id"])
+                if row is not None
+                else chat.storage_id
+                if chat is not None
+                else None
+            )
+            if storage_id is None:
+                return False
+            if (
+                row is None
+                and self._conn.execute(
+                    "SELECT 1 FROM transcript_files WHERE storage_id = ?",
+                    (storage_id,),
+                ).fetchone()
+            ):
+                raise ValueError("chat catalog identity mismatch")
+            if storage_id in self._staged_deletions:
+                raise RuntimeError("conversation is being deleted")
+            path = self._store_path(storage_id)
+            if migration_status(path, **identity) not in {
+                "incomplete",
+                "missing",
+            }:
+                return False
+            self._migration_resets.add(key)
+            try:
+                handle = self._handles.get(storage_id)
+                while handle is not None:
+                    if handle.running_turns:
+                        raise RuntimeError("conversation has an active turn")
+                    if not handle.active:
+                        self._handles.pop(storage_id, None)
+                        handle.close()
+                        break
+                    self._condition.wait()
+                    handle = self._handles.get(storage_id)
+                if self._closed:
+                    raise RuntimeError("transcript catalog is closed")
+                current = self._catalog_row(**identity)
+                if (current is None) != (row is None) or (
+                    current is not None and current["storage_id"] != storage_id
+                ):
+                    raise RuntimeError("conversation storage changed")
+                if storage_id in self._staged_deletions:
+                    raise RuntimeError("conversation is being deleted")
+                status = migration_status(path, **identity)
+                if status not in {"incomplete", "missing"}:
+                    return False
+                if status == "incomplete":
+                    validate_source_binding(path, provider_binding)
+                # Remove the main file first. A remaining sidecar can never
+                # be mistaken for an intact database on a later retry.
+                staging = path.with_name(path.name + ".migrating")
+                for candidate in (path, staging):
+                    for suffix in ("", "-wal", "-shm", "-journal"):
+                        candidate.with_name(candidate.name + suffix).unlink(
+                            missing_ok=True,
+                        )
+                # Canonical keys coordinate aliases; persist raw ownership.
+                raw_identity = (
+                    {name: current[name] for name in identity}
+                    if current is not None
+                    else {
+                        "session_id": chat.session_id,
+                        "user_id": chat.user_id,
+                        "channel": chat.channel,
+                    }
+                )
+                store = TranscriptStore(staging, storage_id=storage_id)
+                try:
+                    # Publish identity and started together. A restart must
+                    # never mistake this replacement for a native session.
+                    store.record_legacy_migration(**raw_identity)
+                finally:
+                    store.close()
+                # Closing the sole connection checkpoints its WAL. Publish
+                # only a complete database; retry discards abandoned staging.
+                staging.replace(path)
+                with self._conn:
+                    self._conn.execute(
+                        "DELETE FROM transcript_files WHERE storage_id = ?",
+                        (storage_id,),
+                    )
+                    # Retain the original mapping until its replacement
+                    # commits, including for catalog-only ACP sessions.
+                    self._conn.execute(
+                        "INSERT INTO transcript_files "
+                        "(storage_id, session_id, user_id, channel) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            storage_id,
+                            raw_identity["session_id"],
+                            raw_identity["user_id"],
+                            raw_identity["channel"],
+                        ),
+                    )
+                return True
+            finally:
+                self._migration_resets.discard(key)
+                self._condition.notify_all()
+
     def has_incomplete_legacy_migration(self, **identity: Any) -> bool:
         """Read migration readiness without creating a conversation."""
-        with self._lease(create=False, **identity) as handle:
-            return bool(
-                handle
-                and handle.store.has_incomplete_legacy_migration(
-                    **identity,
-                ),
-            )
+        key = session_storage_identity(
+            identity["session_id"],
+            identity["user_id"],
+            identity["channel"],
+        )
+        with self._condition:
+            self._wait_for_migration_reset(key)
+            row = self._catalog_row(**identity)
+            if row is None:
+                return False
+            return migration_status(
+                self._store_path(str(row["storage_id"])),
+                session_id=identity["session_id"],
+                user_id=identity["user_id"],
+                channel=identity["channel"],
+            ) in {"incomplete", "missing"}
 
     def write_runtime_state(self, **kwargs: Any) -> tuple[int, bool]:
         """Persist one session's runtime snapshot."""
@@ -1426,6 +1589,8 @@ class TranscriptCatalog:
     ) -> _StagedSessionDeletion | None:
         """Move one transcript aside without committing its deletion."""
         with self._condition:
+            key = session_storage_identity(session_id, user_id, channel)
+            self._wait_for_migration_reset(key)
             row = self._resolve_catalog_row(
                 session_id=session_id,
                 user_id=user_id,
@@ -1437,6 +1602,7 @@ class TranscriptCatalog:
             handle = self._handles.get(storage_id)
             while handle is not None and handle.active > 0:
                 self._condition.wait()
+                self._wait_for_migration_reset(key)
                 handle = self._handles.get(storage_id)
             if handle is not None:
                 self._handles.pop(storage_id, None)

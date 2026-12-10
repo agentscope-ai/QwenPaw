@@ -182,13 +182,18 @@ def test_workspace_backup_after_migration_marker(tmp_path):
         restored.close()
 
 
+@pytest.mark.parametrize("user_id", ["user", ""])
+@pytest.mark.parametrize("channel", ["console", ""])
 def test_workspace_backup_after_migration_registration_interruption(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    user_id: str,
+    channel: str,
 ) -> None:
     workspace = tmp_path / "workspace"
     catalog = TranscriptCatalog(workspace)
-    identity = dict(session_id="session", user_id="user", channel="console")
+    identity = dict(session_id="session", user_id=user_id, channel=channel)
+    original = TranscriptStore.record_legacy_migration
 
     def interrupt_migration(self, **_kwargs) -> bool:
         raise RuntimeError("migration interrupted before marker")
@@ -200,6 +205,7 @@ def test_workspace_backup_after_migration_registration_interruption(
     )
     with pytest.raises(RuntimeError, match="before marker"):
         catalog.record_legacy_migration(**identity)
+    assert not list((workspace / "transcripts").glob("*.db"))
     catalog.close()
 
     buffer = io.BytesIO()
@@ -208,6 +214,14 @@ def test_workspace_backup_after_migration_registration_interruption(
             archive,
             [("agent", SimpleNamespace(workspace_dir=workspace))],
         )
+
+    monkeypatch.setattr(TranscriptStore, "record_legacy_migration", original)
+    reopened = TranscriptCatalog(workspace)
+    try:
+        reopened.record_legacy_migration(**identity)
+        assert reopened.has_incomplete_legacy_migration(**identity)
+    finally:
+        reopened.close()
 
 
 def test_workspace_backup_rejects_unowned_transcript_database(
