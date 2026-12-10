@@ -18,6 +18,7 @@ from ...utils.sqlite_uri import sqlite_uri
 from ...config.config import SessionStorageConfig
 from .repo.json_repo import JsonChatRepository
 from .models import ChatSpec, session_storage_identity
+from .storage_contracts import PendingDeletion, PendingFork
 from .transcript import (
     RuntimeSnapshot,
     TranscriptCursor,
@@ -140,6 +141,38 @@ class TranscriptCatalog:
         """The built-in catalog always owns the SQLite selection."""
         return SessionStorageConfig()
 
+    def register_session(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        storage_id: str,
+    ) -> str:
+        """Durably accept the host's proposed binding, or return its winner."""
+        # Apply the same path validation as host chat records before any I/O.
+        ChatSpec(
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+            storage_id=storage_id,
+        )
+        with self._lease(
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+            storage_id=storage_id,
+            create=True,
+            initialize_identity=True,
+        ) as handle:
+            if handle is None:
+                raise RuntimeError("failed to register session")
+            return self.storage_id_for(
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            )
+
     def recall_path(self, **identity: Any) -> Path | None:
         """Expose the current local projection used by Recall query tools."""
         return resolve_session_database_path(self._workspace_dir, **identity)
@@ -156,14 +189,14 @@ class TranscriptCatalog:
 
     def export_workspace_snapshot(self, destination: Path) -> None:
         """Export the portable SQLite layout using the existing backup rules."""
-        from ...backup._ops.create_helpers import (
-            _session_manifest,
-            _validate_session_snapshots,
+        from .portable import (
+            session_manifest,
+            validate_session_snapshots,
         )
         from ...backup._ops.sqlite_snapshot import stage_workspace_files
 
         destination.mkdir(parents=True, exist_ok=True)
-        before = _session_manifest(self._workspace_dir)
+        before = session_manifest(self._workspace_dir)
         databases = sorted(before[0])
         if before[1]:
             databases.append(self._path)
@@ -172,8 +205,8 @@ class TranscriptCatalog:
             if staged is None:
                 raise RuntimeError("Conversation snapshot was cancelled")
             snapshots, _ = staged
-            _validate_session_snapshots(self._workspace_dir, snapshots, before)
-            after = _session_manifest(self._workspace_dir)
+            validate_session_snapshots(self._workspace_dir, snapshots, before)
+            after = session_manifest(self._workspace_dir)
             if before[:3] != after[:3] or before[4] != after[4]:
                 raise RuntimeError(
                     "Conversation metadata changed; retry backup",
@@ -1669,7 +1702,7 @@ class TranscriptCatalog:
                 (operation_id,),
             )
 
-    def pending_deletion_operations(self) -> list[dict[str, Any]]:
+    def pending_deletion_operations(self) -> list[PendingDeletion]:
         """Return durable deletion work without mutating workspace state."""
         with self._condition:
             rows = self._conn.execute(
@@ -1682,7 +1715,7 @@ class TranscriptCatalog:
                 "operation_id": str(row["operation_id"]),
                 "chat_ids": json.loads(row["chat_ids_json"]),
                 "targets": json.loads(row["targets_json"]),
-                "phase": str(row["phase"]),
+                "phase": row["phase"],
                 "last_error": row["last_error"],
                 "attempt_count": int(row["attempt_count"]),
             }
@@ -1740,7 +1773,7 @@ class TranscriptCatalog:
                 (child_chat_id,),
             )
 
-    def pending_forks(self) -> list[dict[str, Any]]:
+    def pending_forks(self) -> list[PendingFork]:
         """Return pending native forks without changing their phase."""
         with self._condition:
             rows = self._conn.execute(
@@ -1752,7 +1785,7 @@ class TranscriptCatalog:
                 "child_chat_id": str(row["child_chat_id"]),
                 "chat": json.loads(row["chat_json"]),
                 "provider": str(row["provider"]),
-                "phase": str(row["phase"]),
+                "phase": row["phase"],
                 "external_id": row["external_id"],
             }
             for row in rows
@@ -1762,7 +1795,7 @@ class TranscriptCatalog:
         self,
         parent_chat_id: str,
         turn_id: str,
-    ) -> dict[str, Any] | None:
+    ) -> PendingFork | None:
         """Find an unfinished fork for one parent turn."""
         return next(
             (

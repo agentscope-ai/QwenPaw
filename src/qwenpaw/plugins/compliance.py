@@ -131,6 +131,9 @@ PUBLIC_API = MappingProxyType(
         ),
         "qwenpaw.plugins.extensions": ("ExtensionPoint",),
         "qwenpaw.plugins.session_storage": (
+            "DeletionTarget",
+            "PendingDeletion",
+            "PendingFork",
             "SESSION_STORAGE",
             "SESSION_STORAGE_API_VERSION",
             "SessionStorageContext",

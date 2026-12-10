@@ -24,7 +24,7 @@ from .models import (
     SessionSource,
 )
 from .repo import BaseChatRepository
-from .storage_factory import resolve_storage_id
+from .storage_factory import register_storage_id
 from ..channels.schema import DEFAULT_CHANNEL
 from ...constant import SECRET_DIR
 from ...providers.thinking import ThinkingPreference
@@ -220,15 +220,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 f"get_or_create_chat: Creating new chat for "
                 f"session_id={session_id}, source={source}",
             )
-            storage_id = await run_sync_io(
-                resolve_storage_id,
-                self._repo.path.parent,
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-            )
             spec = ChatSpec(
-                **({"id": storage_id} if storage_id is not None else {}),
                 session_id=session_id,
                 user_id=user_id,
                 channel=channel,
@@ -237,6 +229,17 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 group_id=group_id or _default_group_id(resolved_source),
                 parent_session_id=parent_session_id,
                 root_session_id=root_session_id,
+            )
+            storage_id = await run_sync_io(
+                register_storage_id,
+                self._repo.path.parent,
+                storage_id=spec.storage_id,
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            )
+            spec = spec.model_copy(
+                update={"id": storage_id, "storage_id": storage_id},
             )
             logger.debug(f"get_or_create_chat: created spec={spec.id}")
             # Call internal create without lock (already locked)
@@ -266,8 +269,9 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                     ):
                         return existing
             storage_id = await run_sync_io(
-                resolve_storage_id,
+                register_storage_id,
                 self._repo.path.parent,
+                storage_id=spec.storage_id,
                 session_id=spec.session_id,
                 user_id=spec.user_id,
                 channel=spec.channel,
