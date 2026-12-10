@@ -78,7 +78,8 @@ plugin = Plugin()
 ```
 
 `SessionStorageSpec.api_version` defaults to 1. The version-1 operation set is
-fixed: incompatible changes require a new contract version, rather than adding
+being reviewed in this PR and is not frozen until release. Once released,
+incompatible changes require a new contract version, rather than adding
 required methods to version 1. Unsupported versions fail before the factory
 runs. Contract and result types can be imported from
 `qwenpaw.plugins.session_storage`; provider authors need not import chat
@@ -108,6 +109,13 @@ Calls are synchronous and may arrive from different worker threads. The host
 offloads I/O and waits for admitted writes before propagating cancellation.
 The provider owns thread safety, connection management and transactions:
 
+- For plugin-backed workspaces, before publishing a new chat the host calls
+  `register_session` with its
+  proposed storage ID. Atomically persist that binding or return the existing
+  binding for the same identity. Reject IDs owned by another identity. Retries
+  after a host index write failure must return the same durable ID. Recording
+  and export use this binding; do not read `chats.json` to discover it.
+  Built-in SQLite retains its existing lazy creation and legacy migration path.
 - Scope identities to the workspace plus `(session_id, user_id, channel)`.
   Follow `session_storage_identity` normalization and preserve immutable storage
   IDs and chat bindings. A storage ID need not be a filesystem path.
@@ -119,6 +127,19 @@ The provider owns thread safety, connection management and transactions:
   writer's live turns or in-progress deletions.
 - Raise `SessionStorageError` for backend I/O failures; never include database
   credentials in error text. Async methods returning coroutines are unsupported.
+
+The host runs the recording lease factory and entry together in a worker;
+exit may use a different worker. Leases must not hold thread-affine locks or
+transactions across the recording interval. Admitted writes are drained even
+through repeated cancellation, before lease release or final settlement.
+
+`PendingDeletion`, `DeletionTarget` and `PendingFork` describe the durable
+recovery records consumed by the host. Deletion progresses from `prepared` to
+`cleanup_pending` after host chat mappings are removed; cleanup is bound to the
+captured storage ID, never a replacement session. Native forks progress from
+`local_ready` through `provider_calling` to `provider_bound`; the middle phase
+is ambiguous and must not blindly replay an external call. The protocol types
+document the recovery and removal conditions.
 
 The workspace owns one instance, reuses it on reload, and closes it after its
 users drain. Host-owned handles expose an explicit, read-only `selection`;
@@ -143,8 +164,10 @@ two SQLite interoperability requirements:
   writes; this file is not the authoritative runtime state of a remote backend.
 - Checkpoint export/restore uses the existing SQLite session snapshot bytes.
   `export_workspace_snapshot()` writes a consistent canonical
-  `transcript_catalog.db`, `transcripts/*.db`, and `chats.json` into an empty
-  staging directory. Preserve the host schema, identities and chat bindings;
+  `transcript_catalog.db` and `transcripts/*.db` into an empty staging directory.
+  The host supplies `chats.json` and validates its bindings; a provider may
+  include an identical index but does not need to read it from the workspace.
+  Preserve the host schema, identities and chat bindings;
   fail rather than export incomplete deletion cleanup or a mixed snapshot.
 
 Workspace backup calls the selected provider, validates its portable export,
@@ -152,6 +175,11 @@ and excludes stale local transcript files. Plugin-backed workspaces must be
 running to create a backup. All selected providers are checked before any
 workspace is archived; a stopped provider fails the complete backup with its
 agent ID, instead of silently producing a partial backup.
+Original workspace files and provider session snapshots share one archive
+pass. External relative history paths resolve against the original workspace,
+not the export staging directory. Portable session filenames must be unique
+on case-insensitive filesystems as well; export and restore reject collisions.
+Restore validates catalog/session identities before replacing a workspace.
 **Restoring an archive selects built-in SQLite**;
 the archive is self-contained and does not overwrite the original external
 database. Moving restored data back to an external backend is a provider-side
