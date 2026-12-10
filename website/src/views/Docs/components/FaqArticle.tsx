@@ -5,6 +5,7 @@ import rehypeHighlight from "rehype-highlight";
 import rehypeRaw from "rehype-raw";
 import { ChevronDown } from "lucide-react";
 import { ImageZoom } from "@/components/ImageZoom";
+import { MarkdownLink } from "./MarkdownLink";
 import {
   parseFaqContent,
   buildHeadingIdMap,
@@ -43,6 +44,9 @@ export function FaqArticle({ content, bannerSrc }: FaqArticleProps) {
           remarkPlugins={[remarkGfm]}
           rehypePlugins={[rehypeRaw, rehypeHighlight]}
           components={{
+            // Answers link to other docs with relative paths (`./cli#anchor`),
+            // which would resolve against `/docs/faq/` and 404.
+            a: MarkdownLink,
             h1: ({ children }) => (
               <>
                 <h1>{children}</h1>
@@ -116,6 +120,7 @@ export function FaqArticle({ content, bannerSrc }: FaqArticleProps) {
                     remarkPlugins={[remarkGfm]}
                     rehypePlugins={[rehypeRaw, rehypeHighlight]}
                     components={{
+                      a: MarkdownLink,
                       img: ({ src, alt, className }) => {
                         return (
                           <ImageZoom

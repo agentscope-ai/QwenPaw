@@ -1,9 +1,9 @@
 "use client";
 
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@/components/Link";
-import { useNavigate, useParams } from "@/lib/router-compat";
+import { useParams } from "@/lib/router-compat";
 import { BASE_URL } from "@/lib/base-path";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
@@ -21,12 +21,12 @@ import Chart from "./Chart";
 import Dot, { providerColor } from "./Dot";
 import BenchmarkWeightsEditor from "./BenchmarkWeights";
 import EvaluationSelect from "./Select";
+import { useSharedState } from "./viewState";
 import { bestRows, frontier } from "./metrics";
 import {
   defaultWeights,
   harnessLogo,
   harnessLabel,
-  type BenchmarkWeights,
   logo,
   money as formatMoney,
   safeWorkflow,
@@ -46,7 +46,19 @@ function download(data: unknown) {
   anchor.click();
   URL.revokeObjectURL(url);
 }
-export default function Evaluation() {
+
+const EMPTY_HISTORY: History = { schema_version: 4, runs: [] };
+
+type EvaluationProps = {
+  /**
+   * Dataset read at build time (the whole index for the leaderboard, a single
+   * run on a detail page). Inlining it is what puts the scores in the
+   * prerendered HTML; the browser fetch is then only a fallback.
+   */
+  initialData?: History | null;
+};
+
+export default function Evaluation({ initialData }: EvaluationProps) {
   const { t, i18n } = useTranslation("evaluation");
   const money = (value: number | null) =>
     formatMoney(value, i18n.language, t("notRecorded"));
@@ -61,26 +73,28 @@ export default function Evaluation() {
       timeZone: "UTC",
     }).format(new Date(value));
   const { id } = useParams();
-  const navigate = useNavigate();
   const tableRef = useRef<HTMLDivElement>(null);
   const listPosition = useRef<{ top: number; left: number } | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [data, setData] = useState<History>({
-    schema_version: 4,
-    runs: [],
-  });
+  const [data, setData] = useState<History>(initialData ?? EMPTY_HISTORY);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [customWeights, setCustomWeights] = useState<BenchmarkWeights | null>(
+  const [loading, setLoading] = useState(!initialData);
+  // Weights and filters are shared with the run detail route, so opening a row
+  // shows the score the list just showed (see viewState.ts).
+  const [customWeights, setCustomWeights] = useSharedState(
+    "customWeights",
     null,
   );
-  const [search, setSearch] = useState("");
-  const [showHistory, setShowHistory] = useState(true);
-  const [markerStyle, setMarkerStyle] = useState<"dots" | "logos">("dots");
+  const [search, setSearch] = useSharedState("search", "");
+  const [showHistory, setShowHistory] = useSharedState("showHistory", true);
+  const [markerStyle, setMarkerStyle] = useSharedState("markerStyle", "dots");
   const [selectedRow, setSelectedRow] = useState<string | null>(null);
   const [showTable, setShowTable] = useState(true);
-  const [showBreakdown, setShowBreakdown] = useState(false);
-  const [onlyFrontier, setOnlyFrontier] = useState(false);
+  const [showBreakdown, setShowBreakdown] = useSharedState(
+    "showBreakdown",
+    false,
+  );
+  const [onlyFrontier, setOnlyFrontier] = useSharedState("onlyFrontier", false);
   const [methodologyOpen, setMethodologyOpen] = useState(false);
   const selectChartRow = (row: Row) => {
     setSearch("");
@@ -94,12 +108,9 @@ export default function Evaluation() {
     });
   };
   const kind = "official";
-  const [boardId, setBoardId] = useState("");
-  const [protocol, setProtocol] = useState("");
-  const [sort, setSort] = useState<{
-    key: "score" | "cost" | "runtime" | "date";
-    asc: boolean;
-  }>({ key: "score", asc: false });
+  const [boardId, setBoardId] = useSharedState("boardId", "");
+  const [protocol, setProtocol] = useSharedState("protocol", "");
+  const [sort, setSort] = useSharedState("sort", { key: "score", asc: false });
   useEffect(() => {
     if (id || !listPosition.current) return;
     const position = listPosition.current;
@@ -110,6 +121,9 @@ export default function Evaluation() {
     return () => cancelAnimationFrame(frame);
   }, [id]);
   useEffect(() => {
+    // The inlined dataset is the build-time copy of the same file, so there is
+    // nothing to fetch — unless the visitor asks for a retry.
+    if (initialData && loadAttempt === 0) return;
     setLoading(true);
     setError("");
     const controller = new AbortController();
@@ -154,7 +168,7 @@ export default function Evaluation() {
       cancelled = true;
       controller.abort();
     };
-  }, [loadAttempt]);
+  }, [loadAttempt, initialData]);
   const history = data;
   const scopedRuns = history.runs.filter((run) => run.kind === kind);
   const boards = [
@@ -233,16 +247,6 @@ export default function Evaluation() {
     if (bv === null) return -1;
     return (av < bv ? -1 : av > bv ? 1 : 0) * (sort.asc ? 1 : -1);
   });
-  const navigateRow = useCallback(
-    (row: Row) => {
-      listPosition.current = {
-        top: window.scrollY,
-        left: tableRef.current?.scrollLeft ?? 0,
-      };
-      navigate(`/evaluation/runs/${row.run.id}`);
-    },
-    [navigate],
-  );
   const detail = id ? history.runs.find((run) => run.id === id) : undefined;
   const detailWeights =
     detail?.index_version === activeProtocol ? weights : defaultWeights(detail);
@@ -715,13 +719,18 @@ export default function Evaluation() {
                               <CircleHelp size={22} aria-hidden="true" />
                             )}
                             <div>
-                              <button
-                                type="button"
+                              <Link
+                                to={`/evaluation/runs/${row.run.id}`}
                                 className="evaluation-row-detail"
-                                onClick={() => navigateRow(row)}
+                                onClick={() => {
+                                  listPosition.current = {
+                                    top: window.scrollY,
+                                    left: tableRef.current?.scrollLeft ?? 0,
+                                  };
+                                }}
                               >
                                 {row.model}
-                              </button>
+                              </Link>
                               {row.provider && <small>{row.provider}</small>}
                               {best.has(row.id) && (
                                 <small>{t("bestShort")}</small>

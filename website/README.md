@@ -2,7 +2,7 @@
 
 Static marketing/docs site for QwenPaw, built with **Next.js (App Router) + static export** and styled with **Tailwind CSS v4**. The production build emits a fully prerendered `out/` directory that is deployed to **GitHub Pages** (custom domain `qwenpaw.agentscope.io`).
 
-Every route is prerendered to real HTML at build time (docs/blog markdown is read from disk), so search engines can crawl the content directly. English is the prerendered/canonical locale; 中文 and pt-BR are switched client-side at runtime.
+Every route is prerendered to real HTML at build time (docs/blog markdown is read from disk), so search engines can crawl the content directly. English is the prerendered/canonical locale; 中文 is switched client-side at runtime.
 
 ## Prerequisites
 
@@ -58,9 +58,13 @@ Supabase-backed blog engagement reads build-time public env vars (see `.env`):
 
 These are optional; blog view/like counts are simply disabled when unset.
 
+`NEXT_PUBLIC_BASE_PATH` (legacy name `VITE_BASE_PATH`) is optional too: set it to
+serve the export from a subdirectory such as `/preview/`. It feeds both Next's
+`basePath` and the runtime asset prefix in `src/lib/base-path.ts`.
+
 ## Project layout
 
-- `src/app/` — App Router routes, root `layout.tsx`, `sitemap.ts`, `robots.ts`. Two route groups: `(with-footer)` and `(no-footer)`.
+- `src/app/` — App Router routes (`blog/`, `docs/`, `downloads/`, `evaluation/`, `release-notes/`, `usage-policy/`), root `layout.tsx`, `not-found.tsx`, `sitemap.ts`, `robots.ts`. There are no route groups: whether a route shows the site footer is decided by `src/components/SiteFooter.tsx`.
 - `src/views/` — page bodies (Home, Docs, Blog, Evaluation, Downloads, ReleaseNotes, UsagePolicy) rendered by the app routes.
 - `src/components/` — shared UI components.
 - `src/lib/content.ts` — server-only build-time content readers (markdown/JSON from disk).

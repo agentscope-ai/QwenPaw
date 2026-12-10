@@ -1,6 +1,5 @@
 import { useMemo, type ReactNode } from "react";
 import dynamic from "next/dynamic";
-import { Link } from "@/components/Link";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -8,6 +7,7 @@ import rehypeHighlight from "rehype-highlight";
 import rehypeRaw from "rehype-raw";
 import { ImageZoom } from "@/components/ImageZoom";
 import { CodeBlockWithCopy } from "./CodeBlockWithCopy";
+import { MarkdownLink } from "./MarkdownLink";
 import { slugifyHeading, headingText, buildHeadingIdMap } from "../markdown";
 
 // mermaid touches the DOM at import time; keep it out of the SSR bundle.
@@ -64,24 +64,7 @@ export function DocMarkdown({
             </CodeBlockWithCopy>
           );
         },
-        a: ({ href, children }) => {
-          const trimmed = href?.replace(/\.md$/, "") ?? "";
-          const isRelative =
-            trimmed.startsWith("./") || trimmed.startsWith("/docs/");
-          if (isRelative) {
-            const path = trimmed.startsWith("./")
-              ? "/docs/" + trimmed.slice(2)
-              : trimmed;
-            const [pathname, hash] = path.split("#");
-            const to = hash ? `${pathname}#${hash}` : pathname;
-            return <Link to={to}>{children}</Link>;
-          }
-          return (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          );
-        },
+        a: MarkdownLink,
         h2: ({ children, node }) => (
           <h2 id={headingId(children, node?.position?.start.line)}>
             {children}

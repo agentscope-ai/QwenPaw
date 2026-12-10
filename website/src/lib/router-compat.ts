@@ -17,13 +17,35 @@ export function useParams<
   return useNextParams() as T;
 }
 
+/**
+ * Next is configured with `trailingSlash: true`, so pushing a path WITHOUT a
+ * trailing slash makes the client-side RSC prefetch request `<path>.txt`, which
+ * misses the exported `<path>/index.txt` and 404s. Next then falls back to a
+ * full page load, throwing away all client state (e.g. the evaluation weights
+ * shared between the leaderboard and a run — see views/Evaluation/viewState.ts).
+ * react-router paths never carried the slash, so normalize them here. Query and
+ * hash are preserved; absolute URLs are left untouched.
+ */
+function withTrailingSlash(to: string) {
+  if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(to)) return to;
+  const hashAt = to.indexOf("#");
+  const hash = hashAt >= 0 ? to.slice(hashAt) : "";
+  const rest = hashAt >= 0 ? to.slice(0, hashAt) : to;
+  const queryAt = rest.indexOf("?");
+  const query = queryAt >= 0 ? rest.slice(queryAt) : "";
+  const path = queryAt >= 0 ? rest.slice(0, queryAt) : rest;
+  if (!path || path.endsWith("/")) return `${path}${query}${hash}`;
+  return `${path}/${query}${hash}`;
+}
+
 /** react-router `useNavigate()` → a function backed by next `useRouter()`. */
 export function useNavigate() {
   const router = useRouter();
   return useCallback(
     (to: string, opts?: { replace?: boolean }) => {
-      if (opts?.replace) router.replace(to);
-      else router.push(to);
+      const href = withTrailingSlash(to);
+      if (opts?.replace) router.replace(href);
+      else router.push(href);
     },
     [router],
   );

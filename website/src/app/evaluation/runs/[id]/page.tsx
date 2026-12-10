@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Evaluation from "@/views/Evaluation";
-import { getEvaluationIndex } from "@/lib/content";
+import { getEvaluationIndex, getEvaluationRun } from "@/lib/content";
 import { absoluteUrl } from "@/lib/site";
 import { buildPageMetadata } from "@/lib/metadata";
 
@@ -30,7 +30,13 @@ export async function generateMetadata({
   };
 }
 
-export default function EvaluationRunPage() {
-  // The Evaluation component reads the `id` param and loads run data client-side.
-  return <Evaluation />;
+export default async function EvaluationRunPage({
+  params,
+}: {
+  params: Promise<Params>;
+}) {
+  const { id } = await params;
+  // The run itself is inlined so the score is readable without JavaScript; the
+  // Evaluation component still reads the `id` param to pick the detail view.
+  return <Evaluation initialData={getEvaluationRun(id)} />;
 }

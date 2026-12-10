@@ -1,5 +1,8 @@
 export type ReleaseNoteMeta = { version: string; date?: string };
 
+/** A release note with its markdown body loaded. */
+export type ReleaseNote = ReleaseNoteMeta & { content: string };
+
 export const RELEASE_NOTES_DATA: ReleaseNoteMeta[] = [
   { version: "v2.3.0" },
   { version: "v2.2.2" },

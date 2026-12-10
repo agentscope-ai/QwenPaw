@@ -21,6 +21,8 @@ import {
   type BlogFrontmatter,
   type ParsedBlogPost,
 } from "@/lib/parseBlogMarkdown";
+import { RELEASE_NOTES_DATA, type ReleaseNote } from "@/views/releaseNotesData";
+import type { History } from "@/views/Evaluation/types";
 import { defaultConfig, type SiteConfig } from "@/config";
 import enLocale from "@/i18n/locales/en.json";
 
@@ -30,6 +32,7 @@ export { resolveBlogCover };
 const ROOT = process.cwd();
 const DOCS_DIR = join(ROOT, "public", "docs");
 const BLOG_DIR = join(ROOT, "public", "blog");
+const RELEASE_NOTES_DIR = join(ROOT, "public", "release-notes");
 const SESSION_LIST_SLUG = "qwenpaw-developer-day-collection";
 
 export type Lang = "zh" | "en";
@@ -167,20 +170,72 @@ export function getUsagePolicy(): string {
   );
 }
 
-/** Evaluation dataset (runs list drives /evaluation/runs/[id] generation). */
-export function getEvaluationIndex(): {
-  runs: Array<{ id: string }>;
-  [key: string]: unknown;
-} {
+/**
+ * Read and validate the evaluation dataset (written by the `prebuild` hook).
+ * Mirrors the checks the client view makes, so a missing or malformed file
+ * prerenders the empty state instead of failing the build.
+ */
+function readEvaluationHistory(): History | null {
   const raw = readFileIfExists(
     join(ROOT, "public", "evaluation", "data", "index.json"),
   );
-  if (!raw) return { runs: [] };
+  if (!raw) return null;
+
+  let parsed: History;
   try {
-    return JSON.parse(raw) as { runs: Array<{ id: string }> };
+    parsed = JSON.parse(raw) as History;
   } catch {
-    return { runs: [] };
+    return null;
   }
+
+  const valid =
+    parsed.schema_version === 4 &&
+    Array.isArray(parsed.runs) &&
+    parsed.runs.every(
+      (run) =>
+        run.board?.id &&
+        Array.isArray(run.records) &&
+        ["testing", "official"].includes(run.kind),
+    );
+  return valid ? parsed : null;
+}
+
+/** Evaluation dataset (runs list drives /evaluation/runs/[id] generation). */
+export function getEvaluationIndex(): History {
+  return readEvaluationHistory() ?? { schema_version: 4, runs: [] };
+}
+
+/**
+ * Dataset inlined into `/evaluation`, so the leaderboard is in the prerendered
+ * HTML instead of appearing only after the browser fetches it.
+ */
+export function getEvaluationHistory(): History | null {
+  return readEvaluationHistory();
+}
+
+/** Just the run behind `/evaluation/runs/[id]`; the others are dead weight. */
+export function getEvaluationRun(id: string): History | null {
+  const history = readEvaluationHistory();
+  const run = history?.runs.find((entry) => entry.id === id);
+  if (!history || !run) return null;
+  return { schema_version: 4, runs: [run] };
+}
+
+/**
+ * The newest English release note, inlined so `/release-notes/` prerenders real
+ * content instead of a loading state. The view still fetches the remaining
+ * versions (and the Chinese text) in the browser.
+ */
+export function getPrerenderedReleaseNotes(): ReleaseNote[] {
+  const [latest] = RELEASE_NOTES_DATA;
+  if (!latest) return [];
+
+  const content = readFileIfExists(
+    join(RELEASE_NOTES_DIR, `${latest.version}.md`),
+  );
+  if (!content) return [];
+
+  return [{ ...latest, content }];
 }
 
 /** Site config read from public/site.config.json (falls back to defaults). */

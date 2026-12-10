@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Evaluation from "@/views/Evaluation";
 import { buildPageMetadata } from "@/lib/metadata";
+import { getEvaluationHistory } from "@/lib/content";
 
 export const metadata: Metadata = buildPageMetadata({
   title: "Evaluation",
@@ -10,5 +11,7 @@ export const metadata: Metadata = buildPageMetadata({
 });
 
 export default function EvaluationPage() {
-  return <Evaluation />;
+  // Inlined so the leaderboard is in the prerendered HTML: without it the page
+  // shows "0 records" until the browser fetches the dataset.
+  return <Evaluation initialData={getEvaluationHistory()} />;
 }

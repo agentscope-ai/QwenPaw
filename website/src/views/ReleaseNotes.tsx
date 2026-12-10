@@ -7,30 +7,40 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import rehypeRaw from "rehype-raw";
 import { ChevronDown, ChevronRight, FileText, Menu } from "lucide-react";
-import { RELEASE_NOTES_DATA } from "@/views/releaseNotesData";
+import { RELEASE_NOTES_DATA, type ReleaseNote } from "@/views/releaseNotesData";
 import { BASE_URL } from "@/lib/base-path";
 
-interface ReleaseNote {
-  version: string;
-  content: string;
-  date?: string;
-}
+type ReleaseNotesProps = {
+  /**
+   * The newest English note, read from disk at build time. Inlining it is what
+   * gives `/release-notes/` prerendered content; the remaining versions and the
+   * Chinese text are still fetched in the browser.
+   */
+  initialReleases?: ReleaseNote[];
+};
 
-export default function ReleaseNotes() {
+export default function ReleaseNotes({ initialReleases }: ReleaseNotesProps) {
   const { t, i18n } = useTranslation();
   const isZh = i18n.resolvedLanguage === "zh";
-  const [releases, setReleases] = useState<ReleaseNote[]>([]);
+  const [releases, setReleases] = useState<ReleaseNote[]>(
+    initialReleases ?? [],
+  );
   const [expandedSet, setExpandedSet] = useState<Set<number>>(
     () => new Set([0]),
   );
-  const [loading, setLoading] = useState(true);
-  const [activeVersion, setActiveVersion] = useState<string | null>(null);
+  const [loading, setLoading] = useState(!initialReleases?.length);
+  const [activeVersion, setActiveVersion] = useState<string | null>(
+    initialReleases?.[0]?.version ?? null,
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const versionRefs = useRef<Map<string, HTMLElement>>(new Map());
 
   useEffect(() => {
-    setLoading(true);
+    // Keep the prerendered notes on screen while the rest are fetched. A
+    // Chinese visitor has nothing prerendered in their language, so they still
+    // get the loading state.
+    if (isZh || !initialReleases?.length) setLoading(true);
     const base = BASE_URL.replace(/\/$/, "") || "";
 
     const fetchPromises = RELEASE_NOTES_DATA.map(
@@ -68,7 +78,7 @@ export default function ReleaseNotes() {
       }
       setLoading(false);
     });
-  }, [isZh]);
+  }, [isZh, initialReleases]);
 
   // Monitor scroll position to update active version
   useEffect(() => {
