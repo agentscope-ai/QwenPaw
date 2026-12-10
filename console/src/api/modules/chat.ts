@@ -14,7 +14,7 @@ import type {
   Session,
 } from "../types";
 
-/** Response from POST /console/upload. url = filename only; agent_id from header. */
+/** Response from POST /console/upload. `url` is the stored file path. */
 export interface ChatUploadResponse {
   url: string;
   file_name: string;
@@ -65,8 +65,11 @@ export const chatApi = {
     if (filename.startsWith("http://") || filename.startsWith("https://"))
       return filename;
     const cleaned = filename.replace(/^\/+/, "");
-    const path = `${FILES_PREVIEW}/${cleaned}`;
-    const url = getApiUrl(path);
+    // The question mark in a Windows extended-length path is part of the path.
+    const previewPath = cleaned.startsWith("\\\\?\\")
+      ? encodeURIComponent(cleaned)
+      : cleaned;
+    const url = getApiUrl(`${FILES_PREVIEW}/${previewPath}`);
 
     const token = getApiToken();
     if (token) {

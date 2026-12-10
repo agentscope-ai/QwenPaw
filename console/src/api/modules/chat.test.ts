@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { toStoredName } from "../../pages/Chat/utils";
 import { chatApi, sessionApi } from "./chat";
 
 // chat.ts uses both fetch (uploadFile) and the request wrapper (others) — mock both
@@ -57,6 +58,23 @@ describe("chatApi.filePreviewUrl", () => {
   it("strips leading / from path", () => {
     const result = chatApi.filePreviewUrl("/img.png");
     expect(result).toBe("/api/files/preview/img.png");
+  });
+
+  it.each([
+    String.raw`\\?\C:\Users\Test User\media #1\image.png`,
+    String.raw`\\?\UNC\server\share\media\image.png`,
+  ])("round-trips the Windows extended-length attachment path %s", (path) => {
+    vi.mocked(getApiToken).mockReturnValueOnce("preview-token");
+    const preview = new URL(
+      chatApi.filePreviewUrl(path),
+      "https://console.example",
+    );
+
+    expect(preview.searchParams.get("token")).toBe("preview-token");
+    expect(decodeURIComponent(preview.pathname)).toBe(
+      `/api/files/preview/${path}`,
+    );
+    expect(toStoredName(preview.href)).toBe(path);
   });
 
   it("appends ?token= param when token is present", () => {
