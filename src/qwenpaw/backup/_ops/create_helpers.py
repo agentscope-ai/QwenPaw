@@ -7,7 +7,6 @@ import json
 import logging
 import shutil
 import sqlite3
-import stat
 import tempfile
 import time
 import zipfile
@@ -57,8 +56,10 @@ def _zip_add_file(zf: zipfile.ZipFile, path, arcname: str) -> None:
     """
     path = Path(path)
     try:
-        stamp = time.localtime(path.stat().st_mtime)[:6]
+        st = path.stat()
+        stamp = time.localtime(st.st_mtime)[:6]
     except (OSError, OverflowError, ValueError):
+        st = None
         stamp = None
     if not stamp or stamp < _ZIP_EPOCH:
         stamp = _ZIP_EPOCH
@@ -66,7 +67,10 @@ def _zip_add_file(zf: zipfile.ZipFile, path, arcname: str) -> None:
         stamp = _ZIP_MAX_TIME
     info = zipfile.ZipInfo(arcname, date_time=stamp)
     info.compress_type = zf.compression
-    info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
+    if st is not None:
+        info.external_attr = (st.st_mode & 0xFFFF) << 16
+        # Parity with ZipFile.write: file_size drives automatic ZIP64.
+        info.file_size = st.st_size
     with path.open("rb") as source, zf.open(info, "w") as target:
         shutil.copyfileobj(source, target)
 
