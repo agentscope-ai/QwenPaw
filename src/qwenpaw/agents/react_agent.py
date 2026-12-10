@@ -105,6 +105,14 @@ _VIDEO_PART_REJECTION_RE = re.compile(
     r"\b(?:unknown|unexpected)\s+(?:variant|field|part|content(?: type)?)"
     r"\s*[:=]?\s*[`'\"]?(?:video_url|input_video)\b",
 )
+# Account-level video rejections. These are checked before the broader-media
+# veto below, whose "images" term otherwise matches the suggestion clause in
+# messages like "Send text or images instead" and vetoes the video fallback.
+_VIDEO_ACCOUNT_REJECTION_RE = re.compile(
+    r"video_not_available"
+    r"|\bvideo inputs? (?:isn't|isn’t|is not|are not|aren't|aren’t)"
+    r" (?:available|enabled|allowed)\b",
+)
 
 
 _GLOBAL_MEDIA_CAPABILITY_PATTERNS = (
@@ -1285,6 +1293,10 @@ class QwenPawAgent(Agent):
         error_str = " ".join(str(exc).lower().split())
         # Schema errors can list image/audio parts as accepted alternatives.
         if _VIDEO_PART_REJECTION_RE.search(error_str):
+            return True
+        # Explicit account-level video rejections name video only; check them
+        # before the broader-media veto, which their suggestion clauses trip.
+        if _VIDEO_ACCOUNT_REJECTION_RE.search(error_str):
             return True
         # Broader rejections must retain the existing media-free fallback.
         if re.search(
