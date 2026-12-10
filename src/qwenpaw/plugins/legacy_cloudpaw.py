@@ -210,10 +210,10 @@ async def _stop_agent(manager: Any, agent_id: str) -> None:
     ]
     current = manager.agents.get(agent_id)
     for workspace in ([current] if current is not None else []) + retired:
-        tracker = getattr(workspace, "sessions", None)
-        if tracker is not None:
-            active = await tracker.snapshot_active_tasks(owner=workspace)
-            if not await tracker.wait_tasks_done(
+        sessions = getattr(workspace, "sessions", None)
+        if sessions is not None:
+            active = await sessions.snapshot_active_tasks(owner=workspace)
+            if not await sessions.wait_tasks_done(
                 list(active.values()),
                 timeout=CONNECTION_STOP_SECONDS,
             ):

@@ -593,6 +593,8 @@ class FeishuDriver(SharedResponseDriver):
                 )
             final = operation == "stream.end"
             text = self._text(params)
+            if final and not text:
+                text = resource.get("text", "")
             if not await platform.update_stream(
                 resource,
                 text,

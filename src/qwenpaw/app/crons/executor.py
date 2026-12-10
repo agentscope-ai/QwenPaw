@@ -342,8 +342,8 @@ class CronExecutor:
                 )
 
         async def _run_tracked() -> None:
-            tracker = getattr(self._workspace, "sessions", None)
-            if _chat_spec is None or tracker is None:
+            sessions = getattr(self._workspace, "sessions", None)
+            if _chat_spec is None or sessions is None:
                 async with aclosing(_run()) as events:
                     async for _ in events:
                         pass
@@ -364,7 +364,7 @@ class CronExecutor:
                     async for event in events:
                         yield _to_sse(event)
 
-            run = tracker.start_if_idle(
+            run = sessions.start_if_idle(
                 _chat_spec.id,
                 RunRequest(
                     None,

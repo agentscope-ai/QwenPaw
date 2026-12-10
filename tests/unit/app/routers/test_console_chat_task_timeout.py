@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -387,8 +386,12 @@ async def test_chat_task_is_tracked_and_reconnectable(
         yield message_sse
         buffered.set()
         await release.wait()
-        terminal = {f"object": f"response", f"status": f"completed"}
-        yield f"data: {json.dumps(terminal)}\n\n"
+        from qwenpaw.app.sessions.runtime import current_run
+        from qwenpaw.schemas import Event, RunStatus
+
+        terminal = Event(object="response", status=RunStatus.Completed)
+        current_run.get().observe_response(terminal)
+        yield f"data: {terminal.model_dump_json()}\n\n"
 
     console_workspace.console_channel.stream_one = _controlled_stream
 

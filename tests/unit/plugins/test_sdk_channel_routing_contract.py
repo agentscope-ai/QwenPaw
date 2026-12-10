@@ -249,6 +249,56 @@ async def test_retry_does_not_drop_fresh_message_in_the_same_batch(
         ]
 
 
+async def test_commands_in_one_group_batch_keep_their_own_bodies_and_routes(
+    tmp_path,
+    monkeypatch,
+):
+    async with PluginTestHost(tmp_path / "host") as host:
+        ctx = await setup(host, tmp_path)
+        workspace = await host._workspace("test")
+        try:
+            stop = incoming("/stop", "idle-stop")
+            await receive_batch(host, monkeypatch, stop)
+            await receive_batch(
+                host,
+                monkeypatch,
+                incoming("/steer idle", "idle-steer"),
+                incoming("hold-first", "first"),
+                incoming("  /QUEUE\n/stop", "second"),
+                incoming("/interrupt   ", "invalid"),
+            )
+            await receive_batch(
+                host,
+                monkeypatch,
+                incoming("/steer idle", "idle-steer"),
+                incoming("/interrupt   ", "invalid"),
+            )
+            await receive_batch(host, monkeypatch, stop)
+            sent = ctx.storage.read_json("sent.json", [])
+            assert [row["text"] for row in sent] == [
+                "There is no active task for this command.",
+                "There is no active task for this command.",
+                "Usage: /interrupt <message>",
+            ]
+            assert all(row["target"] == "target:allowed-name" for row in sent)
+        finally:
+            ctx.storage.write_json("release.json", True)
+        assert await workspace.sessions.wait_all_done(2)
+        assert ctx.storage.read_json("model-finished.json", []) == [
+            "hold-first",
+            "/stop",
+        ]
+        starts = [
+            event
+            for event in ctx.storage.read_json("events.json", [])
+            if event["phase"] == "start"
+        ]
+        assert [event["message_ids"] for event in starts] == [
+            ["first"],
+            ["second"],
+        ]
+
+
 async def test_channel_rejects_new_input_during_workspace_shutdown(
     tmp_path,
     monkeypatch,
@@ -324,9 +374,7 @@ async def test_serialized_group_input_retains_acl_and_native_reply(tmp_path):
                 ),
             },
         )
-        assert (
-            await workspace.deliver(denied)
-        ).reason == "unauthorized_source"
+        assert (await workspace.deliver(denied)).reason == "access_denied"
         assert ctx.storage.read_json("model-finished.json", []) == [
             "group input",
         ]
@@ -426,7 +474,7 @@ async def test_shared_group_batch_keeps_each_author_on_the_same_thread(
             await receive_batch(
                 host,
                 monkeypatch,
-                message("alice correction", "second", "alice"),
+                message("/steer alice correction", "second", "alice"),
                 message("bob followup", "third", "bob"),
             )
         finally:
@@ -583,11 +631,21 @@ async def test_sender_image_buffer_does_not_leak_into_same_session_peer(
                 session_scope="sender",
             ),
         )
-        await asyncio.sleep(0.05)
+        workspace = await host._workspace("test")
+        assert await workspace.channel_manager._queue_manager.drain(
+            CHANNEL,
+            timeout=2,
+        )
         assert ctx.storage.read_json("model.json", []) == []
         await host.receive_channel(
             CHANNEL,
-            incoming("bob-text", "bob-text", sender="bob", scope="sender"),
+            incoming(
+                "bob-text",
+                "bob-text",
+                sender="alice",
+                acl="bob",
+                scope="sender",
+            ),
         )
         await wait_for(
             lambda: len(ctx.storage.read_json("model-finished.json", [])) == 1,
@@ -598,6 +656,7 @@ async def test_sender_image_buffer_does_not_leak_into_same_session_peer(
                 "alice-text",
                 "alice-text",
                 sender="alice",
+                acl="alice",
                 scope="sender",
             ),
         )

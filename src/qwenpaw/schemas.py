@@ -9,6 +9,7 @@ event types.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union, TYPE_CHECKING
 from uuid import uuid4
@@ -95,9 +96,20 @@ class _ContentBase(BaseModel):
         return self
 
 
+@dataclass(eq=False)
+class TextSegment:
+    """Live delivery validity shared by snapshots of one assistant segment."""
+
+    superseded: bool = False
+
+    def __deepcopy__(self, memo):
+        return self
+
+
 class TextContent(_ContentBase):
     type: ContentType = ContentType.TEXT
     text: str = ""
+    _segment: TextSegment | None = PrivateAttr(default=None)
 
 
 class ImageContent(_ContentBase):
@@ -210,6 +222,7 @@ def _coerce_content_item(item: Any) -> Any:
 
 class Message(BaseModel):
     model_config = ConfigDict(extra="allow")
+    _segment: TextSegment | None = PrivateAttr(default=None)
 
     id: str = Field(default_factory=lambda: uuid4().hex)
     type: MessageType = MessageType.MESSAGE
@@ -277,6 +290,7 @@ class AgentRequest(BaseModel):
     )
     _channel_actor_unknown: bool = PrivateAttr(default=False)
     _channel_control: bool = PrivateAttr(default=False)
+    _channel_command_parsed: bool = PrivateAttr(default=False)
     _run_id: str | None = PrivateAttr(default=None)
     _background_tool_results: BackgroundToolResults | None = PrivateAttr(
         default=None,
@@ -290,6 +304,7 @@ class AgentRequest(BaseModel):
             "_channel_control_state" in value
             or "_channel_actor_unknown" in value
             or "_channel_control" in value
+            or "_channel_command_parsed" in value
             or "_background_tool_results" in value
             or "_run_id" in value
             or "_run_inbox" in value
@@ -301,6 +316,7 @@ class AgentRequest(BaseModel):
             value.pop("_run_id", None)
             value.pop("_run_inbox", None)
             value.pop("_channel_control", None)
+            value.pop("_channel_command_parsed", None)
         return value
 
 

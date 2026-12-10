@@ -200,13 +200,14 @@ def _collect_tile_groups(msgs: list | None) -> dict[int, str]:
                 # The marker carries the tile index so the blocks stay
                 # distinguishable; the group is the part before it.
                 groups[id(source)] = name.rsplit(":", 1)[0]
-            output = (
-                block.get("output")
-                if isinstance(block, dict)
-                else getattr(block, "output", None)
-            )
-            if isinstance(output, list):
-                visit(output)
+            for block_key in ("output", "hint"):
+                nested = (
+                    block.get(block_key)
+                    if isinstance(block, dict)
+                    else getattr(block, block_key, None)
+                )
+                if isinstance(nested, list):
+                    visit(nested)
 
     for msg in msgs:
         content = getattr(msg, "content", None)

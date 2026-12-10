@@ -287,6 +287,10 @@ class SystemCommandException(AgentRuntimeErrorException):
         super().__init__("SYSTEM_COMMAND_ERROR", message, details)
 
 
+class ReplyDeliveryError(RuntimeError):
+    """A native reply could not be delivered after publication."""
+
+
 class ChannelError(ExternalServiceException):
     """Exception raised for channel communication errors."""
 

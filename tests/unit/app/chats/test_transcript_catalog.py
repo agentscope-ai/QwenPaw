@@ -192,6 +192,22 @@ def test_catalog_initialization_failure_closes_connection(
             connection.close()
 
 
+def test_catalog_preserves_newer_database(tmp_path: Path) -> None:
+    path = tmp_path / "transcript_catalog.db"
+    TranscriptCatalog(tmp_path).close()
+    with closing(sqlite3.connect(path)) as connection, connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA user_version=2")
+
+    with pytest.raises(ValueError, match="unsupported transcript catalog"):
+        TranscriptCatalog(tmp_path)
+
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+
+
 def test_catalog_recovers_pristine_database_after_interrupted_registration(
     tmp_path: Path,
 ) -> None:

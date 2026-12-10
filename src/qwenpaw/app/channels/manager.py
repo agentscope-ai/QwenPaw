@@ -541,29 +541,26 @@ def instantiate_channel(
 
 
 def _split_batch(channel: BaseChannel, batch: List[Any]) -> List[List[Any]]:
-    """Group adjacent messages with the same ACL identity and reply destination.
-
-    A shared-session group chat (``share_session_in_group=True``) routes
-    every member to the same queue key, so a drained batch can hold
-    messages from different senders. Merging those would concatenate all
-    senders' content while keeping only the first sender's
-    ``acl_sender_id``, letting one member's message be judged by another
-    member's access-control decision. Grouping first keeps the original
-    intent (merge one sender's rapid-fire messages) without ever merging
-    across senders. Arrival order is preserved.
-    """
+    """Merge pending uploads with their caption and admit each command separately."""
     groups: List[List[Any]] = []
     current_identity = None
     for payload in batch:
-        identity = (
-            channel._acl_identity(payload),
-            channel.reply_scope(payload),
-        )
-        if groups and identity == current_identity:
+        if (
+            channel._extract_query_from_payload(payload)
+            .lstrip()
+            .startswith("/")
+        ):
+            groups.append([payload])
+            current_identity = None
+            continue
+        identity = channel._message_debounce_key(payload)
+        if identity == current_identity:
             groups[-1].append(payload)
         else:
             groups.append([payload])
-            current_identity = identity
+        current_identity = (
+            identity if channel._waits_for_caption(payload) else None
+        )
     return groups
 
 

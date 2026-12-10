@@ -3721,7 +3721,7 @@ describe("ChatPage coverage", () => {
   });
 
   it.each(["running", "paused"] as const)(
-    "rechecks a %s queue after a pending idle status result",
+    "rechecks a peer's %s queue after a pending idle status result",
     async (queueState) => {
       const chatId = "33322222-2222-4222-8222-222222222222";
       let resolveStatus!: (value: { status: "idle" }) => void;
@@ -3744,6 +3744,8 @@ describe("ChatPage coverage", () => {
       act(() => {
         store.enqueue(chatId, { text: "already queued", agentId: "default" });
         store.setRunState(chatId, queueState);
+        // The sender tab has not received the peer's persisted queue yet.
+        useMessageQueueStore.setState({ queues: {}, runStates: {} });
       });
       let result: unknown;
       await act(async () => {
@@ -3913,8 +3915,11 @@ describe("ChatPage coverage", () => {
         expect.any(String),
         [{ type: "text", text: "B" }],
         "default",
-        expect.anything(),
-        "previous-run",
+        {
+          intent: "auto",
+          approvalLevel: expect.anything(),
+          duringRunId: "previous-run",
+        },
       );
     } finally {
       accept?.();
@@ -3943,52 +3948,79 @@ describe("ChatPage coverage", () => {
     expect(mockSubmitChatInput).not.toHaveBeenCalled();
   });
 
-  it("sends a busy chat's full plugin payload when its background queue drains", async () => {
-    const chatId = "75590000-0000-4000-8000-00000000000c";
-    chatExtensions.addRequestPayloadTransform("test-plugin", {
-      id: "capabilities",
-      transform: ({ payload }) => ({
-        ...payload,
-        request_context: { ui_capabilities: { openui: "v1" } },
-        user_prompt_params: { language: "fr" },
-      }),
-    });
-    mockHoldOwnershipLock.mockResolvedValue(undefined);
-    mockGetChatStatus.mockResolvedValue({ status: "running" });
-    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
-    await screen.findByTestId("chat-ui");
-    await act(async () => {
-      await capturedOptions.sender.beforeSubmit({ query: "follow up" });
-    });
-    const [item] = useMessageQueueStore.getState().getDispatchQueue(chatId);
-    expect(item).toMatchObject({ status: "pending", text: "follow up" });
-    expect(mockSubmitChatInput).not.toHaveBeenCalled();
+  it.each(["plugin", "composer", "biz_params"])(
+    "preserves %s request options when a busy chat drains",
+    async (source) => {
+      const chatId = "75590000-0000-4000-8000-00000000000c";
+      if (source === "plugin")
+        chatExtensions.addRequestPayloadTransform("test-plugin", {
+          id: "capabilities",
+          transform: ({ payload }) => ({
+            ...payload,
+            request_context: { ui_capabilities: { openui: "v1" } },
+            user_prompt_params: { language: "fr" },
+          }),
+        });
+      mockHoldOwnershipLock.mockResolvedValue(undefined);
+      mockGetChatStatus.mockResolvedValue({
+        status: "running",
+        run_id: "active",
+      });
+      renderWithProviders(<ChatPage />, {
+        initialEntries: [`/chat/${chatId}`],
+      });
+      await screen.findByTestId("chat-ui");
+      await act(async () => {
+        await capturedOptions.sender.beforeSubmit({
+          query: "follow up",
+          ...(source === "composer" && {
+            context: { ui_capabilities: { openui: "v1" } },
+          }),
+          ...(source !== "plugin" && {
+            biz_params: {
+              user_prompt_params: { language: "fr" },
+              ...(source === "biz_params" && {
+                request_context: {
+                  ui_capabilities: { openui: "v1" },
+                  approval_level: "OFF",
+                },
+              }),
+            },
+          }),
+        });
+      });
+      const [item] = useMessageQueueStore.getState().getDispatchQueue(chatId);
+      expect(item).toMatchObject({ status: "pending", text: "follow up" });
+      expect(mockSubmitChatInput).not.toHaveBeenCalled();
 
-    vi.mocked(fetch).mockImplementation(async () =>
-      Response.json({ status: "idle", messages: [] }),
-    );
-    await act(async () => startBackgroundQueue(chatId, "test-session", chatId));
-    const posts = vi
-      .mocked(fetch)
-      .mock.calls.filter(
-        ([url, init]) =>
-          String(url).endsWith("/console/chat") && init?.method === "POST",
+      vi.mocked(fetch).mockImplementation(async () =>
+        Response.json({ status: "idle", messages: [] }),
       );
-    expect(posts).toHaveLength(1);
-    expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
-      request_context: {
-        ui_capabilities: { openui: "v1" },
-        approval_level: "standard",
-      },
-      user_prompt_params: { language: "fr" },
-      input: [
-        {
-          content: [{ text: "follow up" }],
-          metadata: { qwenpaw_client_message_id: item.clientMessageId },
+      await act(async () =>
+        startBackgroundQueue(chatId, "test-session", chatId),
+      );
+      const posts = vi
+        .mocked(fetch)
+        .mock.calls.filter(
+          ([url, init]) =>
+            String(url).endsWith("/console/chat") && init?.method === "POST",
+        );
+      expect(posts).toHaveLength(1);
+      expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
+        request_context: {
+          ui_capabilities: { openui: "v1" },
+          approval_level: "standard",
         },
-      ],
-    });
-  });
+        user_prompt_params: { language: "fr" },
+        input: [
+          {
+            content: [{ text: "follow up" }],
+            metadata: { qwenpaw_client_message_id: item.clientMessageId },
+          },
+        ],
+      });
+    },
+  );
 
   it("submits an edited queue draft through the SDK when a plugin transforms requests", async () => {
     const chatId = "75590000-0000-4000-8000-00000000000c";
@@ -4097,8 +4129,11 @@ describe("ChatPage coverage", () => {
         { type: "file", file_url: "/files/race.txt", file_name: "race.txt" },
       ],
       "default",
-      "standard",
-      "previous-run",
+      {
+        intent: "auto",
+        approvalLevel: "standard",
+        duringRunId: "previous-run",
+      },
     );
     expect(mockRuntimeSubmit).not.toHaveBeenCalled();
     expect(localStorage.getItem(storageKey)).toBeNull();
@@ -4134,8 +4169,7 @@ describe("ChatPage coverage", () => {
       expect.any(String),
       [{ type: "text", text: "late supplement" }],
       "default",
-      "standard",
-      "old",
+      { intent: "auto", approvalLevel: "standard", duringRunId: "old" },
     );
     expect(useMessageQueueStore.getState().getQueue(chatId)).toMatchObject([
       { text: "late supplement", hostInput: "paused" },

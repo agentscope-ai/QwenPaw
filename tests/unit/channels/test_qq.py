@@ -1236,18 +1236,9 @@ async def test_stream_slices_extend_the_delivered_prefix(
     }
 
 
-@pytest.mark.parametrize("first_operation", ["delta", "end"])
-@pytest.mark.parametrize("status", [400, 500])
-async def test_host_falls_back_only_when_qq_rejects_opening(
-    native_driver,
-    monkeypatch,
-    caplog,
-    first_operation,
-    status,
-):
-    driver, peer, identity, server = native_driver
-    proxy_logger = IsolatedChannelProxy.__module__
-    caplog.set_level(logging.INFO, logger=proxy_logger)
+@pytest.fixture
+def host_proxy(native_driver, monkeypatch):
+    driver, peer, identity, _ = native_driver
     driver._config["streaming_enabled"] = True
     code_root = ROOT / "plugins" / "channel" / "qq"
     descriptor_path = code_root / "channel.json"
@@ -1280,6 +1271,22 @@ async def test_host_falls_back_only_when_qq_rejects_opening(
         "health_snapshot",
         lambda: {"state": "ready", "platform_state": "connected", **identity},
     )
+    return proxy
+
+
+@pytest.mark.parametrize("first_operation", ["delta", "end"])
+@pytest.mark.parametrize("status", [400, 500])
+async def test_host_falls_back_only_when_qq_rejects_opening(
+    native_driver,
+    host_proxy,
+    caplog,
+    first_operation,
+    status,
+):
+    _, peer, identity, server = native_driver
+    proxy = host_proxy
+    proxy_logger = IsolatedChannelProxy.__module__
+    caplog.set_level(logging.INFO, logger=proxy_logger)
     handle = await open_route(peer, identity, message_id="original-msg")
     meta = {"response_handle": handle}
     args = (None, handle, None, meta, "message")
@@ -1306,6 +1313,17 @@ async def test_host_falls_back_only_when_qq_rejects_opening(
         ]
         assert rows()[-1]["body"]["markdown"] == {"content": "full answer"}
         assert meta["_isolated_streams"] == {}
+        # A sealed draft without an open card remains in history only.
+        sealed = SimpleNamespace(metadata={"segment_end": "steering"})
+        await proxy.on_streaming_end(
+            None,
+            handle,
+            sealed,
+            meta,
+            "message",
+            "superseded draft",
+        )
+        assert len(rows()) == 2
     fallback_logs = [
         (record.levelno, record.message)
         for record in caplog.records
@@ -1322,6 +1340,93 @@ async def test_host_falls_back_only_when_qq_rejects_opening(
                 f"using non-streaming reply path",
             ),
         ]
+
+
+async def test_steering_closes_qq_card_with_only_its_dispatched_prefix(
+    native_driver,
+    host_proxy,
+    monkeypatch,
+):
+    from agentscope.event import EventType
+    from qwenpaw.app.channels import isolated_proxy
+    from qwenpaw.runtime.envelope import Envelope
+    from qwenpaw.schemas import AgentRequest, Message, TextContent
+
+    _, peer, identity, server = native_driver
+    server.reject_prefix_rewrites = True
+    handle = await open_route(peer, identity, message_id="original-msg")
+    meta = {"response_handle": handle}
+    request = AgentRequest(session_id="one", user_id="alice")
+    envelope = Envelope(session_id="one")
+    host_proxy._STREAM_DELTA_MIN_INTERVAL_S = 0
+    now = 10.0
+    monkeypatch.setattr(
+        isolated_proxy,
+        "time",
+        SimpleNamespace(monotonic=lambda: now),
+    )
+    preview_sent, suffix_pending = asyncio.Event(), asyncio.Event()
+    release, suffix_settled = asyncio.Event(), asyncio.Event()
+    original = host_proxy._send_operation
+
+    async def send(target, meta, operation, **fields):
+        body = fields.get("accumulated_text", "")
+        if operation == "stream.delta" and body.endswith("not yet sent"):
+            suffix_pending.set()
+            await release.wait()
+        result = await original(target, meta, operation, **fields)
+        if operation == "stream.delta":
+            if body == "stock":
+                preview_sent.set()
+            elif body.endswith("not yet sent"):
+                suffix_settled.set()
+        return result
+
+    monkeypatch.setattr(host_proxy, "_send_operation", send)
+
+    async def emit(kind, text="", block="stock"):
+        event = SimpleNamespace(type=kind, block_id=block, delta=text)
+        async for output in envelope.translate_event(event):
+            await enqueue(output)
+
+    try:
+        async with asyncio.timeout(3):
+            async with host_proxy._native_reply_sender(
+                request,
+                handle,
+                meta,
+            ) as enqueue:
+                await emit(EventType.TEXT_BLOCK_DELTA, "stock")
+                await preview_sent.wait()
+                now += 1
+                await emit(EventType.TEXT_BLOCK_DELTA, " not yet sent")
+                await suffix_pending.wait()
+                await emit(EventType.TEXT_BLOCK_END)
+                boundary = [
+                    event async for event in envelope.close_input_segment()
+                ]
+                correction = Message(
+                    role="user",
+                    object="message",
+                    content=[TextContent(text="dinner?")],
+                ).completed()
+                envelope.publish_input_boundary("hint", boundary)
+                envelope.publish_steer("hint", correction)
+                release.set()
+                await suffix_settled.wait()
+                await emit(EventType.HINT_BLOCK, block="hint")
+                await emit(EventType.TEXT_BLOCK_DELTA, "dinner", block="meal")
+                await emit(EventType.TEXT_BLOCK_END, block="meal")
+                async for output in envelope.finalize():
+                    await enqueue(output)
+    finally:
+        release.set()
+        await host_proxy._stop_stream_flushes(meta)
+
+    assert [
+        (row["body"]["content_raw"], row["body"]["input_state"])
+        for row in server.api_rows()
+    ] == [("stock", 1), ("stock", 10), ("dinner", 1), ("dinner", 10)]
 
 
 @pytest.mark.parametrize(
@@ -1836,3 +1941,83 @@ async def test_slice_without_recorded_stream_type_still_streams(native_driver):
     )
     assert delta["state"] == "acknowledged"
     assert [row["body"]["index"] for row in server.api_rows()] == [0]
+
+
+async def test_stopped_run_closes_qq_preview_without_a_model_final(
+    native_driver,
+    host_proxy,
+    monkeypatch,
+):
+    from agentscope.event import EventType
+    from qwenpaw.app.sessions.registry import SessionRegistry
+    from qwenpaw.app.sessions.runtime import RunRequest
+    from qwenpaw.runtime.envelope import Envelope
+    from qwenpaw.schemas import AgentRequest
+
+    _, peer, identity, server = native_driver
+    handle = await open_route(peer, identity, message_id="stock")
+    request = AgentRequest(session_id="one", user_id="alice")
+    meta = {"response_handle": handle}
+    preview, pending, release, cancelled = (asyncio.Event() for _ in range(4))
+    original = host_proxy._send_operation
+
+    async def send(target, meta, operation, **fields):
+        text = fields.get("accumulated_text", "")
+        if operation == "stream.delta":
+            if text == "stock":
+                result = await original(target, meta, operation, **fields)
+                # Allow a second preview without depending on elapsed time.
+                meta["_isolated_streams"]["message"]["last_preview_at"] = None
+                preview.set()
+                return result
+            pending.set()
+            await release.wait()
+        return await original(target, meta, operation, **fields)
+
+    monkeypatch.setattr(host_proxy, "_send_operation", send)
+    host_proxy._STREAM_DELTA_MIN_INTERVAL_S = 0
+
+    async def execute(_):
+        yield 'data: {"object":"response","status":"in_progress"}\n\n'
+        envelope = Envelope(session_id="one")
+        async with host_proxy._native_reply_sender(
+            request,
+            handle,
+            meta,
+        ) as enqueue:
+            try:
+                for text in ("stock", " suffix"):
+                    async for event in envelope.translate_event(
+                        SimpleNamespace(
+                            type=EventType.TEXT_BLOCK_DELTA,
+                            block_id="one",
+                            delta=text,
+                        ),
+                    ):
+                        await enqueue(event)
+                    await preview.wait()
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+    registry = SessionRegistry()
+    run = registry.start_if_idle("one", RunRequest(request, execute))
+    try:
+        async with asyncio.timeout(3):
+            await pending.wait()
+            assert registry.begin_stop("one", run.run_id) is run
+            run.cancel("user")
+            await cancelled.wait()
+            assert registry.active_run("one") is run
+            release.set()
+            await run.wait()
+    finally:
+        release.set()
+        run.cancel("test cleanup")
+        await asyncio.wait_for(run.wait(), 3)
+    assert run.outcome == "cancelled"
+    assert [
+        (row["body"]["content_raw"], row["body"]["input_state"])
+        for row in server.api_rows()
+    ] == [("stock", 1), ("stock", 10)]
+    assert not meta["_isolated_streams"] and not host_proxy._stream_flush_tasks

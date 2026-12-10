@@ -117,6 +117,8 @@ def update(
     ident=1,
     is_topic=True,
     is_forum=False,
+    text="hello",
+    entities=(),
 ):
     chat = {
         "id": -100 if chat_type != "private" else 42,
@@ -134,7 +136,8 @@ def update(
             "username": "human",
         },
         "chat": chat,
-        "text": "hello",
+        "text": text,
+        "entities": list(entities),
     }
     if topic:
         message["message_thread_id"] = topic
@@ -147,6 +150,41 @@ async def receive(value, **kwargs):
     driver, peer, _, app = value
     await app.handlers[0].callback(update(**kwargs), NS(bot=app.bot))
     return peer.batches[-1]["events"][0]
+
+
+async def test_addressed_group_command_only_reaches_its_recipient(telegram):
+    _, peer, _, app = telegram
+    body = " Compare @testbot with the original."
+    for index, (prefix, recipient) in enumerate(
+        [("", "otherbot"), ("", "TestBot"), ("@testbot ", "TestBot")],
+        1,
+    ):
+        token = f"/steer@{recipient}"
+        await app.handlers[0].callback(
+            update(
+                chat_type="supergroup",
+                ident=index,
+                text=prefix + token + body,
+                entities=[
+                    {
+                        "offset": len(prefix),
+                        "length": len(token),
+                        "type": "bot_command",
+                    },
+                    {
+                        "offset": len(prefix + token) + 9,
+                        "length": 8,
+                        "type": "mention",
+                    },
+                ],
+            ),
+            NS(bot=app.bot),
+        )
+    events = [event for batch in peer.batches for event in batch["events"]]
+    assert [event["content_parts"][0]["text"] for event in events] == [
+        "/steer" + body,
+        "/steer" + body,
+    ]
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from itertools import count
 from weakref import WeakValueDictionary
 
+from ...utils.io_utils import run_async_to_completion
+from ...tool_calls._context import CancelReason
 from ..._session_request import session_storage_identity
 from ...runtime.session_input import InputReceipt, InputSource, SessionInput
 from ..replay_snapshot import ReplayPrefix
@@ -38,6 +40,14 @@ def _steer_content_digest(envelope):
             json.dumps(wire, sort_keys=True).encode(),
         ).digest()
     return None
+
+
+async def _release_routes(discarded):
+    for work, outcome in discarded:
+        try:
+            await work.discard(outcome, work.receipt)
+        except Exception:
+            logger.exception("Failed to release unused channel response")
 
 
 class RunUnavailableError(ValueError):
@@ -143,8 +153,6 @@ class SessionRegistry:
 
     async def stream_direct(self, workspace, request, execute, wait_ready):
         """Register a direct caller with its existing chat and preserve typed output."""
-        from ...utils.io_utils import run_async_to_completion
-
         channel = getattr(request, "channel", "") or ""
         chat_id = None
         if workspace.chat_manager:
@@ -256,12 +264,16 @@ class SessionRegistry:
         self._forget_replay(session.chat_id)
         session.active = run
         self._sessions[session.chat_id] = session
+        if run.inbox:
+            for waiting in session.pending:
+                if waiting.passive and waiting.receipt.status == "pending":
+                    run.offer_notice(waiting)
         self._last_start = datetime.now(timezone.utc)
         if delayed:
             work.receipt.status = "claimed"
-        if work.send_now_ready is not None:
-            work.receipt.disposition = "started"
             work.receipt.run_id = run.run_id
+            if work.receipt.disposition == "interrupt_accepted":
+                work.receipt.disposition = "started"
 
         def finished(task):
             # Also runs when cancelled before the coroutine's first turn.
@@ -275,40 +287,53 @@ class SessionRegistry:
         return run
 
     async def _settle(self, session, run, outcome):
-        from ...utils.io_utils import run_async_to_completion
-
+        run.settling = True
+        if run.inbox and not run.inbox.closed:
+            run.inbox.release()
         discarded = []
         if not run.used_route and run.request.discard:
             discarded.append((run.request, "cancelled"))
+        cleanup = None
         while True:
+            if run.tool_cleanup is not cleanup:
+                cleanup = run.tool_cleanup
+                try:
+                    await run_async_to_completion(cleanup)
+                except (Exception, asyncio.CancelledError):
+                    logger.exception("Foreground tools did not stop")
+                    run.pending_on_stop = "discard"
+                    for waiting in session.pending:
+                        if (
+                            not waiting.passive
+                            and waiting.receipt.status == "pending"
+                        ):
+                            waiting.receipt.status = "failed"
+                            waiting.receipt.reason = "previous_stop_failed"
+                    if run.successor:
+                        work = run.successor
+                        run.successor = None
+                        work.receipt.status = "failed"
+                        work.receipt.reason = "previous_stop_failed"
+                        session.pending.appendleft(work)
             discarded.extend(session.reconcile(run, outcome))
             if not discarded:
                 break
 
-            async def release():
-                for work, status in discarded:
-                    try:
-                        await work.discard(status)
-                    except Exception:
-                        logger.exception(
-                            "Failed to release unused channel response",
-                        )
-
             try:
-                await run_async_to_completion(release())
+                await run_async_to_completion(_release_routes(discarded))
             except asyncio.CancelledError:
                 run.stopping = True
             discarded.clear()
-        outcome = "cancelled" if run.stopping else outcome
+        if run.stopping:
+            outcome = run.outcome or "cancelled"
         run.close(outcome)
         if run.used_route and session.chat_id not in self._closing_chats:
             self._retain_replay(session.chat_id, run.events)
         if run.request.receipt is not None:
             self._archive_receipt(run.request.envelope)
-        work = run.next_console_input
-        if work is None and session.pending:
-            work = session.pending.popleft()
-            work.leave_backlog()
+        work, run.successor = run.successor, None
+        if work is None:
+            work = session.take_next_run()
         if work is not None:
             try:
                 self._launch(session, work, delayed=True)
@@ -317,17 +342,17 @@ class SessionRegistry:
             except Exception:
                 logger.exception("Could not launch queued run")
                 run.stopping = True
+                run.pending_on_stop = "discard"
                 work.receipt.status = "failed"
                 work.receipt.reason = "start_failed"
                 session.pending.appendleft(work)
                 # Keep the old owner until all remaining native routes settle.
-                for pending, status in session.reconcile(run, "failed"):
-                    try:
-                        await run_async_to_completion(pending.discard(status))
-                    except (Exception, asyncio.CancelledError):
-                        logger.exception(
-                            "Failed to release unused channel response",
-                        )
+                try:
+                    await run_async_to_completion(
+                        _release_routes(session.reconcile(run, "failed")),
+                    )
+                except asyncio.CancelledError:
+                    pass
         self._retire(session)
 
     def _retire(self, session):
@@ -350,9 +375,46 @@ class SessionRegistry:
             # Only a retry of the exact input waits for its durable write.
             async with run.inbox.lock:
                 pass
+        run = self.active_run(envelope.session_id)
+        session = self._sessions.get(envelope.session_id)
+        settled = session.take_settled_inputs() if session else []
+        previous = run.successor if run else None
+        prior_receipt = work.receipt
         receipt, queue = self._admit(work, subscribe, start_only)
-        if receipt is work.receipt and receipt.disposition != "rejected":
+        accepted = (
+            receipt is work.receipt
+            and receipt is not prior_receipt
+            and receipt.disposition != "rejected"
+        )
+        if accepted:
             self._remember(envelope, receipt)
+            if receipt.disposition == "interrupt_accepted" and previous:
+                previous.receipt.status = "cancelled"
+                previous.receipt.reason = "superseded"
+                previous.leave_backlog()
+                self._archive_receipt(previous.envelope)
+                if previous.discard:
+                    settled.append((previous, "cancelled"))
+        stopping = accepted and receipt.disposition == "stopped"
+        if settled or stopping:
+
+            async def finish_admission():
+                await _release_routes(settled)
+                if stopping:
+                    await run.wait()
+                    if run.tool_cleanup and (
+                        run.tool_cleanup.cancelled()
+                        or run.tool_cleanup.exception()
+                    ):
+                        receipt.status, receipt.reason = (
+                            "failed",
+                            "stop_failed",
+                        )
+                    else:
+                        receipt.status = "completed"
+                    self._archive_receipt(envelope)
+
+            await run_async_to_completion(finish_admission())
         return receipt, queue
 
     @staticmethod
@@ -395,29 +457,45 @@ class SessionRegistry:
             and not envelope.expected_run_id
             and envelope.submitted_during_run_id
             and envelope.source.channel == work.channel_id == "console"
-            and envelope.intent == "auto"
             and (envelope.session_id, envelope.submitted_during_run_id)
             in self._stopped_console_runs
         ):
             if session is None:
                 session = self._new_session(envelope.session_id)
                 self._sessions[envelope.session_id] = session
+            if (
+                len(session.pending) + len(session.paused)
+                >= session.max_pending
+            ):
+                receipt.reason = "inbox_full"
+                return receipt, None
             receipt.disposition = "followup_queued"
             session.park_console_input(work)
             return receipt, None
-        if not self.active_run(envelope.session_id):
-            if self._at_run_capacity():
-                receipt.reason = "capacity"
-                return receipt, None
-            if session is None:
-                session = self._new_session(envelope.session_id)
+        if session is None:
+            session = self._new_session(envelope.session_id)
         reason = session.admit(work, start_only)
+        if receipt.disposition == "started" and self._at_run_capacity():
+            receipt.disposition = "rejected"
+            reason = "capacity"
         if reason:
+            if (
+                envelope.intent in ("stop", "steer")
+                and envelope.source.channel != "console"
+            ):
+                return self.reject_targeted_input(envelope, reason), None
             receipt.reason = reason
             return receipt, None
         receipt.status = "pending"
         queue = None
-        if session.active is None:
+        if receipt.disposition == "stopped":
+            session.active.pending_on_stop = "continue"
+            session.active.stop(CancelReason.USER)
+        elif receipt.disposition == "interrupt_accepted":
+            self._interrupt(session, work)
+        elif work.passive:
+            self._sessions[session.chat_id] = session
+        elif session.active is None:
             try:
                 run = self._launch(session, work)
             except Exception:
@@ -442,8 +520,6 @@ class SessionRegistry:
 
     async def admit_turn_input(self, work, turn_id, content):
         """Admit an exact Console input and acknowledge its durable receipt."""
-        from ...utils.io_utils import run_async_to_completion
-
         envelope = work.envelope
         run = self.active_run(envelope.session_id)
         if (
@@ -456,6 +532,10 @@ class SessionRegistry:
             raise ValueError("no_active_turn")
         envelope.expected_run_id = run.run_id
         control = run.inbox
+
+        retired = self._sessions[envelope.session_id].take_settled_inputs()
+        if retired:
+            await run_async_to_completion(_release_routes(retired))
 
         async def record():
             if control.unavailable:
@@ -599,38 +679,48 @@ class SessionRegistry:
         work.receipt = item.receipt
         return work
 
-    def send_console_input_now(self, chat, input_id, owner, prepare, ready):
-        """Start or reserve one waiting input and return its current receipt."""
+    def _interrupt(self, session, work, cancel_tools=None):
+        """Reserve one successor before closing the exact run's output and task."""
+        run = session.active
+        run.successor = work
+        work.receipt.disposition = "interrupt_accepted"
+        work.receipt.run_id = None
+        work.receipt.status = "claimed"
+        run.stop(CancelReason.USER, cancel_tools)
+
+    async def send_console_input_now(
+        self,
+        chat,
+        input_id,
+        owner,
+        prepare,
+        cancel_tools=None,
+    ):
+        """Promote an editable input to the same interrupt used by incoming work."""
         receipt = self.console_receipt(chat, input_id)
         if receipt is None:
-            return None, None, "unknown_input"
+            return None, "unknown_input"
         session = self._sessions.get(chat.id)
         if (
             session is None
             or chat.id in self._closing_chats
             or receipt.status not in ("pending", "paused")
         ):
-            return receipt, None, None
+            return receipt, None
         run = session.active
         if run and (
-            run.request.owner is not owner
-            or run.next_console_input is not None
-            or (
-                run.request.send_now_ready is not None
-                and not run.request.send_now_ready.done()
-            )
+            run.request.owner is not owner or run.successor is not None
         ):
-            return receipt, None, None
+            return receipt, None
         if receipt.status == "paused":
             selected = session.find_paused_console_input(receipt)
             if selected is None:
-                return receipt, None, None
+                return receipt, None
             if not run and self._at_run_capacity():
-                return receipt, None, "capacity"
+                return receipt, "capacity"
             work = self._prepare_paused_input(selected, prepare)
             if not run:
-                work.send_now_ready = ready
-                ready.set_result(True)
+                receipt.disposition = "interrupt_accepted"
                 try:
                     self._launch(session, work, delayed=True)
                 except Exception:
@@ -638,31 +728,26 @@ class SessionRegistry:
                     raise
             session.paused.remove(selected)
         else:
-            # The legacy turn endpoint offers content only to the current
-            # reply. It has no execution route for a replacement run.
             if any(
                 item.receipt is receipt and item.stream is None
                 for item in session.pending
             ):
-                return receipt, None, "input_requires_original_turn"
+                return receipt, "input_requires_original_turn"
             work = (
                 session.take_pending_console_input(receipt, owner)
                 if run
                 else None
             )
-        if not run or work is None:
-            return receipt, None, None
-        work.send_now_ready = ready
-        receipt.status = "claimed"
-        run.next_console_input = work
-        self.begin_stop(chat.id, run.run_id, pause_followups=True)
-        return receipt, run, None
+        if run and work:
+            self.begin_stop(chat.id, run.run_id, pause_followups=True)
+            session.pause_console_queue()
+            self._interrupt(session, work, cancel_tools)
+            await run.wait()
+        return receipt, None
 
     @asynccontextmanager
     async def close_chats(self, chat_ids):
         """Fence chat execution while its owner removes the address."""
-        from ...utils.io_utils import run_async_to_completion
-
         keys = set(chat_ids)
         if keys & self._closing_chats:
             raise RunUnavailableError("Conversation deletion in progress")
@@ -675,15 +760,19 @@ class SessionRegistry:
             ]
             if any(run.task is asyncio.current_task() for run in runs):
                 raise RuntimeError("A run cannot close its own chat")
-            for run in runs:
-                self._cancel_reserved_input(run)
-                run.cancel("chat_deleted")
+            for key in keys:
+                session = self._sessions.get(key)
+                if session and session.active:
+                    self._cancel_reserved_input(session, session.active)
+                    session.active.cancel("chat_deleted")
             if runs:
                 await run_async_to_completion(
                     asyncio.gather(*(run.wait() for run in runs)),
                 )
             for key in keys:
                 self._forget_replay(key)
+                if session := self._sessions.get(key):
+                    session.discard_notices()
                 self.discard_paused(key)
             yield
         finally:
@@ -698,8 +787,19 @@ class SessionRegistry:
                 work.receipt.status = "cancelled"
                 self._archive_receipt(work.envelope)
             session.paused.clear()
-            if not session.active:
+            if not session.active and not session.pending:
                 self._sessions.pop(key)
+
+    def reject_targeted_input(self, envelope, reason):
+        """A replay of a native control event must keep its original decision."""
+        previous = self.input_receipt(envelope)
+        if previous:
+            return previous
+        receipt = InputReceipt.for_input(envelope, reason)
+        if envelope.source.event_ids:
+            self._remember(envelope, receipt)
+            self._archive_receipt(envelope)
+        return receipt
 
     def input_receipt(self, envelope):
         """Find the admission covering these source IDs, or report an overlap."""
@@ -732,8 +832,8 @@ class SessionRegistry:
         return (
             *((session.active.request.payload,) if session.active else ()),
             *(
-                (session.active.next_console_input.payload,)
-                if session.active and session.active.next_console_input
+                (session.active.successor.payload,)
+                if session.active and session.active.successor
                 else ()
             ),
             *(entry.payload for entry in session.paused),
@@ -926,8 +1026,8 @@ class SessionRegistry:
         ):
             return None
         run.stopping = True
-        if pause_followups and not run.pause_followups:
-            run.pause_followups = True
+        if pause_followups and run.pending_on_stop != "pause_console":
+            run.pending_on_stop = "pause_console"
             if run.request.channel_id == "console":
                 self._stopped_console_runs[key, run.run_id] = None
                 if len(self._stopped_console_runs) > _RECENT_CONSOLE_STOPS:
@@ -950,17 +1050,17 @@ class SessionRegistry:
         await run.wait()
         return True
 
-    def _cancel_reserved_input(self, run):
-        work = run.next_console_input
+    def _cancel_reserved_input(self, session, run):
+        if run.pending_on_stop == "continue":
+            run.pending_on_stop = "discard"
+        work = run.successor
         if work is not None:
-            run.next_console_input = None
+            run.successor = None
             work.receipt.status = "cancelled"
-            self._archive_receipt(work.envelope)
+            session.pending.appendleft(work)
 
     async def stop_owned_runs(self, owner, reason: str) -> None:
         """Cancel and join the workspace's runs and independent session writers."""
-        from ...utils.io_utils import run_async_to_completion
-
         runs = [
             session.active
             for session in self._active_sessions()
@@ -970,9 +1070,10 @@ class SessionRegistry:
         if asyncio.current_task() in tasks:
             raise RuntimeError("A workspace request cannot await its own stop")
         writers = tasks.difference(run.task for run in runs)
-        for run in runs:
-            self._cancel_reserved_input(run)
-            run.cancel(reason)
+        for session in self._active_sessions():
+            if session.active.request.owner is owner:
+                self._cancel_reserved_input(session, session.active)
+                session.active.cancel(reason)
         for task in writers:
             if not task.done() and not task.cancelling():
                 task.cancel(reason)
@@ -983,6 +1084,14 @@ class SessionRegistry:
                 return_exceptions=True,
             ),
         )
+        self.discard_owned_notices(owner)
+
+    def discard_owned_notices(self, owner):
+        """Release unconsumed inputs whose workspace and policy are retiring."""
+        for key, session in list(self._sessions.items()):
+            session.discard_notices(owner)
+            if session.can_retire:
+                self._sessions.pop(key)
 
     async def stream_from_queue(
         self,

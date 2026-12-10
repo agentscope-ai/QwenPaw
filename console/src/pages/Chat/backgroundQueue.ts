@@ -23,6 +23,7 @@ import {
 import {
   applyChatPayloadTransforms,
   buildAttachmentContentItems,
+  chatRequestOptions,
   DEFAULT_CHANNEL,
   DEFAULT_USER_ID,
 } from "./chatPayload";
@@ -135,10 +136,7 @@ async function sendBackgroundInput(
     const pendingRequest = withPendingSessionSettings(
       applyChatPayloadTransforms(
         {
-          ...item.bizParams,
-          ...(item.requestContext
-            ? { request_context: item.requestContext }
-            : {}),
+          ...chatRequestOptions(item.requestContext, item.bizParams),
           input: [
             {
               role: "user",
