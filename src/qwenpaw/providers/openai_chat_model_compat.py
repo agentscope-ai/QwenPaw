@@ -11,7 +11,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable
 
-from agentscope.message import ToolCallBlock
+from agentscope.message import TextBlock, ToolCallBlock
 from agentscope.model import OpenAIChatModel
 from agentscope.model._model_response import ChatResponse
 
@@ -972,6 +972,7 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         response: Any,
     ) -> AsyncGenerator[ChatResponse, None]:
         sanitized_response = _SanitizedStream(response)
+        next_think_tool_call_id = 0
         next_text_tool_call_id = 0
         # Streaming markup recovery state (#9004): a <tool_call> block can
         # split across any number of deltas, so text and thinking blocks
@@ -983,8 +984,11 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         # call is dropped — incomplete calls must not execute.
         text_parser = StreamingToolCallParser()
         think_parser = StreamingToolCallParser()
-        think_candidates: list[str] = []
-        text_candidates: list[str] = []
+        # One ordered collection with the source attached per candidate:
+        # the stream order (and per-source id prefixes) is preserved at
+        # commit time without separate delivery queues.
+        candidates: list[tuple[str, str]] = []
+        tool_seen = False
         native_seen = False
 
         async for parsed in super()._parse_stream_response(
@@ -1077,33 +1081,28 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     events = think_parser.feed(
                         _battr(block, "thinking") or "",
                     )
-                    confirmed = "".join(
-                        event.text for event in events if event.kind == "text"
-                    )
-                    think_candidates.extend(
-                        event.body
-                        for event in events
-                        if event.kind == "tool_call"
-                    )
-                    _bset(block, "thinking", confirmed.strip())
+                    delivered = ""
+                    for event in events:
+                        if event.kind == "tool_call":
+                            candidates.append(("thinking", event.body))
+                            tool_seen = True
+                        elif not tool_seen:
+                            delivered += event.text
+                    _bset(block, "thinking", delivered)
                 elif btype == "text":
                     text = _battr(block, "text") or ""
-                    if not text and not native_seen:
-                        # An empty delta cannot change parser state.
-                        continue
                     events = text_parser.feed(text)
-                    confirmed = "".join(
-                        event.text for event in events if event.kind == "text"
-                    )
-                    text_candidates.extend(
-                        event.body
-                        for event in events
-                        if event.kind == "tool_call"
-                    )
-                    _bset(block, "text", confirmed)
-                    # Confirmed text may have shrunk to nothing (a held
-                    # markup tail is not reply text); drop the empty block.
-                    if not confirmed:
+                    delivered = ""
+                    for event in events:
+                        if event.kind == "tool_call":
+                            candidates.append(("text", event.body))
+                            tool_seen = True
+                        elif not tool_seen:
+                            delivered += event.text
+                    _bset(block, "text", delivered)
+                    # Text delivered after a recovered call stays
+                    # suppressed, so a fully suppressed block disappears.
+                    if not delivered:
                         if new_content is None:
                             new_content = list(parsed.content)
                         new_content[i] = None  # type: ignore[index]
@@ -1119,32 +1118,63 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         # appeared anywhere in the response, so a markup tail after a
         # native call cannot duplicate it; invalid bodies are dropped,
         # never executed. An unterminated call never became a candidate.
+        # The stream is complete: deliver held ordinary text, then commit
+        # recovered candidates in stream order. Candidates commit only when
+        # no native tool call appeared anywhere in the response, so a
+        # markup tail after a native call cannot duplicate it. Each
+        # candidate validates independently; invalid ones are dropped,
+        # never executed. finalize text after a recovered call stays
+        # suppressed, and an unterminated call never became a candidate.
+        finalize_events = [
+            *think_parser.finalize(),
+            *text_parser.finalize(),
+        ]
+        finalize_text = "".join(
+            event.text
+            for event in finalize_events
+            if event.kind == "text" and not tool_seen
+        )
         if not native_seen:
             recovered_tool_calls: list[ToolCallBlock] = []
-            for source, bodies, id_prefix in (
-                ("thinking", think_candidates, "think_call_"),
-                ("text", text_candidates, "text_call_"),
-            ):
-                for body in bodies:
+            for source, body in candidates:
+                try:
                     parsed_call = _parse_single_tool_call(body)
                     if parsed_call is None:
-                        logger.warning(
-                            "Streamed tool-call recovery dropped an "
-                            "invalid %s call body: %.120r",
-                            source,
-                            body,
-                        )
-                        continue
-                    recovered_tool_calls.append(
-                        ToolCallBlock(
-                            id=f"{id_prefix}{next_text_tool_call_id}",
-                            name=parsed_call.name,
-                            input=parsed_call.raw_arguments,
-                        ),
+                        raise ValueError("unparseable body")
+                    id_prefix = (
+                        "think_call_" if source == "thinking" else "text_call_"
                     )
+                    call_id = (
+                        f"{id_prefix}{next_think_tool_call_id}"
+                        if source == "thinking"
+                        else f"{id_prefix}{next_text_tool_call_id}"
+                    )
+                    block = ToolCallBlock(
+                        id=call_id,
+                        name=parsed_call.name,
+                        input=parsed_call.raw_arguments,
+                    )
+                except Exception as exc:  # noqa: BLE001 — isolate each
+                    logger.warning(
+                        "Streamed tool-call recovery dropped an invalid "
+                        "%s call body (%r): %s",
+                        source,
+                        body[:120],
+                        exc,
+                    )
+                    continue
+                if source == "thinking":
+                    next_think_tool_call_id += 1
+                else:
                     next_text_tool_call_id += 1
+                recovered_tool_calls.append(block)
             if recovered_tool_calls:
                 yield ChatResponse(
                     content=recovered_tool_calls,
                     is_last=False,
                 )
+        if finalize_text:
+            yield ChatResponse(
+                content=[TextBlock(text=finalize_text)],
+                is_last=False,
+            )
