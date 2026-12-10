@@ -15,6 +15,7 @@ from typing import Any, Iterator
 from uuid import uuid4
 
 from ...utils.sqlite_uri import sqlite_uri
+from ...config.config import SessionStorageConfig
 from .repo.json_repo import JsonChatRepository
 from .models import ChatSpec, session_storage_identity
 from .transcript import (
@@ -133,6 +134,58 @@ class TranscriptCatalog:
         except BaseException:
             self._conn.close()
             raise
+
+    @property
+    def selection(self) -> SessionStorageConfig:
+        """The built-in catalog always owns the SQLite selection."""
+        return SessionStorageConfig()
+
+    def recall_path(self, **identity: Any) -> Path | None:
+        """Expose the current local projection used by Recall query tools."""
+        return resolve_session_database_path(self._workspace_dir, **identity)
+
+    def legacy_migration_complete(self, **identity: Any) -> bool:
+        """Read the durable marker through the session's ownership lease."""
+        with self._lease(create=False, **identity) as handle:
+            return bool(
+                handle
+                and handle.store.legacy_migration_complete(
+                    session_id=identity["session_id"],
+                ),
+            )
+
+    def export_workspace_snapshot(self, destination: Path) -> None:
+        """Export the portable SQLite layout using the existing backup rules."""
+        from ...backup._ops.create_helpers import (
+            _session_manifest,
+            _validate_session_snapshots,
+        )
+        from ...backup._ops.sqlite_snapshot import stage_workspace_files
+
+        destination.mkdir(parents=True, exist_ok=True)
+        before = _session_manifest(self._workspace_dir)
+        databases = sorted(before[0])
+        if before[1]:
+            databases.append(self._path)
+        with TemporaryDirectory() as temporary:
+            staged = stage_workspace_files(databases, Path(temporary))
+            if staged is None:
+                raise RuntimeError("Conversation snapshot was cancelled")
+            snapshots, _ = staged
+            _validate_session_snapshots(self._workspace_dir, snapshots, before)
+            after = _session_manifest(self._workspace_dir)
+            if before[:3] != after[:3] or before[4] != after[4]:
+                raise RuntimeError(
+                    "Conversation metadata changed; retry backup",
+                )
+            for source, snapshot in snapshots.items():
+                target = destination / Path(source).relative_to(
+                    self._workspace_dir,
+                )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(Path(snapshot).read_bytes())
+            if before[3] is not None:
+                (destination / "chats.json").write_bytes(before[3])
 
     def recover_startup_state(self) -> None:
         """Recover workspace-owned transcript state during startup."""

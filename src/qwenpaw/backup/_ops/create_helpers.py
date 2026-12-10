@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import sqlite3
 import tempfile
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from .._utils.constants import (
@@ -35,6 +37,89 @@ logger = logging.getLogger(__name__)
 
 class BackupCancelled(Exception):
     """Raised when cooperative cancellation stops archive creation."""
+
+
+def _add_plugin_workspace(zf, aid, workspace, store, stop_event) -> bool:
+    """Feed a provider's portable export through the existing archive path."""
+    chats = workspace / "chats.json"
+    before = chats.read_bytes() if chats.exists() else None
+    with tempfile.TemporaryDirectory(prefix="qwenpaw-storage-backup-") as tmp:
+        root = Path(tmp)
+        portable = root / "workspace"
+        portable.mkdir()
+        # Never include stale SQLite state left by a previous selection.
+        entries = [
+            path
+            for path in workspace.rglob("*")
+            if path.is_file()
+            and path.relative_to(workspace).parts[0] != "transcripts"
+            and not path.relative_to(workspace)
+            .parts[0]
+            .startswith(
+                "transcript_catalog.db",
+            )
+            and path != workspace / "chats.json"
+        ]
+        (root / "files").mkdir()
+        staged = stage_workspace_files(entries, root / "files", stop_event)
+        if staged is None:
+            return False
+        snapshots, sidecars = staged
+        for entry in entries:
+            if str(entry) in sidecars:
+                continue
+            source = snapshots.get(str(entry))
+            if source is None:
+                raise RuntimeError("Workspace changed; retry backup")
+            target = portable / entry.relative_to(workspace)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        export = root / "sessions"
+        export.mkdir()
+        store.export_workspace_snapshot(export)
+        if not (export / "transcript_catalog.db").is_file():
+            raise RuntimeError("Session storage export has no catalog")
+        manifest = _session_manifest(export)
+        after = chats.read_bytes() if chats.exists() else None
+        if before != after or (
+            before is not None
+            and (
+                manifest[3] is None
+                or json.loads(before) != json.loads(manifest[3])
+            )
+        ):
+            raise RuntimeError("Chat directory changed; retry backup")
+        _validate_session_snapshots(
+            export,
+            {str(path): str(path) for path in export.rglob("*.db")},
+            manifest,
+        )
+        for path in export.rglob("*"):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(export)
+            if not (
+                relative.as_posix() in {"chats.json", "transcript_catalog.db"}
+                or (
+                    len(relative.parts) == 2
+                    and relative.parts[0] == "transcripts"
+                    and path.suffix == ".db"
+                )
+            ):
+                raise RuntimeError("Unexpected file in session storage export")
+            target = portable / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        config_path = portable / "agent.json"
+        config = json.loads(config_path.read_bytes())
+        # Restores are self-contained and never overwrite an external database.
+        config["session_storage"] = {"backend": "sqlite", "options": {}}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        return add_agent_workspaces(
+            zf,
+            [(aid, SimpleNamespace(workspace_dir=portable))],
+            stop_event=stop_event,
+        )
 
 
 def _session_manifest(workspace: Path) -> tuple:
@@ -149,6 +234,7 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
     valid_agents: list[tuple[str, Any]],
     progress_callback=None,
     stop_event=None,
+    sqlite_session_exports: list[str] | None = None,
 ) -> bool:
     """Add each agent's workspace directory to the zip.
 
@@ -164,6 +250,38 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
             raise BackupCancelled()
 
     total = len(valid_agents)
+    from ...app.chats.storage_factory import (
+        live_session_storage,
+        storage_config,
+    )
+    from ...exceptions import ConfigurationException
+
+    # Validate all selected providers before writing any workspace. A complete
+    # backup must not silently omit an explicitly selected stopped workspace.
+    plugin_stores = {}
+    for aid, ref in valid_agents:
+        if stop_event and stop_event.is_set():
+            return False
+        ws = Path(ref.workspace_dir).expanduser().resolve()
+        store = live_session_storage(ws)
+        try:
+            backend = (
+                store.selection if store is not None else storage_config(ws)
+            ).backend
+        except ConfigurationException:
+            logger.warning(
+                "Could not read session storage configuration for workspace %s; "
+                "backing up local SQLite files only",
+                ws,
+            )
+            backend = "sqlite"
+        if backend != "sqlite":
+            if store is None:
+                raise ConfigurationException(
+                    f"Start workspace '{aid}' before backing up plugin storage; "
+                    "no backup was published",
+                )
+            plugin_stores[aid] = store
     logger.info(
         "Backing up %d agent(s): %s",
         total,
@@ -179,6 +297,13 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
 
         ws = Path(ref.workspace_dir).expanduser().resolve()
         if ws.is_dir():
+            store = plugin_stores.get(aid)
+            if store is not None:
+                if not _add_plugin_workspace(zf, aid, ws, store, stop_event):
+                    return False
+                if sqlite_session_exports is not None:
+                    sqlite_session_exports.append(aid)
+                continue
             manifest = _session_manifest(ws)
             file_count = 0
             skipped = 0
@@ -375,6 +500,7 @@ def add_files_to_zip(
         valid_agents,
         progress_callback,
         stop_event,
+        sqlite_session_exports=meta.sqlite_session_exports,
     ):
         return []
 

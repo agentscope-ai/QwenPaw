@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from ...schemas import Message
+
+TurnStatus = Literal["running", "completed", "failed", "cancelled"]
 
 
 @dataclass(frozen=True)

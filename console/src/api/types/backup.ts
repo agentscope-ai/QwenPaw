@@ -14,6 +14,7 @@ export interface BackupMeta {
   created_at: string;
   scope: BackupScope;
   agent_count: number;
+  sqlite_session_exports?: string[];
   signature?: string | null;
   accepted_via_trust?: boolean | null;
 }

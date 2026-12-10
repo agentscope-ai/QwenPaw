@@ -5641,6 +5641,7 @@
     "restoreTimedOut": "恢复仍在进行或已超过 5 分钟。请检查备份大小、磁盘空间和服务日志后再试。",
     "restoreTargetBusy": "备份恢复失败：以下目录仍被占用。请关闭正在使用这些目录的浏览器或进程后重试；如果仍然被锁定，请重启系统后再试。",
     "detailLoadFailed": "备份详情加载失败，无法进行恢复操作",
+    "sessionStorageRestoreWarning": "此备份包含从存储插件导出的会话。恢复所选的这些 Agent 后会使用 SQLite，不会恢复或修改原来的外部数据库。",
     "trustLocalBanner": "本地备份 - 默认完整恢复",
     "trustForeignBanner": "导入的备份 - 默认保留本地安全和 MCP 配置",
     "trustLegacyBanner": "历史备份 - 恢复前需要确认信任",

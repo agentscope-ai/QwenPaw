@@ -105,6 +105,11 @@ def test_harness_interfaces_keep_sdk_11_minimum(tmp_path, source):
             "    return storage.import_legacy_tree('history', 'history')\n"
         ),
         "from qwenpaw.plugins.stops import StopSpec\n",
+        (
+            "from qwenpaw.plugins.session_storage import SessionStorage, "
+            "SessionStorageSpec, RuntimeSnapshot, TranscriptPage, "
+            "TranscriptUserMessage, TranscriptMessage, ChatSpec\n"
+        ),
         "from qwenpaw.plugins.shell import ShellBackendSpec, ShellRequest, ShellResult\n",
         (
             "from qwenpaw.plugins.workflows import WorkflowSpec, "

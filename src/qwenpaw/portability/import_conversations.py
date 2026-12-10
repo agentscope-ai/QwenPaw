@@ -12,7 +12,7 @@ from agentscope.message import Msg
 
 from ..agents.context.scroll.history import HistoryStore
 from ..agents.context.scroll.serialize import msg_to_entries
-from ..app.chats.transcript_catalog import resolve_session_database_path
+from ..app.chats.storage_factory import resolve_recall_path
 from ..utils.io_utils import run_sync_io
 from .import_support import (
     _chat_id,
@@ -180,7 +180,7 @@ async def _sync_imported_history(workspace: Any, chat: ChatSpec) -> None:
     )
 
     def persist() -> None:
-        path = resolve_session_database_path(
+        path = resolve_recall_path(
             workspace.workspace_dir,
             **identity,
         )

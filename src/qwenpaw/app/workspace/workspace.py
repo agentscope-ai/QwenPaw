@@ -42,6 +42,8 @@ from ...utils.io_utils import run_async_to_completion, run_sync_io
 from .service_manager import ServiceDescriptor, ServiceManager
 from .workspace_plugins import WorkspacePlugins
 from .service_factories import (
+    create_transcript_service,
+    transcript_service_reuse_compatible,
     create_driver_service,
     create_chat_service,
     create_channel_service,
@@ -51,7 +53,7 @@ from .service_factories import (
 from .local_workspace import QwenPawLocalWorkspace
 from ..task_tracker import TaskTracker
 from ..chats.session import DatabaseSession
-from ..chats.transcript_catalog import TranscriptCatalog
+from ..chats.storage_contracts import SelectedSessionStorage
 from ..chats.history_store import TranscriptHistoryStore
 from ..chats.transcript_recorder import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -245,7 +247,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         return self._service_manager.services.get("chat_manager")
 
     @property
-    def transcript_store(self) -> Optional[TranscriptCatalog]:
+    def transcript_store(self) -> Optional[SelectedSessionStorage]:
         """Get the durable transcript store, when available."""
         return self._service_manager.services.get("transcript_store")
 
@@ -945,14 +947,12 @@ class Workspace:  # pylint: disable=too-many-public-methods
         sm.register(
             ServiceDescriptor(
                 name="transcript_store",
-                service_class=TranscriptCatalog,
-                init_args=lambda ws: {
-                    "workspace_dir": ws.workspace_dir,
-                    "recover_on_open": False,
-                },
+                post_init=create_transcript_service,
                 start_method="recover_startup_state",
                 stop_method="close",
                 reusable=True,
+                reuse_compatibility=transcript_service_reuse_compatible,
+                require_clean_stop=True,
                 priority=10,
                 concurrent_init=False,
             ),

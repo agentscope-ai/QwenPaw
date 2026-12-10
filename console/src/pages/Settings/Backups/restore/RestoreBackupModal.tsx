@@ -389,6 +389,18 @@ export default function RestoreBackupModal({
             className={styles.trustBanner}
           />
 
+          {(restoreMode === "full" || includeAgents) &&
+            backupDetail?.sqlite_session_exports?.some(
+              (id) => restoreMode === "full" || selectedAgents.includes(id),
+            ) && (
+              <Alert
+                type="warning"
+                showIcon
+                message={t("backup.sessionStorageRestoreWarning")}
+                className={styles.fullRestoreAlert}
+              />
+            )}
+
           {detailFailed && (
             <Alert
               type="error"

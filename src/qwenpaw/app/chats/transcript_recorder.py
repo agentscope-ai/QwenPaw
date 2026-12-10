@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ...utils.io_utils import run_sync_io
 from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
@@ -21,11 +21,9 @@ from ...schemas import (
     Message,
     RunStatus,
 )
-from .transcript import TranscriptStore, TurnStatus
+from .storage_contracts import TranscriptWriter
+from .transcript_models import TurnStatus
 from ..replay_persistence import ReplayReceipt, replay_receipt
-
-if TYPE_CHECKING:
-    from .transcript_catalog import TranscriptCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +40,7 @@ class TranscriptRecorder:
     def __init__(
         self,
         *,
-        store: TranscriptStore | TranscriptCatalog | None,
+        store: TranscriptWriter | None,
         request: Any,
         legacy_messages: list[Message] | None = None,
     ) -> None:
@@ -89,14 +87,14 @@ class TranscriptRecorder:
         """Try failure-only settlement even after a recording write failed."""
         if not self._started or self._finished or self._store is None:
             return
-        identity = dict(
+        await run_sync_io(
+            self._store.fail_turn,
             session_id=self._session_id,
+            user_id=self._user_id,
+            channel=self._channel,
             turn_id=self._turn_id,
+            error=error,
         )
-        # Catalog routing needs the full identity; a store owns one session.
-        if not isinstance(self._store, TranscriptStore):
-            identity.update(user_id=self._user_id, channel=self._channel)
-        await run_sync_io(self._store.fail_turn, **identity, error=error)
         self._finished = True
 
     async def steer_io(self, method: str, **kwargs: Any) -> Any:

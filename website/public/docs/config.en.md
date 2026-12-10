@@ -13,6 +13,41 @@ From **v0.1.0**, QwenPaw supports **multi-agent**. Configuration is split into t
 
 ---
 
+## Session storage
+
+Each agent's `agent.json` can select an installed session storage plugin:
+
+```json
+{
+  "session_storage": {
+    "backend": "my-storage/database",
+    "options": {}
+  }
+}
+```
+
+The backend is `<plugin-id>/<extension-id>`. Omitting this field selects the
+built-in `sqlite` backend, which accepts no options. Plugin options are checked
+against the provider's schema. A missing provider or invalid configuration
+fails explicitly; it never falls back to a different database.
+
+Stop QwenPaw before changing the selection, prepare/migrate the target using
+the provider's tooling, then restart. Switching configuration does not migrate
+data, and hot reload cannot replace a live backend. No PostgreSQL provider is
+bundled. This setting controls sessions, not memory or other application data.
+
+Plugin workspaces must be running for checkpoint/statistics access and backup.
+Statistics reports an unavailable store in server logs rather than opening a
+second plugin writer. A backup containing a stopped plugin workspace fails
+before archiving any workspace; start it or explicitly remove it from the
+backup selection. Selected agents are not silently skipped.
+
+Recall still requires a local SQLite projection. Checkpoints and backups use
+the existing SQLite interchange formats, which the plugin must implement.
+**Restoring a workspace backup selects SQLite**, without modifying the original
+external database. The restore dialog warns when selected agents were exported
+from a plugin. See [Session storage plugins](./plugins#session-storage-plugins).
+
 ## Directory Structure
 
 The default working directory is `~/.qwenpaw`. After running `qwenpaw init`, the complete structure looks like:

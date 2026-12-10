@@ -25,6 +25,42 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+async def create_transcript_service(ws, service, publish):
+    """Resolve plugin dependencies before opening workspace-owned storage."""
+    if service is not None:
+        return service
+    from ..chats.storage_factory import (
+        create_transcript_catalog,
+        prepare_storage,
+    )
+
+    selection = ws.config.session_storage
+    await prepare_storage(selection)
+
+    def create():
+        store = create_transcript_catalog(
+            ws.workspace_dir,
+            config=selection,
+            recover_on_open=False,
+        )
+        publish(store)
+        return store
+
+    return await run_sync_io(create)
+
+
+def transcript_service_reuse_compatible(ws, store) -> bool:
+    """A running storage selection cannot be switched during hot reload."""
+    from ...exceptions import ConfigurationException
+
+    if store.selection != ws.config.session_storage:
+        raise ConfigurationException(
+            "Changing session storage requires stopping the workspace first; "
+            "restart QwenPaw after configuring and migrating the target backend.",
+        )
+    return True
+
+
 def history_service_path(ws: "Workspace") -> Path | None:
     """Resolve the sink only for runtimes that write Scroll history."""
     from ...config.history_path import resolve_history_db_path

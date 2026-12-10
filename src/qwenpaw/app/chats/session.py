@@ -11,8 +11,6 @@ import os
 import re
 import logging
 import shutil
-import sqlite3
-from contextlib import closing
 from copy import deepcopy
 
 from dataclasses import dataclass
@@ -31,7 +29,6 @@ from ...utils.io_utils import (
     write_json_atomic_async,
 )
 from ...utils.json_utils import safe_json_loads as _safe_json_loads
-from ...utils.sqlite_uri import sqlite_uri
 from .models import session_storage_identity
 from .legacy_reconstruction import read_legacy_timeline
 from .provider_migration import (
@@ -43,7 +40,7 @@ from .utils import agentscope_msg_to_message
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from .transcript_catalog import TranscriptCatalog
+    from .storage_contracts import SessionStorage
 
 
 @dataclass(frozen=True)
@@ -562,7 +559,7 @@ class DatabaseSession:
     def __init__(
         self,
         *,
-        catalog: "TranscriptCatalog",
+        catalog: "SessionStorage",
         legacy_save_dir: str,
         history_db_filename: str = "history.db",
         backend_runtime=None,
@@ -818,7 +815,6 @@ class DatabaseSession:
     ) -> None:
         """Import old recall only while the JSON session is migrating."""
         from ...agents.context.scroll.history import HistoryStore
-        from .transcript_catalog import resolve_session_database_path
 
         source = resolve_history_db_path(
             self._legacy_save_dir.parent,
@@ -829,8 +825,7 @@ class DatabaseSession:
             user_id=user_id,
             channel=channel,
         )
-        target = resolve_session_database_path(
-            self._legacy_save_dir.parent,
+        target = self._catalog.recall_path(
             session_id=session_id,
             user_id=user_id,
             channel=channel,
@@ -1011,23 +1006,11 @@ class DatabaseSession:
         channel: str,
     ) -> bool:
         """Check the durable marker before skipping an old JSON import."""
-        from .transcript_catalog import resolve_session_database_path
-
-        target = resolve_session_database_path(
-            self._legacy_save_dir.parent,
+        return self._catalog.legacy_migration_complete(
             session_id=session_id,
             user_id=user_id,
             channel=channel,
         )
-        if target is None:
-            return False
-        uri = sqlite_uri(target.resolve(), "ro")
-        with closing(sqlite3.connect(uri, uri=True)) as connection:
-            row = connection.execute(
-                "SELECT 1 FROM event_log WHERE idempotency_key = ?",
-                (f"migration:completed:{session_id}",),
-            ).fetchone()
-        return row is not None
 
     async def _import_legacy(
         self,
@@ -1084,7 +1067,9 @@ class DatabaseSession:
                 snapshot["agent"]["state"]["context"] = context[:end]
                 await run_sync_io(
                     self._catalog.write_runtime_state,
-                    **identity,
+                    session_id=identity["session_id"],
+                    user_id=identity["user_id"],
+                    channel=identity["channel"],
                     state=snapshot,
                     turn_id=turn_id,
                     migration_approximate=True,

@@ -10,7 +10,12 @@ from pathlib import Path
 
 from ..app.chats.repo import JsonChatRepository
 from ..app.chats.session import DatabaseSession
-from ..app.chats.transcript_catalog import TranscriptCatalog
+from ..app.chats.storage_contracts import SessionStorage
+from ..app.chats.storage_factory import (
+    live_session_storage,
+    open_secondary_storage,
+    storage_config,
+)
 from ..config.utils import get_agent_dirs
 from ..token_usage import get_token_usage_manager
 from ..token_usage.turn_usage import TURN_USAGE_META_KEY
@@ -234,7 +239,7 @@ class AgentStatsService:
         end_date: date,
         *,
         include_token_overlay: bool = True,
-        transcript_catalog: TranscriptCatalog | None = None,
+        transcript_catalog: SessionStorage | None = None,
         backend: str | None = None,
     ) -> AgentStatsSummary:
         """Return Agent Statistics for one workspace.
@@ -297,18 +302,18 @@ class AgentStatsService:
 
         catalog = transcript_catalog
         owns_catalog = False
-        if catalog is None and (
-            (workspace_dir / "transcript_catalog.db").exists()
-            or (chats and sessions_dir.exists())
-        ):
+        if catalog is None:
             try:
-                catalog = await run_sync_io(
-                    TranscriptCatalog,
-                    workspace_dir,
-                    recover_orphaned_turns=False,
-                    recover_on_open=False,
-                )
-                owns_catalog = True
+                catalog = live_session_storage(workspace_dir)
+                if catalog is None and (
+                    storage_config(workspace_dir).backend != "sqlite"
+                    or (workspace_dir / "transcript_catalog.db").exists()
+                    or (chats and sessions_dir.exists())
+                ):
+                    catalog, owns_catalog = await run_sync_io(
+                        open_secondary_storage,
+                        workspace_dir,
+                    )
             except Exception as exc:
                 logger.warning("Failed to open transcript catalog: %s", exc)
         if catalog is not None:

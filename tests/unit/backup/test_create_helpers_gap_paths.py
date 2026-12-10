@@ -35,7 +35,10 @@ def _meta(**overrides) -> SimpleNamespace:
         "include_skill_pool": False,
     }
     scope.update(overrides)
-    return SimpleNamespace(scope=SimpleNamespace(**scope))
+    return SimpleNamespace(
+        scope=SimpleNamespace(**scope),
+        sqlite_session_exports=[],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -44,6 +47,44 @@ def _meta(**overrides) -> SimpleNamespace:
 
 
 class TestAddAgentWorkspaces:
+    def test_broken_agent_config_preserves_local_backup(
+        self,
+        tmp_path,
+        caplog,
+    ):
+        from qwenpaw.agents.context.scroll.history import HistoryStore
+
+        ws = tmp_path / "agent-ws"
+        ws.mkdir()
+        broken = b'{"session_storage":'
+        (ws / "agent.json").write_bytes(broken)
+        history = HistoryStore(ws / "history.db")
+        history.close()
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "note.txt").write_text("other workspace", encoding="utf-8")
+
+        with _zip(tmp_path) as zf:
+            assert ch.add_agent_workspaces(
+                zf,
+                [
+                    ("agent-1", SimpleNamespace(workspace_dir=ws)),
+                    ("agent-2", SimpleNamespace(workspace_dir=other)),
+                ],
+            )
+            assert zf.read(f"{PREFIX_WORKSPACES}agent-1/agent.json") == broken
+            assert zf.read(
+                f"{PREFIX_WORKSPACES}agent-1/history.db",
+            ).startswith(
+                b"SQLite format 3",
+            )
+            assert (
+                zf.read(f"{PREFIX_WORKSPACES}agent-2/note.txt")
+                == b"other workspace"
+            )
+        assert (ws / "agent.json").read_bytes() == broken
+        assert "backing up local SQLite files only" in caplog.text
+
     def test_adds_workspace_files(self, tmp_path):
         ws = tmp_path / "agent-ws"
         ws.mkdir()
