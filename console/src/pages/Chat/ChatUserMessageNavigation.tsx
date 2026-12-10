@@ -61,7 +61,7 @@ export function ChatUserMessageNavigation({
   const [open, setOpen] = useState(false);
   const [openVersion, setOpenVersion] = useState(0);
   const pending = useRef<HistoryUserMessage>();
-  const locatedMessage = useRef<string>();
+  const locatedMessage = useRef<HistoryUserMessage>();
   const navigationIntent = useRef(0);
   const currentWindow = window?.sessionId === sessionId ? window : null;
   const persisted =
@@ -83,12 +83,15 @@ export function ChatUserMessageNavigation({
       ),
     [historyUsers, visible],
   );
-  const matchesMessage = (item: HistoryUserMessage, id: string) =>
-    item.messageId === id ||
-    Boolean(
-      item.clientMessageId &&
-        item.clientMessageId === (clientIds.get(id) ?? id),
-    );
+  const matchesMessage = useCallback(
+    (item: HistoryUserMessage, id: string) =>
+      item.messageId === id ||
+      Boolean(
+        item.clientMessageId &&
+          item.clientMessageId === (clientIds.get(id) ?? id),
+      ),
+    [clientIds],
+  );
   const merged = mergeNavigationUsers(
     mergeNavigationUsers(persisted, historyUsers),
     visible,
@@ -162,7 +165,7 @@ export function ChatUserMessageNavigation({
       (header?.getBoundingClientRect().bottom ?? top) - top,
     );
     scroll.scrollTop += element.getBoundingClientRect().top - top - inset - 24;
-    locatedMessage.current = element.id;
+    locatedMessage.current = item;
     scroll.dispatchEvent(new Event("chat-history-navigated"));
     setActive(item.messageId);
     return true;
@@ -221,7 +224,11 @@ export function ChatUserMessageNavigation({
         id: element.id,
         top: element.getBoundingClientRect().top,
       }));
-      const located = users.find((item) => item.id === locatedMessage.current);
+      const located = users.find(
+        (item) =>
+          locatedMessage.current &&
+          matchesMessage(locatedMessage.current, item.id),
+      );
       if (located) {
         // A nested step window may measure its real height after navigation.
         // Keep the requested user visible until explicit user interaction.
@@ -279,7 +286,7 @@ export function ChatUserMessageNavigation({
       host.removeEventListener("keydown", cancel);
       host.removeEventListener("touchstart", cancel);
     };
-  }, [host, onCancel, currentWindow, getScroll, usersKey]);
+  }, [host, onCancel, currentWindow, getScroll, usersKey, matchesMessage]);
 
   const select = (item: HistoryUserMessage) => {
     navigationIntent.current += 1;
@@ -312,19 +319,26 @@ export function ChatUserMessageNavigation({
   const index = active ? (found < 0 ? items.length : found) : items.length - 1;
   const navigateAdjacent = async (direction: -1 | 1) => {
     const adjacent = items[index + direction];
-    if (adjacent) {
+    const target = items[index];
+    let entries = persisted;
+    let position = target
+      ? entries.findIndex((item) => matchesMessage(item, target.messageId))
+      : -1;
+    // Only the loaded index is contiguous. A live tail newer than its last
+    // entry cannot fall into the missing older pages.
+    const liveTail =
+      target && newest && Date.parse(target.createdAt) > Date.parse(newest);
+    const needsOlder =
+      directory?.before &&
+      target &&
+      !liveTail &&
+      (position < 0 || (direction === -1 && position === 0));
+    if (adjacent && !needsOlder) {
       select(adjacent);
       return;
     }
-    const target = items[index];
     if (!target) return;
     const intent = ++navigationIntent.current;
-    let entries = persisted;
-    let position = entries.findIndex(
-      (item) =>
-        item.messageId === target.messageId ||
-        item.clientMessageId === target.messageId,
-    );
     let before = directory?.before;
     while (before && (position < 0 || (direction === -1 && position === 0))) {
       const older = await loadOlder();
@@ -335,10 +349,8 @@ export function ChatUserMessageNavigation({
       )
         return;
       entries = older.items;
-      position = entries.findIndex(
-        (item) =>
-          item.messageId === target.messageId ||
-          item.clientMessageId === target.messageId,
+      position = entries.findIndex((item) =>
+        matchesMessage(item, target.messageId),
       );
       if (older.before === before) return;
       before = older.before;

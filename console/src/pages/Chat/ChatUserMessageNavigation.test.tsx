@@ -452,13 +452,17 @@ describe("unified navigation across history and live rendering", () => {
   });
 });
 
-it.each([false, true])(
-  "keeps previous available at an unindexed tail, receipt=%s",
-  async (withReceipt) => {
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "keeps previous available at an unindexed tail, receipt=%s, assignId=%s",
+  async (withReceipt, assignId) => {
     const entries = [1, 2, 3].map((n) => ({
       messageId: `u-${n}`,
       preview: `input ${n}`,
-      createdAt: "",
+      createdAt: new Date((1699999900 + n) * 1000).toISOString(),
       anchor: `a-${n}`,
     }));
     state.load.mockResolvedValue({
@@ -488,12 +492,13 @@ it.each([false, true])(
     ] as IAgentScopeRuntimeWebUIMessage[];
     const props = { sessionId: "chat", onNavigate: vi.fn(), onCancel: vi.fn() };
     let fractionalOffset = 0;
+    let steerId = assignId ? "client-steer" : "steer";
     const view = () => (
       <div className="qwenpaw-chat-anywhere-layout-right">
         <div className="qwenpaw-chat-anywhere-message-list-bubble-scroll">
-          {[...entries.map((item) => item.messageId), "steer"].map((id, i) => (
+          {[...entries.map((item) => item.messageId), steerId].map((id, i) => (
             <div
-              key={id}
+              key={i}
               id={id}
               data-role="user"
               ref={(node) => {
@@ -520,11 +525,11 @@ it.each([false, true])(
     const receipt = {
       turn_id: "t",
       client_message_id: "client-steer",
-      user_message_id: "steer",
+      user_message_id: assignId ? "" : "steer",
       content: [{ type: "text", text: "correction" }],
       append_seq: 1,
       revision: 1,
-      status: "accepted",
+      status: assignId ? "submitting" : "accepted",
       created_at: 1700000000,
     };
     if (withReceipt)
@@ -542,9 +547,9 @@ it.each([false, true])(
     expect(next).toBeDisabled();
     if (withReceipt) {
       expect(screen.getByTestId("directory-ids").textContent).toBe(
-        "u-1,u-2,u-3,steer",
+        `u-1,u-2,u-3,${steerId}`,
       );
-      expect(screen.getByTestId("active-user").textContent).toBe("steer");
+      expect(screen.getByTestId("active-user").textContent).toBe(steerId);
       expect(
         screen.getByRole("button", { name: "User message directory" }),
       ).toHaveTextContent("31");
@@ -559,6 +564,20 @@ it.each([false, true])(
       fireEvent.click(next);
       expect(scroll.scrollTop).toBe(376);
       expect(next).toBeDisabled();
+      steerId = "steer";
+      receipt.user_message_id = steerId;
+      act(() =>
+        useSteerStore
+          .getState()
+          .merge("scope", [{ ...receipt, status: "accepted", revision: 2 }]),
+      );
+      rerender(view());
+      fractionalOffset = 80;
+      fireEvent(
+        scroll,
+        new Event("chat-message-window-rendered", { bubbles: true }),
+      );
+      expect(scroll.scrollTop).toBe(456);
       const response = state.messages[3].cards![0].data as {
         output: unknown[];
       };
@@ -577,15 +596,15 @@ it.each([false, true])(
       act(() =>
         useSteerStore
           .getState()
-          .merge("scope", [{ ...receipt, status: "applied", revision: 2 }]),
+          .merge("scope", [{ ...receipt, status: "applied", revision: 3 }]),
       );
       rerender(view());
       await act(async () => {});
       expect(screen.getByTestId("directory-ids").textContent).toBe(
-        "u-1,u-2,u-3,steer",
+        `u-1,u-2,u-3,${steerId}`,
       );
-      expect(screen.getByTestId("active-user").textContent).toBe("steer");
-      expect(scroll.scrollTop).toBe(376);
+      expect(screen.getByTestId("active-user").textContent).toBe(steerId);
+      expect(scroll.scrollTop).toBe(456);
       expect(previous).not.toBeDisabled();
       expect(next).toBeDisabled();
       fractionalOffset = 0.5;
@@ -596,7 +615,7 @@ it.each([false, true])(
       fireEvent.pointerDown(next);
       fireEvent.scroll(scroll);
       fireEvent.click(next);
-      expect(screen.getByTestId("active-user").textContent).toBe("steer");
+      expect(screen.getByTestId("active-user").textContent).toBe(steerId);
       expect(next).toBeDisabled();
     } else {
       expect(next).toBeDisabled();
@@ -623,12 +642,17 @@ it.each(["wheel", "keydown", "pointerdown", "touchstart"])(
       cards: [],
     }));
     const callbacks: Array<() => void> = [];
-    const observer = vi
-      .spyOn(globalThis, "ResizeObserver")
-      .mockImplementation(function (callback) {
-        callbacks.push(() => callback([], this));
-        return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() };
-      });
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          callbacks.push(() => callback([], this));
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
     const { container } = render(
       <div className="qwenpaw-chat-anywhere-layout-right">
         <div className="qwenpaw-chat-anywhere-message-list-bubble-scroll bubble-list-order-desc">
@@ -679,7 +703,77 @@ it.each(["wheel", "keydown", "pointerdown", "touchstart"])(
       expect(scroll.scrollTop).toBe(-110);
     } finally {
       dispose();
-      observer.mockRestore();
+      vi.unstubAllGlobals();
     }
+  },
+);
+
+it.each([-1, 1])(
+  "fills a gap before navigating from an old fragment, direction=%s",
+  async (direction) => {
+    const entry = (n: number) => ({
+      messageId: `u-${n}`,
+      preview: "input",
+      createdAt: new Date((1700000000 + n) * 1000).toISOString(),
+      anchor: `a-${n}`,
+    });
+    state.load
+      .mockResolvedValueOnce({
+        items: Array.from({ length: 50 }, (_, n) => entry(n + 50)),
+        total: 100,
+        before: "older",
+      })
+      .mockResolvedValueOnce({
+        items: Array.from({ length: 50 }, (_, n) => entry(n)),
+        total: 100,
+      });
+    historyMessageWindow.begin({
+      sessionId: "chat",
+      turnRows: [
+        [
+          {
+            id: "u-1",
+            role: "user",
+            cards: [
+              {
+                code: "AgentScopeRuntimeRequestCard",
+                data: { created_at: 1700000001, input: [] },
+              },
+            ],
+          },
+        ],
+      ],
+      canLoadOlder: false,
+      userMessages: [],
+      onLoadOlder: vi.fn(),
+      onFillOlder: vi.fn(),
+      onNavigateToUserMessage: vi.fn(),
+      onCancelPending: vi.fn(),
+    });
+    const onNavigate = vi.fn();
+    render(
+      <div className="qwenpaw-chat-anywhere-layout-right">
+        <div data-history-message-window="true">
+          <div id="u-1" data-role="user" />
+        </div>
+        <ChatUserMessageNavigation
+          sessionId="chat"
+          onNavigate={onNavigate}
+          onCancel={vi.fn()}
+        />
+      </div>,
+    );
+    await screen.findByRole("button", { name: "select-u-50" });
+    fireEvent.click(screen.getByRole("button", { name: "select-u-1" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: direction === 1 ? "Next user message" : "Previous user message",
+      }),
+    );
+    await waitFor(() =>
+      expect(onNavigate).toHaveBeenCalledWith(entry(1 + direction)),
+    );
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(state.load.mock.calls[1][1]).toBe("older");
   },
 );
