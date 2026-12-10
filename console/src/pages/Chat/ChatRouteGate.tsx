@@ -1,12 +1,20 @@
-import { Suspense, useEffect, useRef, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { chatApi } from "../../api/modules/chat";
 import { ApiError } from "../../api/request";
 import { useAgentStore } from "../../stores/agentStore";
-import { getSessionIdFromPath } from "../../utils/sessionRoute";
+import { CHAT_BASE_PATH, getSessionIdFromPath } from "../../utils/sessionRoute";
 import { lazyWithRetry } from "../../utils/lazyWithRetry";
 import { prefetchChatHistory } from "./chatRoutePrefetch";
+import ChatRouteNotFoundState from "./components/ChatRouteNotFoundState";
 import styles from "./ChatRouteGate.module.less";
 
 const loadChatPage = () => import("./index");
@@ -14,9 +22,32 @@ const ChatPage = lazyWithRetry(loadChatPage, "Chat/index");
 
 type GateState = "resolving" | "ready" | "not-found" | "error";
 
+function ChatRouteFallback({
+  children,
+  onNewChat,
+  role = "status",
+}: {
+  children: ReactNode;
+  onNewChat: () => void;
+  role?: "alert" | "status";
+}) {
+  useEffect(() => {
+    window.addEventListener("qwenpaw:sidebar-new-chat", onNewChat);
+    return () =>
+      window.removeEventListener("qwenpaw:sidebar-new-chat", onNewChat);
+  }, [onNewChat]);
+
+  return (
+    <div className={styles.gate} role={role}>
+      {children}
+    </div>
+  );
+}
+
 export default function ChatRouteGate() {
   const { t } = useTranslation();
   const location = useLocation();
+  const navigate = useNavigate();
   const reference = getSessionIdFromPath(location.pathname);
   const needsResolution = reference !== undefined && reference !== "new";
   const [state, setState] = useState<GateState>(
@@ -24,6 +55,12 @@ export default function ChatRouteGate() {
   );
   const [attempt, setAttempt] = useState(0);
   const activated = useRef(!needsResolution);
+  const resolutionController = useRef<AbortController | null>(null);
+  const handleNewChat = useCallback(() => {
+    resolutionController.current?.abort();
+    sessionStorage.setItem("qwenpaw_pending_new_chat", "1");
+    navigate(CHAT_BASE_PATH, { replace: true });
+  }, [navigate]);
 
   useEffect(() => {
     if (activated.current) return;
@@ -34,6 +71,7 @@ export default function ChatRouteGate() {
     }
 
     const controller = new AbortController();
+    resolutionController.current = controller;
     const resolveRoute = async () => {
       setState("resolving");
       try {
@@ -95,17 +133,26 @@ export default function ChatRouteGate() {
     return () => controller.abort();
   }, [attempt, reference, needsResolution]);
 
-  if (state === "error" || state === "not-found") {
+  if (state === "not-found") {
     return (
-      <div className={styles.gate} role="alert">
+      <ChatRouteFallback onNewChat={handleNewChat} role="alert">
+        <ChatRouteNotFoundState onNewChat={handleNewChat} />
+      </ChatRouteFallback>
+    );
+  }
+
+  if (state === "error") {
+    return (
+      <ChatRouteFallback onNewChat={handleNewChat} role="alert">
         <div className={styles.error}>
-          <span>
-            {t(
-              state === "not-found"
-                ? "chat.routeNotFound"
-                : "chat.sessionLoadFailed",
-            )}
-          </span>
+          <span>{t("chat.sessionLoadFailed")}</span>
+          <button
+            className={styles.retry}
+            type="button"
+            onClick={handleNewChat}
+          >
+            {t("chat.newTask")}
+          </button>
           <button
             className={styles.retry}
             type="button"
@@ -114,24 +161,24 @@ export default function ChatRouteGate() {
             {t("common.retry")}
           </button>
         </div>
-      </div>
+      </ChatRouteFallback>
     );
   }
 
   if (state === "resolving") {
     return (
-      <div className={styles.gate} role="status">
+      <ChatRouteFallback onNewChat={handleNewChat}>
         {t("common.loading")}
-      </div>
+      </ChatRouteFallback>
     );
   }
 
   return (
     <Suspense
       fallback={
-        <div className={styles.gate} role="status">
+        <ChatRouteFallback onNewChat={handleNewChat}>
           {t("common.loading")}
-        </div>
+        </ChatRouteFallback>
       }
     >
       <ChatPage />

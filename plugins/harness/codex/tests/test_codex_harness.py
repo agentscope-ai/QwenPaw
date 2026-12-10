@@ -601,3 +601,23 @@ async def test_actual_zip_manifest_registration_and_host_call(
             ]
             assert output[-1].status == "completed", output[-1]
             parent = child
+
+
+@pytest.mark.parametrize("channel", ["console", ""])
+async def test_migrated_session_continues_same_native_thread(
+    runtime,
+    legacy_backend_continuation,
+    channel,
+):
+    def verify(native):
+        requests = runtime.processes[-1].requests
+        assert ("thread/resume", {"threadId": native}) in requests
+        assert not any(method == "thread/start" for method, _ in requests)
+        assert (
+            next(
+                params for method, params in requests if method == "turn/start"
+            )["threadId"]
+            == native
+        )
+
+    await legacy_backend_continuation("codex", channel, verify)

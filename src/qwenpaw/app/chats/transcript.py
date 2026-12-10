@@ -814,7 +814,7 @@ class TranscriptStore(SteerStoreMixin):
                 recorded_at=timestamp,
             )
             existing = self._conn.execute(
-                "SELECT context_generation, current_usage_json "
+                "SELECT context_generation, current_usage_json, state_json "
                 "FROM session_runtime WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
@@ -902,6 +902,9 @@ class TranscriptStore(SteerStoreMixin):
                 session_id=session_id,
                 turn_id=turn_id,
                 state=state,
+                previous_state=(
+                    json.loads(existing["state_json"]) if existing else {}
+                ),
                 generation=generation,
                 usage_json=usage_json,
                 created_at=timestamp,
@@ -1080,6 +1083,7 @@ class TranscriptStore(SteerStoreMixin):
                 usage_json=row["current_usage_json"],
                 created_at=timestamp,
                 kind="state_update",
+                previous_state=json.loads(row["state_json"]),
             )
             self._append_fact(
                 event_type="runtime.committed",

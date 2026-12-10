@@ -134,7 +134,7 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
                 </button>
               ))}
           </div>
-          <Link to="/market?tab=plugins&view=official">
+          <Link to="/market?tab=plugins&view=official&category=harness">
             {t("agent.backend.installPlugin")}
           </Link>
           {backend !== "qwenpaw" && selected?.status !== "available" && (

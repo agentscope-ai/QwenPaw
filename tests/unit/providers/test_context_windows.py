@@ -53,9 +53,23 @@ from qwenpaw.providers.provider import ModelInfo, Provider
         ("gemini-1.5-pro", 2_097_152),
         ("gemini-2.5-flash", 1_048_576),
         ("kimi-k2-thinking", 262_144),
+        (f"glm-5.4", 1_000_000),
+        (f"glm-5.4-flash", 1_000_000),
+        (f"glm-5.3", 1_000_000),
+        (f"glm-5.3-flash", 1_000_000),
+        (f"tokenplan/glm-5.3", 1_000_000),
         ("glm-5.2", 1_000_000),
         ("GLM-5.2[1m]", 1_000_000),
         ("zhipu/glm-5.2", 1_000_000),
+        (f"glm-5.1", 200_000),
+        (f"glm-5", 200_000),
+        (f"glm-5-turbo", 200_000),
+        (f"glm-5v-turbo", 200_000),
+        (f"glm-4.7", 200_000),
+        (f"glm-4.7-flash", 200_000),
+        (f"glm-4.6v", 128_000),
+        (f"glm-4.6", 200_000),
+        (f"glm-4.5v", 64_000),
         # MiniMax: M3 is a 1M-context flagship; the M2.7 series is 204.8k.
         ("MiniMax-M3", 1_000_000),
         ("MiniMax-M2.7", 204_800),
@@ -140,6 +154,8 @@ def test_resolve_unknown_model_uses_default():
 def test_unknown_model_returns_none():
     assert known_context_size("totally-unknown-model") is None
     assert known_context_size("") is None
+    assert known_context_size(f"glm-4.5") is None
+    assert known_context_size(f"glm-4.5-air") is None
 
 
 def test_short_patterns_require_a_word_boundary():

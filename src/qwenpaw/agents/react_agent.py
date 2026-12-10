@@ -44,6 +44,7 @@ from .utils.context_stats import estimate_context_tokens
 from .utils.estimate_token_counter import EstimatedTokenCounter
 from .utils.message_request_normalizer import (
     _is_media_block,
+    _media_loaded_announcement_kind,
     mark_media_omitted_after_overflow,
     omitted_media_marker,
 )
@@ -904,6 +905,30 @@ class QwenPawAgent(Agent):
             return (0, 0)
         return (side, max_bytes)
 
+    def _record_media_retry_budget(self, formatter: Any) -> None:
+        """Bound the next retry by what the refused request actually carried.
+
+        A smaller side limit is not monotonically smaller payload: cutting a
+        tall image into tiles can multiply total pixels and bytes. Record the
+        last request's totals as the upper bound for the formatter's
+        normalization pass; the retry may match them but must not grow.
+        """
+        for attribute, total_attribute in (
+            (
+                "_qwenpaw_media_retry_total_bytes",
+                "_qwenpaw_last_wire_total_image_bytes",
+            ),
+            (
+                "_qwenpaw_media_retry_total_pixels",
+                "_qwenpaw_last_wire_total_image_pixels",
+            ),
+        ):
+            total = getattr(formatter, total_attribute, 0)
+            if not isinstance(total, int) or isinstance(total, bool):
+                continue
+            if total > 0:
+                setattr(formatter, attribute, max(1, total))
+
     def _tighten_media_limits(  # pylint: disable=too-many-return-statements,too-many-branches
         self,
         *,
@@ -978,6 +1003,12 @@ class QwenPawAgent(Agent):
             if observed_side > 0 and accepted_key == observed_side:
                 formatter.max_image_side, formatter.max_bytes = accepted_limits
                 setattr(formatter, "_qwenpaw_media_limits_tightened", True)
+                setattr(
+                    formatter,
+                    "_qwenpaw_media_retry_must_shrink",
+                    bool(enforce_payload_check),
+                )
+                self._record_media_retry_budget(formatter)
                 return (side, max_bytes)
         # Never raise the configured cap. A single request can carry images
         # of different sizes (a 500 px animated GIF next to a 600 px PNG with
@@ -1042,6 +1073,12 @@ class QwenPawAgent(Agent):
         formatter.max_image_side = new_side
         formatter.max_bytes = new_bytes
         setattr(formatter, "_qwenpaw_media_limits_tightened", True)
+        setattr(
+            formatter,
+            "_qwenpaw_media_retry_must_shrink",
+            bool(enforce_payload_check),
+        )
+        self._record_media_retry_budget(formatter)
         # A target computed before the call is only a guess: the provider
         # may refuse it as well. It becomes reusable only once a call
         # completes, which _accept_media_rendition() records.
@@ -1117,6 +1154,12 @@ class QwenPawAgent(Agent):
             return
         formatter.max_image_side, formatter.max_bytes = saved
         setattr(formatter, "_qwenpaw_media_limits_tightened", False)
+        for attribute in (
+            "_qwenpaw_media_retry_total_bytes",
+            "_qwenpaw_media_retry_total_pixels",
+        ):
+            setattr(formatter, attribute, 0)
+        setattr(formatter, "_qwenpaw_media_retry_must_shrink", False)
 
     def _last_wire_request_had_audio(self) -> bool:
         """Return whether the last completed formatting emitted audio."""
@@ -1162,7 +1205,9 @@ class QwenPawAgent(Agent):
         )
 
     @staticmethod
-    def _is_audio_fallback_error(exc: Exception) -> bool:
+    def _is_audio_fallback_error(  # pylint: disable=too-many-return-statements
+        exc: Exception,
+    ) -> bool:
         """Return whether the provider rejected the current audio payload.
 
         Recognized rejection shapes:
@@ -1363,6 +1408,10 @@ class QwenPawAgent(Agent):
                 "input token count",
                 "model only supports up to",
             ),
+            # Gateways such as Strata phrase it as "prompt (N tokens) + max
+            # tokens (M) exceeds the context (C); requests are never
+            # truncated".
+            ("max tokens", "exceeds the context"),
         )
         return any(
             all(marker in error_str for marker in marker_group)
@@ -1463,7 +1512,14 @@ class QwenPawAgent(Agent):
             and self._is_media_payload_rejection_error(exc)
         )
         if (body_overflow or media_rejection) and has_media:
-            omitted = mark_media_omitted_after_overflow(self.state.context)
+            omitted = mark_media_omitted_after_overflow(
+                self.state.context,
+                (
+                    "request body size limit"
+                    if body_overflow
+                    else "provider media limit"
+                ),
+            )
             if omitted:
                 self._note_media_omission(
                     omitted,
@@ -1915,6 +1971,7 @@ class QwenPawAgent(Agent):
                 if not generic_bad_request_retry:
                     omitted = mark_media_omitted_after_overflow(
                         self.state.context,
+                        "provider media limit",
                     )
                 if (
                     not generic_bad_request_retry
@@ -1923,7 +1980,9 @@ class QwenPawAgent(Agent):
                         QwenPawAgent._is_resize_ineffective_media_rejection(e)
                     )
                 ):
-                    tightened_limits = self._tighten_media_limits()
+                    tightened_limits = self._tighten_media_limits(
+                        enforce_payload_check=True,
+                    )
                 # Count what this request actually stops sending. Historical
                 # blocks are removed by the omit pass; the active turn's
                 # media is only removed when the formatter is told to strip
@@ -2272,7 +2331,9 @@ class QwenPawAgent(Agent):
         )
 
     @staticmethod
-    def _is_media_payload_rejection_error(exc: Exception) -> bool:
+    def _is_media_payload_rejection_error(  # pylint: disable=too-many-return-statements
+        exc: Exception,
+    ) -> bool:
         """Return whether a rejection warrants one media-free retry.
 
         Covers the request-scoped media limits documented by
@@ -2603,12 +2664,35 @@ class QwenPawAgent(Agent):
                                 filtered or MEDIA_UNSUPPORTED_PLACEHOLDER
                             )
                             if filtered:
-                                # Some content survived the strip, so the
-                                # removed media would otherwise vanish without
-                                # a trace ("Image loaded: x.png" with no image).
-                                replacement = filtered + [
-                                    omitted_media_marker(filtered),
-                                ]
+                                # A surviving "Image loaded: x.png" tells the
+                                # model the file arrived. Replace that line
+                                # with the marker instead of keeping both —
+                                # #8629 asks for the success text to be
+                                # replaced, not announced beside.
+                                marker = omitted_media_marker(filtered)
+                                tool_name = (
+                                    block.get("name")
+                                    if isinstance(block, dict)
+                                    else getattr(block, "name", None)
+                                )
+                                marked: list[Any] = []
+                                replaced_announcement = False
+                                for item in filtered:
+                                    if (
+                                        _media_loaded_announcement_kind(
+                                            tool_name,
+                                            item,
+                                        )
+                                        is not None
+                                    ):
+                                        if not replaced_announcement:
+                                            marked.append(marker)
+                                            replaced_announcement = True
+                                        continue
+                                    marked.append(item)
+                                if not replaced_announcement:
+                                    marked.append(marker)
+                                replacement = marked
                             if isinstance(block, dict):
                                 block["output"] = replacement
                             else:
