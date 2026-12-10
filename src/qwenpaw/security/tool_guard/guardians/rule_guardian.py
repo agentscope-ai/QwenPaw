@@ -462,7 +462,12 @@ class GuardRule:
             return True
         return param_name in self.params
 
-    def match(self, value: str) -> tuple[re.Match[str] | None, str | None]:
+    def match(
+        self,
+        value: str,
+        *,
+        cwd: str | Path | None = None,
+    ) -> tuple[re.Match[str] | None, str | None]:
         """Try to match *value* against a rule pattern.
 
         Returns ``(match_object, pattern_string)`` on the first hit, or
@@ -473,7 +478,7 @@ class GuardRule:
             return None, None
 
         for pattern in self.compiled_patterns:
-            m = search_rule_pattern(pattern, value)
+            m = search_rule_pattern(pattern, value, cwd=cwd)
             if m:
                 return m, pattern.pattern
         return None, None
@@ -784,7 +789,7 @@ class RuleBasedToolGuardian(BaseToolGuardian):
             for rule in applicable_rules:
                 if not rule.applies_to_param(param_name):
                     continue
-                m, pattern_str = rule.match(value_str)
+                m, pattern_str = rule.match(value_str, cwd=params.get("cwd"))
                 if m:
                     # Context snippet around the match
                     start = max(0, m.start() - 40)
