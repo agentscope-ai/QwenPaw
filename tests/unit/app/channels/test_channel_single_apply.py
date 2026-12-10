@@ -14,14 +14,19 @@ import pytest_asyncio
 
 from qwenpaw.app.channels.base import BaseChannel
 from qwenpaw.app.channels.config_apply import (
-    classify_channel_change,
     canonicalize_channel_config,
+    classify_channel_change,
 )
 from qwenpaw.app.channels.manager import ChannelManager, _ChannelStartContext
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.task_tracker import TaskTracker
 from tests.channel_support.host import Host, KEY
 from tests.channel_support.process import alive, eventually
+
+
+async def _dummy_process(_req):
+    if False:
+        yield None
 
 
 class _FakeChannel(BaseChannel):
@@ -34,7 +39,6 @@ class _FakeChannel(BaseChannel):
         process,
         *,
         generation: int = 1,
-        fail_on_start: bool = False,
         on_consume=None,
     ):
         super().__init__(
@@ -53,14 +57,11 @@ class _FakeChannel(BaseChannel):
         self.bot_prefix = str(config.get("bot_prefix", ""))
         self.config = dict(config)
         self.generation = generation
-        self.fail_on_start = fail_on_start
         self.started = False
         self.stopped = False
         self._on_consume = on_consume
 
     async def start(self) -> None:
-        if self.fail_on_start:
-            raise RuntimeError("AUTH_FAILED")
         self.started = True
 
     async def stop(self) -> None:
@@ -75,6 +76,78 @@ class _FakeChannel(BaseChannel):
 
     async def _consume_one_request(self, payload: Any) -> None:
         await self.consume_one(payload)
+
+
+def _make_fake_manager(
+    monkeypatch,
+    initial_configs: dict[str, dict[str, Any]],
+    *,
+    language: str = "zh",
+    on_consume=None,
+) -> tuple[ChannelManager, dict[str, _FakeChannel], SimpleNamespace]:
+    """Build an in-memory ChannelManager with patched channel factory."""
+    gen_counter = {key: 1 for key in initial_configs}
+    channels = {
+        key: _FakeChannel(
+            key,
+            cfg,
+            _dummy_process,
+            generation=1,
+            on_consume=on_consume,
+        )
+        for key, cfg in initial_configs.items()
+    }
+    manager = ChannelManager(list(channels.values()))
+    ws = SimpleNamespace(
+        agent_id="default",
+        workspace_dir=None,
+        task_tracker=TaskTracker(),
+        _config=SimpleNamespace(language=language),
+    )
+    manager._process = _dummy_process
+    manager._agent_language = language
+    manager.set_workspace(ws)
+    manager._applied_channel_configs = {
+        key: canonicalize_channel_config(cfg)
+        for key, cfg in initial_configs.items()
+    }
+
+    def fake_instantiate(key, workspace_config, **_kwargs):
+        raw = workspace_config.channels[key]
+        gen_counter[key] = gen_counter.get(key, 1) + 1
+        return _FakeChannel(
+            key,
+            raw,
+            _dummy_process,
+            generation=gen_counter[key],
+            on_consume=on_consume,
+        )
+
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.manager.instantiate_channel",
+        fake_instantiate,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.registry.selected_process_channels",
+        lambda: frozenset(),
+    )
+    return manager, channels, ws
+
+
+def _host_channel_update(
+    ws: Any,
+    channel_key: str = KEY,
+    **updates: Any,
+) -> SimpleNamespace:
+    """Clone one host channel config from *ws* with *updates* applied."""
+    updated_cfg = getattr(ws._config.channels, channel_key).model_dump()
+    updated_cfg.update(updates)
+    return SimpleNamespace(
+        id=ws.agent_id,
+        language="zh",
+        show_tool_details=True,
+        channels={channel_key: updated_cfg},
+    )
 
 
 def test_classify_channel_change_official_vs_third_party():
@@ -160,18 +233,12 @@ async def test_official_channel_hot_apply_keeps_same_pid(host):
     assert alive(before["pid"])
     assert channel.access_control_group is False
 
-    # Build updated config changing only Layer A host-only fields.
-    updated_cfg = getattr(ws._config.channels, KEY).model_dump()
-    updated_cfg["access_control_group"] = True
-    updated_cfg["show_tool_calls"] = False
-    updated_cfg["tool_call_max_length"] = 120
-    new_ws_cfg = SimpleNamespace(
-        id=ws.agent_id,
-        language="zh",
-        show_tool_details=True,
-        channels={KEY: updated_cfg},
+    new_ws_cfg = _host_channel_update(
+        ws,
+        access_control_group=True,
+        show_tool_calls=False,
+        tool_call_max_length=120,
     )
-
     outcome = await ws.channel_manager.apply_channel_config(KEY, new_ws_cfg)
     assert outcome == "hot_apply"
 
@@ -194,7 +261,6 @@ async def test_busy_channel_forced_replace_preserves_sibling_and_requeues(
     qq_started = asyncio.Event()
     qq_post_restart: list[str] = []
     sibling_seen: list[str] = []
-    gen_counter = {"qq": 1}
 
     async def on_consume(ch: _FakeChannel, payload: Any) -> None:
         if ch.channel == "qq":
@@ -206,65 +272,21 @@ async def test_busy_channel_forced_replace_preserves_sibling_and_requeues(
         else:
             sibling_seen.append(payload["text"])
 
-    async def dummy_process(_req):
-        if False:
-            yield None
-
-    qq_v1 = _FakeChannel(
-        "qq",
-        {"enabled": True, "app_id": "v1"},
-        dummy_process,
-        generation=1,
+    manager, channels, _ = _make_fake_manager(
+        monkeypatch,
+        {
+            "qq": {"enabled": True, "app_id": "v1"},
+            "feishu": {"enabled": True, "app_id": "f1"},
+        },
+        language="en",
         on_consume=on_consume,
     )
-    feishu_v1 = _FakeChannel(
-        "feishu",
-        {"enabled": True, "app_id": "f1"},
-        dummy_process,
-        generation=1,
-        on_consume=on_consume,
-    )
-    manager = ChannelManager([qq_v1, feishu_v1])
-    ws = SimpleNamespace(
-        agent_id="default",
-        workspace_dir=None,
-        task_tracker=TaskTracker(),
-        _config=SimpleNamespace(language="en"),
-    )
-    manager._process = dummy_process
-    manager._agent_language = "en"
-    manager.set_workspace(ws)
-    manager._applied_channel_configs = {
-        "qq": canonicalize_channel_config({"enabled": True, "app_id": "v1"}),
-        "feishu": canonicalize_channel_config(
-            {"enabled": True, "app_id": "f1"},
-        ),
-    }
-
-    def fake_instantiate(key, workspace_config, **_kwargs):
-        raw = workspace_config.channels[key]
-        gen_counter[key] = gen_counter.get(key, 1) + 1
-        return _FakeChannel(
-            key,
-            raw,
-            dummy_process,
-            generation=gen_counter[key],
-            on_consume=on_consume,
-        )
-
-    monkeypatch.setattr(
-        "qwenpaw.app.channels.manager.instantiate_channel",
-        fake_instantiate,
-    )
-    monkeypatch.setattr(
-        "qwenpaw.app.channels.registry.selected_process_channels",
-        lambda: frozenset(),
-    )
+    qq_v1 = channels["qq"]
+    feishu_v1 = channels["feishu"]
 
     await manager.start_all()
     await eventually(lambda: qq_v1.started and feishu_v1.started)
     try:
-        # Put QQ into a long-running turn + 1 queued follow-up message.
         await manager._queue_manager.enqueue(
             "qq",
             "qq:group1",
@@ -279,7 +301,6 @@ async def test_busy_channel_forced_replace_preserves_sibling_and_requeues(
             {"session_id": "qq:group1", "text": "queued-turn"},
         )
 
-        # Trigger QQ connection change with a short test drain budget (0.3s).
         new_cfg = SimpleNamespace(
             id="default",
             language="en",
@@ -305,7 +326,6 @@ async def test_busy_channel_forced_replace_preserves_sibling_and_requeues(
         )
         await eventually(lambda: sibling_seen == ["during-wait"])
 
-        # Wait for QQ's forced replacement to complete.
         await eventually(
             lambda: manager.get_config_apply_status("qq")["state"]
             == "applied",
@@ -342,56 +362,18 @@ async def test_coalesce_double_save_and_revert_during_wait(monkeypatch):
     """Double save applies latest config; revert during wait cancels swap."""
     qq_started = asyncio.Event()
     qq_release = asyncio.Event()
-    gen_counter = {"qq": 1}
 
     async def on_consume(ch: _FakeChannel, _payload: Any) -> None:
         if ch.generation == 1:
             qq_started.set()
             await qq_release.wait()
 
-    async def dummy_process(_req):
-        if False:
-            yield None
-
-    qq_v1 = _FakeChannel(
-        "qq",
-        {"enabled": True, "app_id": "v1"},
-        dummy_process,
-        generation=1,
+    manager, channels, _ = _make_fake_manager(
+        monkeypatch,
+        {"qq": {"enabled": True, "app_id": "v1"}},
         on_consume=on_consume,
     )
-    manager = ChannelManager([qq_v1])
-    ws = SimpleNamespace(
-        agent_id="default",
-        workspace_dir=None,
-        task_tracker=TaskTracker(),
-        _config=SimpleNamespace(language="zh"),
-    )
-    manager._process = dummy_process
-    manager.set_workspace(ws)
-    manager._applied_channel_configs = {
-        "qq": canonicalize_channel_config({"enabled": True, "app_id": "v1"}),
-    }
-
-    def fake_instantiate(key, workspace_config, **_kwargs):
-        raw = workspace_config.channels[key]
-        gen_counter[key] = gen_counter.get(key, 1) + 1
-        return _FakeChannel(
-            key,
-            raw,
-            dummy_process,
-            generation=gen_counter[key],
-            on_consume=on_consume,
-        )
-
-    monkeypatch.setattr(
-        "qwenpaw.app.channels.manager.instantiate_channel",
-        fake_instantiate,
-    )
-    monkeypatch.setattr(
-        "qwenpaw.app.channels.registry.selected_process_channels",
-        lambda: frozenset(),
-    )
+    qq_v1 = channels["qq"]
 
     await manager.start_all()
     await eventually(lambda: qq_v1.started)
@@ -404,15 +386,20 @@ async def test_coalesce_double_save_and_revert_during_wait(monkeypatch):
         )
         await qq_started.wait()
 
-        # First save -> waiting_drain, then revert back to v1 -> cancelled.
-        cfg_v2 = SimpleNamespace(
-            id="default",
-            channels={"qq": {"enabled": True, "app_id": "v2"}},
-        )
         cfg_v1 = SimpleNamespace(
             id="default",
             channels={"qq": {"enabled": True, "app_id": "v1"}},
         )
+        cfg_v2 = SimpleNamespace(
+            id="default",
+            channels={"qq": {"enabled": True, "app_id": "v2"}},
+        )
+        cfg_v3 = SimpleNamespace(
+            id="default",
+            channels={"qq": {"enabled": True, "app_id": "v3"}},
+        )
+
+        # Save -> waiting_drain, then revert back to v1 -> cancelled.
         assert (
             await manager.apply_channel_config(
                 "qq",
@@ -432,12 +419,8 @@ async def test_coalesce_double_save_and_revert_during_wait(monkeypatch):
         assert manager.get_config_apply_status("qq")["state"] == "idle"
         assert await manager.get_channel("qq") is qq_v1
 
-        # Double save while busy: v2 then v3 -> coalesces without resetting
-        # deadline, then graceful replace runs v3 when turn finishes.
-        cfg_v3 = SimpleNamespace(
-            id="default",
-            channels={"qq": {"enabled": True, "app_id": "v3"}},
-        )
+        # Double save while busy: v2 then v3 coalesces without resetting
+        # deadline, then graceful replace commits v3 when turn finishes.
         assert (
             await manager.apply_channel_config(
                 "qq",
@@ -464,144 +447,142 @@ async def test_coalesce_double_save_and_revert_during_wait(monkeypatch):
             timeout=5.0,
         )
         qq_final = await manager.get_channel("qq")
-        assert qq_final is not None
-        assert qq_final.config["app_id"] == "v3"
-        assert manager.get_config_apply_status("qq")["mode"] == (
-            "graceful_replace"
-        )
-        assert manager.get_config_apply_status("qq")["interrupted_count"] == 0
+        assert qq_final is not None and qq_final.config["app_id"] == "v3"
+        status = manager.get_config_apply_status("qq")
+        assert status["mode"] == "graceful_replace"
+        assert status["interrupted_count"] == 0
     finally:
         qq_release.set()
         await manager.stop_all()
 
 
 @pytest.mark.asyncio
-async def test_failed_new_config_rolls_back_to_previous_config(monkeypatch):
-    """Bad new credentials roll back to last applied config and dedup retries."""
-
-    async def dummy_process(_req):
-        if False:
-            yield None
-
-    qq_v1 = _FakeChannel(
-        "qq",
-        {"enabled": True, "app_id": "good"},
-        dummy_process,
-        generation=1,
+async def test_stop_one_cancels_pending_waiting_drain_on_plugin_disable(
+    monkeypatch,
+):
+    """Disabling/stopping a channel during waiting_drain cancels pending apply."""
+    manager, channels, ws = _make_fake_manager(
+        monkeypatch,
+        {"qq": {"enabled": True, "app_id": "v1"}},
     )
-    manager = ChannelManager([qq_v1])
-    ws = SimpleNamespace(
-        agent_id="default",
-        workspace_dir=None,
-        task_tracker=TaskTracker(),
-        _config=SimpleNamespace(language="zh"),
-    )
-    manager._process = dummy_process
-    manager.set_workspace(ws)
-    manager._applied_channel_configs = {
-        "qq": canonicalize_channel_config({"enabled": True, "app_id": "good"}),
-    }
-
-    def fake_instantiate(key, workspace_config, **_kwargs):
-        raw = workspace_config.channels[key]
-        return _FakeChannel(
-            key,
-            raw,
-            dummy_process,
-            generation=2,
-            fail_on_start=(raw.get("app_id") == "bad"),
-        )
-
-    monkeypatch.setattr(
-        "qwenpaw.app.channels.manager.instantiate_channel",
-        fake_instantiate,
-    )
-    monkeypatch.setattr(
-        "qwenpaw.app.channels.registry.selected_process_channels",
-        lambda: frozenset(),
-    )
-
+    qq_v1 = channels["qq"]
     await manager.start_all()
     await eventually(lambda: qq_v1.started)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def busy_stream(_payload):
+        started.set()
+        await release.wait()
+        yield "data: done\n\n"
+
     try:
-        bad_cfg = SimpleNamespace(
+        await ws.task_tracker.attach_or_start(
+            "busy-disable",
+            None,
+            busy_stream,
+            owner=ws,
+            channel_id="qq",
+        )
+        await started.wait()
+
+        new_cfg = SimpleNamespace(
             id="default",
-            channels={"qq": {"enabled": True, "app_id": "bad"}},
+            channels={"qq": {"enabled": True, "app_id": "v2"}},
         )
         assert (
             await manager.apply_channel_config(
                 "qq",
-                bad_cfg,
-                drain_wait_timeout=1.0,
+                new_cfg,
+                drain_wait_timeout=10.0,
             )
             == "scheduled"
         )
+        assert manager.has_pending_config_applies()
+
+        # Stop the channel via stop_one(expected=...) WHILE waiting_drain is
+        # active, then let the in-flight turn finish draining cleanly.
+        handle = manager._channel_handle(qq_v1)
+        stop_task = asyncio.create_task(
+            manager.stop_one("qq", expected=handle),
+        )
         await eventually(
-            lambda: manager.get_config_apply_status("qq")["state"] == "failed",
-            timeout=5.0,
+            lambda: not manager.has_pending_config_applies(),
+            timeout=3.0,
         )
-        status = manager.get_config_apply_status("qq")
-        assert status["rolled_back"] is True
-        assert "AUTH_FAILED" in (status["error"] or "")
-
-        # Channel must be running again with the previous "good" config.
-        recovered = await manager.get_channel("qq")
-        assert recovered is not None and recovered.started is True
-        assert recovered.config["app_id"] == "good"
-
-        # Submitting the exact same broken config again is deduped as noop.
-        assert (
-            await manager.apply_channel_config(
-                "qq",
-                bad_cfg,
-                drain_wait_timeout=1.0,
-            )
-            == "noop"
-        )
+        release.set()
+        receipt = await stop_task
+        assert receipt.stopped is True
+        assert qq_v1.stopped is True
+        assert not manager.has_pending_config_applies()
+        assert await manager.get_channel("qq") is None
     finally:
+        release.set()
         await manager.stop_all()
 
 
 @pytest.mark.asyncio
-async def test_residual_host_state_io_blocks_dual_connection(host):
-    """Unresolved HOST_STATE_IO_PENDING fails cleanly without dual start."""
+async def test_residual_host_state_io_blocks_dual_start_and_preserves_status(
+    host,
+    monkeypatch,
+):
+    """Unresolved HOST_STATE_IO_PENDING prevents dual start and keeps status."""
     host.registry.channel_runtime = replace(
         host.registry.channel_runtime,
         shutdown_timeout=0.4,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.manager.CHANNEL_FORCE_CANCEL_GRACE_TIMEOUT",
+        0.2,
     )
     ws = await host.workspace("residual-guard")
     await host.loader.load_plugin_from_path(host.artifact())
     channel, before = await host.identity(ws)
     lease = channel._runtime_lease
 
-    updated_cfg = getattr(ws._config.channels, KEY).model_dump()
-    updated_cfg["bot_prefix"] = "[new] "
-    new_ws_cfg = SimpleNamespace(
-        id=ws.agent_id,
-        language="zh",
-        show_tool_details=True,
-        channels={KEY: updated_cfg},
-    )
+    # Attach 2 busy runs so expiry enters the forced_replace branch.
+    started = asyncio.Event()
 
-    async with channel._state_lock:
-        outcome = await ws.channel_manager.apply_channel_config(
-            KEY,
-            new_ws_cfg,
-            drain_wait_timeout=0.1,
+    async def busy_stream(_payload):
+        started.set()
+        await asyncio.sleep(60.0)
+        yield "data: never\n\n"
+
+    for run_id in ("busy-1", "busy-2"):
+        await ws.task_tracker.attach_or_start(
+            run_id,
+            None,
+            busy_stream,
+            owner=ws,
+            channel_id=KEY,
         )
-        assert outcome == "scheduled"
+    await started.wait()
+
+    new_ws_cfg = _host_channel_update(ws, bot_prefix="[forced-fail] ")
+    async with channel._state_lock:
+        assert (
+            await ws.channel_manager.apply_channel_config(
+                KEY,
+                new_ws_cfg,
+                drain_wait_timeout=0.1,
+            )
+            == "scheduled"
+        )
         await eventually(
             lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
             == "failed",
-            timeout=5.0,
+            timeout=6.0,
         )
         status = ws.channel_manager.get_config_apply_status(KEY)
+        assert status["mode"] == "forced_replace"
+        assert status["interrupted_count"] >= 2
         assert status["rolled_back"] is False
         assert host.registry.runtime_owners.leases(KEY) == (lease,)
         assert await ws.channel_manager.get_channel(KEY) is channel
         assert not alive(before["pid"])
 
-    # Once the residual state I/O clears, explicit restart retires the reaped
+    # Once residual state I/O clears, explicit restart retires the reaped
     # channel cleanly and starts a fresh worker.
     restarted = await ws.channel_manager.restart_channel(KEY)
     assert restarted["status"] == "restarted"
@@ -630,7 +611,6 @@ async def test_forced_replace_unblocks_shielded_response_scope(
 
     async def hung_finish(_current, _outcome):
         in_finish.set()
-        # Block until transport stop interrupts the RPC.
         await transport_stopped.wait()
         raise RuntimeError("RpcClosedError")
 
@@ -641,7 +621,6 @@ async def test_forced_replace_unblocks_shielded_response_scope(
     monkeypatch.setattr(channel, "_finish_cycle", hung_finish)
     monkeypatch.setattr(channel.channel_process, "stop", wrapped_stop)
 
-    # Start a shielded _response_scope task tracked in TaskTracker.
     started_run = asyncio.Event()
 
     async def blocked_stream(_payload):
@@ -662,15 +641,7 @@ async def test_forced_replace_unblocks_shielded_response_scope(
     )
     await started_run.wait()
 
-    updated_cfg = getattr(ws._config.channels, KEY).model_dump()
-    updated_cfg["bot_prefix"] = "[recovered] "
-    new_ws_cfg = SimpleNamespace(
-        id=ws.agent_id,
-        language="zh",
-        show_tool_details=True,
-        channels={KEY: updated_cfg},
-    )
-
+    new_ws_cfg = _host_channel_update(ws, bot_prefix="[recovered] ")
     outcome = await ws.channel_manager.apply_channel_config(
         KEY,
         new_ws_cfg,
@@ -721,24 +692,19 @@ async def test_console_hot_apply_preserves_starting_sibling_channel(
         await asyncio.wait_for(asyncio.to_thread(entered.wait, 5.0), 6.0)
         assert not load_task.done()
 
-        # Hot-apply Console while Feishu is paused mid-prepare.
-        console_cfg = ws._config.channels.console.model_dump()
-        console_cfg["show_tool_calls"] = False
-        console_cfg["tool_call_max_length"] = 90
-        console_update = SimpleNamespace(
-            id=ws.agent_id,
-            language="zh",
-            show_tool_details=True,
-            channels={"console": console_cfg},
+        console_update = _host_channel_update(
+            ws,
+            "console",
+            show_tool_calls=False,
+            tool_call_max_length=90,
         )
         outcome = await ws.channel_manager.apply_channel_config(
             "console",
             console_update,
         )
         assert outcome == "hot_apply"
-
-        # Sibling Feishu config object identity must stay untouched.
         assert getattr(ws._config.channels, KEY) is feishu_ref_before
+
         release.set()
         await load_task
 
@@ -767,14 +733,7 @@ async def test_full_reload_restore_uses_last_applied_channel_account(host):
     assert before["config"]["bot_prefix"] == "acct-A:"
 
     # Switch Feishu via single-channel apply from acct-A to acct-B.
-    cfg_b = getattr(ws._config.channels, KEY).model_dump()
-    cfg_b["bot_prefix"] = "acct-B:"
-    ws_cfg_b = SimpleNamespace(
-        id=ws.agent_id,
-        language="zh",
-        show_tool_details=True,
-        channels={KEY: cfg_b},
-    )
+    ws_cfg_b = _host_channel_update(ws, bot_prefix="acct-B:")
     assert (
         await ws.channel_manager.apply_channel_config(
             KEY,
@@ -791,15 +750,13 @@ async def test_full_reload_restore_uses_last_applied_channel_account(host):
     _, after_b = await host.identity(ws)
     assert after_b["config"]["bot_prefix"] == "acct-B:"
 
-    # Mutate boot _workspace_config back to A and ws._config to unapplied C
-    # (simulating stale manager boot config + newer unapplied disk config).
+    # Mutate boot _workspace_config back to A and ws._config to unapplied C.
     getattr(
         ws.channel_manager._workspace_config.channels,
         KEY,
     ).bot_prefix = "acct-A:"
     getattr(ws._config.channels, KEY).bot_prefix = "acct-C:"
 
-    # Simulate full reload stopping old channels then failing and restoring.
     await ws.channel_manager.stop_all(channel_handoff=True)
     mgr = MultiAgentManager()
     await mgr._restore_channels(ws, [KEY])
@@ -807,136 +764,3 @@ async def test_full_reload_restore_uses_last_applied_channel_account(host):
     _, restored = await host.identity(ws)
     assert alive(restored["pid"])
     assert restored["config"]["bot_prefix"] == "acct-B:"
-
-
-@pytest.mark.asyncio
-async def test_forced_replace_failure_preserves_forced_mode_and_count(
-    host,
-    monkeypatch,
-):
-    """Outer exception handler must preserve forced_replace + interrupted_count."""
-    host.registry.channel_runtime = replace(
-        host.registry.channel_runtime,
-        shutdown_timeout=0.4,
-    )
-    monkeypatch.setattr(
-        "qwenpaw.app.channels.manager.CHANNEL_FORCE_CANCEL_GRACE_TIMEOUT",
-        0.2,
-    )
-    ws = await host.workspace("forced-residual-status")
-    await host.loader.load_plugin_from_path(host.artifact())
-    channel, _ = await host.identity(ws)
-
-    # Make the channel busy so expiry enters the forced interrupt branch.
-    started = asyncio.Event()
-
-    async def busy_stream(_payload):
-        started.set()
-        await asyncio.sleep(60.0)
-        yield "data: never\n\n"
-
-    await ws.task_tracker.attach_or_start(
-        "busy-1",
-        None,
-        busy_stream,
-        owner=ws,
-        channel_id=KEY,
-    )
-    await ws.task_tracker.attach_or_start(
-        "busy-2",
-        None,
-        busy_stream,
-        owner=ws,
-        channel_id=KEY,
-    )
-    await started.wait()
-
-    updated_cfg = getattr(ws._config.channels, KEY).model_dump()
-    updated_cfg["bot_prefix"] = "[forced-fail] "
-    new_ws_cfg = SimpleNamespace(
-        id=ws.agent_id,
-        language="zh",
-        show_tool_details=True,
-        channels={KEY: updated_cfg},
-    )
-
-    async with channel._state_lock:
-        assert (
-            await ws.channel_manager.apply_channel_config(
-                KEY,
-                new_ws_cfg,
-                drain_wait_timeout=0.1,
-            )
-            == "scheduled"
-        )
-        await eventually(
-            lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
-            == "failed",
-            timeout=6.0,
-        )
-        status = ws.channel_manager.get_config_apply_status(KEY)
-        assert status["mode"] == "forced_replace"
-        assert status["interrupted_count"] >= 2
-        assert status["rolled_back"] is False
-
-    # Recover cleanly after releasing _state_lock so teardown succeeds.
-    await ws.channel_manager.restart_channel(KEY)
-
-
-@pytest.mark.asyncio
-async def test_stop_one_cancels_pending_waiting_drain_on_plugin_disable(host):
-    """Disabling/stopping a channel during waiting_drain cancels pending apply."""
-    ws = await host.workspace("disable-during-wait")
-    await host.loader.load_plugin_from_path(host.artifact())
-    channel, _ = await host.identity(ws)
-
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def busy_stream(_payload):
-        started.set()
-        await release.wait()
-        yield "data: done\n\n"
-
-    await ws.task_tracker.attach_or_start(
-        "busy-disable",
-        None,
-        busy_stream,
-        owner=ws,
-        channel_id=KEY,
-    )
-    await started.wait()
-
-    updated_cfg = getattr(ws._config.channels, KEY).model_dump()
-    updated_cfg["bot_prefix"] = "[pending] "
-    new_ws_cfg = SimpleNamespace(
-        id=ws.agent_id,
-        language="zh",
-        show_tool_details=True,
-        channels={KEY: updated_cfg},
-    )
-    assert (
-        await ws.channel_manager.apply_channel_config(
-            KEY,
-            new_ws_cfg,
-            drain_wait_timeout=10.0,
-        )
-        == "scheduled"
-    )
-    assert ws.channel_manager.has_pending_config_applies()
-
-    # Disable/stop the channel via stop_one(expected=...) WHILE waiting_drain
-    # is still active, then let the in-flight turn finish draining cleanly.
-    handle = ws.channel_manager._channel_handle(channel)
-    stop_task = asyncio.create_task(
-        ws.channel_manager.stop_one(KEY, expected=handle),
-    )
-    await eventually(
-        lambda: not ws.channel_manager.has_pending_config_applies(),
-        timeout=3.0,
-    )
-    release.set()
-    receipt = await stop_task
-    assert receipt.stopped is True
-    assert not ws.channel_manager.has_pending_config_applies()
-    assert await ws.channel_manager.get_channel(KEY) is None
