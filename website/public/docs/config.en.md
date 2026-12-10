@@ -124,6 +124,9 @@ You can customize paths and behavior via environment variables:
 | `QWENPAW_REMOTE_IMAGE_DOWNLOAD_MAX_MB` | `50`            | Remote image download limit for `view_image` in MiB. Any positive integer is accepted; invalid/nonpositive values use the default                                                                               |
 | `QWENPAW_MAX_IMAGE_PIXELS`             | unset           | Maximum inline-image pixel count (`width * height`) used for request-time proportional resizing. Unset, empty, or `0` disables resizing; invalid or negative values fail the request with a configuration error |
 | `QWENPAW_CONSOLE_STATIC_DIR`           | _(auto-detect)_ | Console frontend static files path                                                                                                                                                                              |
+| `QWENPAW_QUERY_ERROR_DUMP_DIR`         | _(system temp)_ | Directory for `qwenpaw_query_error_*.json` files, created as needed.                                                                                                                                            |
+
+Each failed query writes its own dump with the exception, its traceback, the session, user, channel and model, and the request parameters. Dumps leave out the message content and the agent state; use `/dump_history` to export a conversation. After each new dump, QwenPaw keeps the newest dumps, up to 1000 files totalling at most 50 MiB.
 
 When resizing is enabled, an image that requires resizing but cannot be processed fails the request with an explicit error. The original image is not sent as a fallback.
 
