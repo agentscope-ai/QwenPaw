@@ -86,7 +86,6 @@ def test_running_console_input_without_client_id_uses_original_id():
     run = SimpleNamespace(
         used_route=True,
         request=SimpleNamespace(
-            send_now_ready=asyncio.Event(),
             envelope=SessionInput.from_request(
                 "chat",
                 AgentRequest(channel="console", input=[new]),

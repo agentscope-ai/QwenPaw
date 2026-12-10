@@ -23,6 +23,7 @@ import pytest
 from agentscope.message import (
     Base64Source,
     DataBlock,
+    HintBlock,
     Msg,
     TextBlock,
     ToolCallBlock,
@@ -1058,8 +1059,9 @@ class TestCumulativeBudgetEndToEnd:
         assert parts[-1] == kept[0]
         assert "look at this 2" in (parts[-2].get("text") or "")
 
+    @pytest.mark.parametrize("steered", [False, True])
     @pytest.mark.asyncio
-    async def test_a_tile_group_is_not_split_by_the_budget(self) -> None:
+    async def test_a_tile_group_is_not_split_by_the_budget(self, steered):
         """Two tiles of three must never be sent: the page loses its top.
 
         The tiles carry one internal group marker. The budget fits two of
@@ -1077,9 +1079,17 @@ class TestCumulativeBudgetEndToEnd:
             )
             for index in range(3)
         ]
-        messages = [Msg(name="user", role="user", content=blocks)]
+        message = (
+            Msg(
+                name="assistant",
+                role="assistant",
+                content=[HintBlock(hint=blocks)],
+            )
+            if steered
+            else Msg(name="user", role="user", content=blocks)
+        )
 
-        parts = _wire_parts(await formatter.format(messages))
+        parts = _wire_parts(await formatter.format([message]))
 
         kept = _media_parts(parts)
         assert len(kept) in (0, 3), f"a tile group was split: {len(kept)}"

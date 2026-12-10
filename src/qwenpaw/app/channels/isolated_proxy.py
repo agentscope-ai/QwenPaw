@@ -73,8 +73,10 @@ from qwenpaw.utils.io_utils import (
     run_sync_io,
 )
 from qwenpaw.utils.outbound_media import update_outbound_media
-from .base import BaseChannel
+from ...exceptions import ReplyDeliveryError
+from .base import BaseChannel, ReplyText, native_reply_text
 from .config_apply import HOST_ONLY_HOT_APPLY_FIELDS
+from ..sessions.runtime import current_run
 from .process_supervisor import ChannelCallUnknown, ChannelProcess, LaunchSpec
 from .renderer import ChannelDisplayConfig
 
@@ -145,7 +147,9 @@ class _ResponseText:
     meta: dict
     identity: dict
     fields: dict | None = None
-    raw_text: str | None = None
+    fragments: list[tuple[ReplyText | None, str]] = field(default_factory=list)
+    separator: str = "\n"
+    format_policy: SendFormatPolicy | None = None
     size: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     timer: asyncio.Task | None = None
@@ -155,7 +159,7 @@ class _ResponseText:
     closed: bool = False
 
 
-class ChannelDeliveryError(RuntimeError):
+class ChannelDeliveryError(ReplyDeliveryError):
     """Expose a safe, determinate or uncertain platform operation result."""
 
     def __init__(self, result):
@@ -1568,13 +1572,46 @@ class IsolatedChannelProxy(BaseChannel):
             **fields,
         )
 
+    @staticmethod
+    def _visible_fields(operation, fields, binding):
+        if not binding or not binding.superseded:
+            return fields
+        if operation == "stream.end":
+            return {**fields, "accumulated_text": ""}
+        if operation in {"stream.start", "stream.delta"}:
+            return None
+        if operation != "message.create" or (
+            fields.get("approval") or fields.get("approval_resolution")
+        ):
+            return fields
+        # Media and projected tool facts keep their original route and order.
+        parts = [
+            part
+            for part in fields.get("content_parts", ())
+            if part["type"] not in {"text", "refusal"}
+        ]
+        if not parts:
+            return None
+        retained = {**fields, "content_parts": parts}
+        retained.pop("raw_completed_text_sources", None)
+        return retained
+
     async def _send_operation_immediate(
         self,
         to_handle,
         meta,
         operation,
+        _stream_event=None,
         **fields,
     ):
+        binding = (
+            ReplyText.for_event(_stream_event)
+            if _stream_event is not None
+            else native_reply_text.get()
+        )
+        fields = self._visible_fields(operation, fields, binding)
+        if fields is None:
+            return None
         route = meta["response_handle"]
         fingerprint = hashlib.sha256(
             json.dumps([route, operation, fields], sort_keys=True).encode(),
@@ -1595,6 +1632,54 @@ class IsolatedChannelProxy(BaseChannel):
             if pending and pending["fingerprint"] == fingerprint
             else uuid.uuid4().hex
         )
+        self._require_enabled()
+        parts = fields.get("content_parts", [])
+        try:
+            await update_outbound_media(
+                self._workspace_dir,
+                parts,
+                delivery_id,
+                pending=True,
+            )
+        except BaseException:
+            # This attempt has not reached IPC. Pins from an earlier unknown
+            # delivery with the same identifier still belong to that attempt.
+            if not pending or pending["delivery_id"] != delivery_id:
+                await run_async_to_completion(
+                    update_outbound_media(
+                        self._workspace_dir,
+                        parts,
+                        delivery_id,
+                        pending=False,
+                    ),
+                )
+            raise
+        # Pinning local outbound media can yield. Recheck at RPC submission.
+        visible = self._visible_fields(operation, fields, binding)
+        if visible != fields:
+            if meta.get("_reply_unknown"):
+                raise ChannelDeliveryError(
+                    OutboundResult(
+                        "unsettled",
+                        DeliveryState.UNKNOWN,
+                        "PLATFORM_RESULT_UNKNOWN",
+                    ),
+                )
+            await update_outbound_media(
+                self._workspace_dir,
+                fields.get("content_parts", []),
+                delivery_id,
+                pending=False,
+            )
+            if visible is None:
+                return None
+            return await self._send_operation_immediate(
+                to_handle,
+                meta,
+                operation,
+                _stream_event,
+                **visible,
+            )
         meta["_pending_delivery"] = {
             "delivery_id": delivery_id,
             "fingerprint": fingerprint,
@@ -1605,13 +1690,6 @@ class IsolatedChannelProxy(BaseChannel):
                 "operation": operation,
                 **fields,
             }
-        self._require_enabled()
-        await update_outbound_media(
-            self._workspace_dir,
-            fields.get("content_parts", []),
-            delivery_id,
-            pending=True,
-        )
         try:
             result = OutboundResult.from_mapping(
                 await self.channel_process.call(
@@ -1647,12 +1725,15 @@ class IsolatedChannelProxy(BaseChannel):
             raise
         meta.pop("_pending_delivery", None)
         meta["_last_delivery_id"] = delivery_id
-        if operation in {f"approval.card", f"approval.resolution"} or (
-            operation in {f"message.create", f"message.update"}
+        if (
+            operation in {"approval.card", "approval.resolution"}
+            or operation in {"message.create", "message.update"}
             and (
-                self._has_content_parts(fields.get(f"content_parts"))
-                or bool(str(fields.get(f"text") or f"").strip())
+                self._has_content_parts(fields.get("content_parts"))
+                or str(fields.get("text") or "").strip()
             )
+            or operation in {"stream.delta", "stream.end"}
+            and str(fields.get("accumulated_text") or "").strip()
         ):
             self._record_reply_delivered(None, meta)
         await update_outbound_media(
@@ -1832,60 +1913,50 @@ class IsolatedChannelProxy(BaseChannel):
                 self._identity().to_mapping(),
             )
             self._text_merge[handle] = state
+        attributes = {
+            k: deepcopy(v) for k, v in fields.items() if k != "content_parts"
+        }
+        text = "\n".join(p["text"] for p in fields["content_parts"])
+        separator = "\n" * separator_newlines
         while True:
             async with state.lock:
                 self._clear_locked_text_merge_error(state, meta)
                 self._check_text_state(state)
                 task = state.flush
                 if task is None:
-                    candidate = deepcopy(fields)
-                    candidate["content_parts"] = [
-                        {
-                            "type": "text",
-                            "text": "\n".join(
-                                p["text"] for p in fields["content_parts"]
-                            ),
-                        },
-                    ]
-                    previous = state.fields
-                    if previous is not None and (
-                        {
-                            k: v
-                            for k, v in previous.items()
-                            if k != "content_parts"
-                        }
-                        != {
-                            k: v
-                            for k, v in candidate.items()
-                            if k != "content_parts"
-                        }
-                        or (state.raw_text is not None)
-                        != (format_policy is not None)
+                    if state.fields is not None and (
+                        state.fields != attributes
+                        or state.format_policy != format_policy
+                        or state.separator != separator
                     ):
-                        # Differing source/operation attributes are a boundary;
-                        # neither batch may silently inherit the other's shape.
                         task = self._begin_text_flush(handle, state)
                     else:
-                        if previous is not None:
-                            candidate["content_parts"][0]["text"] = (
-                                (
-                                    state.raw_text
-                                    if format_policy is not None
-                                    else previous["content_parts"][0]["text"]
-                                )
-                                + "\n" * separator_newlines
-                                + candidate["content_parts"][0]["text"]
+                        # Each fragment keeps its owner when Markdown replies
+                        # combine tool notices and several candidate answers.
+                        fragments = [
+                            (owner, part)
+                            for owner, part in state.fragments
+                            if owner is None or not owner.superseded
+                        ]
+                        owner = native_reply_text.get()
+                        if owner is not None and owner.superseded:
+                            return
+                        if fragments and fragments[-1][0] == owner:
+                            fragments[-1] = (
+                                owner,
+                                fragments[-1][1] + separator + text,
                             )
-                        raw_text = None
-                        if format_policy is not None:
-                            raw_text = candidate["content_parts"][0]["text"]
-                            candidate = self._format_send_fields(
-                                candidate,
-                                meta,
-                                format_policy,
-                                "parts",
-                                strip_text=format_policy.parts_strip_text,
-                            )
+                        else:
+                            fragments.append((owner, text))
+                        raw_text = separator.join(
+                            part for _, part in fragments
+                        )
+                        candidate = self._merged_text_fields(
+                            attributes,
+                            raw_text,
+                            meta,
+                            format_policy,
+                        )
                         size = len(
                             json.dumps(
                                 {
@@ -1900,7 +1971,7 @@ class IsolatedChannelProxy(BaseChannel):
                                 separators=(",", ":"),
                             ).encode("utf-8"),
                         )
-                        if raw_text is not None:
+                        if format_policy is not None:
                             size += len(raw_text.encode("utf-8"))
                         if (
                             self._text_merge_bytes - state.size + size
@@ -1910,8 +1981,10 @@ class IsolatedChannelProxy(BaseChannel):
                             meta["_text_merge_error"] = state.error
                             raise state.error
                         self._text_merge_bytes += size - state.size
-                        state.fields, state.size = candidate, size
-                        state.raw_text = raw_text
+                        state.fields, state.size = attributes, size
+                        state.fragments = fragments
+                        state.separator = separator
+                        state.format_policy = format_policy
                         if state.timer is not None:
                             state.timer.cancel()
                             await self._await_text_task(state.timer)
@@ -1952,19 +2025,49 @@ class IsolatedChannelProxy(BaseChannel):
             )
         return state.flush
 
+    def _merged_text_fields(self, attributes, text, meta, policy):
+        fields = {
+            **attributes,
+            "content_parts": [{"type": "text", "text": text}],
+        }
+        if policy is None:
+            return fields
+        return self._format_send_fields(
+            fields,
+            meta,
+            policy,
+            "parts",
+            strip_text=policy.parts_strip_text,
+        )
+
     async def _send_text_batch(self, handle, state):
+        # A timer, a later send, or route cleanup can trigger the same flush.
+        # Only the captured fragments determine which text may leave the host.
+        token = native_reply_text.set(None)
         try:
             self._check_text_state(state)
-            if (
-                state.raw_text is None
-                or state.fields["content_parts"][0]["text"]
-            ):
-                await self._send_operation_immediate(
-                    state.to_handle,
+            parts = [
+                text
+                for owner, text in state.fragments
+                if owner is None or not owner.superseded
+            ]
+            if parts:
+                fields = self._merged_text_fields(
+                    state.fields,
+                    state.separator.join(parts),
                     state.meta,
-                    "message.create",
-                    **state.fields,
+                    state.format_policy,
                 )
+                if (
+                    state.format_policy is None
+                    or fields["content_parts"][0]["text"]
+                ):
+                    await self._send_operation_immediate(
+                        state.to_handle,
+                        state.meta,
+                        "message.create",
+                        **fields,
+                    )
         except BaseException as exc:
             state.error = (
                 ChannelDeliveryError(
@@ -1983,13 +2086,14 @@ class IsolatedChannelProxy(BaseChannel):
             ):
                 self._text_merge_bytes -= state.size
                 state.fields, state.size = None, 0
-                state.raw_text = None
+                state.fragments.clear()
             raise
         else:
             self._text_merge_bytes -= state.size
             state.fields, state.size = None, 0
-            state.raw_text = None
+            state.fragments.clear()
         finally:
+            native_reply_text.reset(token)
             state.flush = None
 
     async def _flush_response_text(
@@ -2061,7 +2165,7 @@ class IsolatedChannelProxy(BaseChannel):
             if self._text_merge.get(response_handle) is state:
                 self._text_merge_bytes -= state.size
                 state.size = 0
-                state.raw_text = None
+                state.fragments.clear()
                 self._text_merge.pop(response_handle)
 
     def _log_text_merge_finish_skipped(self, error):
@@ -2464,7 +2568,9 @@ class IsolatedChannelProxy(BaseChannel):
         if RUN_EVENTS_CAPABILITY in self.descriptor.capabilities:
             meta["_sdk_cycle"] = {
                 "response_handle": meta["response_handle"],
-                "run_id": uuid.uuid4().hex,
+                "run_id": run.run_id
+                if (run := current_run.get())
+                else uuid.uuid4().hex,
                 "session_id": request.session_id,
                 "user_id": request.user_id,
                 "message_ids": list(meta.get("_sdk_message_ids", ())),
@@ -2559,6 +2665,7 @@ class IsolatedChannelProxy(BaseChannel):
                 to_handle,
                 send_meta,
                 "stream.start",
+                _stream_event=event,
                 stream_type=stream_type,
                 sequence=0,
                 accumulated_text=self._stream_text(
@@ -2571,6 +2678,8 @@ class IsolatedChannelProxy(BaseChannel):
         except ChannelDeliveryError as exc:
             if exc.side_effect_possible:
                 raise
+            return
+        if delivery is None:
             return
         send_meta.setdefault("_isolated_streams", {})[stream_type] = {
             "delivery_id": delivery,
@@ -2605,6 +2714,7 @@ class IsolatedChannelProxy(BaseChannel):
                     to_handle,
                     send_meta,
                     "stream.delta",
+                    _stream_event=event,
                     stream_type=stream_type,
                     target_delivery_id=state["delivery_id"],
                     sequence=state["sequence"],
@@ -2633,9 +2743,6 @@ class IsolatedChannelProxy(BaseChannel):
                 ):
                     raise
                 state["preview_full"] = True
-            else:
-                if accumulated_text.strip():
-                    self._record_reply_delivered(request, send_meta)
 
     async def on_streaming_end(
         self,
@@ -2655,6 +2762,7 @@ class IsolatedChannelProxy(BaseChannel):
                     to_handle,
                     send_meta,
                     "stream.end",
+                    _stream_event=event,
                     stream_type=stream_type,
                     target_delivery_id=state["delivery_id"],
                     sequence=state["sequence"],
@@ -2679,10 +2787,14 @@ class IsolatedChannelProxy(BaseChannel):
             else:
                 send_meta["_last_delivery_id"] = state["delivery_id"]
                 send_meta["_isolated_streams"].pop(stream_type, None)
-                if accumulated_text.strip():
-                    self._record_reply_delivered(request, send_meta)
                 return
-        if accumulated_text.strip():
+        # With no open card, a content-index split is still a candidate.
+        # Its text is also present in the eventual completed message.
+        if (
+            accumulated_text.strip()
+            and getattr(event, "object", None) != "content"
+            and not self._superseded_text(event)
+        ):
             text = (
                 f"💭 {accumulated_text}"
                 if stream_type == "reasoning"
@@ -3159,17 +3271,26 @@ class IsolatedChannelProxy(BaseChannel):
             self._record_diagnostic("RUN_NOTIFICATION_FAILED")
 
     async def _finish_cycle(self, meta, outcome):
-        if meta.get("_sdk_cycle"):
-            if outcome == "cancelled":
-                for handle in dict.fromkeys(
-                    [
-                        *meta.get("_merged_response_handles", ()),
-                        meta["response_handle"],
-                    ],
-                ):
-                    await self._cancel_response_text(handle)
-            await self._notify_run(meta, "end", outcome)
-        await self._finish_route(meta, outcome)
+        handles = tuple(dict.fromkeys(_response_handles(meta)))
+        run = current_run.get()
+        try:
+            if outcome == "cancelled" and run is not None and run.stopping:
+                # Flush eligible facts before releasing the old reply route.
+                # The text buffer filters superseded fragments at dispatch.
+                for handle in handles:
+                    await self._run_delivery_hook(
+                        None,
+                        meta,
+                        "response_flush",
+                        self._flush_response_text(handle),
+                    )
+        finally:
+            if meta.get("_sdk_cycle"):
+                if outcome == "cancelled":
+                    for handle in handles:
+                        await self._cancel_response_text(handle)
+                await self._notify_run(meta, "end", outcome)
+            await self._finish_route(meta, outcome)
 
     @asynccontextmanager
     async def _response_scope(self, meta, *, isolate_delivery_errors=False):

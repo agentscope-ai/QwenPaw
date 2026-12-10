@@ -45,13 +45,27 @@ class InputSource(BaseModel):
     account: str | None = None
     session_user: str | None = None
 
-    def delivery_key(self, session_id, kind, identity):
+    @property
+    def execution_principal(self):
+        """Identity granted control of work in this channel instance."""
+        return (
+            self.channel,
+            self.account,
+            self.generation,
+            self.conversation,
+            self.actor,
+            self.sender,
+        )
+
+    def delivery_key(self, session_id, kind, identity, payload_kind="user"):
         return (
             session_id,
             self.channel,
             self.account,
             self.actor,
+            self.sender,
             self.conversation,
+            payload_kind,
             kind,
             identity,
         )
@@ -118,7 +132,6 @@ class SessionInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     _submission_digest: str | None = PrivateAttr(default=None)
-    schema_version: Literal[1] = 1
     input_id: str = Field(default_factory=lambda: uuid4().hex)
     session_id: str
     received_at: datetime = Field(
@@ -129,7 +142,7 @@ class SessionInput(BaseModel):
     payload: UserInput | ExternalNotice | WaiterSignal = Field(
         discriminator="kind",
     )
-    intent: Literal["auto", "steer", "follow_up"] = "auto"
+    intent: Literal["auto", "steer", "follow_up", "interrupt", "stop"] = "auto"
     expected_run_id: str | None = None
     submitted_during_run_id: str | None = None
     correlation_id: str | None = None
@@ -138,17 +151,29 @@ class SessionInput(BaseModel):
     @property
     def requires_active_run(self) -> bool:
         """An explicit steer or run target cannot become a later turn."""
-        return self.intent == "steer" or bool(self.expected_run_id)
+        return self.intent in ("steer", "stop") or bool(self.expected_run_id)
 
     @property
     def delivery_keys(self):
         source = self.source
         if source.event_ids:
             return tuple(
-                source.delivery_key(self.session_id, "event", event_id)
+                source.delivery_key(
+                    self.session_id,
+                    "event",
+                    event_id,
+                    self.payload.kind,
+                )
                 for event_id in set(source.event_ids)
             )
-        return (source.delivery_key(self.session_id, "input", self.input_id),)
+        return (
+            source.delivery_key(
+                self.session_id,
+                "input",
+                self.input_id,
+                self.payload.kind,
+            ),
+        )
 
     @classmethod
     def from_request(cls, chat_id: str, request: AgentRequest) -> SessionInput:
@@ -192,6 +217,8 @@ class InputReceipt(BaseModel):
     disposition: Literal[
         "started",
         "steer_accepted",
+        "interrupt_accepted",
+        "stopped",
         "followup_queued",
         "recorded",
         "accepted_pending",

@@ -12,7 +12,7 @@ from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.delivery import StartWork
-from qwenpaw.app.sessions.runtime import RunRequest
+from qwenpaw.app.sessions.runtime import RunRequest, SessionRuntime
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.runtime.session_input import (
     ExternalNotice,
@@ -20,9 +20,9 @@ from qwenpaw.runtime.session_input import (
     SessionInput,
     WaiterSignal,
 )
-from qwenpaw.schemas import AgentRequest, Message
+from qwenpaw.schemas import AgentRequest, Event, Message, RunStatus
 
-DONE = 'data: {"object":"response","status":"completed"}\n\n'
+DONE = Event(object="response", status=RunStatus.Completed)
 
 
 def user_input(chat, text, event_ids=()):
@@ -197,6 +197,105 @@ async def test_recorded_notice_retries_are_scoped_to_the_destination(
     assert not await workspace.sessions.has_active_tasks()
 
 
+@pytest.mark.parametrize("cleanup", ["delete_chat", "stop_workspace"])
+async def test_idle_inject_owns_no_execution_slot_and_settles_on_cleanup(
+    notice_workspace,
+    cleanup,
+    monkeypatch,
+):
+    workspace, calls = notice_workspace
+    workspace.config.backend = "qwenpaw"
+    sessions = workspace.sessions
+    sessions.max_runs = 1
+    monkeypatch.setattr(SessionRuntime, "max_pending", 1)
+    sessions.notice_policy = lambda *_: "inject"
+    chat = await workspace.chat_manager.get_or_create_chat(
+        "waiting",
+        "human",
+        "console",
+    )
+    release = asyncio.Event()
+    sessions.start_background_task(
+        "occupied",
+        lambda: asyncio.create_task(release.wait()),
+    )
+    try:
+        notice = build_notice(chat.id, "control")
+        notice.intent = "interrupt"
+        assert (await workspace.deliver(notice)).reason == "run_control_denied"
+        receipt = await workspace.deliver(build_notice(chat.id, "42"))
+        assert receipt.status == "pending"
+        assert (
+            await workspace.deliver(build_notice(chat.id, "43"))
+        ).reason == "inbox_full"
+        assert await sessions.list_active_tasks() == ["occupied"]
+        if cleanup == "delete_chat":
+            async with sessions.close_chats([chat.id]):
+                assert receipt.status == "cancelled"
+        else:
+            workspace._manager = None
+            await Workspace.cancel_active_requests(workspace)
+            assert receipt.status == "cancelled"
+        assert not calls
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(1)
+
+
+async def test_retired_workspace_releases_only_its_passive_context(
+    tmp_path,
+    notice_workspace,
+):
+    replacement, _ = notice_workspace
+    replacement.config.backend = "qwenpaw"
+    replacement.sessions.notice_policy = lambda *_: "inject"
+    old = Workspace("shared", str(tmp_path / "old"))
+    old.set_sessions(replacement.sessions)
+    old._config = replacement.config
+    old._service_manager = SimpleNamespace(
+        services={"chat_manager": replacement.chat_manager},
+        stop_all=AsyncMock(),
+    )
+    old._started = True
+    chat = await old.chat_manager.get_or_create_chat("s", "u", "console")
+    previous = await old.deliver(build_notice(chat.id, "previous"))
+    current = await replacement.deliver(build_notice(chat.id, "current"))
+
+    await old.stop(final=False)
+    assert previous.status == "cancelled"
+    assert current.status == "pending"
+    assert not await replacement.sessions.has_active_tasks()
+
+
+async def test_external_notice_and_human_submission_have_separate_receipts(
+    notice_workspace,
+):
+    workspace, calls = notice_workspace
+    workspace.config.backend = "qwenpaw"
+    workspace.sessions.notice_policy = lambda *_: "inject"
+    chat = await workspace.chat_manager.get_or_create_chat(
+        "s",
+        "user",
+        "console",
+    )
+    human = user_input("s", "my question")
+    human.session_id = chat.id
+    notice = human.model_copy(
+        update={"payload": ExternalNotice(topic="stock", data=3)},
+    )
+
+    accepted = await workspace.deliver(notice)
+    assert workspace.sessions.console_receipt(chat, human.input_id) is None
+    submitted = await workspace.deliver(human)
+    assert await workspace.sessions.wait_all_done(1)
+    assert submitted.status == "completed"
+    assert calls[0][0].content[0].text == "my question"
+    assert await workspace.deliver(notice) is accepted
+    assert (
+        workspace.sessions.console_receipt(chat, human.input_id) is submitted
+    )
+
+
 async def test_retries_and_revoked_followup_are_scoped_to_one_input():
     sessions, release = SessionRegistry(), asyncio.Event()
     executed = []
@@ -280,6 +379,7 @@ async def test_native_input_stays_with_its_authorized_channel(
     proxy.access_control_dm = True
     proxy.send_content_parts = AsyncMock()
     acl = get_access_control_store(tmp_path)
+    acl.add_to_whitelist("im", "alice")
     acl.add_to_whitelist("im", "bob")
     chat = await workspace.chat_manager.get_or_create_chat(
         "thread",
@@ -422,7 +522,7 @@ async def test_workspace_shutdown_joins_cleanup_after_early_cancellation():
         raise AssertionError("Cancelled before the producer started")
         yield
 
-    async def discard(_):
+    async def discard(_outcome, _receipt):
         entered_cleanup.set()
         await release.wait()
 
@@ -455,7 +555,7 @@ async def test_admitted_followup_runs_after_previous_response_fails():
     async def stream(text):
         executed.append(text)
         if text == "A":
-            yield 'data: {"object":"response","status":"failed"}\n\n'
+            yield Event(object="response", status=RunStatus.Failed)
         else:
             yield DONE
 
@@ -500,6 +600,42 @@ async def test_run_capacity_applies_only_when_configured(limit, submitted):
     finally:
         release.set()
         assert await sessions.wait_all_done(3)
+
+
+async def test_stale_native_stop_at_capacity_cannot_stop_the_next_run():
+    sessions = SessionRegistry(max_runs=1)
+    release = asyncio.Event()
+
+    async def stream(_):
+        await release.wait()
+        yield DONE
+
+    async def submit(chat, text, target=None):
+        envelope = user_input(chat, text, ("stop-event",) if target else ())
+        envelope.source = envelope.source.model_copy(update={"channel": "im"})
+        if target:
+            envelope.intent = "stop"
+            envelope.expected_run_id = target
+        receipt, _ = await sessions.admit(
+            RunRequest(None, stream, envelope=envelope),
+        )
+        return receipt
+
+    try:
+        await submit("other", "busy")
+        rejected = await submit("chat", "/stop", "finished-run")
+        release.set()
+        assert await sessions.wait_all_done(1)
+        release.clear()
+
+        current = await submit("chat", "new work")
+        retried = await submit("chat", "/stop", current.run_id)
+        assert rejected.reason == "stale_run"
+        assert retried is rejected
+        assert not sessions.active_run("chat").stopping
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(1)
 
 
 async def test_backlog_overflow_detaches_reader_without_stopping_run():
@@ -589,5 +725,77 @@ def test_stream_defaults_keep_large_replay_and_many_subscribers():
 
     events = RunEventStream()
     subscribers = [events.subscribe() for _ in range(257)]
-    events.publish(DONE)
-    assert all(queue.get_nowait() == DONE for queue in subscribers)
+    frame = f"data: {DONE.model_dump_json()}\n\n"
+    events.publish(frame)
+    assert all(queue.get_nowait() == frame for queue in subscribers)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["actor", "sender", "thread_id", "sdk_reply_to", "approval_level"],
+)
+async def test_other_principal_or_reply_target_cannot_interrupt(change):
+    sessions = SessionRegistry()
+    release = asyncio.Event()
+    executed = []
+
+    async def stream(request):
+        executed.append(request.input[0].content[0].text)
+        await release.wait()
+        yield DONE
+
+    async def submit(text, intent, different=False, target=None):
+        identity = dict(
+            actor="operator",
+            sender="alice",
+            thread_id="prices",
+            sdk_reply_to="room",
+            approval_level="STRICT",
+        )
+        if change == "sdk_reply_to":
+            identity["thread_id"] = ""
+        if different:
+            identity[change] = "OFF" if change == "approval_level" else "other"
+        request = AgentRequest(
+            user_id="group",
+            channel="im",
+            session_id="room",
+            acl_sender_id=identity["actor"],
+            input=[
+                Message(role="user", content=[{"type": "text", "text": text}]),
+            ],
+            channel_meta={
+                "_sdk_sender_id": identity["sender"],
+                "_sdk_message_ids": ("same-event",)
+                if change == "sender" and intent == "interrupt"
+                else (),
+                "sdk_reply_to": identity["sdk_reply_to"],
+                "thread_id": identity["thread_id"],
+            },
+            request_context={"approval_level": identity["approval_level"]},
+        )
+        envelope = SessionInput.from_request("chat", request)
+        envelope.intent = intent
+        envelope.expected_run_id = target
+        receipt, _ = await sessions.admit(
+            RunRequest(request, stream, envelope=envelope),
+        )
+        return receipt
+
+    first = await submit("stocks", "interrupt")
+    try:
+        denied = await submit(
+            "stop",
+            "stop",
+            different=True,
+            target=first.run_id,
+        )
+        assert denied.reason == "run_control_denied"
+        second = await submit("dinner", "interrupt", different=True)
+        assert second.disposition == "followup_queued"
+        assert not sessions.active_run("chat").stopping
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(2)
+    assert executed == ["stocks", "dinner"]
+    assert first.run_id != second.run_id

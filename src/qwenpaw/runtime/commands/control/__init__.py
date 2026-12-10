@@ -54,6 +54,10 @@ def _registry_key(command_name: str) -> str:
 def command_owner(command_name: str) -> str | None:
     """Return the plugin id or ``core`` occupying *command_name*."""
     wanted = _command_key(command_name)
+    from ...slash_command_registry import SESSION_COMMAND_INTENTS
+
+    if wanted in SESSION_COMMAND_INTENTS:
+        return "core"
     for stored in _COMMAND_REGISTRY:
         if _command_key(stored) == wanted:
             return _COMMAND_OWNERS.get(stored, "core")
@@ -97,25 +101,19 @@ def register_command(
         raise ValueError(
             f"Handler {handler.__class__.__name__} has empty command_name",
         )
-    existing = _COMMAND_REGISTRY.get(command)
-    if existing is not None:
-        existing_owner = _COMMAND_OWNERS.get(command)
-        if owner is not None:
-            from ....runtime.occupancy import occupancy_conflict
+    occupant = command_owner(command)
+    if owner is not None and occupant and occupant != owner:
+        from ....runtime.occupancy import occupancy_conflict
 
-            occupant = existing_owner or "core"
-            if occupant != owner:
-                raise ValueError(
-                    occupancy_conflict(
-                        "control_command",
-                        _command_key(command),
-                        occupant,
-                    ),
-                )
-        else:
-            logger.warning(
-                f"Overriding existing handler for command: {command}",
-            )
+        raise ValueError(
+            occupancy_conflict(
+                "control_command",
+                _command_key(command),
+                occupant,
+            ),
+        )
+    if owner is None and command in _COMMAND_REGISTRY:
+        logger.warning(f"Overriding existing handler for command: {command}")
 
     _COMMAND_REGISTRY[command] = handler
     if owner is not None:

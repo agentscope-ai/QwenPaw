@@ -25,6 +25,23 @@ if TYPE_CHECKING:
 CommandHandler = Callable[["HookContext", str], Awaitable["Msg | None"]]
 FallbackHandler = Callable[[str, "HookContext"], Awaitable["Msg | None"]]
 
+SESSION_COMMAND_INTENTS = {
+    "interrupt": "interrupt",
+    "steer": "steer",
+    "queue": "follow_up",
+    "stop": "stop",
+}
+
+
+def split_slash_command(text: str) -> tuple[str, str] | None:
+    """Return the normalized command name and the verbatim argument body."""
+    text = text.lstrip()
+    if not text.startswith("/"):
+        return None
+    parts = text.split(None, 1)
+    name = parts[0][1:].lower()
+    return (name, parts[1] if len(parts) > 1 else "") if name else None
+
 
 @dataclass(frozen=True)
 class CommandSpec:
@@ -68,6 +85,8 @@ class SlashCommandRegistry:
         if len(set(keys)) != len(keys):
             raise ValueError(f"command spec has duplicate names in {names!r}")
         for key in keys:
+            if spec.owner_plugin_id and key in SESSION_COMMAND_INTENTS:
+                raise ValueError(f"/{key} is a built-in session command")
             if key in self._by_name:
                 existing = self._by_name[key]
                 raise ValueError(
@@ -117,19 +136,14 @@ class SlashCommandRegistry:
         Leading whitespace on ``args`` is stripped; everything else is kept
         intact (including embedded quotes and unicode).
         """
-        if not raw_text:
+        command = split_slash_command(raw_text or "")
+        if command is None:
             return None
-        text = raw_text.lstrip()
-        if not text.startswith("/"):
-            return None
-        body = text[1:]
-        if not body:
-            return None
-        name, _, rest = body.partition(" ")
-        spec = self._by_name.get(name.lower())
+        name, body = command
+        spec = self._by_name.get(name)
         if spec is None:
             return None
-        return spec, rest.lstrip()
+        return spec, body
 
     def names(self) -> list[str]:
         return sorted(self._by_name.keys())

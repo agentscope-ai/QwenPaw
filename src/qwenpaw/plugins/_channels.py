@@ -51,7 +51,16 @@ def _metadata(values):
 def register(plugin, spec):
     # This host adapter bridges SDK contracts to private runtime services.
     # pylint: disable=protected-access
-    from ..app.channels.base import BaseChannel
+    from ..app.channels.base import BaseChannel, native_reply_text
+    from ..app.sessions.runtime import current_run
+    from ..channel_protocol.outbound_budget import (
+        DEFAULT_SEND_TIMEOUT,
+        await_send,
+        remaining_send_timeout,
+        send_budget,
+    )
+    from ..config.utils import load_config
+    from ..exceptions import ReplyDeliveryError
     from ..schemas import (
         TextContent,
         ImageContent,
@@ -212,7 +221,6 @@ def register(plugin, spec):
                                     if await retry():
                                         status = "cancelled"
                             self._set_run_status(request, status)
-                            await self._finish_streams(request, status)
 
             def owned_process(request):
                 return plugin._managed_stream(
@@ -386,15 +394,10 @@ def register(plugin, spec):
                 request.channel_meta["thread_id"] = message.thread_id
             return request
 
-        def _acl_identity(self, payload):
+        def _message_debounce_key(self, payload):
             if isinstance(payload, _Incoming):
                 payload = payload.requests[0]
-            return super()._acl_identity(payload)
-
-        def reply_scope(self, payload):
-            if isinstance(payload, _Incoming):
-                payload = payload.requests[0]
-            return super().reply_scope(payload)
+            return super()._message_debounce_key(payload)
 
         def get_debounce_key(self, payload):
             if isinstance(payload, _Incoming):
@@ -424,10 +427,10 @@ def register(plugin, spec):
                 await self._notify_run(payload, "end", "rejected")
             return blocked
 
-        def _extract_query_from_payload(self, payload):
+        def _input_parts(self, payload):
             if isinstance(payload, _Incoming):
                 payload = payload.requests[0]
-            return super()._extract_query_from_payload(payload)
+            return super()._input_parts(payload)
 
         def get_to_handle_from_request(self, request):
             return (getattr(request, "channel_meta", {}) or {}).get(
@@ -444,6 +447,10 @@ def register(plugin, spec):
                 return
             workspace_id = self._workspace.agent_id
             self._sdk_loop = asyncio.get_running_loop()
+            self._send_timeout = load_config().channel_send_timeouts.get(
+                self.channel,
+                DEFAULT_SEND_TIMEOUT,
+            )
             async with plugin._invocation(
                 workspace_id=workspace_id,
                 session_id="",
@@ -707,7 +714,7 @@ def register(plugin, spec):
                         await stream.aclose()
                     finally:
                         try:
-                            await self._end_run(payload)
+                            await self._finish_run_output(payload)
                         finally:
                             self._response_tasks.discard(task)
 
@@ -839,10 +846,13 @@ def register(plugin, spec):
                 raise
 
         async def _before_consume_process(self, request):
+            run = current_run.get()
+            if run is not None:
+                request.channel_meta["_sdk_run_id"] = run.run_id
             if getattr(self._backend, "on_run", None) is None:
                 return
             state = {
-                "id": uuid.uuid4().hex,
+                "id": run.run_id if run is not None else uuid.uuid4().hex,
                 "lock": asyncio.Lock(),
                 "status": "completed",
             }
@@ -900,6 +910,16 @@ def register(plugin, spec):
             self._set_run_status(request, "failed")
             await super()._on_consume_error(request, to_handle, err_text)
 
+        async def _finish_run_output(self, request):
+            state = self._run_states.get(id(request)) or {}
+            try:
+                await self._finish_streams(
+                    request,
+                    state.get("status", "cancelled"),
+                )
+            finally:
+                await self._end_run(request)
+
         async def _run_process_loop(self, request, to_handle, send_meta):
             try:
                 await super()._run_process_loop(request, to_handle, send_meta)
@@ -907,7 +927,82 @@ def register(plugin, spec):
                 self._set_run_status(request, "cancelled")
                 raise
             finally:
-                await self._end_run(request)
+                await self._finish_run_output(request)
+
+        async def _call_output(self, callback, context, prepare):
+            # Synchronous backends may wait for a thread after admission.
+            # Build the public event immediately before invoking backend code.
+            dispatched = None
+            run = current_run.get()
+
+            def invoke(ctx):
+                nonlocal dispatched
+                if self._sdk_loop.time() >= ctx.deadline:
+                    raise TimeoutError(
+                        "Channel callback expired before dispatch",
+                    )
+                # An already entered platform call can observe its own run's
+                # stop. A close or retained attachment dispatched after stop
+                # still has a live cleanup scope.
+                if run is not None and not run.stopping:
+                    scope_cancelled = ctx._is_cancelled
+                    ctx = replace(
+                        ctx,
+                        _is_cancelled=lambda: run.stopping
+                        or scope_cancelled(),
+                    )
+                payload = prepare()
+                if payload is not None:
+                    dispatched = payload
+                    return callback(ctx, payload)
+                return None
+
+            token = native_reply_text.set(None)
+            try:
+                timeout = self._send_timeout
+                if context.deadline is not None:
+                    timeout = min(
+                        timeout,
+                        context.deadline - self._sdk_loop.time(),
+                    )
+                if timeout <= 0:
+                    raise TimeoutError(
+                        "Channel callback expired before dispatch",
+                    )
+                with send_budget(timeout):
+                    context = replace(
+                        context,
+                        deadline=self._sdk_loop.time()
+                        + remaining_send_timeout(),
+                    )
+                    if inspect.iscoroutinefunction(callback):
+                        result = invoke(context)
+                        if result is None:
+                            return
+                    else:
+                        result = plugin._call(invoke, context)
+                    await await_send(result)
+                    return dispatched
+            except asyncio.CancelledError as exc:
+                if (
+                    dispatched is not None
+                    and not asyncio.current_task().cancelling()
+                ):
+                    raise ReplyDeliveryError(
+                        "Channel callback cancelled; platform result unknown",
+                    ) from exc
+                raise
+            except TimeoutError as exc:
+                reason = (
+                    "Channel callback timed out; platform result unknown"
+                    if dispatched is not None
+                    else "Channel callback expired before dispatch"
+                )
+                error = ReplyDeliveryError(reason)
+                error.side_effect_possible = dispatched is not None
+                raise error from exc
+            finally:
+                native_reply_text.reset(token)
 
         async def send_content_parts(self, to_handle, parts, meta=None):
             self._guard()
@@ -941,29 +1036,40 @@ def register(plugin, spec):
                     deadline=base.deadline,
                     _is_cancelled=base._is_cancelled,
                 )
-                try:
-                    with self._suspend_delivery_hook():
-                        await plugin._call(
-                            self._backend.send,
-                            context,
-                            OutgoingMessage(
-                                to_handle,
-                                tuple(_content(part) for part in parts),
-                                _metadata(meta),
-                                (meta or {}).get("_sdk_run_id", ""),
-                                bool((meta or {}).get("_api_send", False)),
-                            ),
+                binding = native_reply_text.get()
+                content = tuple(_content(part) for part in parts)
+                metadata = _metadata(meta)
+
+                def outgoing():
+                    visible = content
+                    if binding is not None and binding.superseded:
+                        visible = tuple(
+                            part
+                            for part in content
+                            if part.type not in {"text", "refusal"}
                         )
-                except BaseException as exc:
-                    if active is not None and self._is_unknown_outcome(exc):
-                        self._mark_turn_unknown(active[0], active[1])
-                        if isinstance(meta, dict):
-                            meta[f"_reply_unknown"] = True
-                    raise
-                if active is not None and self._has_content_parts(parts):
+                        if not visible:
+                            return None
+                    return OutgoingMessage(
+                        to_handle,
+                        visible,
+                        metadata,
+                        (meta or {}).get("_sdk_run_id", ""),
+                        bool((meta or {}).get("_api_send", False)),
+                    )
+
+                with self._suspend_delivery_hook():
+                    delivered = await self._call_output(
+                        self._backend.send,
+                        context,
+                        outgoing,
+                    )
+                if (
+                    active is not None
+                    and delivered
+                    and self._has_content_parts(delivered.content)
+                ):
                     self._mark_reply_delivered(active[0], active[1])
-                    if isinstance(meta, dict):
-                        meta[f"_reply_delivered"] = True
 
         async def send(self, to_handle, text, meta=None):
             await self.send_content_parts(
@@ -1004,6 +1110,10 @@ def register(plugin, spec):
                 "detail": result.detail,
             }
 
+        def _stream_flush_timeout(self):
+            # SDK callbacks own the same outbound budget as ordinary sends.
+            return None
+
         async def _stream(
             self,
             phase,
@@ -1034,9 +1144,12 @@ def register(plugin, spec):
                 if state is None:
                     return
             else:
-                state = (request, target, meta, text)
+                state = (request, target, meta, text, event)
+                # Until the callback returns, only an empty close is safe.
+                opening = (request, target, meta, "", event)
 
             async def deliver():
+                delivered_message = False
                 async with (
                     self._owned_call(allow_stopping=phase == "end"),
                     plugin._invocation(
@@ -1045,35 +1158,58 @@ def register(plugin, spec):
                         cleanup=phase == "end",
                     ) as base,
                 ):
-                    if phase != "end":
-                        self._stream_contexts[key] = state
-                    try:
-                        with self._suspend_delivery_hook():
-                            await plugin._call(
-                                self._backend.on_stream,
-                                replace(
-                                    self._sdk_context,
-                                    resources=base.resources,
-                                    session_id=base.session_id,
-                                    deadline=base.deadline,
-                                    _is_cancelled=base._is_cancelled,
-                                ),
-                                ChannelStreamEvent(
-                                    phase,
-                                    target,
-                                    chat_event(event),
-                                    stream_type,
-                                    text,
-                                    _metadata(meta),
-                                    meta.get("_sdk_run_id", ""),
-                                ),
-                            )
-                    except BaseException as exc:
-                        if self._is_unknown_outcome(exc):
-                            self._mark_turn_unknown(request, meta)
-                        raise
-                    if phase != f"start" and str(text or f"").strip():
+
+                    def outgoing():
+                        nonlocal delivered_message
+                        visible_event, visible_text = event, text
+                        if self._superseded_text(
+                            event,
+                        ) or self._superseded_text(state[4]):
+                            if phase != "end":
+                                return None
+                            visible_text = ""
+                            visible_event = self._stream_end_event(event)
+                        if phase != "end":
+                            self._stream_contexts[key] = opening
+                        else:
+                            delivered_message = visible_event is event
+                        return ChannelStreamEvent(
+                            phase,
+                            target,
+                            chat_event(visible_event),
+                            stream_type,
+                            visible_text,
+                            _metadata(meta),
+                            meta.get("_sdk_run_id", ""),
+                        )
+
+                    with self._suspend_delivery_hook():
+                        delivered = await self._call_output(
+                            self._backend.on_stream,
+                            replace(
+                                self._sdk_context,
+                                resources=base.resources,
+                                session_id=base.session_id,
+                                deadline=base.deadline,
+                                _is_cancelled=base._is_cancelled,
+                            ),
+                            outgoing,
+                        )
+                    if (
+                        delivered
+                        and phase != "start"
+                        and (
+                            delivered.text.strip()
+                            or self._has_content_parts(delivered.event.content)
+                        )
+                    ):
                         self._mark_reply_delivered(request, meta)
+                    if (
+                        phase != "end"
+                        and self._stream_contexts.get(key) is opening
+                    ):
+                        self._stream_contexts[key] = state
+                return delivered_message
 
             if phase != "end":
                 await deliver()
@@ -1102,12 +1238,12 @@ def register(plugin, spec):
             # Cancelling its producer must not cancel an already committed
             # platform final. Lifecycle/stop bound their own wait and retain
             # it.
-            await asyncio.shield(task)
+            return await asyncio.shield(task)
 
         async def _finish_streams(self, owner_request, status):
             from .custody import stop_task
 
-            for key, (request, target, meta, text) in tuple(
+            for key, (request, target, meta, text, _) in tuple(
                 self._stream_contexts.items(),
             ):
                 if request is not owner_request:
@@ -1149,28 +1285,6 @@ def register(plugin, spec):
             status = getattr(event, "status", None)
             if status in {"completed", "failed", "cancelled"}:
                 await self._finish_streams(request, status)
-
-        async def _on_stream_msg_end(
-            self,
-            request,
-            to_handle,
-            event,
-            send_meta,
-            msg_id_to_stream_type,
-            streaming_buffers,
-        ):
-            # Commands can return only a completed message, including media.
-            # With no preceding stream start, let the normal send path own it.
-            if self._resolve_stream_type(event) not in streaming_buffers:
-                return False
-            return await super()._on_stream_msg_end(
-                request,
-                to_handle,
-                event,
-                send_meta,
-                msg_id_to_stream_type,
-                streaming_buffers,
-            )
 
         async def on_streaming_start(
             self,
@@ -1219,7 +1333,7 @@ def register(plugin, spec):
             stream_type,
             accumulated_text="",
         ):
-            await self._stream(
+            return await self._stream(
                 "end",
                 request,
                 to_handle,

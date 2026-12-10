@@ -2,7 +2,6 @@
 """One run's SSE publication, replay and independently detachable readers."""
 
 import asyncio
-import json
 
 from ..replay_persistence import replay_receipt
 from ..replay_snapshot import materialize_replay
@@ -14,19 +13,6 @@ from ..replay_store import (
 
 REPLAY_END_SSE = 'data: {"type": "replay_end"}\n\n'
 DEFAULT_SUBSCRIBER_QUEUE_MAX = 256
-
-
-def response_outcome(object_type, status, error):
-    """Classify terminal responses and stream errors."""
-    if error:
-        return "failed"
-    if object_type == "response" and status in (
-        "completed",
-        "failed",
-        "cancelled",
-    ):
-        return status
-    return None
 
 
 class Subscription(asyncio.Queue):
@@ -71,7 +57,6 @@ class RunEventStream:
         self.queues = set()
         self.reader = None
         self.reader_ready = asyncio.Event()
-        self.outcome = None
         self.closed = False
 
     def _attach(self, queue):
@@ -126,33 +111,11 @@ class RunEventStream:
     def publish(self, event):
         if self.replay is not None:
             self.replay.append(event, replay_receipt.get())
-        for line in event.splitlines():
-            if line.startswith("data:"):
-                try:
-                    obj = json.loads(line[5:])
-                except ValueError:
-                    continue
-                if isinstance(obj, dict):
-                    outcome = response_outcome(
-                        obj.get("object"),
-                        obj.get("status"),
-                        obj.get("error"),
-                    )
-                    if outcome:
-                        self.outcome = outcome
         self._broadcast(event)
 
     async def publish_native(self, event):
         """A direct caller consumes the original typed events with backpressure."""
-        if self.replay is None:
-            outcome = response_outcome(
-                getattr(event, "object", None),
-                getattr(event, "status", None),
-                getattr(event, "error", None),
-            )
-            if outcome:
-                self.outcome = outcome
-        elif hasattr(event, "model_dump_json"):
+        if self.replay is not None and hasattr(event, "model_dump_json"):
             self.publish(f"data: {event.model_dump_json()}\n\n")
         if self.reader is not None:
             await self.reader.put(event)

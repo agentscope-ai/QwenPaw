@@ -10,12 +10,26 @@ from contextlib import aclosing
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Literal,
+)
 from uuid import uuid4
 
+from ...exceptions import ReplyDeliveryError
 from ...security.tool_guard.execution_level import ToolExecutionLevel
 from ...tool_calls._hint import BackgroundToolResults
-from ...runtime.session_input import InputReceipt, SessionInput, reply_scope
+from ...runtime.session_input import (
+    ExternalNotice,
+    InputReceipt,
+    SessionInput,
+    UserInput,
+    reply_scope,
+)
 from ..replay_persistence import replay_receipt
 from .events import RunEventStream
 
@@ -24,6 +38,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 current_run = ContextVar("qwenpaw_session_run", default=None)
+
+
+def response_outcome(object_type, status, error):
+    """Classify terminal responses and stream errors."""
+    if error:
+        return "failed"
+    if object_type == "response" and status in (
+        "completed",
+        "failed",
+        "cancelled",
+    ):
+        return status
+    return None
 
 
 @dataclass
@@ -40,16 +67,51 @@ class RunRequest:
     receipt: InputReceipt | None = None
     steering: bool = False
     reauthorize: Callable[[], Awaitable[bool]] | None = None
-    discard: Callable[[str], Awaitable[None]] | None = None
-    send_now_ready: asyncio.Future[bool] | None = None
+    discard: Callable[
+        [str, InputReceipt | None],
+        Awaitable[None],
+    ] | None = None
+    cancel_tools: Callable[..., Awaitable[int]] | None = None
     release_channel_slots: Callable[[], None] | None = None
     replayable: bool = True
+
+    @property
+    def passive(self) -> bool:
+        """A notice with no execution mandate can only join a model step."""
+        return (
+            self.stream is None
+            and self.envelope is not None
+            and isinstance(self.envelope.payload, ExternalNotice)
+        )
 
     @property
     def approval_override(self) -> ToolExecutionLevel | None:
         context = getattr(self.payload, "request_context", None) or {}
         value = context.get("approval_level")
         return ToolExecutionLevel.from_config(value) if value else None
+
+    def accepts_control_from(self, work):
+        """Bind execution control to the original principal, reply address and policy."""
+        original = self.envelope
+        incoming = work.envelope
+        if (
+            not original
+            or not isinstance(original.payload, UserInput)
+            or not isinstance(incoming.payload, UserInput)
+        ):
+            return False
+        return (
+            self.owner is work.owner
+            and bool(incoming.source.actor)
+            and original.source.execution_principal
+            == incoming.source.execution_principal
+            and reply_scope(original.route.fields)
+            == reply_scope(incoming.route.fields)
+            and (
+                work.stream is None
+                or self.approval_override == work.approval_override
+            )
+        )
 
     def leave_backlog(self):
         if self.release_channel_slots is not None:
@@ -73,13 +135,19 @@ class AgentRun:
     run_id: str = field(default_factory=lambda: uuid4().hex)
     task: asyncio.Future | None = None
     inbox: Any = None
-    pause_followups: bool = False
+    pending_on_stop: Literal[
+        "discard",
+        "pause_console",
+        "continue",
+    ] = "discard"
     stopping: bool = False
     error: BaseException | None = None
     outcome: str | None = None
     entered: bool = False
     used_route: bool = False
-    next_console_input: RunRequest | None = None
+    successor: RunRequest | None = None
+    tool_cleanup: asyncio.Task | None = None
+    settling: bool = False
     background_results: BackgroundToolResults = field(
         default_factory=BackgroundToolResults,
     )
@@ -91,6 +159,63 @@ class AgentRun:
             self.inbox = RunInbox()
             self.request.payload._run_inbox = self.inbox
 
+    def observe_response(self, event):
+        """Record the producer's terminal result before transport formatting."""
+        outcome = response_outcome(
+            getattr(event, "object", None),
+            getattr(event, "status", None),
+            getattr(event, "error", None),
+        )
+        if outcome is not None:
+            self.outcome = outcome
+
+    def record_delivery_error(self, error):
+        """Report this run's first native send failure independently of execution."""
+        if self.error is None:
+            if not isinstance(error, ReplyDeliveryError):
+                failure = ReplyDeliveryError("Native reply delivery failed")
+                failure.__cause__ = error
+                error = failure
+            self.error = error
+            self.events.publish('data: {"type":"delivery_error"}\n\n')
+
+    def stop(self, reason, cancel_tools=None):
+        """Close output immediately and supervise one foreground cleanup for this run."""
+        self.cancel(reason.value)
+        cancel_tools = cancel_tools or self.request.cancel_tools
+        if self.tool_cleanup is None and cancel_tools is not None:
+            self.tool_cleanup = asyncio.create_task(
+                cancel_tools(reason=reason, run_id=self.run_id),
+            )
+
+    def offer_notice(self, work):
+        """Offer authorized data only to the addressed workspace and reply scope."""
+        target = work.envelope
+        current = self.request.envelope
+        if (
+            self.stopping
+            or not self.inbox
+            or self.inbox.closed
+            or self.request.owner is not work.owner
+            or current is None
+        ):
+            return False
+        if any(
+            expected and expected != actual
+            for expected, actual in zip(
+                reply_scope(target.route.fields),
+                reply_scope(current.route.fields),
+            )
+        ):
+            return False
+        self.inbox.offer_notice(
+            target,
+            work.receipt,
+            self.run_id,
+            work.reauthorize,
+        )
+        return True
+
     async def execute(self, chat_id, delayed):
         request = self.request
         replay_receipt.set(None)
@@ -100,12 +225,6 @@ class AgentRun:
         try:
             if self.stopping:
                 return "cancelled"
-            if (
-                request.send_now_ready is not None
-                and not await asyncio.shield(request.send_now_ready)
-            ):
-                request.receipt.reason = "previous_stop_failed"
-                return outcome
             if (
                 delayed
                 and request.reauthorize
@@ -119,36 +238,46 @@ class AgentRun:
                     if isinstance(event, str) and self.events.reader is None:
                         self.events.publish(event)
                     else:
+                        self.observe_response(event)
                         await self.events.publish_native(event)
-            outcome = self.events.outcome or "failed"
-            if outcome == "completed" and request.finished:
-                try:
-                    await request.finished(chat_id, datetime.now(timezone.utc))
-                except Exception:
-                    logger.exception("Chat finish timestamp update failed")
+            outcome = self.outcome or "failed"
         except asyncio.CancelledError as exc:
             self.error = exc
-            outcome = "cancelled"
+            outcome = (self.outcome if self.stopping else None) or "cancelled"
+        except ReplyDeliveryError as exc:
+            self.record_delivery_error(exc)
+            outcome = self.outcome or "failed"
+            logger.warning(
+                "Chat output delivery failed (%s)",
+                type(exc).__name__,
+            )
         except Exception as exc:
             self.error = exc
             logger.exception("Chat execution failed")
             self.events.publish('data: {"error": "internal server error"}\n\n')
         finally:
             current_run.reset(token)
+        if outcome == "completed" and request.finished:
+            try:
+                await request.finished(chat_id, datetime.now(timezone.utc))
+            except Exception:
+                logger.exception("Chat finish timestamp update failed")
         return outcome
 
     def close(self, outcome):
+        terminal_seen = self.outcome is not None
         self.outcome = outcome
         self.background_results.finish_run(self.run_id, outcome)
         if self.inbox:
-            self.inbox.release()
+            if not self.inbox.closed:
+                self.inbox.release()
             self.request.payload._run_inbox = None
         if self.request.receipt:
             self.request.receipt.status = outcome
         if (
             outcome == "cancelled"
             and self.request.channel_id == "console"
-            and self.events.outcome is None
+            and not terminal_seen
         ):
             self.events.publish(
                 'data: {"object":"response","status":"cancelled"}\n\n',
@@ -159,8 +288,10 @@ class AgentRun:
         """Request cancellation while letting a reserved run reach cleanup."""
         self.stopping = True
         if (
-            self.entered or self.request.stream is None
-        ) and not self.task.cancelling():
+            (self.entered or self.request.stream is None)
+            and not self.settling
+            and not self.task.cancelling()
+        ):
             self.task.cancel(reason)
 
     async def wait(self) -> None:
@@ -177,8 +308,8 @@ class AgentRun:
 class SessionRuntime:
     """Serialize admission and ownership transfers on the agent's event loop."""
 
-    # Hosts may opt into a per-session pending input limit.
-    max_pending: int | None = None
+    # Per chat, allow several full native ingress batches while bounding retained work.
+    max_pending = 4096
 
     def __init__(self, chat_id, archive_receipt):
         self.chat_id = chat_id
@@ -192,54 +323,85 @@ class SessionRuntime:
     @property
     def can_retire(self):
         return self.active is None and not (
-            self.paused or self.background_results
+            self.pending or self.paused or self.background_results
         )
 
     def admit(self, work, start_only):
         envelope, receipt = work.envelope, work.receipt
         run = self.active
+        if envelope.intent in ("stop", "interrupt") and not isinstance(
+            envelope.payload,
+            UserInput,
+        ):
+            return "run_control_denied"
         if envelope.expected_run_id and (
             run is None or run.run_id != envelope.expected_run_id
         ):
             return "stale_run"
-        if run is None:
-            if envelope.intent == "steer":
-                return "no_active_run"
+        if run is None and envelope.requires_active_run:
+            return "no_active_run"
+        if envelope.intent == "stop":
+            if (
+                not envelope.expected_run_id
+                or not run.request.accepts_control_from(work)
+            ):
+                return "run_control_denied"
+            if run.stopping:
+                return "run_already_stopping"
+            receipt.disposition = "stopped"
+            receipt.run_id = run.run_id
+            return None
+        if run is None and not work.passive:
             receipt.disposition = "started"
             return None
-        if start_only or run.request.owner is not work.owner or run.stopping:
+        if run and (
+            start_only
+            or (
+                not work.passive
+                and (
+                    run.request.owner is not work.owner
+                    or (
+                        run.stopping
+                        and run.successor is None
+                        and run.pending_on_stop != "continue"
+                    )
+                )
+            )
+        ):
             return "busy"
-        current = run.request.envelope
-        if run.inbox:
-            self._release_consumed_inputs()
-        limit = self.max_pending
-        if limit is not None:
-            waiting = sum(
-                item.receipt.awaiting_execution for item in self.pending
-            )
-            if waiting + len(self.paused) >= limit:
-                return "inbox_full"
-        same_principal = (
-            current is not None
-            and bool(envelope.source.actor)
-            and envelope.source.actor == current.source.actor
-            and envelope.source.account == current.source.account
-            and envelope.source.conversation == current.source.conversation
-            and envelope.source.channel == current.source.channel
-            and envelope.source.generation == current.source.generation
-        )
+        compatible = run is not None and run.request.accepts_control_from(work)
+        if envelope.intent == "interrupt":
+            successor = run.successor
+            if compatible and (
+                not run.stopping
+                or (successor is None and run.pending_on_stop == "continue")
+                or (
+                    successor is not None
+                    and successor.accepts_control_from(work)
+                )
+            ):
+                if work.stream is None:
+                    return "input_requires_original_turn"
+                receipt.disposition = "interrupt_accepted"
+                return None
+            if envelope.requires_active_run:
+                return "run_not_accepting_interrupt"
+        if len(self.pending) + len(self.paused) >= self.max_pending:
+            return "inbox_full"
+        if work.passive:
+            if work.reauthorize is None:
+                return "unauthorized_source"
+            offered = run and run.offer_notice(work)
+            if not offered and envelope.requires_active_run:
+                return "run_not_accepting_steering"
+            receipt.disposition = "accepted_pending"
+            self.pending.append(work)
+            return None
         if (
-            envelope.intent != "follow_up"
+            envelope.intent in ("auto", "steer")
+            and not run.stopping
             and envelope.submitted_during_run_id in (None, run.run_id)
-            and same_principal
-            # Turn-only inputs inherit the target run's policy. Requests that
-            # can execute independently bring their own approval override.
-            and (
-                work.stream is None
-                or work.approval_override == run.request.approval_override
-            )
-            and reply_scope(envelope.route.fields)
-            == reply_scope(current.route.fields)
+            and compatible
             and run.inbox
             and not run.inbox.closed
         ):
@@ -263,19 +425,54 @@ class SessionRuntime:
         self.pending.append(work)
         return None
 
-    def _release_consumed_inputs(self):
-        """Reclaim settled steering inputs that have no native reply to close."""
+    def take_settled_inputs(self):
+        """Return consumed inputs whose native routes can now be closed."""
+        settled = []
         waiting = deque()
         for entry in self.pending:
-            if entry.discard or entry.receipt.awaiting_execution:
+            if entry.receipt.awaiting_execution or (
+                entry.passive
+                and self.active
+                and self.active.inbox
+                and self.active.inbox.retains_notice(entry.receipt)
+            ):
                 waiting.append(entry)
             else:
                 self._release_pending(entry)
+                if entry.discard:
+                    settled.append(
+                        (
+                            entry,
+                            "completed"
+                            if entry.receipt.status == "applied"
+                            else "cancelled",
+                        ),
+                    )
         self.pending = waiting
+        return settled
 
     def _release_pending(self, work):
         work.leave_backlog()
         self._archive_receipt(work.envelope)
+
+    def take_next_run(self):
+        """Leave passive context with the session until another input wakes it."""
+        for index, work in enumerate(self.pending):
+            if not work.passive:
+                del self.pending[index]
+                work.leave_backlog()
+                return work
+        return None
+
+    def discard_notices(self, owner=None):
+        waiting = deque()
+        for work in self.pending:
+            if work.passive and (owner is None or work.owner is owner):
+                work.receipt.status = "cancelled"
+                self._release_pending(work)
+            else:
+                waiting.append(work)
+        self.pending = waiting
 
     def withdraw_console_input(self, receipt, discard=False):
         """Release a buffered Console input before its execution claims it."""
@@ -363,32 +560,28 @@ class SessionRuntime:
 
     def reconcile(self, run, outcome):
         """Return resources no longer assigned to an execution."""
-        if run.inbox:
-            run.inbox.release()
-        if run.pause_followups and (run.stopping or outcome == "cancelled"):
+        if (
+            run.pending_on_stop == "pause_console"
+            and run.successor is None
+            and (run.stopping or outcome == "cancelled")
+        ):
             self.pause_console_queue()
-        waiting = deque()
-        discarded = []
         for work in self.pending:
             receipt = work.receipt
-            if receipt.status == "pending":
-                if run.stopping or outcome == "cancelled":
-                    receipt.status = "cancelled"
-                    receipt.reason = "preceding_run_stopped"
-                elif work.envelope.requires_active_run:
-                    receipt.status = "unconsumed"
-                else:
-                    waiting.append(work)
+            if receipt.status != "pending":
+                continue
+            if not work.envelope.requires_active_run:
+                if work.passive:
+                    receipt.run_id = None
                     continue
-            self._release_pending(work)
-            if work.discard:
-                discarded.append(
-                    (
-                        work,
-                        "completed"
-                        if receipt.status == "applied"
-                        else "cancelled",
-                    ),
-                )
-        self.pending = waiting
-        return discarded
+                if (
+                    run.successor is not None
+                    or run.pending_on_stop == "continue"
+                ):
+                    continue
+            if run.stopping or outcome == "cancelled":
+                receipt.status = "cancelled"
+                receipt.reason = "preceding_run_stopped"
+            elif work.envelope.requires_active_run:
+                receipt.status = "unconsumed"
+        return self.take_settled_inputs()

@@ -84,23 +84,31 @@ describe("MessageQueuePanel actions", () => {
   it("moves a local waiting row without making a host-owned row draggable", () => {
     const first = item("pending");
     const second = { ...first, id: "second", text: "second local" };
-    const host = { ...item("sending"), hostInput: "paused" as const };
+    const host = { ...item("sending"), hostInput: "pending" as const };
+    const last = { ...first, id: "last", text: "last local" };
     render(
       <MessageQueuePanel
         {...handlers}
-        items={[first, second, host]}
-        runState="paused"
+        items={[first, second, host, last]}
+        runState="running"
       />,
     );
     const row = (text: string) =>
       screen.getByText(text).closest("[draggable]")!;
     expect(row(host.text)).toHaveAttribute("draggable", "false");
+    expect(
+      within(row(host.text) as HTMLElement).queryByTitle("chat.queue.dragSort"),
+    ).toBeNull();
+    fireEvent.dragStart(row(last.text));
+    fireEvent.drop(row(first.text));
+    expect(handlers.onReorder).not.toHaveBeenCalled();
     fireEvent.dragStart(row(second.text));
     fireEvent.drop(row(first.text));
     expect(handlers.onReorder).toHaveBeenCalledExactlyOnceWith([
       second,
       first,
       host,
+      last,
     ]);
     expect(handlers.onSendInput).not.toHaveBeenCalled();
   });

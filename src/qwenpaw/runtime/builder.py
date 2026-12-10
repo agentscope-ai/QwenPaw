@@ -16,9 +16,7 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
-from agentscope.middleware import SteeringMiddleware
-
-from .steer import RunInbox
+from .steer import RunInbox, SessionSteeringMiddleware
 
 from .._session_request import is_ephemeral_request
 from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
@@ -1445,8 +1443,8 @@ class AgentBuilder:
         """Build middleware list.
 
         Order (onion model, outermost first):
-        1. ToolResultPruningMiddleware — tiered tool result pruning
-        2. ToolCoordinatorMiddleware — tool call lifecycle management
+        1. SessionSteeringMiddleware — authored steering and run-scoped notices
+        2. Tool pruning and coordination, memory and tool observability
         3. Plugin-registered middlewares (sorted by priority)
         4. VisualCompressionMiddleware — pre-provider transform
         5. Mode-contributed middlewares — e.g. AdvisorMiddleware from
@@ -1454,7 +1452,7 @@ class AgentBuilder:
         """
         inbox = RunInbox.for_request(getattr(ctx, "request", None))
         mws: list[Any] = (
-            [SteeringMiddleware(inbox)] if inbox is not None else []
+            [SessionSteeringMiddleware(inbox)] if inbox is not None else []
         )
 
         pruning_middleware = None

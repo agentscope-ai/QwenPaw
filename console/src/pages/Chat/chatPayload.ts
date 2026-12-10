@@ -26,6 +26,19 @@ export function buildAttachmentContentItems(
   });
 }
 
+/** SDK business parameters override the composer's default request fields. */
+export function chatRequestOptions(
+  context?: Record<string, unknown>,
+  bizParams?: Record<string, unknown>,
+) {
+  return {
+    ...(context && Object.keys(context).length
+      ? { request_context: context }
+      : {}),
+    ...bizParams,
+  };
+}
+
 /** Both foreground SDK sends and host background sends use this pipeline. */
 export function applyChatPayloadTransforms(
   payload: Record<string, unknown>,

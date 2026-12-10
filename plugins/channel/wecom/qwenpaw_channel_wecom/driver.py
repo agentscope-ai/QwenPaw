@@ -387,10 +387,13 @@ class WeComDriver(SharedResponseDriver):
                         side_effect_possible=True,
                     )
                 final = operation == "stream.end"
+                text = params.accumulated_text
+                if final and not text:
+                    text = resource.get("text", "")
                 try:
                     await platform.update_stream(
                         resource,
-                        params.accumulated_text,
+                        text,
                         final=final,
                     )
                 except (WeComDeliveryError, asyncio.CancelledError) as exc:
@@ -410,7 +413,7 @@ class WeComDriver(SharedResponseDriver):
                         )
                     raise
                 resource.update(
-                    text=params.accumulated_text,
+                    text=text,
                     sequence=str(params.sequence),
                     final="true" if final else "false",
                 )

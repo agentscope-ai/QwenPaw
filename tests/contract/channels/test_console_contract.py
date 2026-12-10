@@ -211,6 +211,11 @@ class TestConsoleChannelContract(ChannelContractTest):
                 "message.created",
             )
         )
+        instance.bot_prefix = "Assistant: "
+        instance._print_parts([TextContent(text="correction")], role="user")
+        user_output = capsys.readouterr().out
+        assert "User" in user_output and "correction" in user_output
+        assert "Bot" not in user_output and "Assistant:" not in user_output
         await instance.send_content_parts(
             "alice",
             [TextContent(text="first"), TextContent(text="second")],
@@ -242,6 +247,59 @@ class TestConsoleChannelContract(ChannelContractTest):
         assert ok is True
         assert len(merged) == 1
         assert merged[0].type == ContentType.TEXT
+
+    async def test_manager_input_waits_behind_busy_nonsteering_backend(
+        self,
+        instance,
+        tmp_path,
+        monkeypatch,
+    ):
+        from types import SimpleNamespace
+
+        from qwenpaw.app.channels.manager import ChannelManager, _process_batch
+        from qwenpaw.app.chats.manager import ChatManager
+        from qwenpaw.app.chats.repo import JsonChatRepository
+        from qwenpaw.app.sessions.registry import SessionRegistry
+
+        release = asyncio.Event()
+
+        async def process(_request):
+            await release.wait()
+            yield Event(object="response", status=RunStatus.Completed)
+
+        monkeypatch.setattr(instance, "_process", process)
+        manager = ChannelManager([instance])
+        sessions = SessionRegistry()
+        manager.set_workspace(
+            SimpleNamespace(
+                channel_manager=manager,
+                sessions=sessions,
+                chat_manager=ChatManager(
+                    repo=JsonChatRepository(tmp_path / "chats.json"),
+                ),
+                config=SimpleNamespace(backend="test"),
+            ),
+        )
+
+        async def submit(text):
+            return await _process_batch(
+                instance,
+                [
+                    {
+                        "sender_id": "alice",
+                        "content_parts": [TextContent(text=text)],
+                    },
+                ],
+            )
+
+        try:
+            first = await submit("stocks")
+            second = await submit("dinner")
+            assert first.disposition == "started"
+            assert second.disposition == "followup_queued"
+        finally:
+            release.set()
+            assert await sessions.wait_all_done(2)
 
     async def test_inbound_message_streams_final_reply(self, instance):
         events = [

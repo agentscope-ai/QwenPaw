@@ -25,7 +25,9 @@ from tests.unit.runtime.steering_support import read_at_sdk_boundary
 from qwenpaw.runtime.console_turn_state import CLIENT_ID
 from qwenpaw.runtime.steering_history import authored_corrections
 
-DONE = 'data: {"object":"response","status":"completed"}\n\n'
+from qwenpaw.schemas import Event, RunStatus
+
+DONE = Event(object="response", status=RunStatus.Completed)
 
 
 @asynccontextmanager
@@ -225,6 +227,16 @@ async def test_delete_chat_cancels_reserved_send_now(
         )
         await submit(client, chat.id, "old", "old")
         await entered.wait()
+        old_run = workspace.sessions.active_run(chat.id)
+        cancel = old_run.cancel
+        deletion_requested = asyncio.Event()
+
+        def observe_cancel(reason):
+            cancel(reason)
+            if reason == "chat_deleted":
+                deletion_requested.set()
+
+        monkeypatch.setattr(old_run, "cancel", observe_cancel)
         await submit(
             client,
             chat.id,
@@ -246,9 +258,10 @@ async def test_delete_chat_cancels_reserved_send_now(
             )
             deleting = group.create_task(delete)
             try:
-                await asyncio.sleep(0)
-                assert not deleting.done()
+                await asyncio.wait_for(deletion_requested.wait(), 2)
+                assert not removing.is_set()
                 finish.set()
+                finish_tools.set()
                 await removing.wait()
                 late = await submit(client, chat.id, "after delete", "late")
                 assert (late["disposition"], late["reason"]) == (
@@ -272,9 +285,11 @@ async def test_delete_chat_cancels_reserved_send_now(
         assert executed == ["old"]
 
 
+@pytest.mark.parametrize("intent", ["auto", "follow_up"])
 async def test_late_console_input_stays_parked_after_stop_and_reappears_on_reload(
     tmp_path,
     monkeypatch,
+    intent,
 ):
     old_entered, resumed, release = (asyncio.Event() for _ in range(3))
     executed = []
@@ -307,6 +322,7 @@ async def test_late_console_input_stays_parked_after_stop_and_reappears_on_reloa
             chat.id,
             "warranty",
             "late",
+            intent=intent,
             submitted_during_run_id=first["run_id"],
         )
         assert (
@@ -315,6 +331,7 @@ async def test_late_console_input_stays_parked_after_stop_and_reappears_on_reloa
                 chat.id,
                 "warranty",
                 "late",
+                intent=intent,
                 submitted_during_run_id=first["run_id"],
             )
             == late
@@ -849,8 +866,8 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
         assert (
             settled["status"],
             settled["disposition"],
-            settled["run_id"],
-        ) == ("completed", "steer_accepted", run_id)
+        ) == ("completed", "steer_accepted")
+        assert settled["run_id"] and settled["run_id"] != run_id
         assert (
             await client.get(endpoint, params={"input_id": withdrawn_id})
         ).json()["status"] == "withdrawn"
@@ -1033,13 +1050,14 @@ async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
             try:
                 await cancelling.wait()
                 finish_old.set()
-                await old_run.wait()
-                successor = sessions.active_run(chat.id)
-                assert successor is not None and successor is not old_run
+                # The old run still owns cleanup; the replacement input already
+                # has a reservation and cannot be claimed a second time.
+                assert sessions.active_run(chat.id) is old_run
                 assert not selected_entered.is_set()
                 retry = await client.post(url)
                 assert retry.status_code == 200
-                assert retry.json()["run_id"] == successor.run_id
+                assert retry.json()["status"] == "claimed"
+                assert retry.json()["run_id"] is None
                 # A new submission cannot claim a gap between the two runs.
                 later = await submit(
                     client,
@@ -1054,7 +1072,11 @@ async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
                 finish_tools.set()
 
         assert sending.result().status_code == 200
-        assert sending.result().json()["run_id"] == successor.run_id
+        assert sending.result().json()["run_id"] != old_run.run_id
+        assert (
+            sending.result().json()["run_id"]
+            == sessions.active_run(chat.id).run_id
+        )
         assert tool_cancellations == [chat.session_id]
         old_events = [
             json.loads(event.removeprefix("data: "))
@@ -1133,8 +1155,9 @@ async def test_send_now_keeps_new_input_out_of_model_if_tool_stop_fails(
         await entered.wait()
         await submit(client, chat.id, "next", "next", intent="follow_up")
         endpoint = f"/console/chat/input/{chat.id}/next"
-        with pytest.raises(RuntimeError, match="tool stop failed"):
-            await client.post(f"{endpoint}/resume?scope=input")
+        response = await client.post(f"{endpoint}/resume?scope=input")
+        assert response.status_code == 200
+        assert response.json()["reason"] == "previous_stop_failed"
         assert await workspace.sessions.wait_all_done(2)
         receipt = (await client.get(endpoint)).json()
         assert receipt["status"] == "failed"

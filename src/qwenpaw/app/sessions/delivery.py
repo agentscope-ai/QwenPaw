@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 from ...exceptions import ConfigurationException
@@ -60,6 +61,28 @@ async def _channel_is_current(workspace, channel, envelope):
     )
 
 
+async def _channel_admission_error(workspace, channel, envelope, request):
+    if not await _channel_is_current(workspace, channel, envelope):
+        return "stale_generation"
+    if channel.channel != "console":
+        if await channel._access_control_gate(request):
+            return "access_denied"
+        if not await _channel_is_current(workspace, channel, envelope):
+            return "stale_generation"
+    return None
+
+
+def foreground_tool_cancellation(services, workspace, session_id):
+    coordinator = getattr(services, "tool_coordinator", None)
+    if coordinator is not None:
+        return partial(
+            coordinator.cancel_running_for_session,
+            session_id,
+            agent_id=workspace.agent_id,
+        )
+    return None
+
+
 def prepare_channel_run(workspace, channel, envelope, request, stream=None):
     """Bind a delivery to the current workspace and channel."""
     console = channel.channel == "console"
@@ -67,22 +90,43 @@ def prepare_channel_run(workspace, channel, envelope, request, stream=None):
 
     async def reauthorize():
         nonlocal discard
-        if not await _channel_is_current(workspace, channel, envelope):
-            return False
-        if console:
-            return True
-        if await channel._access_control_gate(request):
+        reason = await _channel_admission_error(
+            workspace,
+            channel,
+            envelope,
+            request,
+        )
+        if reason == "access_denied":
             # The access gate owns the denial reply on this route.
             discard = None
-            return False
-        return await _channel_is_current(workspace, channel, envelope)
+        return reason is None
 
-    async def release(status):
-        if discard is not None and channel.session_source() == (
-            envelope.source.account,
-            envelope.source.generation,
+    async def release(status, receipt):
+        original_source = (envelope.source.account, envelope.source.generation)
+        if channel.session_source() != original_source:
+            return
+        reason = None
+        if receipt and receipt.reason == "previous_stop_failed":
+            reason = receipt.reason
+        elif (
+            receipt
+            and envelope.intent == "steer"
+            and receipt.status in ("unconsumed", "failed")
         ):
-            await discard(request, status)
+            reason = "steer_not_applied"
+        try:
+            if reason and await reauthorize():
+                await channel.report_session_input_failure(request, reason)
+        finally:
+            if discard and channel.session_source() == original_source:
+                retained = (
+                    item
+                    for item in workspace.sessions.active_payloads(
+                        envelope.session_id,
+                    )
+                    if item is not request
+                )
+                await discard(request, status, retained)
 
     return RunRequest(
         request,
@@ -96,7 +140,12 @@ def prepare_channel_run(workspace, channel, envelope, request, stream=None):
         envelope=envelope,
         steering=getattr(workspace.config, "backend", "qwenpaw") == "qwenpaw",
         reauthorize=reauthorize,
-        discard=release if discard else None,
+        discard=release if not console else None,
+        cancel_tools=foreground_tool_cancellation(
+            getattr(workspace, "_app_services", None),
+            workspace,
+            request.session_id,
+        ),
     )
 
 
@@ -114,12 +163,15 @@ async def receive_channel(
         return InputReceipt.for_input(envelope, "workspace_unavailable"), None
     if await workspace.chat_manager.get_chat(envelope.session_id) is None:
         return InputReceipt.for_input(envelope, "unknown_session"), None
-    if channel.channel != "console" and not await _channel_is_current(
-        workspace,
-        channel,
-        envelope,
-    ):
-        return InputReceipt.for_input(envelope, "stale_generation"), None
+    if channel.channel != "console":
+        reason = await _channel_admission_error(
+            workspace,
+            channel,
+            envelope,
+            request,
+        )
+        if reason:
+            return InputReceipt.for_input(envelope, reason), None
     work = prepare_channel_run(workspace, channel, envelope, request, stream)
     return await workspace.sessions.admit(
         work,
@@ -130,6 +182,9 @@ async def receive_channel(
 
 async def deliver(workspace, envelope, native_request=None):
     """Host IPC for an authenticated producer addressing an existing ChatSpec."""
+    if isinstance(envelope.payload, ExternalNotice):
+        # Keep the event and destination immutable across policy and storage I/O.
+        envelope = envelope.model_copy(deep=True)
     chat = await workspace.chat_manager.get_chat(envelope.session_id)
     if chat is None:
         return InputReceipt.for_input(envelope, "unknown_session")
@@ -149,6 +204,41 @@ async def deliver(workspace, envelope, native_request=None):
                 envelope,
                 workspace.chat_manager,
             )
+        chat_id = chat.id
+        address = chat.channel, chat.session_id, chat.user_id
+
+        async def renewed_directive(run_id=None):
+            current = await workspace.chat_manager.get_chat(chat_id)
+            policy = workspace.sessions.notice_policy
+            if (
+                policy is None
+                or current is None
+                or (current.channel, current.session_id, current.user_id)
+                != address
+            ):
+                return None
+            return policy(envelope, SessionView(current, run_id))
+
+        if directive == "inject":
+            if getattr(workspace.config, "backend", "qwenpaw") != "qwenpaw":
+                return InputReceipt.for_input(envelope, "unsupported_backend")
+
+            async def authorize_notice():
+                run = workspace.sessions.active_run(chat_id)
+                return (
+                    run is not None
+                    and await renewed_directive(run.run_id) == "inject"
+                )
+
+            work = RunRequest(
+                None,
+                None,
+                workspace,
+                envelope=envelope,
+                reauthorize=authorize_notice,
+            )
+            receipt, _ = await workspace.sessions.admit(work)
+            return receipt
         if not isinstance(directive, StartWork):
             return InputReceipt.for_input(envelope, "unauthorized_source")
         # Only the host's installed policy supplies a mandate to start work.
@@ -178,18 +268,7 @@ async def deliver(workspace, envelope, native_request=None):
         authorization = directive.authorization()
 
         async def still_authorized():
-            current = await workspace.chat_manager.get_chat(chat.id)
-            policy = workspace.sessions.notice_policy
-            if current is None or policy is None:
-                return False
-            address = current.channel, current.session_id, current.user_id
-            if address != (
-                request.channel,
-                request.session_id,
-                request.user_id,
-            ):
-                return False
-            renewed = policy(envelope, SessionView(current, None))
+            renewed = await renewed_directive()
             return (
                 isinstance(renewed, StartWork)
                 and renewed.authorization() == authorization
@@ -203,6 +282,8 @@ async def deliver(workspace, envelope, native_request=None):
             workspace,
             finished=workspace.chat_manager.mark_chat_finished,
             envelope=envelope,
+            steering=getattr(workspace.config, "backend", "qwenpaw")
+            == "qwenpaw",
             reauthorize=still_authorized,
         )
         receipt, _ = await workspace.sessions.admit(
@@ -257,7 +338,7 @@ async def deliver(workspace, envelope, native_request=None):
             acl_sender_id=source.actor,
             channel_meta=channel_meta,
         )
-        if native and await channel._access_control_gate(request):
-            return InputReceipt.for_input(envelope, "unauthorized_source")
+        if native:
+            request._channel_command_parsed = True
     receipt, _ = await receive_channel(workspace, channel, envelope, request)
     return receipt

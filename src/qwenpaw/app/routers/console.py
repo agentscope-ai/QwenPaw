@@ -49,9 +49,10 @@ from ...services.session_thinking import (
     thinking_view,
 )
 from ...config.config import ModelSlotConfig, load_agent_config
-from ...utils.io_utils import run_async_to_completion, run_sync_io
+from ...utils.io_utils import run_sync_io
 from ...utils.logging import LOG_FILE_PATH, sanitize_log_value
 from ..sessions.delivery import (
+    foreground_tool_cancellation,
     prepare_channel_run,
     receive_channel,
     workspace_accepts_input,
@@ -756,7 +757,7 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
     envelope.input_id = body.input_id
     envelope._submission_digest = digest
     envelope.expected_run_id = body.expected_run_id
-    if body.intent == "auto" and not body.expected_run_id:
+    if not body.expected_run_id:
         envelope.submitted_during_run_id = body.submitted_during_run_id
     receipt = await workspace.deliver(envelope, native_request=agent_request)
     if receipt.reason == "idempotency_conflict":
@@ -869,37 +870,17 @@ async def resume_console_queue(
             only_selected=scope == "next",
         )
     else:
-        ready = asyncio.get_running_loop().create_future()
-        receipt, target, reason = sessions.send_console_input_now(
+        receipt, reason = await sessions.send_console_input_now(
             chat,
             input_id,
             workspace,
             prepare,
-            ready,
+            foreground_tool_cancellation(
+                getattr(request.app.state, "app_services", None),
+                workspace,
+                chat.session_id,
+            ),
         )
-        if target:
-            # Stop the model before tool cleanup yields. Otherwise a late
-            # chunk can reach persisted history even if SSE drops it.
-            target.cancel(CancelReason.USER.value)
-
-            async def stop_previous():
-                stopped = False
-                try:
-                    await _stop_console_run(
-                        request,
-                        workspace,
-                        chat.id,
-                        chat.session_id,
-                        CancelReason.USER,
-                        target,
-                    )
-                    stopped = True
-                finally:
-                    # The successor owns the session but may start its tools
-                    # only after the previous run's foreground tools stop.
-                    ready.set_result(stopped)
-
-            await run_async_to_completion(stop_previous())
     if reason:
         status = {
             "unknown_input": 404,

@@ -138,7 +138,9 @@ class Runtime:
             # --- [fixed 1] slash command dispatch ---
             text = _get_last_user_text(ctx.input_msgs)
             cmd_registry = self.workspace.plugins.slash_command_registry
-            cmd_msg = await cmd_registry.dispatch(text or "", ctx)
+            cmd_msg = None
+            if not getattr(request, "_channel_command_parsed", False):
+                cmd_msg = await cmd_registry.dispatch(text or "", ctx)
             if cmd_msg is not None:
                 async for ev in envelope.from_msg(cmd_msg):
                     yield observe_completion(ev)

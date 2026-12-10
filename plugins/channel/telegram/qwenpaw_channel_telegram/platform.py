@@ -235,6 +235,19 @@ async def _build_content_parts_from_message(
         for entity in entities:
             etype = getattr(entity, "type", None)
             if etype == "bot_command":
+                # Telegram gives UTF-16 offsets for /name[@recipient].
+                raw = raw_text.encode("utf-16-le")
+                start, end = (
+                    entity.offset * 2,
+                    (entity.offset + entity.length) * 2,
+                )
+                prefix = raw[:start].decode("utf-16-le").strip()
+                if not prefix or prefix.lower() == f"@{bot_username.lower()}":
+                    token = raw[start:end].decode("utf-16-le")
+                    command, at, recipient = token.partition("@")
+                    if at and recipient.lower() != bot_username.lower():
+                        return [], False, False
+                    text = command + raw[end:].decode("utf-16-le")
                 has_bot_command = True
             elif etype == "mention" and bot_username:
                 offset = getattr(entity, "offset", 0)
@@ -253,13 +266,18 @@ async def _build_content_parts_from_message(
                 ) == str(bot.id):
                     is_bot_mentioned = True
 
-    if is_bot_mentioned and bot_username and text:
-        text = re.sub(
-            rf"@{re.escape(bot_username)}\b",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        ).strip()
+    if is_bot_mentioned and bot_username and not text.startswith("/"):
+        mention = rf"@{re.escape(bot_username)}\b"
+        if re.match(mention + r"\s+/", text, re.IGNORECASE):
+            text = re.sub(
+                mention,
+                "",
+                text,
+                count=1,
+                flags=re.IGNORECASE,
+            ).lstrip()
+        else:
+            text = re.sub(mention, "", text, flags=re.IGNORECASE).strip()
 
     if text:
         content_parts.append(TextContent(type=ContentType.TEXT, text=text))
@@ -783,6 +801,9 @@ class TelegramPlatform:
             ("clear", "Clear conversation history"),
             ("history", "Show conversation history"),
             ("model", "Show or switch AI model"),
+            ("interrupt", "Stop the current task and start a new message"),
+            ("steer", "Add instructions to the current task"),
+            ("queue", "Send a message after the current task finishes"),
             ("stop", "Stop the current task"),
         ]
         try:
@@ -1278,6 +1299,8 @@ class TelegramPlatform:
         }
 
     async def update_stream(self, resource, text, *, final=False):
+        if final and not text:
+            return {**resource, "final": "true"}
         last = float(resource.get("last_edit", "0"))
         if not final:
             await asyncio.sleep(

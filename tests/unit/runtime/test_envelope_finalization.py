@@ -113,7 +113,8 @@ async def test_steer_boundary_preserves_old_text_and_starts_new_message():
         role="user",
         content=[TextContent(text="change")],
     ).completed()
-    envelope.publish_steer("hint", steer, boundary)
+    envelope.publish_input_boundary("hint", boundary)
+    envelope.publish_steer("hint", steer)
     assert await _collect(
         envelope.translate_event(
             _event(EventType.HINT_BLOCK, block_id="hint"),
@@ -134,3 +135,5 @@ async def test_steer_boundary_preserves_old_text_and_starts_new_message():
     assert terminal.output[2].id != old.id
     assert terminal.output[0].metadata["after_user_message_id"] == "u1"
     assert terminal.output[2].metadata["after_user_message_id"] == "s1"
+    assert old.metadata["segment_end"] == "steering"
+    assert "segment_end" not in terminal.output[2].metadata

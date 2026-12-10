@@ -163,6 +163,8 @@ class DingTalkDriver(SharedResponseDriver):
                 "🤔Thinking",
                 recall=True,
             )
+            if snapshot.outcome is ResponseOutcome.CANCELLED:
+                return snapshot
             label = (
                 "🥳Done"
                 if snapshot.outcome is ResponseOutcome.COMPLETED
@@ -850,6 +852,8 @@ class DingTalkDriver(SharedResponseDriver):
                 text = resource.get("at_prefix", "") + (
                     params.accumulated_text or "..."
                 )
+                if final and not params.accumulated_text:
+                    text = resource.get("text", text)
                 if not await platform.update_stream(
                     resource,
                     text,

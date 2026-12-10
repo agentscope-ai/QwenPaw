@@ -7,12 +7,68 @@ from __future__ import annotations
 
 import pytest
 
-from qwenpaw.app.channels.command_registry import CommandRegistry
+from qwenpaw.app.channels.command_registry import (
+    CommandRegistry,
+    session_command,
+    session_command_request,
+)
+from qwenpaw.schemas import AgentRequest, FileContent, Message, TextContent
 
 
 @pytest.fixture
 def registry() -> CommandRegistry:
     return CommandRegistry()
+
+
+@pytest.mark.parametrize(
+    ("text", "error", "expected_text"),
+    [
+        ("/steer", None, []),
+        ("/QUEUE\n  Keep\n  indentation  ", None, ["Keep\n  indentation  "]),
+        ("/stop", "unexpected_stop_arguments", ["/stop"]),
+    ],
+)
+def test_command_with_an_attachment_preserves_message_and_route(
+    text,
+    error,
+    expected_text,
+):
+    attachment = FileContent(file_url="file:///report.csv")
+    message = Message(
+        id="original",
+        content=[attachment, TextContent(text=text)],
+    )
+    request = AgentRequest(
+        input=[message],
+        acl_sender_id="author",
+        channel_meta={"thread_id": "thread", "message_id": "event"},
+    )
+    parsed, reason = session_command_request(request, session_command(text))
+    assert reason == error
+    assert parsed.input[0].id == "original"
+    assert parsed.input[0].content == [
+        attachment,
+        *(TextContent(text=value) for value in expected_text),
+    ]
+    assert parsed.acl_sender_id == "author"
+    assert parsed.channel_meta == request.channel_meta
+    assert request.input[0].content[-1].text == text
+
+
+def test_plugin_cannot_claim_session_command_as_an_alias():
+    from qwenpaw.runtime.slash_command_registry import (
+        CommandSpec,
+        SlashCommandRegistry,
+    )
+
+    spec = CommandSpec(
+        name="plugin",
+        aliases=("STEER",),
+        handler=None,
+        owner_plugin_id="example",
+    )
+    with pytest.raises(ValueError, match="built-in session command"):
+        SlashCommandRegistry().register(spec)
 
 
 # ---------------------------------------------------------------------------

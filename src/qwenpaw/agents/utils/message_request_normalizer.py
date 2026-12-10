@@ -869,10 +869,17 @@ async def normalize_messages_for_model_request_async(
         strip_audio=strip_audio,
         strip_video=strip_video,
     )
-    # Rescale only the request copy: the stored message keeps its original
-    # bytes, so the user can still retrieve the full-resolution image later.
+    # The scaler walks message content and tool results. SDK hints own a
+    # separate list of blocks that must share the same request budget.
+    media_inputs = []
+    for msg in normalized:
+        media_inputs.append(msg)
+        for block in msg.content:
+            hint = _get(block, "hint")
+            if isinstance(hint, list):
+                media_inputs.append(hint)
     await downscale_oversized_images_async(
-        normalized,
+        media_inputs,
         max_bytes=max_bytes,
         max_side=max_side,
         max_total_bytes=max_total_bytes,
