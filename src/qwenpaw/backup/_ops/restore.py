@@ -314,6 +314,27 @@ def _stage_agents(
         cleanup_stale_restore_artifacts(dst)
         staged_workspace = extract_to_tmp(zf, prefix, dst)
         try:
+            from ...app.chats.portable import (
+                session_manifest,
+                validate_session_snapshots,
+            )
+
+            manifest = session_manifest(staged_workspace)
+            validate_session_snapshots(
+                staged_workspace,
+                {
+                    str(path): str(path)
+                    for path in staged_workspace.rglob("*.db")
+                },
+                manifest,
+            )
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            discard_tmp(dst)
+            raise BackupValidationError(
+                "session_database_invalid",
+                f"Agent '{aid}' session snapshot failed validation: {exc}",
+            ) from exc
+        try:
             history_db = configured_history_db_path(staged_workspace)
             if not history_db.is_relative_to(staged_workspace.resolve()):
                 raise ValueError(

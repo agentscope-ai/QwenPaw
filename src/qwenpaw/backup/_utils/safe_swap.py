@@ -43,6 +43,7 @@ import logging
 import os
 import shutil
 import threading
+from ...utils.portable_paths import validate_portable_paths
 import time
 import zipfile
 from collections.abc import Iterator
@@ -302,6 +303,13 @@ def _extract_zip_to(
     Applies Zip Slip guard: skips any entry whose resolved logical path
     falls outside *base_resolved*.
     """
+    validate_portable_paths(
+        info.filename[len(prefix) :]
+        for info in zf.infolist()
+        if not info.is_dir()
+        and info.filename.startswith(prefix)
+        and not should_skip_restore_internal_path(info.filename[len(prefix) :])
+    )
     for info in zf.infolist():
         if info.is_dir() or not info.filename.startswith(prefix):
             continue
@@ -494,7 +502,11 @@ def extract_to_tmp(
         else:
             tmp_dst.mkdir(mode=dir_mode, parents=True, exist_ok=True)
 
-        _extract_zip_to(zf, prefix, tmp_dst, base_resolved)
+        try:
+            _extract_zip_to(zf, prefix, tmp_dst, base_resolved)
+        except BaseException:
+            shutil.rmtree(tmp_dst)
+            raise
         return tmp_dst
 
 
