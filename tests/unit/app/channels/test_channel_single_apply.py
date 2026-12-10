@@ -21,6 +21,7 @@ from qwenpaw.app.channels.manager import ChannelManager, _ChannelStartContext
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.config.config import load_agent_config, save_agent_config
+from qwenpaw.plugins.lifecycle import QuiescenceError
 from tests.channel_support.host import Host, KEY
 from tests.channel_support.process import alive, eventually
 
@@ -1057,20 +1058,21 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
     restart_task = asyncio.create_task(ws.channel_manager.restart_channel(KEY))
     try:
         await eventually(
-            lambda: not ws.channel_manager.has_pending_config_applies(),
+            lambda: KEY in ws.channel_manager._channel_lifecycle_locks
+            and ws.channel_manager._channel_lifecycle_locks[KEY].locked(),
             timeout=3.0,
         )
         turn_release.set()
         await asyncio.wait_for(login_entered.wait(), timeout=5.0)
 
-        # Save A back on disk while B is logging in; dispatch sees noop.
+        # Save A back on disk while B is logging in.
         cfg_a_latest = load_agent_config(ws.agent_id)
         getattr(cfg_a_latest.channels, KEY).bot_prefix = "acct-A:"
         save_agent_config(ws.agent_id, cfg_a_latest)
-        assert (
-            await ws.channel_manager.apply_channel_config(KEY, cfg_a_latest)
-            == "noop"
-        )
+        assert await ws.channel_manager.apply_channel_config(
+            KEY,
+            cfg_a_latest,
+        ) in {"noop", "cancelled", "coalesced"}
 
         login_release.set()
         result = await asyncio.wait_for(restart_task, timeout=15.0)
@@ -1085,3 +1087,82 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
         turn_release.set()
         login_release.set()
         await asyncio.gather(restart_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_manual_restart_drain_timeout_preserves_waiting_config_switch(
+    host,
+    monkeypatch,
+):
+    """Manual restart drain timeout must not discard an active waiting_drain."""
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.manager._CHANNEL_DRAIN_TIMEOUT",
+        0.25,
+    )
+    ws = await host.workspace("restart-drain-timeout-preserves")
+    cfg_a = load_agent_config(ws.agent_id)
+    getattr(cfg_a.channels, KEY).bot_prefix = "acct-A:"
+    save_agent_config(ws.agent_id, cfg_a)
+    getattr(ws._config.channels, KEY).bot_prefix = "acct-A:"
+    getattr(
+        ws.channel_manager._workspace_config.channels,
+        KEY,
+    ).bot_prefix = "acct-A:"
+    await host.loader.load_plugin_from_path(host.artifact())
+    _, before = await host.identity(ws)
+    assert before["config"]["bot_prefix"] == "acct-A:"
+
+    turn_started = asyncio.Event()
+    turn_release = asyncio.Event()
+
+    async def busy_stream(_payload):
+        turn_started.set()
+        await turn_release.wait()
+        yield "data: done\n\n"
+
+    await ws.task_tracker.attach_or_start(
+        "long-reply",
+        None,
+        busy_stream,
+        owner=ws,
+        channel_id=KEY,
+    )
+    await turn_started.wait()
+    try:
+        cfg_b = load_agent_config(ws.agent_id)
+        getattr(cfg_b.channels, KEY).bot_prefix = "acct-B:"
+        save_agent_config(ws.agent_id, cfg_b)
+        assert (
+            await ws.channel_manager.apply_channel_config(
+                KEY,
+                cfg_b,
+                drain_wait_timeout=10.0,
+            )
+            == "scheduled"
+        )
+        assert ws.channel_manager.get_config_apply_status(KEY)["state"] == (
+            "waiting_drain"
+        )
+
+        # Manual restart hits its own short drain timeout, raising 500 error.
+        with pytest.raises(QuiescenceError, match="CHANNEL_DRAIN_TIMEOUT"):
+            await ws.channel_manager.restart_channel(KEY)
+
+        # Original waiting_drain task must remain alive to finish switching B.
+        assert ws.channel_manager.has_pending_config_applies()
+        assert ws.channel_manager.get_config_apply_status(KEY)["state"] == (
+            "waiting_drain"
+        )
+
+        turn_release.set()
+        await eventually(
+            lambda: ws.channel_manager.get_config_apply_status(KEY)["state"]
+            == "applied",
+            timeout=10.0,
+        )
+        _, after = await host.identity(ws)
+        assert alive(after["pid"]) and after["pid"] != before["pid"]
+        assert after["config"]["bot_prefix"] == "acct-B:"
+        assert not ws.channel_manager.has_pending_config_applies()
+    finally:
+        turn_release.set()

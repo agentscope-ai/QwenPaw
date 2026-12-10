@@ -2133,27 +2133,30 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self,
         channel_name: str,
     ) -> bool:
-        """Take over waiting_drain or wait out switching before restart.
+        """Wait out an in-flight switching phase before manual restart.
 
-        Returns ``True`` when an in-flight ``switching`` attempt was awaited.
+        Leaves ``waiting_drain`` tasks intact so a manual restart drain
+        timeout never discards an already-saved config switch.
         """
         waited_for_switch = False
         while True:
             existing_task = self._config_apply_tasks.get(channel_name)
             pending = self._config_apply_targets.get(channel_name)
-            if existing_task is None or existing_task.done():
+            if (
+                existing_task is None
+                or existing_task.done()
+                or pending is None
+                or pending.phase != "switching"
+            ):
                 return waited_for_switch
-            if pending is not None and pending.phase == "switching":
-                waited_for_switch = True
-                lock = self._channel_lifecycle_locks.setdefault(
-                    channel_name,
-                    asyncio.Lock(),
-                )
-                async with lock:
-                    pass
-                await asyncio.sleep(0)
-                continue
-            await self.cancel_pending_config_applies({channel_name})
+            waited_for_switch = True
+            lock = self._channel_lifecycle_locks.setdefault(
+                channel_name,
+                asyncio.Lock(),
+            )
+            async with lock:
+                pass
+            await asyncio.sleep(0)
 
     async def restart_channel(self, channel_name: str) -> Dict[str, Any]:
         """Replace the current generation through the workspace factory."""
@@ -2360,11 +2363,15 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 handle = self._channel_handle(new_channel)
                 self._replace_binding(key, old, handle)
         if reconcile_cfg is not None:
-            outcome = await self.apply_channel_config(key, reconcile_cfg)
-            if outcome == "scheduled":
-                follow_up = self._config_apply_tasks.get(key)
-                if follow_up is not None:
-                    await asyncio.gather(follow_up, return_exceptions=True)
+            await self.apply_channel_config(key, reconcile_cfg)
+            follow_up = self._config_apply_tasks.get(key)
+            if follow_up is not None:
+                await asyncio.gather(follow_up, return_exceptions=True)
+        elif mark_applied:
+            lingering = self._config_apply_targets.get(key)
+            if lingering is not None:
+                lingering.wake.set()
+                await asyncio.sleep(0)
 
     def _resolve_agent_language(self, workspace_config: Any = None) -> str:
         language = getattr(workspace_config, "language", None)
@@ -2908,10 +2915,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 is_running=channel is not None,
             )
             if action == "noop":
-                self._config_apply_statuses[key] = ChannelApplyStatus(
-                    state="idle",
-                    mode="none",
-                )
+                status = self._config_apply_statuses.get(key)
+                if status is None or status.state != "applied":
+                    self._config_apply_statuses[key] = ChannelApplyStatus(
+                        state="idle",
+                        mode="none",
+                    )
                 return "done", False
             if action == "hot_apply" and channel is not None:
                 locked_result = await self._try_hot_apply_locked(
@@ -3120,6 +3129,16 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     canonicalize_channel_config(None),
                 ),
             )
+            if (
+                classify_channel_change(
+                    key,
+                    applied_cfg=previous_applied,
+                    target_cfg=target_cfg,
+                    is_running=old is not None,
+                )
+                == "noop"
+            ):
+                return "done"
 
             self._config_apply_statuses[key] = ChannelApplyStatus(
                 state="switching",
