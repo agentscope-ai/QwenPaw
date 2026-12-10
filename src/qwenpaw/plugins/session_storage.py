@@ -14,6 +14,9 @@ if TYPE_CHECKING:
     from ..schemas import Message as TranscriptMessage
     from ..app.chats.models import ChatSpec
     from ..app.chats.storage_contracts import (
+        DeletionTarget,
+        PendingDeletion,
+        PendingFork,
         SessionStorage,
         SessionStorageError,
         TranscriptReader,
@@ -31,6 +34,9 @@ if TYPE_CHECKING:
 SESSION_STORAGE_API_VERSION = 1
 
 __all__ = [
+    "DeletionTarget",
+    "PendingDeletion",
+    "PendingFork",
     "SESSION_STORAGE",
     "SESSION_STORAGE_API_VERSION",
     "SessionStorageContext",
@@ -61,6 +67,9 @@ def __getattr__(name: str):
 
         return ChatSpec
     if name in {
+        "DeletionTarget",
+        "PendingDeletion",
+        "PendingFork",
         "SessionStorage",
         "SessionStorageError",
         "TranscriptReader",

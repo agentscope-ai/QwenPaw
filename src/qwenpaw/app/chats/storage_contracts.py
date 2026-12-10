@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 from ...config.config import SessionStorageConfig
 
 from ...schemas import Message
@@ -23,6 +23,47 @@ from .transcript_models import (
     TranscriptUserMessagePage,
     TurnStatus,
 )
+
+
+class DeletionTarget(TypedDict):
+    """Immutable owner captured when deletion is prepared; None means absent."""
+
+    session_id: str
+    user_id: str
+    channel: str
+    storage_id: str | None
+
+
+class PendingDeletion(TypedDict):
+    """prepared -> cleanup_pending -> removed after successful cleanup.
+
+    The host removes chats.json mappings between the two phases. On restart,
+    a prepared operation with surviving mappings is rolled back; without those
+    mappings cleanup is resumed. Never delete a replacement storage owner.
+    """
+
+    operation_id: str
+    chat_ids: list[str]
+    targets: list[DeletionTarget]
+    phase: Literal["prepared", "cleanup_pending"]
+    last_error: str | None
+    attempt_count: int
+
+
+class PendingFork(TypedDict):
+    """local_ready -> provider_calling -> provider_bound -> removed.
+
+    chat is a JSON-mode ChatSpec. provider_calling marks an ambiguous external
+    side effect: recovery must not replay it blindly. provider_bound persists
+    external_id before the host publishes the child chat. Remove the journal
+    only after registration or a proven safe rollback.
+    """
+
+    child_chat_id: str
+    chat: dict[str, Any]
+    provider: str
+    phase: Literal["local_ready", "provider_calling", "provider_bound"]
+    external_id: str | None
 
 
 class TranscriptReader(Protocol):
@@ -126,7 +167,16 @@ class TranscriptWriter(Protocol):
         error: dict[str, Any] | None = None,
         finished_at: str | None = None,
     ) -> None:
-        """Atomically commit messages, runtime, usage and terminal status."""
+        """Atomically commit messages, runtime, usage and terminal status.
+
+        runtime supplies state and optional write_runtime_state flags (excluding
+        identity, turn_id and current_usage). usage has usage/context_usage
+        keys, each a JSON object or None. With runtime, apply usage to that
+        revision; without runtime, update existing runtime usage if present.
+        Also attach usage to the turn's closing assistant message. No reader
+        may observe a terminal turn without these facts and projections. Roll
+        back every part on failure; preserve the prior committed runtime.
+        """
 
     def fail_turn(
         self,
@@ -198,6 +248,25 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     query tools; it is not the backend's authoritative runtime state.
     """
 
+    def register_session(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        storage_id: str,
+    ) -> str:
+        """Atomically bind an identity to its immutable storage ID.
+
+        The host proposes storage_id before publishing chats.json. If the
+        identity already exists, return its original ID, even if the proposal
+        differs; retries must not allocate another session. Reject an ID owned
+        by a different identity. Return only after the binding is durable.
+        Later recording and exports must use this binding without reading
+        chats.json. A failed host index write can leave an empty bound session;
+        retrying registration must recover that same binding.
+        """
+
     def recall_path(
         self,
         *,
@@ -217,10 +286,13 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
         """Read the durable completion marker without creating a session."""
 
     def export_workspace_snapshot(self, destination: Path) -> None:
-        """Write a consistent portable catalog, transcripts and chats.json.
+        """Write a consistent portable catalog and transcript databases.
 
         The destination is an empty host-owned staging directory. Export must
         fail if deletion cleanup is incomplete. It must not mutate live state.
+        The host adds its captured chats.json and checks its bindings against
+        the exported catalog. An optional provider-exported chats.json must
+        agree with that host snapshot; providers need not read the host index.
         Restoring this portable archive selects the built-in SQLite backend.
         """
 
@@ -235,7 +307,13 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
         channel: str,
         turn_id: str,
     ) -> AbstractContextManager[None]:
-        """Keep live recording owned through failed-write finalization."""
+        """Keep live recording owned through failed-write finalization.
+
+        Factory and entry run together in a worker; exit may run in a different
+        worker. Do not retain thread-affine locks or transactions across yield.
+        Track ownership by session/turn, not by thread. The host drains admitted
+        writes before exiting, including after repeated cancellation.
+        """
 
     def read_provider_state(
         self,
@@ -664,7 +742,12 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
         chat_ids: list[str],
         targets: list[dict[str, str]],
     ) -> str:
-        """Persist one deletion owner before any visible side effect."""
+        """Persist a prepared owner before any visible side effect.
+
+        Each target supplies session_id/user_id/channel. Atomically capture
+        its current storage_id (or None) with the operation. Hold this identity
+        against new writers until finish_deletion_operation removes the owner.
+        """
 
     def has_pending_session_deletion(
         self,
@@ -690,7 +773,7 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     def finish_deletion_operation(self, operation_id: str) -> None:
         """Remove a deletion owner after every cleanup step completes."""
 
-    def pending_deletion_operations(self) -> list[dict[str, Any]]:
+    def pending_deletion_operations(self) -> list[PendingDeletion]:
         """Return durable deletion work without mutating workspace state."""
 
     def has_pending_deletion(self, chat_id: str) -> bool:
@@ -712,14 +795,14 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     def finish_pending_fork(self, child_chat_id: str) -> None:
         """Remove a native fork owner after registration or safe rollback."""
 
-    def pending_forks(self) -> list[dict[str, Any]]:
+    def pending_forks(self) -> list[PendingFork]:
         """Return pending native forks without changing their phase."""
 
     def pending_fork_for(
         self,
         parent_chat_id: str,
         turn_id: str,
-    ) -> dict[str, Any] | None:
+    ) -> PendingFork | None:
         """Find an unfinished fork for one parent turn."""
 
     def close(self) -> None:

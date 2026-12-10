@@ -230,6 +230,21 @@ def resolve_recall_path(workspace_dir: str | Path, **identity) -> Path | None:
     )
 
 
+def register_storage_id(
+    workspace_dir: str | Path,
+    *,
+    storage_id: str,
+    **identity,
+) -> str:
+    """Bind plugin storage before the host publishes a new chat record."""
+    live = live_session_storage(workspace_dir)
+    if live is not None and live.selection.backend != "sqlite":
+        return live.register_session(storage_id=storage_id, **identity)
+    # Preserve SQLite's lazy materialization, including legacy migration before
+    # the first recording. Plugin storage cannot be registered offline.
+    return resolve_storage_id(workspace_dir, **identity) or storage_id
+
+
 def resolve_storage_id(workspace_dir: str | Path, **identity) -> str | None:
     """Resolve durable identity without assuming it is a database filename."""
     live = live_session_storage(workspace_dir)

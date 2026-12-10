@@ -31,6 +31,26 @@ def _message(message_id: str, text: str) -> Message:
     ).completed()
 
 
+def test_portable_export_rejects_case_colliding_storage_ids(tmp_path):
+    catalog = TranscriptCatalog(tmp_path)
+    try:
+        # Populate only the catalog so this test also works on volumes which
+        # cannot physically represent both filenames in the first place.
+        with sqlite3.connect(tmp_path / "transcript_catalog.db") as db:
+            db.executemany(
+                "INSERT INTO transcript_files VALUES (?, ?, ?, ?)",
+                [
+                    ("CaseId", "one", "u", "console"),
+                    ("caseid", "two", "u", "console"),
+                ],
+            )
+        with pytest.raises(ValueError, match="path collision"):
+            catalog.export_workspace_snapshot(tmp_path / "export")
+        assert not list((tmp_path / "export").rglob("*.db"))
+    finally:
+        catalog.close()
+
+
 def _start(catalog: TranscriptCatalog, session_id: str) -> None:
     catalog.start_turn(
         session_id=session_id,
