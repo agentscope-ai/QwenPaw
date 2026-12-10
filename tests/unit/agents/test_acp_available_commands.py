@@ -263,6 +263,62 @@ async def test_prompt_passes_resolved_agent_id_to_runtime(monkeypatch):
     assert getattr(workspace.request, "agent_id", None) == "my-agent"
 
 
+async def test_prompt_returns_usage_for_all_model_calls_in_each_turn(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from qwenpaw.app.agent_context import scoped_session_id
+    from qwenpaw.token_usage import model_wrapper
+
+    model = type(
+        "FakeModel",
+        (),
+        {"__module__": "agentscope.model._openai_chat._model"},
+    )()
+    wrapper = model_wrapper.TokenRecordingModelWrapper("openai", model)
+    monkeypatch.setattr(
+        model_wrapper,
+        "get_token_usage_manager",
+        lambda: SimpleNamespace(enqueue=lambda _: None),
+    )
+
+    class _FakeWorkspace:
+        async def stream_query(self, request):
+            with scoped_session_id(request.session_id):
+                for input_tokens, output_tokens in ((100, 20), (200, 40)):
+                    wrapper._record_usage(
+                        SimpleNamespace(
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            cache_input_tokens=10,
+                        ),
+                    )
+                    # Usage flushes must not consume the ACP turn total.
+                    wrapper.pop_usage_for_session(request.session_id)
+                    yield SimpleNamespace(object="content", text="chunk")
+
+    agent = QwenPawACPAgent(agent_id="default")
+    agent.on_connect(_FakeConn())
+    monkeypatch.setattr(agent, "_require_mcp", AsyncMock())
+    monkeypatch.setattr(
+        agent,
+        "_ensure_workspace",
+        AsyncMock(return_value=_FakeWorkspace()),
+    )
+
+    for _ in range(2):
+        response = await agent.prompt(
+            [{"type": "text", "text": "hello"}],
+            session_id="sess-turn-usage",
+        )
+        assert response.usage is not None
+        assert response.usage.input_tokens == 280
+        assert response.usage.output_tokens == 60
+        assert response.usage.cached_read_tokens == 20
+        assert response.usage.total_tokens == 360
+
+
 async def test_report_prompt_error_is_sent_to_client():
     from qwenpaw.exceptions import AppBaseException
 

@@ -69,6 +69,7 @@ from acp.schema import (
     SetSessionConfigOptionResponse,
     TextContentBlock,
     ToolCallUpdate,
+    Usage,
     UsageUpdate,
 )
 from qwenpaw.schemas import (
@@ -857,6 +858,8 @@ class QwenPawACPAgent(Agent):
         message_id: str | None = None,
         **kwargs: Any,
     ) -> PromptResponse:
+        from ...token_usage.model_wrapper import capture_turn_token_counts
+
         logger.info(
             "ACP prompt: session=%s",
             session_id,
@@ -891,6 +894,7 @@ class QwenPawACPAgent(Agent):
         )
 
         was_cancelled = False
+        stop_reason = "end_turn"
         consumer_stopped = False
         terminal: list[tuple[str, Any]] = []
         loop = asyncio.get_running_loop()
@@ -969,7 +973,8 @@ class QwenPawACPAgent(Agent):
                 if not consumer_stopped:
                     _finish(*outcome)
 
-        pump_task = asyncio.create_task(_pump())
+        with capture_turn_token_counts() as token_counts:
+            pump_task = asyncio.create_task(_pump())
 
         try:
             while True:
@@ -1039,7 +1044,6 @@ class QwenPawACPAgent(Agent):
                 raise RequestError.internal_error(
                     {"details": "QwenPaw runtime failed"},
                 ) from None
-            return PromptResponse(stop_reason=stop_reason)
         finally:
             consumer_stopped = True
             if not pump_task.done():
@@ -1054,8 +1058,15 @@ class QwenPawACPAgent(Agent):
         except ACPClientDisconnected:
             logger.info(f"ACP client disconnected before final usage")
 
-        stop_reason = "cancelled" if was_cancelled else "end_turn"
-        return PromptResponse(stop_reason=stop_reason)
+        if was_cancelled:
+            stop_reason = "cancelled"
+        total_tokens = sum(token_counts.values())
+        usage = (
+            Usage(**token_counts, total_tokens=total_tokens)
+            if total_tokens
+            else None
+        )
+        return PromptResponse(stop_reason=stop_reason, usage=usage)
 
     def _apply_agent_mode(
         self,
