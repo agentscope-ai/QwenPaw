@@ -42,21 +42,38 @@ export default function ReleaseNotes({ initialReleases }: ReleaseNotesProps) {
     // get the loading state.
     if (isZh || !initialReleases?.length) setLoading(true);
     const base = BASE_URL.replace(/\/$/, "") || "";
+    // The language is resolved after mount, so this effect runs once per
+    // language. Whichever batch is still in flight owns the page: an earlier
+    // one must not overwrite the other language's notes if it finishes last.
+    const controller = new AbortController();
+    // The newest English note already arrived with the HTML. Requesting it
+    // again could only lose it, so the inlined copy is kept as is.
+    const prerendered = new Map(
+      (isZh ? [] : initialReleases ?? []).map((note) => [note.version, note]),
+    );
 
     const fetchPromises = RELEASE_NOTES_DATA.map(
       async ({ version, date }): Promise<ReleaseNote | null> => {
+        const inlined = prerendered.get(version);
+        if (inlined) return inlined;
         try {
           let response;
 
           // Chinese: try .zh.md first, then fallback to .md
           if (isZh) {
-            response = await fetch(`${base}/release-notes/${version}.zh.md`);
+            response = await fetch(`${base}/release-notes/${version}.zh.md`, {
+              signal: controller.signal,
+            });
             if (!response.ok) {
-              response = await fetch(`${base}/release-notes/${version}.md`);
+              response = await fetch(`${base}/release-notes/${version}.md`, {
+                signal: controller.signal,
+              });
             }
           } else {
             // English and other languages: use .md directly
-            response = await fetch(`${base}/release-notes/${version}.md`);
+            response = await fetch(`${base}/release-notes/${version}.md`, {
+              signal: controller.signal,
+            });
           }
 
           if (response.ok) {
@@ -64,13 +81,19 @@ export default function ReleaseNotes({ initialReleases }: ReleaseNotesProps) {
             return { version, content, ...(date && { date }) };
           }
         } catch (error) {
-          console.error(`Failed to fetch release note for ${version}:`, error);
+          if (!controller.signal.aborted) {
+            console.error(
+              `Failed to fetch release note for ${version}:`,
+              error,
+            );
+          }
         }
         return null;
       },
     );
 
     Promise.all(fetchPromises).then((results) => {
+      if (controller.signal.aborted) return;
       const validReleases = results.filter((r): r is ReleaseNote => r !== null);
       setReleases(validReleases);
       if (validReleases.length > 0) {
@@ -78,6 +101,7 @@ export default function ReleaseNotes({ initialReleases }: ReleaseNotesProps) {
       }
       setLoading(false);
     });
+    return () => controller.abort();
   }, [isZh, initialReleases]);
 
   // Monitor scroll position to update active version

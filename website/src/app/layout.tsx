@@ -6,6 +6,7 @@ import { SiteFooter } from "@/components/SiteFooter";
 import { getSiteConfig } from "@/lib/content";
 import { SITE_NAME, SITE_URL } from "@/lib/site";
 import { SITE_SHARE_IMAGE } from "@/lib/metadata";
+import { BASE_URL } from "@/lib/base-path";
 import "./globals.css";
 
 const DEFAULT_TITLE = "QwenPaw — Works for you, grows with you.";
@@ -23,7 +24,7 @@ export const metadata: Metadata = {
   },
   description: DEFAULT_DESCRIPTION,
   icons: {
-    icon: "/qwenpaw-symbol.svg",
+    icon: `${BASE_URL}qwenpaw-symbol.svg`,
   },
   verification: {
     google: "kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg",
@@ -80,6 +81,15 @@ const siteJsonLd = {
   ],
 };
 
+// A .css file cannot read the site base path, so the font faces are declared
+// here instead of globals.css. The font files are preloaded in <body> below.
+const fontFaces = ["Newsreader", "Inter"]
+  .map(
+    (family) =>
+      `@font-face{font-family:"${family}";src:url("${BASE_URL}font/${family}.woff2") format("woff2");font-display:swap}`,
+  )
+  .join("");
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   const config = getSiteConfig();
   return (
@@ -87,20 +97,21 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     // client-side after mount (see SiteLanguageProvider), hence suppress warning.
     <html lang="en" suppressHydrationWarning>
       <body>
+        <style dangerouslySetInnerHTML={{ __html: fontFaces }} />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(siteJsonLd) }}
         />
         <link
           rel="preload"
-          href="/font/Inter.woff2"
+          href={`${BASE_URL}font/Inter.woff2`}
           as="font"
           type="font/woff2"
           crossOrigin="anonymous"
         />
         <link
           rel="preload"
-          href="/font/Newsreader.woff2"
+          href={`${BASE_URL}font/Newsreader.woff2`}
           as="font"
           type="font/woff2"
           crossOrigin="anonymous"

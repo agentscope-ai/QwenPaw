@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "motion/react";
+import { Link } from "@/components/Link";
+import { BASE_URL } from "@/lib/base-path";
 
 type Contributor = {
   login: string;
@@ -83,7 +85,7 @@ export function Contributors() {
     let canceled = false;
     async function loadContributors() {
       try {
-        const response = await fetch("/contributors_data.json");
+        const response = await fetch(`${BASE_URL}contributors_data.json`);
         if (!response.ok) return;
         const data = (await response.json()) as Contributor[];
         if (canceled) return;
@@ -136,7 +138,7 @@ export function Contributors() {
                 {t("contributors.titleHighlight")}
               </span>
               <img
-                src="/communityIcon/path.svg"
+                src={`${BASE_URL}communityIcon/path.svg`}
                 alt=""
                 aria-hidden
                 className={`pointer-events-none absolute left-1/2 top-full w-[120%] max-w-none -translate-x-1/2 -translate-y-1.5 select-none md:w-[128%] ${
@@ -145,7 +147,7 @@ export function Contributors() {
                 loading="lazy"
               />
               <img
-                src="/communityIcon/contributor1.svg"
+                src={`${BASE_URL}communityIcon/contributor1.svg`}
                 alt=""
                 aria-hidden
                 className={`pointer-events-none absolute -right-8 -top-4 h-9 w-9 select-none md:-right-5 md:h-16 md:w-16 ${
@@ -154,7 +156,7 @@ export function Contributors() {
                 loading="lazy"
               />
               <img
-                src="/communityIcon/contributor2.svg"
+                src={`${BASE_URL}communityIcon/contributor2.svg`}
                 alt=""
                 aria-hidden
                 className={`pointer-events-none absolute -right-12 -top-2 h-9 w-9 -rotate-12 select-none md:-right-13 md:h-16 md:w-16 ${
@@ -224,12 +226,12 @@ export function Contributors() {
           >
             <p>
               {t("contributors.noteLine1Prefix")}
-              <a
-                href="/docs/community/"
+              <Link
+                to="/docs/community/"
                 className="text-(--color-primary) ml-1"
               >
                 {t("contributors.contactUs")}
-              </a>
+              </Link>
               {t("contributors.noteLine1Suffix")}
             </p>
             <p>

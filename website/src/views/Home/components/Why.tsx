@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
+import { BASE_URL } from "@/lib/base-path";
 
 const container = {
   hidden: { opacity: 0, y: 16 },
@@ -208,7 +209,7 @@ export function Why() {
             {isTopPhase ? (
               <span className="mx-0.5 inline-flex h-[1.5em] w-[1.5em] -translate-y-[0.04em] items-center justify-center align-middle">
                 <motion.img
-                  src="/paw.png"
+                  src={`${BASE_URL}paw.png`}
                   alt=""
                   aria-hidden
                   className="h-full w-full object-contain"
@@ -231,7 +232,7 @@ export function Why() {
             {!isTopPhase ? (
               <span className="mx-0.5 inline-flex h-[1.5em] w-[1.5em] -translate-y-[0.04em] items-center justify-center align-middle">
                 <motion.img
-                  src="/paw.png"
+                  src={`${BASE_URL}paw.png`}
                   alt=""
                   aria-hidden
                   className="h-full w-full object-contain"

@@ -21,7 +21,7 @@ import Chart from "./Chart";
 import Dot, { providerColor } from "./Dot";
 import BenchmarkWeightsEditor from "./BenchmarkWeights";
 import EvaluationSelect from "./Select";
-import { useSharedState } from "./viewState";
+import { listScroll, useSharedState } from "./viewState";
 import { bestRows, frontier } from "./metrics";
 import {
   defaultWeights,
@@ -74,7 +74,6 @@ export default function Evaluation({ initialData }: EvaluationProps) {
     }).format(new Date(value));
   const { id } = useParams();
   const tableRef = useRef<HTMLDivElement>(null);
-  const listPosition = useRef<{ top: number; left: number } | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [data, setData] = useState<History>(initialData ?? EMPTY_HISTORY);
   const [error, setError] = useState("");
@@ -112,13 +111,39 @@ export default function Evaluation({ initialData }: EvaluationProps) {
   const [protocol, setProtocol] = useSharedState("protocol", "");
   const [sort, setSort] = useSharedState("sort", { key: "score", asc: false });
   useEffect(() => {
-    if (id || !listPosition.current) return;
-    const position = listPosition.current;
+    // Only the detail page's back link returns to the row that was opened.
+    // Arriving from anywhere else starts at the top, like a fresh page load.
+    if (id || !listScroll.restoreRequested) return;
+    const position = listScroll.position;
+    if (!position) return;
+    let stop = () => {};
     const frame = requestAnimationFrame(() => {
-      window.scrollTo(0, position.top);
-      tableRef.current?.scrollTo({ left: position.left });
+      listScroll.restoreRequested = false;
+      const restore = () => {
+        window.scrollTo(0, position.top);
+        tableRef.current?.scrollTo({ left: position.left });
+      };
+      restore();
+      // Right after the navigation the page can still be shorter than it was,
+      // which caps how far the window can scroll. Try again while it grows back,
+      // until the visitor scrolls, the list takes over or a moment has passed.
+      const observer = new ResizeObserver(restore);
+      observer.observe(document.documentElement);
+      const events = ["wheel", "touchstart", "keydown"];
+      stop = () => {
+        window.clearTimeout(timer);
+        observer.disconnect();
+        for (const event of events) window.removeEventListener(event, stop);
+      };
+      const timer = window.setTimeout(stop, 1000);
+      for (const event of events) {
+        window.addEventListener(event, stop, { passive: true });
+      }
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      stop();
+    };
   }, [id]);
   useEffect(() => {
     // The inlined dataset is the build-time copy of the same file, so there is
@@ -277,7 +302,14 @@ export default function Evaluation({ initialData }: EvaluationProps) {
     <main className="evaluation-page">
       {id ? (
         <section className="evaluation-detail">
-          <Link to="/evaluation">{t("back")}</Link>
+          <Link
+            to="/evaluation"
+            onClick={() => {
+              listScroll.restoreRequested = true;
+            }}
+          >
+            {t("back")}
+          </Link>
           <h1>{t("runTitle")}</h1>
           {loading ? (
             <p>{t("loading")}</p>
@@ -723,7 +755,8 @@ export default function Evaluation({ initialData }: EvaluationProps) {
                                 to={`/evaluation/runs/${row.run.id}`}
                                 className="evaluation-row-detail"
                                 onClick={() => {
-                                  listPosition.current = {
+                                  listScroll.restoreRequested = false;
+                                  listScroll.position = {
                                     top: window.scrollY,
                                     left: tableRef.current?.scrollLeft ?? 0,
                                   };

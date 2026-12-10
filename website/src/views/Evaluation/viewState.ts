@@ -47,3 +47,14 @@ export function useSharedState<K extends keyof SharedState>(
 
   return [value, setValue] as const;
 }
+
+/**
+ * Where the leaderboard was scrolled to when a run was opened, and whether the
+ * visitor is coming back through the detail page's back link. Module scope for
+ * the same reason as the state above: the list is created afresh on the way
+ * back, so a ref inside the component would be empty by then.
+ */
+export const listScroll = {
+  position: null as { top: number; left: number } | null,
+  restoreRequested: false,
+};
