@@ -304,6 +304,20 @@ async def test_context_overflow_with_other_manager_does_not_retry(monkeypatch):
         ("<400> input length should be between 1 and 983616", False),
         ("Error code: 400 - image_url is unsupported", False),
         ("Error code: 500 - context length exceeded", False),
+        (
+            "Error code: 400 - prompt (83000 tokens) + max tokens (32768) "
+            "exceeds the context (131072); requests are never truncated",
+            True,
+        ),
+        (
+            "Error code: 400 - invalid tool schema; "
+            "requests are never truncated",
+            False,
+        ),
+        (
+            "Error code: 400 - payload exceeds the context",
+            False,
+        ),
     ],
 )
 def test_context_overflow_classifier_requires_400_and_specific_marker(
@@ -554,12 +568,17 @@ async def test_body_recovery_rebuilds_once_without_scroll(
         original_content
     )
     assert [msg.metadata for msg in agent.state.context] == [
-        {"qwenpaw_omitted_media_ids": ["upload"]},
+        {
+            "qwenpaw_omitted_media_ids": ["upload"],
+            # The placeholder names the limit that caused the omission.
+            "qwenpaw_omitted_media_reason": "request body size limit",
+        },
         {
             "qwenpaw_omitted_media_ids": [
                 "background",
                 *[f"result-{i}" for i in range(6)],
             ],
+            "qwenpaw_omitted_media_reason": "request body size limit",
         },
         {},
     ]
