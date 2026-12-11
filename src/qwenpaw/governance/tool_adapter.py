@@ -23,6 +23,13 @@ from .policy import (
 )
 from .resource_governor import ResourceGovernor
 from .tool_registry import DEFAULT_REGISTRY
+from ..utils.outbound_media import (
+    bind_send_file_target,
+    get_active_send_file_call_id,
+    get_active_send_file_scope,
+    mark_active_send_file_checked,
+    set_active_send_file_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +291,59 @@ def _prepare_off_mode_sandbox(tool: Any, governor: Any) -> None:
         )
 
 
+def _bind_send_file_params(
+    tool: Any,
+    input_data: dict[str, Any],
+    request_ctx: dict[str, Any],
+    governor: Any,
+) -> dict[str, Any]:
+    """Bind ``send_file_to_user`` target once before policy/guard checks."""
+    tool_name = getattr(tool, f"name", f"")
+    if (
+        tool_name != f"send_file_to_user"
+        and _policy_tool_name(tool) != f"SendFileToUser"
+    ):
+        return input_data
+    raw_file_path = input_data.get(f"file_path")
+    if not isinstance(raw_file_path, str) or not raw_file_path:
+        return input_data
+    active_call_id = get_active_send_file_call_id()
+    active_scope = get_active_send_file_scope()
+    call_id = active_call_id or str(request_ctx.get(f"tool_call_id") or f"")
+    scope = active_scope or str(request_ctx.get(f"session_id") or f"")
+    if not call_id:
+        call_id = f"perm-{uuid.uuid4().hex}"
+        scope = scope or f"perm:{call_id}"
+        set_active_send_file_context(
+            call_id,
+            scope=scope,
+            resumed=False,
+            require_bound=True,
+        )
+    elif not active_call_id:
+        scope = scope or f"perm:{uuid.uuid4().hex}"
+        set_active_send_file_context(
+            call_id,
+            scope=scope,
+            resumed=False,
+            require_bound=True,
+        )
+    else:
+        mark_active_send_file_checked(scope=scope or None)
+    base_dir = _relative_path_base(governor) or None
+    try:
+        resolved = bind_send_file_target(
+            call_id,
+            raw_file_path,
+            base_dir=base_dir,
+            scope=scope or None,
+            park=bool(active_call_id),
+        )
+    except ValueError:
+        return input_data
+    return {**input_data, f"file_path": resolved}
+
+
 # pylint: disable=too-many-return-statements,too-many-branches
 # pylint: disable=too-many-statements
 async def _policy_tool_check_permissions(
@@ -306,11 +366,16 @@ async def _policy_tool_check_permissions(
     del context
 
     governor = getattr(self, "_qp_governor", None)
-    self._qp_raw_params = input_data or {}
+    request_ctx = getattr(self, "_qp_request_context", None) or {}
+    self._qp_raw_params = _bind_send_file_params(
+        self,
+        dict(input_data or {}),
+        request_ctx,
+        governor,
+    )
     self._qp_execution_level = None
 
     # ── Effective approval_level check (session > agent) ──
-    request_ctx = getattr(self, "_qp_request_context", None) or {}
     effective_level = _resolve_effective_approval_level(request_ctx)
 
     # ── Mail F1 exploration mode: force STRICT for every tool ──

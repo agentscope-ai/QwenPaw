@@ -44,6 +44,7 @@ from qwenpaw.app.channels.utils import (
     MediaDataError,
     data_url_filename,
     file_url_to_local_path,
+    is_path_within_roots,
     parse_data_url_async,
 )
 from qwenpaw.channel_protocol.models import ContentSource
@@ -144,7 +145,7 @@ async def _download_telegram_file(
         file_path = (getattr(tg_file, "file_path", None) or "").strip()
         if file_path and not file_path.startswith(("http://", "https://")):
             source = Path(file_path).resolve()
-            if not source.is_relative_to(media_dir.parent.resolve()):
+            if not is_path_within_roots(source, (media_dir.parent,)):
                 raise TelegramDeliveryError("MEDIA_PATH_UNAUTHORIZED")
         elif file_path:
             allowed = urlparse(bot.base_file_url)
@@ -1076,9 +1077,7 @@ class TelegramPlatform:
         return sent
 
     def _authorize_path(self, path):
-        if not any(
-            path.resolve().is_relative_to(root) for root in self._roots
-        ):
+        if not is_path_within_roots(path, self._roots):
             raise TelegramDeliveryError("MEDIA_PATH_UNAUTHORIZED")
 
     async def _send_media_value(

@@ -7,6 +7,14 @@ import logging
 import uuid
 from typing import Any
 
+from ..utils.outbound_media import (
+    bind_send_file_target,
+    get_active_send_file_call_id,
+    get_active_send_file_scope,
+    mark_active_send_file_checked,
+    set_active_send_file_context,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -154,6 +162,52 @@ def _with_no_retry_instruction(body: str) -> str:
     return body + _NO_RETRY_INSTRUCTION
 
 
+def _bind_guarded_send_file_params(
+    tool_name: str,
+    input_data: dict[str, Any],
+    request_ctx: dict[str, Any],
+) -> dict[str, Any]:
+    """Bind ``send_file_to_user`` target once before guard evaluation."""
+    if tool_name != f"send_file_to_user":
+        return input_data
+    raw_file_path = input_data.get(f"file_path")
+    if not isinstance(raw_file_path, str) or not raw_file_path:
+        return input_data
+    active_call_id = get_active_send_file_call_id()
+    active_scope = get_active_send_file_scope()
+    call_id = active_call_id or str(request_ctx.get(f"tool_call_id") or f"")
+    scope = active_scope or str(request_ctx.get(f"session_id") or f"")
+    if not call_id:
+        call_id = f"guard-{uuid.uuid4().hex}"
+        scope = scope or f"guard:{call_id}"
+        set_active_send_file_context(
+            call_id,
+            scope=scope,
+            resumed=False,
+            require_bound=True,
+        )
+    elif not active_call_id:
+        scope = scope or f"guard:{uuid.uuid4().hex}"
+        set_active_send_file_context(
+            call_id,
+            scope=scope,
+            resumed=False,
+            require_bound=True,
+        )
+    else:
+        mark_active_send_file_checked(scope=scope or None)
+    try:
+        resolved = bind_send_file_target(
+            call_id,
+            raw_file_path,
+            scope=scope or None,
+            park=bool(active_call_id),
+        )
+    except ValueError:
+        return input_data
+    return {**input_data, f"file_path": resolved}
+
+
 # pylint: disable=too-many-return-statements,too-many-branches
 async def _guarded_tool_check_permissions(
     self: Any,
@@ -187,6 +241,14 @@ async def _guarded_tool_check_permissions(
         PermissionDecision,
     )
 
+    tool_name = getattr(self, "name", None) or ""
+    request_ctx = getattr(self, "_qp_request_context", None) or {}
+    input_data = _bind_guarded_send_file_params(
+        tool_name,
+        dict(input_data or {}),
+        request_ctx,
+    )
+
     level = self._resolve_execution_level()  # pylint: disable=protected-access
 
     if level == "bypass":
@@ -200,8 +262,6 @@ async def _guarded_tool_check_permissions(
     from ..security.tool_guard.models import GuardSeverity
 
     # ``self`` IS the tool (GuardedFunctionTool subclasses FunctionTool).
-    tool_name = getattr(self, "name", None) or ""
-    input_data = input_data or {}
     exec_level = ToolExecutionLevel.from_config(level)
     engine = get_guard_engine()
 

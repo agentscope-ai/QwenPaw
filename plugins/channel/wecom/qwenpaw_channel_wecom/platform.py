@@ -16,6 +16,7 @@ import uuid
 
 from qwenpaw.app.channels.utils import (
     file_url_to_local_path,
+    is_path_within_roots,
     materialize_data_url,
     split_text,
 )
@@ -781,7 +782,7 @@ class WeComPlatform(InboundDecoder):
                 .expanduser()
                 .resolve()
             )
-            if not any(local.is_relative_to(root) for root in self._roots):
+            if not is_path_within_roots(local, self._roots):
                 raise WeComDeliveryError("MEDIA_PATH_UNAUTHORIZED")
             if not local.is_file():
                 logger.warning(f"WeCom local media file unavailable")

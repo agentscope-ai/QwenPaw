@@ -17,6 +17,7 @@ import httpx
 import websockets
 from qwenpaw.app.channels.utils import (
     file_url_to_local_path,
+    is_path_within_roots,
     materialize_data_url,
 )
 
@@ -724,9 +725,7 @@ class MattermostPlatform:
         roots = [self._media_dir.resolve()]
         if self.config.get("workspace_dir"):
             roots.append(Path(self.config["workspace_dir"]).resolve())
-        if path.exists() and not any(
-            path.resolve().is_relative_to(root) for root in roots
-        ):
+        if path.exists() and not is_path_within_roots(path, roots):
             raise MattermostDeliveryError("MEDIA_PATH_UNAUTHORIZED")
         if not path.exists():
             logger.warning(f"Mattermost local upload source is missing")

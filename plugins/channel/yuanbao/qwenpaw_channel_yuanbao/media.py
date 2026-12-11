@@ -26,6 +26,7 @@ import aiohttp
 
 from qwenpaw.app.channels.utils import (
     file_url_to_local_path,
+    is_path_within_roots,
     parse_data_url_async,
 )
 
@@ -398,7 +399,7 @@ def _read_local_media(value, allowed_roots):
             (
                 Path(r).resolve()
                 for r in allowed_roots
-                if path.is_relative_to(Path(r).resolve())
+                if is_path_within_roots(path, (r,))
             ),
             None,
         )

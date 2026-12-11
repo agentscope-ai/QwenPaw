@@ -17,7 +17,10 @@ from typing import Any
 import aiofiles
 import aiohttp
 
-from qwenpaw.app.channels.utils import file_url_to_local_path
+from qwenpaw.app.channels.utils import (
+    file_url_to_local_path,
+    is_path_within_roots,
+)
 from .codec import _run_in_thread
 
 logger = logging.getLogger(__name__)
@@ -386,10 +389,7 @@ class OneBotInboundMedia:
         )
 
     def _authorized(self, path: str) -> bool:
-        return any(
-            Path(path).resolve().is_relative_to(root)
-            for root in self._allowed_roots
-        )
+        return is_path_within_roots(path, self._allowed_roots)
 
     async def _resolve_from_api(
         self,

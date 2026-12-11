@@ -18,7 +18,11 @@ import uuid
 import aiohttp
 from aiohttp import web
 
-from qwenpaw.app.channels.utils import file_url_to_local_path, split_text
+from qwenpaw.app.channels.utils import (
+    file_url_to_local_path,
+    is_path_within_roots,
+    split_text,
+)
 
 from .codec import (
     _clean_onebot_plain_text,
@@ -1033,10 +1037,9 @@ class OneBotPlatform:
                 local_text = file_url_to_local_path(ref)
                 if local_text:
                     path = Path(local_text).expanduser()
-                    if (path.is_absolute() or path.is_file()) and not any(
-                        path.resolve().is_relative_to(root)
-                        for root in self._roots
-                    ):
+                    if (
+                        path.is_absolute() or path.is_file()
+                    ) and not is_path_within_roots(path, self._roots):
                         raise OneBotPlatformError("MEDIA_PATH_UNAUTHORIZED")
                 ref = await _normalize_media_ref(
                     ref,

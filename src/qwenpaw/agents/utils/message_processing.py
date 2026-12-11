@@ -18,6 +18,10 @@ from agentscope.message import Msg, TextBlock, URLSource
 
 from ...app.channels.utils import file_url_to_local_path
 from ...config import load_config
+from ...utils.media_paths import (
+    encode_local_path_for_file_url,
+    strip_windows_verbatim_prefix,
+)
 from .file_handling import download_file_from_base64, download_file_from_url
 from .image_freezing import freeze_local_images_async
 
@@ -235,9 +239,17 @@ def _convert_audio_to_wav(src_path: str) -> Optional[str]:
 
 
 def _local_file_url(path: str) -> str:
-    """Build a ``file://`` URL without percent-encoding non-ASCII chars."""
-    resolved = str(Path(path).resolve()).replace("#", "%23")
-    return "file://" + resolved
+    """Build a ``file://`` URL from a raw local path without double-decoding.
+
+    Strips Windows verbatim prefixes and escapes ``%``, ``#``, and ``?``
+    while keeping non-ASCII characters readable.
+    """
+    resolved = strip_windows_verbatim_prefix(str(Path(path).resolve()))
+    encoded = encode_local_path_for_file_url(resolved)
+    if encoded.startswith(f"\\\\"):
+        unc_body = encoded.lstrip(f"\\").replace(f"\\", f"/")
+        return f"file://{unc_body}"
+    return f"file://{encoded}"
 
 
 def _update_block_with_local_path(

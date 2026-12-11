@@ -17,6 +17,7 @@ import httpx
 
 from qwenpaw.app.channels.utils import (
     file_url_to_local_path,
+    is_path_within_roots,
     materialize_data_url,
     split_text,
 )
@@ -382,7 +383,7 @@ class WeChatPlatform:
             ).expanduser()
             path = local_path.resolve()
             if (
-                not any(path.is_relative_to(root) for root in self._roots)
+                not is_path_within_roots(path, self._roots)
                 or not path.is_file()
             ):
                 logger.warning(f"WeChat local media file unavailable")

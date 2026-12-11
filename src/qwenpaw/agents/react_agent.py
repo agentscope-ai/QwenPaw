@@ -29,7 +29,7 @@ from agentscope.event import (
     TextBlockEndEvent,
     TextBlockStartEvent,
 )
-from agentscope.message import HintBlock, Msg, TextBlock
+from agentscope.message import HintBlock, Msg, TextBlock, ToolCallState
 from agentscope.model import FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
@@ -56,6 +56,14 @@ from .utils.text_block_utils import (
 from ..token_usage.model_wrapper import set_conversation_context_tokens
 from ..providers.completion_reason import COMPLETION_METADATA_KEY
 from ..utils.io_utils import run_async_to_completion, run_sync_io
+from ..utils.outbound_media import (
+    bind_send_file_target,
+    clear_bound_send_file_target,
+    get_active_send_file_inflight,
+    get_active_send_file_scope,
+    reset_active_send_file_context,
+    set_active_send_file_context,
+)
 from ..constant import (
     LOOP_CONTINUATION_MESSAGE_TAG,
     MEDIA_UNSUPPORTED_PLACEHOLDER,
@@ -1731,6 +1739,54 @@ class QwenPawAgent(Agent):
             name,
         )
 
+    def _send_file_binding_scope(self) -> str:
+        """Build a session+reply scope isolating ``send_file_to_user``."""
+        state = getattr(self, f"state", None)
+        session_id = str(getattr(state, f"session_id", f"") or f"")
+        reply_id = str(getattr(state, f"reply_id", f"") or f"")
+        if session_id or reply_id:
+            return f"agent:{session_id}:{reply_id}"
+        return f"agent-instance:{id(self)}"
+
+    async def _check_permission(
+        self,
+        tool_call: Any,
+        tool: Any,
+        tool_input: dict[str, Any],
+    ) -> Any:
+        """Bind ``send_file_to_user`` after SDK repair, before checks."""
+        if (
+            getattr(tool_call, f"name", f"") == f"send_file_to_user"
+            and getattr(tool_call, f"state", None) != ToolCallState.ALLOWED
+        ):
+            call_id = str(getattr(tool_call, f"id", f"") or f"")
+            raw_path = (
+                tool_input.get(f"file_path")
+                if isinstance(tool_input, dict)
+                else None
+            )
+            if call_id and isinstance(raw_path, str) and raw_path:
+                scope = (
+                    get_active_send_file_scope()
+                    or self._send_file_binding_scope()
+                )
+                try:
+                    resolved = bind_send_file_target(
+                        call_id,
+                        raw_path,
+                        scope=scope,
+                        park=True,
+                    )
+                except ValueError:
+                    pass
+                else:
+                    tool_input = {**tool_input, f"file_path": resolved}
+                    tool_call.input = json.dumps(
+                        tool_input,
+                        ensure_ascii=False,
+                    )
+        return await super()._check_permission(tool_call, tool, tool_input)
+
     async def _execute_tool_call(
         self,
         tool_call: Any,
@@ -1751,8 +1807,46 @@ class QwenPawAgent(Agent):
         concurrent tool call.
         """
         self._coerce_tool_call_input(tool_call)
-        async for evt in super()._execute_tool_call(tool_call, kept_rules):
-            yield evt
+        is_send_file = getattr(tool_call, f"name", f"") == f"send_file_to_user"
+        if not is_send_file:
+            async for evt in super()._execute_tool_call(
+                tool_call,
+                kept_rules,
+            ):
+                yield evt
+            return
+
+        call_id = str(getattr(tool_call, f"id", f"") or f"")
+        resumed = getattr(tool_call, f"state", None) == ToolCallState.ALLOWED
+        scope = self._send_file_binding_scope()
+        inflight: tuple[str, str, str, str] | None = None
+        awaiting_confirm = False
+        inner = super()._execute_tool_call(tool_call, kept_rules)
+        try:
+            while True:
+                tokens = set_active_send_file_context(
+                    call_id or None,
+                    scope=scope,
+                    resumed=resumed,
+                    require_bound=True,
+                    inflight=inflight,
+                )
+                try:
+                    evt = await inner.__anext__()
+                except StopAsyncIteration:
+                    break
+                finally:
+                    inflight = get_active_send_file_inflight()
+                    reset_active_send_file_context(tokens)
+                if type(evt).__name__ == f"RequireUserConfirmEvent":
+                    awaiting_confirm = True
+                yield evt
+        finally:
+            try:
+                await inner.aclose()
+            finally:
+                if call_id and not awaiting_confirm:
+                    clear_bound_send_file_target(call_id, scope=scope)
 
     # pylint: disable=too-many-branches,too-many-statements
     async def _reasoning(

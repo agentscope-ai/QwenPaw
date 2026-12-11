@@ -32,6 +32,7 @@ from ..constant import (
 from ..exceptions import ConfigurationException
 from ..utils.io_utils import read_json, write_json_atomic, write_text_atomic
 from ..utils.logging import sanitize_log_value
+from ..utils.media_paths import strip_windows_verbatim_prefix
 from .config import (
     Config,
     HeartbeatConfig,
@@ -78,6 +79,7 @@ def _normalize_working_dir_bound_paths(data: object) -> object:
     def _rewrite_path_value(v: object) -> object:
         if not isinstance(v, str) or not v:
             return v
+        v = strip_windows_verbatim_prefix(v, preserve_long_paths=True)
         if v.startswith(legacy_root_tilde):
             return new_root_abs + v[len(legacy_root_tilde) :]
         if v.startswith(legacy_root_abs):

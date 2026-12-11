@@ -16,6 +16,7 @@ import discord
 
 from qwenpaw.app.channels.utils import (
     file_url_to_local_path,
+    is_path_within_roots,
     materialize_data_url,
 )
 from .formatting import (
@@ -409,7 +410,7 @@ class DiscordPlatform:
         roots = [self._media_dir.resolve()]
         if self.config.get("workspace_dir"):
             roots.append(Path(self.config["workspace_dir"]).resolve())
-        if not any(path.resolve().is_relative_to(root) for root in roots):
+        if not is_path_within_roots(path, roots):
             raise DiscordDeliveryError("MEDIA_PATH_UNAUTHORIZED")
 
     async def _send_file(self, target, path, filename=None):

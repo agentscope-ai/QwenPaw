@@ -16,6 +16,7 @@ import httpx
 from qwenpaw.app.channels.utils import (
     MediaDataError,
     file_url_to_local_path,
+    is_path_within_roots,
     parse_data_url,
 )
 
@@ -114,7 +115,7 @@ class IMessageMedia:
         except (OSError, RuntimeError) as exc:
             raise self.error("MEDIA_FILE_UNREADABLE") from exc
         try:
-            if not any(resolved.is_relative_to(root) for root in self.roots):
+            if not is_path_within_roots(resolved, self.roots):
                 raise self.error("MEDIA_PATH_UNAUTHORIZED")
             # Resolve legal symlinks first, then open the canonical path
             # without following any replaced directory or final symlink.
