@@ -288,6 +288,39 @@ def _collect_table_lines(
     return table_lines, cursor
 
 
+_SENTENCE_ENDINGS = ("。", "！", "？", "!", "?")
+_CLAUSE_ENDINGS = ("；", "，", "、", ";", ",")
+
+#: A piece shorter than ``limit // _MIN_PIECE_RATIO`` is not worth a cut:
+#: it would turn one paragraph into many near-empty messages.
+_MIN_PIECE_RATIO = 3
+
+
+def _take_piece(text: str, limit: int) -> tuple[str, str]:
+    """Take at most ``limit`` characters, preferring a sentence boundary."""
+    if len(text) <= limit:
+        return text, ""
+
+    window = text[:limit]
+    floor = max(1, limit // _MIN_PIECE_RATIO)
+    # Sentence terminators win over clause punctuation: a cut after "，" is
+    # still a fragment, so only use it when no sentence ends fit.
+    for marks in (_SENTENCE_ENDINGS, _CLAUSE_ENDINGS):
+        best = -1
+        for mark in marks:
+            pos = window.rfind(mark)
+            if pos >= floor and pos > best:
+                best = pos
+        if best >= 0:
+            return text[: best + 1], text[best + 1 :]
+
+    space = window.rfind(" ")
+    if space >= floor:
+        return text[: space + 1], text[space + 1 :]
+
+    return window, text[limit:]
+
+
 class _SplitBuffer:
     """Accumulator used by :func:`split_text`."""
 
@@ -318,20 +351,41 @@ class _SplitBuffer:
             self._current.append(reopener)
             self._length = len(reopener)
 
-    def _hard_split_long_line(self, line: str) -> None:
-        """Split an oversize single line at ``max_len`` boundaries."""
-        for k in range(0, len(line), self.max_len):
-            self.chunks.append(line[k : k + self.max_len])
+    def _flush_and_reopen(self) -> None:
+        """Flush, then reopen an unfinished code fence in the next buffer."""
+        saved_fence = self.fence_open
+        self._flush()
+        if saved_fence:
+            reopener = saved_fence + "\n"
+            self._current.append(reopener)
+            self._length = len(reopener)
 
     def emit_line(self, line: str) -> None:
-        """Append a source line, hard-splitting if it exceeds ``max_len``."""
-        line_with_nl = line + "\n"
-        self._flush_for(len(line_with_nl))
-        if len(line_with_nl) > self.max_len:
-            self._hard_split_long_line(line)
+        """Append a line, splitting long ones at sentence boundaries.
+
+        A line longer than ``max_len`` used to be cut at a fixed offset,
+        which can land mid-sentence: a channel that delivers every chunk as
+        its own message (WeChat) then shows a fragment. Long lines are cut
+        after the last sentence terminator that fits, then after clause
+        punctuation, and only then at ``max_len``.
+        """
+        if len(line) + 1 <= self.max_len:
+            self._flush_for(len(line) + 1)
+            self._current.append(line + "\n")
+            self._length += len(line) + 1
             return
-        self._current.append(line_with_nl)
-        self._length += len(line_with_nl)
+
+        remaining = line
+        while remaining:
+            room = self.max_len - self._length - 1
+            if room <= 0:
+                self._flush_and_reopen()
+                continue
+            piece, remaining = _take_piece(remaining, room)
+            self._current.append(piece + "\n")
+            self._length += len(piece) + 1
+            if remaining:
+                self._flush_and_reopen()
 
     def emit_table_chunk(self, table_text: str) -> None:
         """Append a self-contained table chunk; emit alone if oversized."""
