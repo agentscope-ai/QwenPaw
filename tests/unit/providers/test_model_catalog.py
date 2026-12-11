@@ -45,8 +45,8 @@ def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
     assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 232
-    assert catalog["dashscope"][0].id == "qwen3.8-max"
+    assert sum(len(models) for models in catalog.values()) == 233
+    assert catalog["dashscope"][0].id == "qwen4-max"
     assert catalog["dashscope"][0].supports_image is True
     assert catalog["dashscope"][0].thinking_enabled is True
     assert [model.id for model in catalog["deepseek"]] == [
@@ -116,6 +116,7 @@ def test_packaged_catalog_snapshot() -> None:
     assert {
         model.id: model.max_input_length for model in catalog["dashscope"]
     } == {
+        "qwen4-max": 1_000_000,
         "qwen3.8-max": 1_000_000,
         "qwen3.7-max": 1_000_000,
         "qwen3.7-plus": 1_000_000,

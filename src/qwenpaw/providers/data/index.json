@@ -90,7 +90,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "b42ad3674c38df83c77c5e8ae9fa0560c44743471c189e0ef8786636ba1144b8",
+      "sha256": "8f9f1a9aec0b5cfb1a50873261dddddb3936f9a328040497ce9f252f657fe1e8",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -143,6 +143,7 @@
         "qwen-plus-character",
         "qwen3.6-max-preview",
         "qwen3.8-max",
+        "qwen4-max",
         "qwen3-8b",
         "qwen3-235b-a22b",
         "qwen3.7-plus",
@@ -166,6 +167,7 @@
         "remote_id": "alibaba-cn",
         "template_owner": true,
         "default_model_ids": [
+          "qwen4-max",
           "qwen3.8-max",
           "qwen3.7-max",
           "qwen3.7-plus",
@@ -174,6 +176,47 @@
           "glm-5.2"
         ],
         "models": [
+          {
+            "id": "qwen4-max",
+            "name": "Qwen4 Max",
+            "supports_image": true,
+            "supports_video": true,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1000000,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": false,
+            "thinking_enabled": true,
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog",
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "released_at": "2026-11-16",
+            "thinking_control": {
+              "kind": "budget",
+              "budget_min": 1,
+              "budget_max": 262144,
+              "budget_default": 131072,
+              "supports_off": true,
+              "wire": "compat_budget"
+            },
+            "capability_provenance": {
+              "thinking_control": {
+                "source": "catalog",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-09"
+              },
+              "billing": {
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            }
+          },
           {
             "id": "qwen3.8-max",
             "name": "Qwen3.8 Max",
@@ -481,6 +524,7 @@
           "qwen-plus-character",
           "qwen3.6-max-preview",
           "qwen3.8-max",
+          "qwen4-max",
           "qwen3-8b",
           "qwen3-235b-a22b",
           "qwen3.7-plus",
