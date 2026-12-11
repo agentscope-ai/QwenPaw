@@ -2,6 +2,8 @@
 """Optional local recognizer. Importing/registering never imports Whisper."""
 
 import shutil
+import subprocess
+import sys
 import threading
 
 from qwenpaw.plugins.transcription import (
@@ -9,6 +11,30 @@ from qwenpaw.plugins.transcription import (
     TranscriptionStatus,
     TranscriptionResult,
 )
+
+
+def _find_ffmpeg():
+    # Finder-started macOS apps lack the shell PATH; matches the core check.
+    found = shutil.which("ffmpeg")
+    if found is None and sys.platform == "darwin":
+        found = shutil.which("/opt/homebrew/bin/ffmpeg")
+    return found
+
+
+def _load_audio(ffmpeg, file_path, sample_rate):
+    """Decode like whisper.audio.load_audio, but with the given ffmpeg."""
+    import numpy as np
+
+    command = [ffmpeg, "-nostdin", "-threads", "0", "-i", file_path]
+    command += ["-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le"]
+    command += ["-ar", str(sample_rate), "-"]
+    try:
+        out = subprocess.run(command, capture_output=True, check=True).stdout
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            f"Failed to load audio: {exc.stderr.decode(errors='replace')}",
+        ) from exc
+    return np.frombuffer(out, np.int16).flatten().astype(np.float32) / 32768.0
 
 
 class Plugin:
@@ -35,7 +61,7 @@ class Plugin:
         self._model = None
 
     def status(self, _context):
-        if shutil.which("ffmpeg") is None:
+        if _find_ffmpeg() is None:
             return TranscriptionStatus(False, "ffmpeg is not installed")
         # Read the last import result; status queries never load dependencies.
         return self._import_status
@@ -45,7 +71,8 @@ class Plugin:
         # Serialise inference as well as model creation: Whisper mutates hooks.
         with self._lock:
             context.check_cancelled()
-            if shutil.which("ffmpeg") is None:
+            ffmpeg = _find_ffmpeg()
+            if ffmpeg is None:
                 return TranscriptionResult(
                     error="unavailable",
                     message="ffmpeg is not installed",
@@ -63,10 +90,15 @@ class Plugin:
                 )
             self._import_status = TranscriptionStatus(True)
             try:
+                audio = file_path
+                if shutil.which("ffmpeg") is None:
+                    # Whisper runs a bare "ffmpeg"; decode with the fallback.
+                    rate = whisper.audio.SAMPLE_RATE
+                    audio = _load_audio(ffmpeg, file_path, rate)
                 if self._model is None:
                     self._model = whisper.load_model("base")
                 text = (
-                    self._model.transcribe(file_path).get("text") or ""
+                    self._model.transcribe(audio).get("text") or ""
                 ).strip()
                 return TranscriptionResult(
                     text=text,

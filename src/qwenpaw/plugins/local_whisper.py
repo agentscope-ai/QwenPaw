@@ -9,6 +9,7 @@ plugin directory, loader and SDK own discovery, activation and cleanup.
 import asyncio
 import logging
 import shutil
+import sys
 import threading
 from pathlib import Path
 
@@ -43,7 +44,14 @@ def dependency_status() -> dict:
         is_requirement_satisfied(Requirement(name))
         for name in ("openai-whisper", "torch")
     )
-    ffmpeg = shutil.which("ffmpeg") is not None
+    # Finder-started macOS apps lack the shell PATH; the plugin falls back too.
+    ffmpeg = bool(
+        shutil.which("ffmpeg")
+        or (
+            sys.platform == "darwin"
+            and shutil.which("/opt/homebrew/bin/ffmpeg")
+        ),
+    )
     return {
         "available": installed and ffmpeg,
         "whisper_installed": installed,

@@ -1,7 +1,7 @@
 {
   "id": "local-whisper",
   "name": "Local Whisper",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Transcribe audio locally with OpenAI Whisper.",
   "author": "QwenPaw Team",
   "type": "general",

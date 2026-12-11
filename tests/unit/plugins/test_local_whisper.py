@@ -5,6 +5,7 @@
 
 import asyncio
 import builtins
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -654,3 +655,69 @@ async def test_late_upgrade_query_cannot_replace_new_confirmation(
     finally:
         release.set()
         await pending
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX executable",
+)
+async def test_macos_homebrew_ffmpeg_decodes_for_whisper(
+    tmp_path,
+    monkeypatch,
+    whisper_dependency_inventory,
+):
+    """Without ffmpeg on PATH, settings and Whisper use Homebrew's ffmpeg."""
+    import shutil
+    from unittest.mock import MagicMock
+
+    calls = tmp_path / "calls.txt"
+    fake = tmp_path / "ffmpeg"
+    fake.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        f"open({str(calls)!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+        "sys.stdout.buffer.write(b'\\x00\\x40\\x00\\x80')\n",
+    )
+    fake.chmod(0o755)
+    which = shutil.which
+    overrides = {"ffmpeg": None, "/opt/homebrew/bin/ffmpeg": str(fake)}
+
+    def which_without_brew_on_path(name, *args, **kwargs):
+        if name in overrides:
+            return overrides[name]
+        return which(name, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "which", which_without_brew_on_path)
+    darwin = SimpleNamespace(platform="darwin")
+    monkeypatch.setattr(local, "sys", darwin)
+    monkeypatch.setattr(local, "is_requirement_satisfied", lambda _: True)
+    assert local.dependency_status()["available"]
+    monkeypatch.setattr(
+        "qwenpaw.plugins.loader.PluginLoader._ensure_dependencies_installed",
+        AsyncMock(return_value=GateDecision(False, True)),
+    )
+    model = MagicMock()
+    model.transcribe.return_value = {"text": " hello "}
+    whisper = SimpleNamespace(
+        load_model=MagicMock(return_value=model),
+        audio=SimpleNamespace(SAMPLE_RATE=16000),
+    )
+    monkeypatch.setitem(sys.modules, "whisper", whisper)
+    async with PluginTestHost(tmp_path / "host") as host:
+        await host.load(local.SOURCE)
+        # Pretend macOS in the plugin alone; host internals stay on this OS.
+        plugin_py = str(local.SOURCE / "plugin.py")
+        (plugin,) = (
+            m
+            for m in list(sys.modules.values())
+            if getattr(m, "__file__", "") == plugin_py
+        )
+        monkeypatch.setattr(plugin, "sys", darwin)
+        assert (await host.transcription_status("local_whisper")).available
+        result = await host.transcribe("local_whisper", "/voice.ogg")
+    assert result.text == "hello" and not result.error
+    assert calls.read_text() == (
+        "-nostdin -threads 0 -i /voice.ogg -f s16le -ac 1 "
+        "-acodec pcm_s16le -ar 16000 -"
+    )
+    (audio,), _ = model.transcribe.call_args
+    assert audio.dtype.name == "float32" and audio.tolist() == [0.5, -1.0]
