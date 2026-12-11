@@ -285,12 +285,30 @@ class RelayEnrollmentService:
             )
         except RelayPlatformError as exc:
             if exc.status_code == 401:
-                async with self._lock:
-                    current = await asyncio.to_thread(self.store.load)
-                    if current and current.session == session:
-                        await self.store.save_async(
-                            replace(current, session=None),
-                        )
+                # An expired or canceled QR authorization also returns 401.
+                try:
+                    await client.account_request(
+                        "GET",
+                        "/api/cli/v1/me",
+                        session.access_token,
+                    )
+                except RelayPlatformError as account_error:
+                    if account_error.status_code == 401:
+                        async with self._lock:
+                            current = await asyncio.to_thread(self.store.load)
+                            if current and current.session == session:
+                                await self.store.save_async(
+                                    replace(current, session=None),
+                                )
+                else:
+                    if method == "GET" and path.startswith(
+                        "/api/v1/qwenpaw-web/login-requests/",
+                    ):
+                        raise RelayPlatformError(
+                            "qr_gone",
+                            str(exc),
+                            status_code=410,
+                        ) from exc
             raise
 
     async def revoke_binding(self, state: RelayNodeState | None) -> bool:

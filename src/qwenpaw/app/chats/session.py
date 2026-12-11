@@ -31,6 +31,7 @@ from ...utils.io_utils import (
     write_json_atomic_async,
 )
 from ...utils.json_utils import safe_json_loads as _safe_json_loads
+from ...utils.sqlite_uri import sqlite_uri
 from .models import session_storage_identity
 from .legacy_reconstruction import read_legacy_timeline
 from .provider_migration import (
@@ -561,13 +562,14 @@ class DatabaseSession:
     def __init__(
         self,
         *,
-        catalog: "TranscriptCatalog",
+        catalog: "TranscriptCatalog | None",
         legacy_save_dir: str,
         history_db_filename: str = "history.db",
         backend_runtime=None,
     ) -> None:
+        # A missing catalog permits source-only offline previews.
         self._backend_runtime = backend_runtime
-        self._catalog = catalog
+        self._optional_catalog = catalog
         self._legacy_save_dir = Path(legacy_save_dir)
         self._history_db_filename = history_db_filename
         self._migration_lock = asyncio.Lock()
@@ -580,6 +582,13 @@ class DatabaseSession:
             asyncio.Task[LegacyConversationSnapshot | None],
         ] = {}
         self._deleted_sessions: set[tuple[str, str, str]] = set()
+
+    @property
+    def _catalog(self) -> "TranscriptCatalog":
+        """Require storage for operations beyond source-only preview."""
+        if self._optional_catalog is None:
+            raise RuntimeError("source-only session has no transcript catalog")
+        return self._optional_catalog
 
     async def _legacy_path(
         self,
@@ -670,12 +679,26 @@ class DatabaseSession:
             self._legacy_save_dir.parent,
             self._history_db_filename,
         )
-        messages, approximate = await run_sync_io(
+        messages = await run_sync_io(
             read_legacy_timeline,
             path=history_path,
             session_id=session_id,
             state=snapshot.state,
             fallback=snapshot.messages,
+        )
+        # Validate provider sources before discarding a failed import.
+        provider_binding = await run_sync_io(
+            self._legacy_provider_binding,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        )
+        await run_sync_io(
+            self._catalog.reset_incomplete_migration,
+            provider_binding=provider_binding,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
         )
         restore_runtime = await run_sync_io(
             self._catalog.record_legacy_migration,
@@ -698,33 +721,6 @@ class DatabaseSession:
             channel=channel,
             messages=messages,
         )
-        if restore_runtime:
-            states = iter(approximate)
-            turn_seq = 0
-            while (
-                state := await run_sync_io(lambda: next(states, None))
-            ) is not None:
-                turn_seq += 1
-                existing = await run_sync_io(
-                    self._catalog.read_turn_context,
-                    session_id=session_id,
-                    user_id=user_id,
-                    channel=channel,
-                    turn_id=f"legacy:{turn_seq}",
-                )
-                if existing is not None:
-                    continue
-                await run_sync_io(
-                    self._catalog.write_runtime_state,
-                    session_id=session_id,
-                    user_id=user_id,
-                    channel=channel,
-                    state=state,
-                    turn_id=f"legacy:{turn_seq}",
-                    migration_approximate=True,
-                    exact_current_usage=True,
-                    legacy_import=True,
-                )
         _, inserted = await run_sync_io(
             self._catalog.write_runtime_state,
             session_id=session_id,
@@ -787,6 +783,22 @@ class DatabaseSession:
         }
         if self._catalog.read_provider_state(**identity)["binding"]:
             return
+        binding = self._legacy_provider_binding(**identity)
+        if binding:
+            self._catalog.record_provider_fact(
+                **identity,
+                kind="session_bound",
+                data=binding,
+            )
+
+    def _legacy_provider_binding(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> dict | None:
+        """Validate source bindings without modifying the destination."""
         bindings = []
         for provider, filename in (
             ("codex", "codex_sessions.json"),
@@ -803,7 +815,7 @@ class DatabaseSession:
                 path = workspace / "harnesses" / filename
             if not path.is_file():
                 continue
-            saved = _read_session_json(str(path))
+            saved = _read_session_json(str(path), strict=True)
             key = json.dumps([user_id or session_id, channel, session_id])
             external_id = saved.get(key, saved.get(session_id))
             if external_id:
@@ -816,7 +828,7 @@ class DatabaseSession:
         if len(bindings) > 1:
             config_path = self._legacy_save_dir.parent / "agent.json"
             config = (
-                _read_session_json(str(config_path))
+                _read_session_json(str(config_path), strict=True)
                 if config_path.is_file()
                 else {}
             )
@@ -827,12 +839,7 @@ class DatabaseSession:
             ]
             if len(bindings) != 1:
                 raise ValueError("ambiguous legacy provider session binding")
-        if bindings:
-            self._catalog.record_provider_fact(
-                **identity,
-                kind="session_bound",
-                data=bindings[0],
-            )
+        return bindings[0] if bindings else None
 
     def _import_legacy_history(
         self,
@@ -899,6 +906,7 @@ class DatabaseSession:
     ) -> None:
         if self._migration_tasks.get(key) is task:
             self._migration_tasks.pop(key, None)
+        self._legacy_snapshot_tasks.pop(key, None)
         try:
             task.result()
         except asyncio.CancelledError:
@@ -910,7 +918,35 @@ class DatabaseSession:
                 exc_info=True,
             )
             return
-        self._legacy_snapshot_tasks.pop(key, None)
+
+    async def _run_legacy_migration(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        snapshot: LegacyConversationSnapshot | None,
+    ) -> bool:
+        """Own source loading, reset and import in one shared task."""
+        identity = {
+            "session_id": session_id,
+            "user_id": user_id,
+            "channel": channel,
+        }
+        if await run_sync_io(self._migration_complete, **identity):
+            return False
+        snapshot = snapshot or await self.get_legacy_snapshot(**identity)
+        if snapshot is None:
+            if await run_sync_io(
+                self._catalog.has_incomplete_legacy_migration,
+                **identity,
+            ):
+                raise ValueError("incomplete migration source is missing")
+            return False
+        return await self._migrate_legacy_snapshot(
+            **identity,
+            snapshot=snapshot,
+        )
 
     async def _get_migration_task(
         self,
@@ -918,23 +954,30 @@ class DatabaseSession:
         session_id: str,
         user_id: str,
         channel: str,
-        snapshot: LegacyConversationSnapshot,
+        snapshot: LegacyConversationSnapshot | None = None,
     ) -> asyncio.Task[bool] | None:
         key = session_storage_identity(session_id, user_id, channel)
         async with self._migration_lock:
             if key in self._deleted_sessions:
                 return None
-            if await run_sync_io(
-                self._migration_complete,
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-            ):
-                return None
             task = self._migration_tasks.get(key)
             if task is None:
+                if await run_sync_io(
+                    self._catalog.has_pending_session_deletion,
+                    session_id,
+                    user_id,
+                    channel,
+                ):
+                    raise RuntimeError("conversation is being deleted")
+                if await run_sync_io(
+                    self._migration_complete,
+                    session_id=session_id,
+                    user_id=user_id,
+                    channel=channel,
+                ):
+                    return None
                 task = asyncio.create_task(
-                    self._migrate_legacy_snapshot(
+                    self._run_legacy_migration(
                         session_id=session_id,
                         user_id=user_id,
                         channel=channel,
@@ -947,6 +990,24 @@ class DatabaseSession:
                 )
             return task
 
+    async def wait_for_legacy_migration(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> None:
+        """Drain an existing import after a deletion owner is persisted."""
+        key = session_storage_identity(session_id, user_id, channel)
+        async with self._migration_lock:
+            task = self._migration_tasks.get(key)
+        if task is not None:
+            try:
+                await asyncio.shield(task)
+            except Exception:
+                # Failed imports are also safe to delete once they settle.
+                pass
+
     async def start_legacy_migration(
         self,
         *,
@@ -957,22 +1018,24 @@ class DatabaseSession:
         wait_for_projection: bool = False,
     ) -> bool:
         """Start shared migration, optionally waiting for display projection."""
-        legacy = snapshot or await self.get_legacy_snapshot(
-            session_id=session_id,
-            user_id=user_id,
-            channel=channel,
-        )
-        if legacy is None:
-            return False
         task = await self._get_migration_task(
             session_id=session_id,
             user_id=user_id,
             channel=channel,
-            snapshot=legacy,
+            snapshot=snapshot,
         )
         if task is None:
             return False
         if wait_for_projection:
+            if await run_sync_io(
+                self._catalog.has_incomplete_legacy_migration,
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            ):
+                # Existing rows can belong to the discarded import.
+                await asyncio.shield(task)
+                return True
             while not task.done():
                 page = await run_sync_io(
                     self._catalog.get_page,
@@ -997,31 +1060,10 @@ class DatabaseSession:
     ) -> bool:
         """Wait for a legacy migration before a conversation can continue."""
         try:
-            current = await run_sync_io(
-                self._catalog.read_runtime_state,
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-            )
-            if current is not None and await run_sync_io(
-                self._migration_complete,
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-            ):
-                return False
-            snapshot = await self.get_legacy_snapshot(
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-            )
-            if snapshot is None:
-                return False
             task = await self._get_migration_task(
                 session_id=session_id,
                 user_id=user_id,
                 channel=channel,
-                snapshot=snapshot,
             )
             if task is None:
                 return False
@@ -1047,7 +1089,7 @@ class DatabaseSession:
         )
         if target is None:
             return False
-        uri = f"{target.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(target.resolve(), "ro")
         with closing(sqlite3.connect(uri, uri=True)) as connection:
             row = connection.execute(
                 "SELECT 1 FROM event_log WHERE idempotency_key = ?",
@@ -1099,12 +1141,12 @@ class DatabaseSession:
             ] + [len(context)]
             for turn_seq, end in enumerate(boundaries, start=1):
                 turn_id = f"legacy:{turn_seq}"
-                existing = await run_sync_io(
-                    self._catalog.read_turn_context,
+                migrated = await run_sync_io(
+                    self._catalog.turn_context_exists,
                     **identity,
                     turn_id=turn_id,
                 )
-                if existing is not None:
+                if migrated:
                     continue
                 snapshot = deepcopy(state)
                 snapshot["agent"]["state"]["context"] = context[:end]

@@ -422,6 +422,7 @@ async def test_driver_mcp_policy_ask_approve_resumes_client_call(
     assert pending.extra["display"] == {
         "tool_name": "echo",
         "tool_source": "mcp:policy_echo",
+        "approval_behavior": "once",
     }
     await service.resolve_request(
         pending.request_id,

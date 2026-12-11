@@ -218,7 +218,7 @@ After a reconnect changes discovered capabilities, call
 `context.invalidate_capabilities()` to refresh the host cache.
 
 The official `qwenpaw-mcp` plugin registers protocol `mcp` through this same
-contract. Its management UI is at `/mcp`. See [the MCP guide](./mcp.en.md) for
+contract. Its management UI is at `/mcp`. See [the MCP guide](./mcp) for
 connection and configuration examples.
 
 ## Asynchronous storage and ownership

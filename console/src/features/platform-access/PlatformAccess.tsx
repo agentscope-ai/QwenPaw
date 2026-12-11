@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Popconfirm, QRCode, Tooltip } from "antd";
-import { Check, LogIn, RefreshCw, Smartphone, UserRound } from "lucide-react";
+import {
+  Check,
+  CircleAlert,
+  CircleHelp,
+  LogIn,
+  RefreshCw,
+  Smartphone,
+  UserRound,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { ApiError } from "../../api/request";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { SharedModal } from "../../components/interaction/SharedModal";
 import {
@@ -13,6 +22,10 @@ import { usePlatformAccess } from "./store";
 import styles from "./platformAccess.module.less";
 import { isPlatformWebApp } from "../platform-web/client";
 import { WorkspaceSwitcher } from "../platform-web/WorkspaceSwitcher";
+import {
+  openExternalAuthorization,
+  reserveExternalPopup,
+} from "../../utils/openExternalLink";
 
 function failure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -136,47 +149,56 @@ function PlatformAccessDialog() {
     };
   }, [panel, ready, generate, refresh]);
   useEffect(() => {
-    if (!panel || connection?.status !== "authorization_pending") return;
-    const timer = window.setInterval(() => {
-      void refresh().catch(() => {});
-    }, 2000);
+    const pending = connection?.status === "authorization_pending";
+    if (!panel || (!pending && !connection?.node_id)) return;
+    const timer = window.setInterval(
+      () => {
+        void refresh().catch(() => {});
+      },
+      pending ? 2000 : 5000,
+    );
     return () => window.clearInterval(timer);
-  }, [panel, connection?.status, refresh]);
+  }, [panel, connection?.status, connection?.node_id, refresh]);
   useEffect(() => {
     if (!ticket || panel !== "mobile") return;
     let active = true;
     let finished = false;
     let exchanged = false;
     let polling = false;
+    const expire = () => {
+      if (!active || exchanged) return;
+      finished = true;
+      setError("");
+      setExpired(true);
+    };
     const timer = window.setInterval(() => {
       if (polling || finished) return;
       polling = true;
       void platformAccessApi
         .mobileStatus(ticket.request_id)
         .then((value) => {
-          if (!active) return;
+          if (!active || (finished && value.status !== "exchanged")) return;
           setStatus(value);
           exchanged = value.status === "exchanged";
           finished = exchanged;
         })
         .catch((error) => {
-          if (active) {
-            setError(failure(error));
-            void refresh().catch(() => {});
-            finished = true;
+          if (!active || finished) return;
+          if (error instanceof ApiError && error.status === 410) {
+            window.clearTimeout(expiry);
+            expire();
+            return;
           }
+          setError(failure(error));
+          void refresh().catch(() => {});
+          finished = true;
         })
         .finally(() => {
           polling = false;
         });
     }, 1500);
     const expiry = window.setTimeout(
-      () => {
-        if (!finished && active) {
-          finished = true;
-          setExpired(true);
-        }
-      },
+      expire,
       Math.max(0, ticket.expires_at * 1000 - Date.now()),
     );
     return () => {
@@ -190,12 +212,11 @@ function PlatformAccessDialog() {
 
   const login = () =>
     action(async () => {
-      const popup = window.open(
-        "about:blank",
+      const popup = reserveExternalPopup(
         "qwenpaw-platform",
         "popup,width=760,height=760",
+        t("platformAccess.popupBlocked"),
       );
-      if (popup) popup.opener = null;
       try {
         const value = await platformAccessApi.login(
           localAccount
@@ -203,8 +224,7 @@ function PlatformAccessDialog() {
             : window.location.hostname,
         );
         if (value.authorization_url) {
-          if (popup) popup.location.href = value.authorization_url;
-          else throw new Error(t("platformAccess.popupBlocked"));
+          await openExternalAuthorization(value.authorization_url, popup);
         }
         await refresh();
       } catch (error) {
@@ -218,6 +238,7 @@ function PlatformAccessDialog() {
     <SharedModal
       open={panel !== null}
       onCancel={() => open(null)}
+      className={panel === "mobile" ? styles.mobileModal : undefined}
       footer={null}
       title={t(
         panel === "account"
@@ -227,10 +248,42 @@ function PlatformAccessDialog() {
       width={400}
     >
       <div className={styles.content}>
+        {panel === "mobile" && (
+          <Tooltip
+            title={t("platformAccess.mobileHelp")}
+            placement="bottom"
+            trigger={["hover", "focus", "click"]}
+          >
+            <Button
+              type="text"
+              className={styles.helpButton}
+              icon={<CircleHelp size={18} aria-hidden />}
+              aria-label={t("platformAccess.qrDetails")}
+            />
+          </Tooltip>
+        )}
         {error && <Alert type="error" message={error} />}
-        {(recoveryRequired ||
-          connection?.transport_status === "authorization_required") && (
+        {recoveryRequired && (
           <Alert type="warning" message={t("platformAccess.bindingExpired")} />
+        )}
+        {connection?.transport_error && (
+          <Alert
+            type="warning"
+            message={t(
+              `platformAccess.errors.${connection.transport_error.reason}`,
+            )}
+            description={new Date(
+              connection.transport_error.occurred_at * 1000,
+            ).toLocaleString()}
+          />
+        )}
+        {connection?.transport_status === "reconnecting" && (
+          <Button
+            loading={busy}
+            onClick={() => action(platformAccessApi.reconnect)}
+          >
+            {t("platformAccess.reconnect")}
+          </Button>
         )}
         {panel === "account" || !ready ? (
           <>
@@ -241,7 +294,7 @@ function PlatformAccessDialog() {
               </div>
             )}
             <div className={styles.identity}>
-              <span>{t("platformAccess.cloudIdentity")}</span>
+              <span>{t("platformAccess.account")}</span>
               <strong>
                 {connection?.account_name || t("platformAccess.notSignedIn")}
               </strong>
@@ -251,16 +304,22 @@ function PlatformAccessDialog() {
                 <span>{t("platformAccess.connection")}</span>
                 <strong>
                   {t(
-                    connection.transport_status === "online"
-                      ? "platformAccess.online"
-                      : "platformAccess.offline",
+                    `platformAccess.${
+                      connection.transport_status === "stopped"
+                        ? "offline"
+                        : connection.transport_status
+                    }`,
                   )}
                 </strong>
               </div>
             )}
             {recoveryRequired ? null : !connection?.logged_in ? (
               <Button type="primary" loading={busy} onClick={login} block>
-                {t("platformAccess.signIn")}
+                {t(
+                  connection?.account_name
+                    ? "platformAccess.signInAgain"
+                    : "platformAccess.signIn",
+                )}
               </Button>
             ) : connection.node_id ? (
               <Button type="primary" onClick={() => open("mobile")} block>
@@ -340,19 +399,41 @@ function PlatformAccessDialog() {
             <strong className={styles.accountName}>
               {connection?.account_name}
             </strong>
-            <p className={styles.hint}>
-              {t(
-                expired
-                  ? "platformAccess.expired"
-                  : status?.verification_code
-                  ? "platformAccess.verifyPhone"
-                  : "platformAccess.qrConsent",
-              )}
-            </p>
-            {connection?.transport_status !== "online" && (
-              <p className={styles.hint}>{t("platformAccess.offlineHint")}</p>
+            {expired ? (
+              <Alert
+                type="error"
+                showIcon
+                icon={<CircleAlert size={16} aria-hidden />}
+                message={t("platformAccess.expired")}
+                action={
+                  <Button
+                    type="text"
+                    loading={busy}
+                    onClick={() => action(generate)}
+                  >
+                    {t("platformAccess.refreshQr")}
+                  </Button>
+                }
+              />
+            ) : (
+              <>
+                {connection?.transport_status !== "online" && (
+                  <Alert
+                    type="error"
+                    showIcon
+                    icon={<CircleAlert size={16} aria-hidden />}
+                    message={t("platformAccess.nodeOffline")}
+                    description={t("platformAccess.offlineHint")}
+                  />
+                )}
+                {status?.verification_code && (
+                  <p className={styles.hint}>
+                    {t("platformAccess.verifyPhone")}
+                  </p>
+                )}
+              </>
             )}
-            {status?.status === "claimed" && ticket && (
+            {!expired && status?.status === "claimed" && ticket && (
               <Button
                 type="primary"
                 loading={busy}
@@ -369,7 +450,7 @@ function PlatformAccessDialog() {
                 {t("platformAccess.confirmPhone")}
               </Button>
             )}
-            {(expired || error || !ticket) && (
+            {!expired && (error || !ticket) && (
               <Button
                 icon={<RefreshCw size={16} />}
                 loading={busy}

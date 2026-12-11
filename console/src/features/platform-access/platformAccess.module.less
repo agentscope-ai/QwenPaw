@@ -20,6 +20,35 @@
   font-size: 13px;
   line-height: 1.5;
 }
+.mobileModal {
+  --platform-modal-action-size: var(--app-control-md);
+  --platform-modal-action-inset: var(--app-space-3);
+
+  @media (any-pointer: coarse) {
+    --platform-modal-action-size: var(--app-hit-touch);
+  }
+
+  :global(:is(.ant-modal-title, .qwenpaw-modal-title)) {
+    padding-inline-end: calc(2 * var(--platform-modal-action-size));
+  }
+
+  :global(:is(.ant-modal-close, .qwenpaw-modal-close)) {
+    inset-block-start: var(--platform-modal-action-inset);
+    inset-inline-end: var(--platform-modal-action-inset);
+  }
+}
+.helpButton {
+  position: absolute;
+  inset-block-start: var(--platform-modal-action-inset);
+  inset-inline-end: calc(
+    var(--platform-modal-action-inset) + var(--platform-modal-action-size) +
+      var(--app-space-1)
+  );
+  width: var(--platform-modal-action-size);
+  min-width: var(--platform-modal-action-size);
+  height: var(--platform-modal-action-size);
+  color: var(--app-text-secondary);
+}
 .identity {
   display: flex;
   justify-content: space-between;

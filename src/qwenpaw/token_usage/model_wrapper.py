@@ -10,6 +10,7 @@ from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
 from agentscope.model._model_usage import ChatUsage
 
+from ..runtime.turn_context import current_acp_turn_token_counts
 from ..utils.model_response import safe_attr
 from .buffer import _UsageEvent
 from .counter import record_session_tokens
@@ -65,6 +66,22 @@ _scoped_usage: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
 )
 
 
+@contextmanager
+def capture_turn_token_counts() -> Iterator[dict[str, int]]:
+    """Count model usage independently of the streamed usage snapshots."""
+    counts = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_read_tokens": 0,
+        "cached_write_tokens": 0,
+    }
+    token = current_acp_turn_token_counts.set(counts)
+    try:
+        yield counts
+    finally:
+        current_acp_turn_token_counts.reset(token)
+
+
 def has_isolated_turn_usage() -> bool:
     return _scoped_usage.get() is not None
 
@@ -81,18 +98,43 @@ def isolated_turn_usage() -> Iterator[None]:
         _scoped_usage.reset(token)
 
 
+def _cache_usage_modules(model: Any) -> set[str]:
+    """Return the AgentScope model modules behind a wrapped model."""
+    return {
+        cls.__module__
+        for cls in type(model).__mro__
+        if isinstance(getattr(cls, "__module__", None), str)
+    }
+
+
+def _reports_cache_separately(model: Any) -> bool:
+    """Whether the provider reports the cached part outside input_tokens.
+
+    Anthropic reports only the uncached part of the prompt in
+    ``input_tokens`` and the cached part in its own cache counters, so the
+    full prompt is the sum of the two. OpenAI-style providers already
+    count the cached tokens in ``prompt_tokens``.
+    """
+    return any(
+        module.startswith("agentscope.model._anthropic")
+        for module in _cache_usage_modules(model)
+    )
+
+
 def _cache_usage_metrics(
     model: Any,
     prompt_tokens: int,
     cache_read_tokens: int,
     cache_write_tokens: int,
 ) -> tuple[bool, int]:
-    """Return whether cache usage is supported and its input denominator."""
-    modules = {
-        cls.__module__
-        for cls in type(model).__mro__
-        if isinstance(getattr(cls, "__module__", None), str)
-    }
+    """Return whether cache usage is supported and its input denominator.
+
+    The denominator is the cache-rate metric: the number of input tokens
+    the provider could have cached. It is deliberately computed apart from
+    the full prompt size the context meter shows, so that a change in how
+    a provider normalizes cache counters cannot move the context meter.
+    """
+    modules = _cache_usage_modules(model)
     observed = any(
         module.startswith(prefix)
         for module in modules
@@ -100,9 +142,7 @@ def _cache_usage_metrics(
     )
     if not observed:
         return False, 0
-    if any(
-        module.startswith("agentscope.model._anthropic") for module in modules
-    ):
+    if _reports_cache_separately(model):
         return (
             True,
             prompt_tokens + cache_read_tokens + cache_write_tokens,
@@ -110,6 +150,25 @@ def _cache_usage_metrics(
     if cache_read_tokens + cache_write_tokens > prompt_tokens:
         return False, 0
     return True, prompt_tokens
+
+
+def _full_prompt_tokens(
+    model: Any,
+    prompt_tokens: int,
+    cache_read_tokens: int,
+    cache_write_tokens: int,
+) -> int:
+    """Return the full prompt the provider processed.
+
+    This is the context-size metric: Anthropic's ``input_tokens`` covers
+    only the uncached part, so the cached part is added back, while
+    OpenAI-style ``prompt_tokens`` already includes it. It is computed
+    independently of the cache-rate denominator so that a provider-specific
+    change to cache normalization cannot shrink the reported context.
+    """
+    if _reports_cache_separately(model):
+        return prompt_tokens + cache_read_tokens + cache_write_tokens
+    return prompt_tokens
 
 
 class TokenRecordingModelWrapper(ChatModelBase):
@@ -219,14 +278,28 @@ class TokenRecordingModelWrapper(ChatModelBase):
         # full prompt the provider processed: Anthropic reports only the
         # uncached part in ``input_tokens`` and its cache read/write counters
         # separately, while OpenAI-style ``prompt_tokens`` already includes
-        # cached tokens (and ``cache_eligible`` equals ``pt`` there).
+        # cached tokens. It is computed on its own, not taken from the
+        # cache-rate denominator, so the two metrics cannot drift apart.
+        full_prompt_tokens = _full_prompt_tokens(
+            self._model,
+            pt,
+            cache_read,
+            cache_write,
+        )
+        counts = current_acp_turn_token_counts.get()
+        if counts is not None:
+            counts["input_tokens"] += (
+                full_prompt_tokens - cache_read - cache_write
+            )
+            counts["output_tokens"] += ct
+            counts["cached_read_tokens"] += cache_read
+            counts["cached_write_tokens"] += cache_write
+
         usage_data = {
             "provider_id": self._provider_id,
             "model_name": self.model,
             "prompt_tokens": pt,
-            "last_prompt_tokens": (
-                cache_eligible if cache_observed and cache_eligible > 0 else pt
-            ),
+            "last_prompt_tokens": full_prompt_tokens,
             "completion_tokens": ct,
             "total_tokens": pt + ct,
             "cache_read_tokens": cache_read,
