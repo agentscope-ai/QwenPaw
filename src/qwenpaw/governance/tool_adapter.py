@@ -9,9 +9,14 @@ Replaces the GuardedFunctionTool. Each tool call goes through two layers:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
-import uuid
+import os
+from pathlib import Path
+import re
 from typing import Any, Optional
+from urllib.parse import unquote, urlsplit
+import uuid
 
 from agentscope.message import TextBlock
 from agentscope.tool import ToolChunk
@@ -43,8 +48,6 @@ def _is_execution_level_off() -> bool:
     explicitly configured execution_level=off for development.
     """
     try:
-        from pathlib import Path
-
         import yaml
 
         from ..constant import WORKING_DIR
@@ -998,4 +1001,435 @@ async def _ask_user_approval(
     return PermissionDecision(
         behavior=PermissionBehavior.DENY,
         message=denial_msg + _NO_RETRY_INSTRUCTION,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Driver / MCP capability governance check
+# ---------------------------------------------------------------------------
+
+_DRIVER_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_DRIVER_WIN_UNC_RE = re.compile(r"^\\\\[^\\/?%*:|\"<>]+[\\/][^\\/?%*:|\"<>]+")
+_DRIVER_WIN_FILE_URI_RE = re.compile(r"^/[A-Za-z]:/")
+_DRIVER_URI_EXCLUDED_PREFIXES = (
+    "http://",
+    "https://",
+    "ftp://",
+    "data:",
+    "mailto:",
+)
+_DRIVER_MIME_EXCLUDED_PREFIXES = (
+    "text/",
+    "application/",
+    "image/",
+    "audio/",
+    "video/",
+    "multipart/",
+    "message/",
+    "font/",
+    "model/",
+)
+_DRIVER_PATH_PARAM_NAMES = frozenset(
+    {
+        "path",
+        "file",
+        "file_path",
+        "filepath",
+        "filename",
+        "dir",
+        "directory",
+        "folder",
+        "root",
+        "cwd",
+        "workdir",
+        "work_dir",
+        "src",
+        "dst",
+        "source",
+        "destination",
+        "target",
+        "target_path",
+        "source_path",
+        "dest_path",
+        "uri",
+        "file_uri",
+    },
+)
+_DRIVER_PATH_PARAM_SUFFIXES = (
+    "_path",
+    "_file",
+    "_dir",
+    "_directory",
+    "_folder",
+    "_uri",
+    "path",
+    "file",
+    "dir",
+)
+_DRIVER_COMMAND_PARAM_NAMES = frozenset({"command", "cmd", "script"})
+_MAX_DRIVER_SCAN_DEPTH = 8
+_MAX_DRIVER_PATH_CANDIDATES = 128
+
+
+@dataclass(frozen=True)
+class DriverPermissionOutcome:
+    """Result of evaluating governance policy for one Driver capability call."""
+
+    decision: Any
+    approved_by_user: bool = False
+    jev_assessed: bool = False
+
+
+def _is_driver_path_param(param_name: str) -> bool:
+    lowered = param_name.strip().lower()
+    if not lowered:
+        return False
+    if lowered in _DRIVER_PATH_PARAM_NAMES:
+        return True
+    return lowered.endswith(_DRIVER_PATH_PARAM_SUFFIXES)
+
+
+def _strip_matching_quotes(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _looks_like_driver_path_value(value: str, param_name: str) -> bool:
+    stripped = _strip_matching_quotes(value.strip())
+    if (
+        not stripped
+        or "\n" in stripped
+        or "\r" in stripped
+        or stripped.startswith("-")
+    ):
+        return False
+    lowered = stripped.lower()
+    if lowered.startswith(_DRIVER_URI_EXCLUDED_PREFIXES):
+        return False
+    if lowered.startswith(_DRIVER_MIME_EXCLUDED_PREFIXES):
+        return False
+    if lowered.startswith("file://"):
+        return True
+    if _is_driver_path_param(param_name):
+        return True
+    if stripped.startswith(("~", "/", "./", "../", ".\\", "..\\", "\\")):
+        return True
+    if _DRIVER_WIN_DRIVE_RE.match(stripped) or _DRIVER_WIN_UNC_RE.match(
+        stripped,
+    ):
+        return True
+    if stripped.startswith("$") and ("/" in stripped or "\\" in stripped):
+        return True
+    return not any(ch.isspace() for ch in stripped) and (
+        "/" in stripped or "\\" in stripped
+    )
+
+
+def _normalize_driver_path(raw: str, workspace_dir: str) -> str:
+    text = _strip_matching_quotes(raw.strip())
+    if text.lower().startswith("file://"):
+        parsed = urlsplit(text)
+        decoded = unquote(parsed.path)
+        if _DRIVER_WIN_FILE_URI_RE.match(decoded):
+            decoded = decoded[1:]
+        text = decoded
+    if not text:
+        return ""
+    text = os.path.expanduser(os.path.expandvars(text))
+    is_win_abs = bool(
+        _DRIVER_WIN_DRIVE_RE.match(text) or _DRIVER_WIN_UNC_RE.match(text),
+    )
+    if workspace_dir and not is_win_abs and not Path(text).is_absolute():
+        text = os.path.join(workspace_dir, text)
+    return os.path.normpath(text)
+
+
+def _extract_driver_path_targets(
+    params: dict[str, Any],
+    workspace_dir: str,
+) -> list[str]:
+    """Extract and normalize all path-like arguments from a Driver payload."""
+    from .detectors import _extract_paths_from_shell_command
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add_candidate(raw_value: str) -> None:
+        if len(candidates) >= _MAX_DRIVER_PATH_CANDIDATES:
+            return
+        normalized = _normalize_driver_path(raw_value, workspace_dir)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            candidates.append(normalized)
+
+    def _walk(obj: Any, param_name: str, depth: int) -> None:
+        if (
+            depth > _MAX_DRIVER_SCAN_DEPTH
+            or len(candidates) >= _MAX_DRIVER_PATH_CANDIDATES
+        ):
+            return
+        if isinstance(obj, dict):
+            for key, val in obj.items():
+                _walk(val, str(key), depth + 1)
+        elif isinstance(obj, (list, tuple)):
+            for item in obj:
+                _walk(item, param_name, depth + 1)
+        elif isinstance(obj, str) and obj.strip():
+            if param_name.strip().lower() in _DRIVER_COMMAND_PARAM_NAMES:
+                for token in _extract_paths_from_shell_command(obj):
+                    _add_candidate(token)
+            if _looks_like_driver_path_value(obj, param_name):
+                _add_candidate(obj)
+
+    _walk(params, "", 0)
+    return candidates
+
+
+def _driver_decision_rank(decision: GovernanceDecision) -> int:
+    if decision.action is GovernanceAction.DENY:
+        return 4
+    if decision.action is GovernanceAction.ASK:
+        return 3 if decision.source == "builtin_rules" else 2
+    if decision.action is GovernanceAction.SANDBOX_FALLBACK:
+        return 1
+    return 0
+
+
+def _evaluate_driver_specs(
+    governor: ResourceGovernor,
+    specs: list[ToolCallSpec],
+    *,
+    f1_active: bool,
+) -> tuple[ToolCallSpec, GovernanceDecision]:
+    """Evaluate all candidate ToolCallSpecs and return the strictest outcome."""
+    from ..security.tool_guard.execution_level import ToolExecutionLevel
+
+    winning_spec = specs[0]
+    winning_decision: GovernanceDecision | None = None
+    winning_rank = -1
+
+    prev_level = governor.policy.execution_level
+    if f1_active:
+        governor.policy.execution_level = ToolExecutionLevel.STRICT.value
+    try:
+        for spec in specs:
+            decision = governor.assert_policy(spec)
+            rank = _driver_decision_rank(decision)
+            if rank > winning_rank:
+                winning_spec = spec
+                winning_decision = decision
+                winning_rank = rank
+                if decision.action is GovernanceAction.DENY:
+                    break
+    finally:
+        if f1_active:
+            governor.policy.execution_level = prev_level
+
+    assert winning_decision is not None
+    return winning_spec, winning_decision
+
+
+# pylint: disable=too-many-return-statements,too-many-branches
+async def check_driver_tool_permissions(
+    *,
+    tool_name: str,
+    input_data: dict[str, Any] | None,
+    governor: Optional[ResourceGovernor],
+    request_context: dict[str, Any] | None = None,
+    require_governor: bool = False,
+) -> DriverPermissionOutcome:
+    """Evaluate unified governance, File Guard, and Tool Guard for Driver tools.
+
+    Mirrors :func:`_policy_tool_check_permissions` so MCP and other Driver
+    capabilities honor ``policy.yaml``, ``approval_level``, File Guard
+    ``sensitive_files``, built-in protection rules (such as ``.ssh``), and
+    Tool Guard ``custom_rules``.
+    """
+    from agentscope.permission import PermissionBehavior, PermissionDecision
+
+    from ..config.context import (
+        get_current_session_id,
+        is_f1_active_for_session,
+    )
+    from ..security.tool_guard.execution_level import ToolExecutionLevel
+
+    params = dict(input_data or {})
+    request_ctx = dict(request_context or {})
+    effective_level = _resolve_effective_approval_level(request_ctx)
+
+    f1_session_id = request_ctx.get("session_id") or get_current_session_id()
+    f1_active = is_f1_active_for_session(f1_session_id)
+    if f1_active:
+        effective_level = ToolExecutionLevel.STRICT
+
+    if (
+        effective_level is None
+        and governor is not None
+        and getattr(governor.policy, "execution_level", None) == "jev"
+    ):
+        effective_level = ToolExecutionLevel.JEV
+
+    if effective_level is not None and effective_level.is_disabled():
+        return DriverPermissionOutcome(
+            decision=PermissionDecision(
+                behavior=PermissionBehavior.ALLOW,
+                message="governance: approval_level=off, all tools allowed.",
+            ),
+        )
+
+    if governor is not None and effective_level is not None and not f1_active:
+        governor.policy.execution_level = effective_level.value
+
+    if governor is None:
+        if not require_governor:
+            return DriverPermissionOutcome(
+                decision=PermissionDecision(
+                    behavior=PermissionBehavior.ALLOW,
+                    message="Driver capability policy is handled by Driver.",
+                ),
+            )
+        if _is_execution_level_off():
+            return DriverPermissionOutcome(
+                decision=PermissionDecision(
+                    behavior=PermissionBehavior.ALLOW,
+                    message=(
+                        "governance: execution_level=off (dev mode), "
+                        "governor unavailable — pass-through."
+                    ),
+                ),
+            )
+        logger.error(
+            "DriverCapabilityTool: governor is None for tool '%s' — "
+            "governance layer not initialized; denying (fail-closed).",
+            tool_name,
+        )
+        return DriverPermissionOutcome(
+            decision=PermissionDecision(
+                behavior=PermissionBehavior.DENY,
+                message=(
+                    "Governance layer unavailable (governor not initialized). "
+                    "All tool calls are denied until governance is restored. "
+                    "Please check server logs for initialization errors."
+                ),
+            ),
+        )
+
+    base_dir = _relative_path_base(governor)
+    agent_id = str(request_ctx.get("agent_id") or "")
+    session_id = str(request_ctx.get("session_id") or "")
+    path_targets = _extract_driver_path_targets(params, base_dir)
+    if path_targets:
+        specs = [
+            ToolCallSpec(
+                tool_name=tool_name,
+                target=target,
+                agent_id=agent_id,
+                session_id=session_id,
+                raw_params=params,
+                tool_type="driver",
+            )
+            for target in path_targets
+        ]
+    else:
+        specs = [
+            ToolCallSpec(
+                tool_name=tool_name,
+                target="",
+                agent_id=agent_id,
+                session_id=session_id,
+                raw_params=params,
+                tool_type="driver",
+            ),
+        ]
+
+    tc_spec, decision = _evaluate_driver_specs(
+        governor,
+        specs,
+        f1_active=f1_active,
+    )
+
+    jev_assessed = False
+    soft_ask = (
+        decision.action is GovernanceAction.ASK
+        and decision.approval_origin == "soft_risk"
+    )
+    if effective_level is ToolExecutionLevel.JEV and (
+        decision.action is GovernanceAction.ALLOW or soft_ask
+    ):
+        from ..security.decision_model import assess_tool_call
+
+        assessment = await assess_tool_call(
+            tc_spec.tool_name,
+            tc_spec.target,
+            params=tc_spec.raw_params,
+            sandboxed=False,
+            baseline_ask=soft_ask,
+            risk_signals=(
+                [
+                    {
+                        "id": str(getattr(finding, "rule_id", ""))[:80],
+                        "severity": str(getattr(finding, "severity", ""))[:20],
+                    }
+                    for finding in (decision.findings or [])[:10]
+                ]
+                if soft_ask
+                else None
+            ),
+            agent_id=tc_spec.agent_id,
+        )
+        jev_assessed = True
+        if assessment.needs_approval:
+            decision = GovernanceDecision(
+                action=GovernanceAction.ASK,
+                reason=assessment.reason,
+                findings=decision.findings,
+                source="decision_model",
+            )
+        elif soft_ask:
+            decision = GovernanceDecision(
+                action=GovernanceAction.ALLOW,
+                reason=assessment.reason,
+                findings=decision.findings,
+                source="decision_model",
+            )
+
+    governor.audit(tc_spec, decision)
+
+    if decision.action is GovernanceAction.ALLOW:
+        return DriverPermissionOutcome(
+            decision=PermissionDecision(
+                behavior=PermissionBehavior.ALLOW,
+                message="governance: tool allowed.",
+            ),
+            jev_assessed=jev_assessed,
+        )
+    if decision.action is GovernanceAction.DENY:
+        return DriverPermissionOutcome(
+            decision=PermissionDecision(
+                behavior=PermissionBehavior.DENY,
+                message=f"governance: '{tc_spec.tool_name}' is denied by policy",
+            ),
+            jev_assessed=jev_assessed,
+        )
+    if decision.action is GovernanceAction.ASK:
+        perm = await _ask_user_approval(
+            governor=governor,
+            tc_spec=tc_spec,
+            request_context=request_ctx,
+            policy_findings=decision.findings,
+            governance_reason=decision.reason,
+            source=decision.source,
+        )
+        return DriverPermissionOutcome(
+            decision=perm,
+            approved_by_user=perm.behavior == PermissionBehavior.ALLOW,
+            jev_assessed=jev_assessed,
+        )
+    return DriverPermissionOutcome(
+        decision=PermissionDecision(
+            behavior=PermissionBehavior.DENY,
+            message=f"Unknown policy decision: {decision.action}",
+        ),
+        jev_assessed=jev_assessed,
     )

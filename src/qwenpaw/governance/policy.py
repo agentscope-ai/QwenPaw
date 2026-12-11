@@ -85,12 +85,14 @@ class ToolCallSpec:
         agent_id: str,
         session_id: str,
         raw_params: dict[str, Any] | None = None,
+        tool_type: str = "",
     ) -> None:
         self.tool_name = tool_name
         self.target = target
         self.agent_id = agent_id
         self.session_id = session_id
         self.raw_params = raw_params or {}
+        self.tool_type = tool_type
 
 
 @dataclass
@@ -189,8 +191,11 @@ class GovernanceRule:
 
         if use_globmatch:
             return self._globmatch(rule_pattern, tc_spec.target)
-        else:
-            return fnmatch(tc_spec.target, rule_pattern)
+        return fnmatch(tc_spec.target, rule_pattern) or (
+            tool_type == "driver"
+            and bool(tc_spec.target)
+            and self._globmatch(rule_pattern, tc_spec.target)
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -699,6 +704,16 @@ class GovernancePolicy:
         """
         return list(self.builtin_rules) + list(self.user_rules)
 
+    def _resolve_tool_type(self, tc_spec: ToolCallSpec) -> str:
+        """Resolve tool type from registry, allowing dynamic driver tools."""
+        tool_type = self._registry.get_type(tc_spec.tool_name)
+        if (
+            tool_type == "unknown"
+            and getattr(tc_spec, "tool_type", "") == "driver"
+        ):
+            return "driver"
+        return tool_type
+
     def evaluate(  # noqa: E501  pylint: disable=too-many-return-statements,too-many-branches
         self,
         tc_spec: ToolCallSpec,
@@ -718,7 +733,7 @@ class GovernancePolicy:
         Returns: GovernanceDecision (with optional findings attached)
         """
         # ── Phase 0: ToolRegistry type check ──
-        tool_type = self._registry.get_type(tc_spec.tool_name)
+        tool_type = self._resolve_tool_type(tc_spec)
         if tool_type == "unknown":
             return GovernanceDecision(
                 action=GovernanceAction.DENY,
@@ -1132,7 +1147,7 @@ class GovernancePolicy:
             "user_rules"     — matched user_rules
             "fallback" — no match, global fallback
         """
-        tool_type = self._registry.get_type(tc_spec.tool_name)
+        tool_type = self._resolve_tool_type(tc_spec)
         for rule in self.builtin_rules:
             if rule.matches_tool_call(
                 tc_spec,
