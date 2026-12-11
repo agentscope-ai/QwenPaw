@@ -7,7 +7,7 @@ import asyncio
 import json
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -175,12 +175,14 @@ async def test_migration_identity_does_not_hide_legacy_history(
         tmp_path / "transcripts" / (store.storage_id_for(**identity) + ".db")
     )
     # Model the proposed marker/identity transaction before importing rows.
-    with sqlite3.connect(path) as connection:
-        connection.execute(
-            "INSERT OR IGNORE INTO transcript_sessions "
-            "(session_id, storage_id, user_id, channel) VALUES (?, ?, ?, ?)",
-            ("session-1", path.stem, "user-1", "console"),
-        )
+    with closing(sqlite3.connect(path)) as connection:
+        with connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO transcript_sessions "
+                "(session_id, storage_id, user_id, channel) "
+                "VALUES (?, ?, ?, ?)",
+                ("session-1", path.stem, "user-1", "console"),
+            )
     workspace = _workspace(store)
     workspace.session = session
     manager = SimpleNamespace(
