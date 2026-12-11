@@ -1345,6 +1345,17 @@ async def test_video_cache_expires_and_is_scoped_to_model(
         ("unknown variant `input_video`", True, True),
         ("This model does not support video input", True, True),
         ("video input is not supported", True, True),
+        (
+            "Error code: 403 - {'error': {'message': \"Video input isn't "
+            "available on this account yet. It opens up as your account builds "
+            "history. Send text or images instead.\", 'type': "
+            "'permission_error', 'param': None, 'code': 'video_not_available'}}",
+            True,
+            True,
+        ),
+        ("video input isn't available on this account", True, True),
+        ("video input is not available", True, True),
+        ("image input is not supported by this model", False, False),
         ("At most 2 videos may be provided in one prompt", True, False),
         ("unknown variant `input_audio`, expected `video_url`", False, False),
         ("unknown variant `image_url`", False, False),
