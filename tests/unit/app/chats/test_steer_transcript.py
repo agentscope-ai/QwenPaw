@@ -2,6 +2,8 @@
 """Steer ownership, atomic application and replay contracts."""
 
 from contextlib import closing
+from datetime import datetime, timezone
+from unittest.mock import patch
 
 import pytest
 
@@ -112,6 +114,11 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         content=[{"type": "text", "text": "fix"}],
     )
     assert receipt["status"] == "accepted"
+    accepted_at = receipt["created_at"]
+    accepted_iso = datetime.fromtimestamp(
+        accepted_at,
+        timezone.utc,
+    ).isoformat()
     assert (
         store.accept_steer(
             session_id="s",
@@ -135,12 +142,17 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         sequence_number=7,
         metadata={"input_kind": "steer", "client_message_id": "c"},
     ).completed()
-    store.apply_steers(
-        session_id="s",
-        turn_id="t",
-        messages=[(msg, 2)],
-        step_index=1,
-    )
+    with patch(
+        "qwenpaw.app.chats.transcript._utc_now",
+        return_value="2099-01-01T00:00:00+00:00",
+    ):
+        store.apply_steers(
+            session_id="s",
+            turn_id="t",
+            messages=[(msg, 2)],
+            step_index=1,
+        )
+    assert msg.metadata["timestamp"] == accepted_iso
     store.close()
     store = TranscriptStore(path)
     store.rebuild_projections()
@@ -166,6 +178,8 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         latest=True,
         include_messages=True,
     )[0]["message"]
+    assert receipts[0]["created_at"] == accepted_at
+    assert recovered["metadata"]["timestamp"] == accepted_iso
     assert recovered["id"] == msg.id
     assert recovered["content"][0]["text"] == "fix"
     history = store.get_page(
@@ -173,6 +187,14 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         user_id="u",
         channel="console",
     ).messages
+    assert history[1].metadata["timestamp"] == accepted_iso
+    assert (
+        store._conn.execute(
+            "SELECT created_at FROM transcript_messages WHERE message_id = ?",
+            (msg.id,),
+        ).fetchone()[0]
+        == accepted_iso
+    )
     assert history[0].metadata["qwenpaw_turn_state"] == {
         "status": "running",
     }
@@ -271,6 +293,10 @@ def test_steer_apply_rolls_back_batch_on_invalid_message(tmp_path):
         store.list_steers(session_id="s", turn_id="t")[0]["status"] == "failed"
     )
     assert store.list_steers(session_id="s")[0]["reason"] == "invocation_lost"
+    assert (
+        store.list_steers(session_id="s")[0]["created_at"]
+        == receipt["created_at"]
+    )
     store.close()
 
 

@@ -1,5 +1,13 @@
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
 import { extractClientMessageId } from "../../utils/clientMessageId";
+import {
+  projectTurnTimeline,
+  selectTurnSteerReceipts,
+  type SteerReceipt,
+  type SteerResponseMetadata,
+  type TimelineMessage,
+  type SteerContent,
+} from "./steerTimeline";
 import type { HistoryUserMessage } from "./historyMessageWindowStore";
 
 export function activeUserAtScrollPosition(
@@ -17,6 +25,7 @@ export function activeUserAtScrollPosition(
 
 export function getNavigationUsers(
   messages: IAgentScopeRuntimeWebUIMessage[],
+  receiptsByScope: Record<string, SteerReceipt[]> = {},
 ): HistoryUserMessage[] {
   return messages.flatMap((item): HistoryUserMessage[] => {
     if (item.role !== "user") {
@@ -24,32 +33,36 @@ export function getNavigationUsers(
         (card) => card.code === "AgentScopeRuntimeResponseCard",
       )?.data as
         | {
-            output?: Array<{
-              id: string;
-              role?: string;
-              created_at?: string;
-              metadata?: { input_kind?: string; client_message_id?: string };
-              content?: Array<{
-                text?: string;
-                filename?: string;
-                file_name?: string;
-              }>;
-            }>;
+            metadata?: SteerResponseMetadata;
+            output?: TimelineMessage[];
           }
         | undefined;
-      return (response?.output || [])
-        .filter((m) => m.role === "user" && m.metadata?.input_kind === "steer")
-        .map((m) => ({
-          messageId: m.id,
-          clientMessageId: m.metadata?.client_message_id,
-          preview: (m.content || [])
+      if (!response) return [];
+      const output = response.output || [];
+      const metadata = response.metadata;
+      const turnId = metadata?.turn_id || item.id;
+      const receipts = selectTurnSteerReceipts(
+        receiptsByScope[metadata?.steer_scope || ""] || [],
+        turnId,
+        metadata,
+        output,
+      );
+      return projectTurnTimeline(output, receipts, turnId)
+        .filter((row) => row.kind === "user" && row.content?.length)
+        .map((row) => ({
+          messageId: row.messageId || row.key,
+          clientMessageId: row.key,
+          preview: ((row.content || []) as SteerContent)
             .map((c) => c.text || c.file_name || c.filename || "")
             .join(" ")
             .slice(0, 160),
-          createdAt: m.created_at || "",
+          createdAt: row.createdAt
+            ? new Date(row.createdAt * 1000).toISOString()
+            : "",
           anchor: "",
         }));
     }
+
     const request = item.cards?.find(
       (card) => card.code === "AgentScopeRuntimeRequestCard",
     )?.data as

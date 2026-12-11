@@ -3,7 +3,8 @@ import { ForkBoundary } from "./ForkBoundary";
 import {
   projectTurnTimeline,
   type TimelineRow,
-  type SteerReceipt,
+  selectTurnSteerReceipts,
+  type SteerResponseMetadata,
 } from "./steerTimeline";
 import { useSteerStore, EMPTY_STEERS } from "../../stores/steerStore";
 /**
@@ -583,15 +584,7 @@ function SteerResponseCard(
   );
   const metadata = (
     props.data as unknown as {
-      metadata?: {
-        turn_id?: string;
-        steer_scope?: string;
-        initial_user_message_id?: string;
-        qwenpaw_history?: boolean;
-        fork_capability_status?: string;
-        steer_receipts?: SteerReceipt[];
-        steer_receipts_loaded?: boolean;
-      };
+      metadata?: SteerResponseMetadata;
     }
   ).metadata;
   const turnId = metadata?.turn_id || props.messageId;
@@ -606,26 +599,11 @@ function SteerResponseCard(
         (m as unknown as { metadata?: Record<string, unknown> }).metadata
           ?.qwenpaw_history,
     );
-  const pageOwned =
-    history && metadata?.fork_capability_status !== "in_progress";
-  const receipts = useMemo(() => {
-    const live = allReceipts.filter((r) => r.turn_id === turnId);
-    if (!pageOwned) return live;
-    // Only rows owned by this history fragment may be recovered here.
-    if (!metadata?.steer_receipts_loaded) return [];
-    return (metadata.steer_receipts || []).map((receipt) => {
-      const newer = live.find(
-        (r) => r.client_message_id === receipt.client_message_id,
-      );
-      return newer && newer.revision > receipt.revision ? newer : receipt;
-    });
-  }, [
-    allReceipts,
-    turnId,
-    pageOwned,
-    metadata?.steer_receipts,
-    metadata?.steer_receipts_loaded,
-  ]);
+  const receipts = useMemo(
+    () =>
+      selectTurnSteerReceipts(allReceipts, turnId, metadata, props.data.output),
+    [allReceipts, turnId, metadata, props.data.output],
+  );
   const hasSteer =
     receipts.length > 0 || props.data.output.some((m) => m.role === "user");
   const timelineEnabled =

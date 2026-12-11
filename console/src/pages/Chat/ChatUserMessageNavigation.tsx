@@ -24,6 +24,7 @@ import {
 } from "./userMessageNavigation";
 import { useUserMessageIndex } from "./useUserMessageIndex";
 import { revealCachedMessage } from "./MeasuredMessageWindow";
+import { useSteerStore } from "../../stores/steerStore";
 import styles from "./HistoryMessageWindow.module.less";
 
 export function ChatUserMessageNavigation({
@@ -35,9 +36,10 @@ export function ChatUserMessageNavigation({
   onNavigate: (item: HistoryUserMessage) => void;
   onCancel: () => void;
 }) {
+  const receipts = useSteerStore((state) => state.receipts);
   // Assistant deltas must not trigger directory renders or network requests.
   const usersKey = useContextSelector(ChatAnywhereMessagesContext, (value) =>
-    JSON.stringify(getNavigationUsers(value.messages)),
+    JSON.stringify(getNavigationUsers(value.messages, receipts)),
   );
   const visible = useMemo<HistoryUserMessage[]>(
     () => JSON.parse(usersKey),
@@ -59,7 +61,7 @@ export function ChatUserMessageNavigation({
   const [open, setOpen] = useState(false);
   const [openVersion, setOpenVersion] = useState(0);
   const pending = useRef<HistoryUserMessage>();
-  const locatedMessage = useRef<string>();
+  const locatedMessage = useRef<HistoryUserMessage>();
   const navigationIntent = useRef(0);
   const currentWindow = window?.sessionId === sessionId ? window : null;
   const persisted =
@@ -67,8 +69,28 @@ export function ChatUserMessageNavigation({
       ? directory.items
       : currentWindow?.userMessages ?? [];
   const historyUsers = useMemo(
-    () => getNavigationUsers(currentWindow?.turnRows.flat() ?? []),
-    [currentWindow?.turnRows],
+    () => getNavigationUsers(currentWindow?.turnRows.flat() ?? [], receipts),
+    [currentWindow?.turnRows, receipts],
+  );
+  // Keep DOM IDs resolvable after deduplication retains the server entry.
+  const clientIds = useMemo(
+    () =>
+      new Map(
+        [...historyUsers, ...visible].map((item) => [
+          item.messageId,
+          item.clientMessageId ?? item.messageId,
+        ]),
+      ),
+    [historyUsers, visible],
+  );
+  const matchesMessage = useCallback(
+    (item: HistoryUserMessage, id: string) =>
+      item.messageId === id ||
+      Boolean(
+        item.clientMessageId &&
+          item.clientMessageId === (clientIds.get(id) ?? id),
+      ),
+    [clientIds],
   );
   const merged = mergeNavigationUsers(
     mergeNavigationUsers(persisted, historyUsers),
@@ -130,17 +152,9 @@ export function ChatUserMessageNavigation({
   const locate = (item: HistoryUserMessage) => {
     const scroll = getScroll();
     if (!scroll) return false;
-    const alias = visible.find(
-      (entry) =>
-        entry.messageId === item.clientMessageId ||
-        (entry.clientMessageId &&
-          entry.clientMessageId === item.clientMessageId),
-    );
     const element = Array.from(
       scroll.querySelectorAll<HTMLElement>('[data-role="user"][id]'),
-    ).find(
-      (node) => node.id === item.messageId || node.id === alias?.messageId,
-    );
+    ).find((node) => matchesMessage(item, node.id));
     if (!element) return false;
     const top = scroll.getBoundingClientRect().top;
     const header = host?.querySelector<HTMLElement>(
@@ -151,7 +165,7 @@ export function ChatUserMessageNavigation({
       (header?.getBoundingClientRect().bottom ?? top) - top,
     );
     scroll.scrollTop += element.getBoundingClientRect().top - top - inset - 24;
-    locatedMessage.current = element.id;
+    locatedMessage.current = item;
     scroll.dispatchEvent(new Event("chat-history-navigated"));
     setActive(item.messageId);
     return true;
@@ -177,9 +191,18 @@ export function ChatUserMessageNavigation({
 
   useEffect(() => {
     if (!host) return;
-    const cancel = () => {
+    const cancel = (event: Event) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[aria-label="User message navigation"]')
+      )
+        return;
+
       navigationIntent.current += 1;
       locatedMessage.current = undefined;
+      getScroll()?.dispatchEvent(
+        new Event("chat-history-navigation-cancelled"),
+      );
       if (!pending.current) return;
       pending.current = undefined;
       onCancel();
@@ -201,12 +224,19 @@ export function ChatUserMessageNavigation({
         id: element.id,
         top: element.getBoundingClientRect().top,
       }));
-      const located = users.find((item) => item.id === locatedMessage.current);
+      const located = users.find(
+        (item) =>
+          locatedMessage.current &&
+          matchesMessage(locatedMessage.current, item.id),
+      );
       if (located) {
         // A nested step window may measure its real height after navigation.
         // Keep the requested user visible until explicit user interaction.
         const delta = located.top - top;
-        if (Math.abs(delta) > 1) scroll.scrollTop += delta;
+        if (Math.abs(delta) > 1) {
+          scroll.scrollTop += delta;
+          scroll.dispatchEvent(new Event("chat-history-navigated"));
+        }
         setActive(located.id);
         return;
       }
@@ -256,7 +286,7 @@ export function ChatUserMessageNavigation({
       host.removeEventListener("keydown", cancel);
       host.removeEventListener("touchstart", cancel);
     };
-  }, [host, onCancel, currentWindow, getScroll, usersKey]);
+  }, [host, onCancel, currentWindow, getScroll, usersKey, matchesMessage]);
 
   const select = (item: HistoryUserMessage) => {
     navigationIntent.current += 1;
@@ -283,21 +313,32 @@ export function ChatUserMessageNavigation({
     onNavigate(item);
   };
   const found = items.findIndex(
-    (item) =>
-      Boolean(active) &&
-      (item.messageId === active || item.clientMessageId === active),
+    (item) => active !== undefined && matchesMessage(item, active),
   );
-  const index = active ? found : items.length - 1;
+  // An unindexed tail must not disable navigation into known history.
+  const index = active ? (found < 0 ? items.length : found) : items.length - 1;
   const navigateAdjacent = async (direction: -1 | 1) => {
-    const intent = ++navigationIntent.current;
+    const adjacent = items[index + direction];
     const target = items[index];
-    if (!target) return;
     let entries = persisted;
-    let position = entries.findIndex(
-      (item) =>
-        item.messageId === target.messageId ||
-        item.clientMessageId === target.messageId,
-    );
+    let position = target
+      ? entries.findIndex((item) => matchesMessage(item, target.messageId))
+      : -1;
+    // Only the loaded index is contiguous. A live tail newer than its last
+    // entry cannot fall into the missing older pages.
+    const liveTail =
+      target && newest && Date.parse(target.createdAt) > Date.parse(newest);
+    const needsOlder =
+      directory?.before &&
+      target &&
+      !liveTail &&
+      (position < 0 || (direction === -1 && position === 0));
+    if (adjacent && !needsOlder) {
+      select(adjacent);
+      return;
+    }
+    if (!target) return;
+    const intent = ++navigationIntent.current;
     let before = directory?.before;
     while (before && (position < 0 || (direction === -1 && position === 0))) {
       const older = await loadOlder();
@@ -308,26 +349,14 @@ export function ChatUserMessageNavigation({
       )
         return;
       entries = older.items;
-      position = entries.findIndex(
-        (item) =>
-          item.messageId === target.messageId ||
-          item.clientMessageId === target.messageId,
+      position = entries.findIndex((item) =>
+        matchesMessage(item, target.messageId),
       );
       if (older.before === before) return;
       before = older.before;
     }
-    const entry =
-      position >= 0
-        ? entries[position + direction] ?? items[index + direction]
-        : items[index + direction];
-    if (entry) {
-      onCancel();
-      pending.current = entry;
-      setOpen(false);
-      if (locate(entry)) pending.current = undefined;
-      else if (!entry.anchor) currentWindow?.onReturnToLatest?.();
-      else onNavigate(entry);
-    }
+    const entry = position >= 0 ? entries[position + direction] : undefined;
+    if (entry) select(entry);
   };
   return (
     <span ref={marker}>
