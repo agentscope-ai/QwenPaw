@@ -8,9 +8,10 @@
 # hardcoding them in the Dockerfile.
 #
 # Usage (from repo root):  bash deploy/fonts/download.sh
-# The downloaded *.ttf files are NOT committed to git on purpose: they are
-# redistributables with their own licensing terms. Review those terms before
-# distributing an image or a repository containing them.
+# The downloaded *.ttf files are committed to git in this branch (see
+# deploy/fonts/README.md); this script only re-fetches them when they are
+# missing. They are redistributables with their own licensing terms: review
+# those terms before distributing an image or a repository containing them.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -73,4 +74,4 @@ for spec in "${FONTS[@]}"; do
   echo "[fonts] saved ${target} ($(stat -c%s "$target") bytes)" >&2
 done
 
-echo "[fonts] done. Verify with: fc-scan --format '%{family}\\' deploy/fonts/*.ttf" >&2
+echo "[fonts] done. Verify with: fc-scan --format '%{family}\\' deploy/fonts/*.ttf deploy/fonts/*.TTF deploy/fonts/*.ttc" >&2

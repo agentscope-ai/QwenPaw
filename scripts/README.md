@@ -39,11 +39,13 @@ matching Python/npm libraries:
 DOCKERFILE=deploy/Dockerfile.offline bash scripts/docker_build.sh qwenpaw:offline
 ```
 
-Chinese official-document fonts (仿宋_GB2312 / 方正小标宋简体 / 楷体_GB2312)
-are baked in too and registered with fontconfig (`fc-cache` / `fc-match`); see
-`deploy/fonts/README.md` for the source page, licensing notes and
-`deploy/fonts/download.sh`. 黑体/SimHei is not shipped and is not aliased to a
-substitute face, so documents asking for it fall back to the system default.
+Chinese official-document fonts (仿宋_GB2312 / 方正小标宋简体 / 楷体_GB2312) plus
+the Windows-style 黑体/SimHei, 宋体/SimSun (+新宋体/NSimSun, SimSun-ExtB), Arial
+and Times New Roman faces are baked in too and registered with fontconfig
+(`fc-cache` / `fc-match`); see `deploy/fonts/README.md` for the sources,
+licensing notes and `deploy/fonts/download.sh`. The build fails when a shipped
+family (or an Arial / Times New Roman bold/italic weight) does not resolve to
+the real font file.
 `ffmpeg` / `ffprobe` are preinstalled for transcoding, metadata probing and
 thumbnail extraction.
 

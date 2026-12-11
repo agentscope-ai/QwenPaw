@@ -18,8 +18,10 @@
 # v2.3.0's deploy/Dockerfile, plus the same font/Office additions and
 # deploy/build-anonymous.sh as the build entrypoint.
 #
-# 公文字体 (仿宋_GB2312 / 方正小标宋简体 / 楷体_GB2312) are installed with
-# fontconfig; see deploy/fonts/README.md. 黑体/SimHei is intentionally absent.
+# 公文字体 (仿宋_GB2312 / 方正小标宋简体 / 楷体_GB2312) plus the Windows-style
+# 黑体/SimHei, 宋体/SimSun (+新宋体/NSimSun, SimSun-ExtB), Arial and
+# Times New Roman faces are installed with fontconfig; see
+# deploy/fonts/README.md.
 #
 # Keep this file in sync with `deploy/Dockerfile`: everything outside the
 # explicitly marked "Office / PDF toolchain" and "公文字体" blocks below must
@@ -121,32 +123,63 @@ ENV QWENPAW_RUNNING_IN_CONTAINER=1
 
 
 # -----------------------------------------------------------------------------
-# BEGIN 公文字体 (Chinese official-document fonts), registered with fontconfig.
-#   FangSong_GB2312.ttf   仿宋_GB2312 / FangSong_GB2312        正文
-#   FZXiaoBiaoSong.ttf    方正小标宋简体 / FZXiaoBiaoSong-B05S  标题
-#   KaiTi_GB2312.ttf      楷体_GB2312 / KaiTi_GB2312            二级标题
-# Files come from deploy/fonts/download.sh (SUIBE IT page) and are not committed
-# to git. 黑体/SimHei and 宋体/SimSun are intentionally NOT shipped: no font
-# file was provided, and no substitute alias is declared in fonts-gov.conf.
+# BEGIN 字体 (公文 + Windows 常用字体), registered with fontconfig.
+#   FangSong_GB2312.ttf   仿宋_GB2312 / FangSong_GB2312          正文
+#   FZXiaoBiaoSong.ttf    方正小标宋简体 / FZXiaoBiaoSong-B05S    标题
+#   KaiTi_GB2312.ttf      楷体_GB2312 / KaiTi_GB2312              二级标题
+#   SIMHEI.TTF            黑体 / SimHei                           标题/正文
+#   simsun.ttc            宋体 / SimSun + 新宋体 / NSimSun        正文
+#   SIMSUNB.TTF           SimSun-ExtB                             宋体扩展字形
+#   ARIAL*.TTF, ARIBLK.TTF  Arial (Regular/Bold/Italic/Bold Italic), Arial Black
+#   TIMES*.TTF            Times New Roman (Regular/Bold/Italic/Bold Italic)
+# All files live in deploy/fonts/ (see deploy/fonts/README.md); they are copied
+# case-insensitively (*.ttf / *.TTF / *.otf / *.ttc) so adding a face needs no
+# Dockerfile change. deploy/config/fonts-gov.conf maps the common spelling
+# variants onto these real faces, and the build fails when a name below does
+# not resolve to one of them.
 # -----------------------------------------------------------------------------
-COPY deploy/fonts/*.ttf /usr/share/fonts/truetype/qwenpaw-gw/
+COPY deploy/fonts/ /tmp/qwenpaw-fonts/
 COPY deploy/config/fonts-gov.conf /etc/fonts/conf.d/99-qwenpaw-gov.conf
-RUN chmod 0644 /usr/share/fonts/truetype/qwenpaw-gw/*.ttf \
+RUN install -d /usr/share/fonts/truetype/qwenpaw-gw \
+  && find /tmp/qwenpaw-fonts -maxdepth 1 -type f \
+       \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) \
+       -exec install -m 0644 {} /usr/share/fonts/truetype/qwenpaw-gw/ \; \
+  && rm -rf /tmp/qwenpaw-fonts \
   && fc-cache -fv /usr/share/fonts/truetype/qwenpaw-gw \
   && for family in \
        "仿宋_GB2312" "FangSong_GB2312" "仿宋" "仿宋GB2312" "FangSong" \
        "楷体_GB2312" "KaiTi_GB2312" "楷体" "楷体GB2312" "KaiTi" \
        "方正小标宋简体" "FZXiaoBiaoSong-B05S" "方正小标宋" \
-       "方正小标宋简" "FZXiaoBiaoSong"; do \
+       "方正小标宋简" "FZXiaoBiaoSong" \
+       "黑体" "SimHei" "宋体" "SimSun" "新宋体" "NSimSun" \
+       "Arial" "Arial Black" "Times New Roman"; do \
        resolved="$(fc-match -f '%{family}\n' "$family")"; \
        case "$resolved" in \
-         *FangSong_GB2312*|*KaiTi_GB2312*|*FZXiaoBiaoSong*) ;; \
+         *FangSong_GB2312*|*KaiTi_GB2312*|*FZXiaoBiaoSong* \
+         |*SimHei*|*SimSun*|*Arial*|*"Times New Roman"*) ;; \
          *) echo "font resolution failed: ${family} -> ${resolved}" >&2; \
             exit 1 ;; \
        esac; \
        printf 'fc-match %-22s -> %s\n' "$family" "$resolved"; \
+     done \
+  && for spec in \
+       "Arial:bold|ARIALBD.TTF" \
+       "Arial:italic|ARIALI.TTF" \
+       "Arial:bold:italic|ARIALBI.TTF" \
+       "Times New Roman:bold|TIMESBD.TTF" \
+       "Times New Roman:italic|TIMESI.TTF" \
+       "Times New Roman:bold:italic|TIMESBI.TTF"; do \
+       pattern="${spec%%|*}"; expected="${spec##*|}"; \
+       file="$(basename "$(fc-match -f '%{file}' "$pattern")")"; \
+       case "$file" in \
+         *"$expected") ;; \
+         *) echo "font style resolution failed: ${pattern} -> ${file}" \
+              "(expected ${expected})" >&2; \
+            exit 1 ;; \
+       esac; \
+       printf 'fc-match %-28s -> %s\n' "$pattern" "$file"; \
      done
-# END 公文字体.
+# END 字体.
 
 # -----------------------------------------------------------------------------
 # Office / PDF toolchain (system packages).
