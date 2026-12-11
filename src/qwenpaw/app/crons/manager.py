@@ -43,6 +43,7 @@ from .models import (
 )
 from .repo.base import BaseJobRepository
 from ...api_action import ManagerBase, api_action
+from ...utils.io_utils import run_sync_io
 
 HEARTBEAT_JOB_ID = "_heartbeat"
 HEARTBEAT_MISFIRE_GRACE_SECONDS = 60
@@ -203,7 +204,7 @@ class CronManager(ManagerBase):
                     hb.every,
                 )
 
-            self._register_memory_jobs()
+            await self._register_memory_jobs()
 
             self._started = True
             self._keepalive_task = asyncio.create_task(
@@ -706,13 +707,15 @@ class CronManager(ManagerBase):
             else:
                 logger.info("heartbeat disabled, job removed")
 
-    def _register_memory_jobs(self) -> None:
+    async def _register_memory_jobs(self) -> None:
         memory_manager = getattr(self._workspace, "memory_manager", None)
         if memory_manager is None:
             declarations: list[ServiceCronJob] = []
         else:
             try:
-                declarations = list(memory_manager.list_cron_jobs())
+                declarations = list(
+                    await run_sync_io(memory_manager.list_cron_jobs),
+                )
             except Exception:  # pylint: disable=broad-except
                 logger.exception(
                     "Failed to load cron jobs from memory manager "
@@ -798,6 +801,19 @@ class CronManager(ManagerBase):
             declaration.cron,
             timezone=declaration.timezone or self._scheduler.timezone,
         )
+        options = {}
+        if (
+            declaration.catch_up_since is not None
+            and self._scheduler.get_job(job_id) is None
+        ):
+            now = datetime.now(timezone.utc)
+            # Check an unjittered scheduled instant strictly after the cursor.
+            due = trigger.get_next_fire_time(
+                None,
+                declaration.catch_up_since + timedelta(microseconds=1),
+            )
+            if due is not None and due <= now:
+                options["next_run_time"] = now
         trigger.jitter = declaration.jitter_seconds or None
         return self._scheduler.add_job(
             self._run_service_job,
@@ -808,6 +824,7 @@ class CronManager(ManagerBase):
             max_instances=1,
             misfire_grace_time=declaration.misfire_grace_seconds,
             replace_existing=replace_existing,
+            **options,
         )
 
     def unregister_service_job(self, job) -> None:

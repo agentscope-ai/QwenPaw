@@ -68,9 +68,11 @@ async def test_auto_dream_preserves_notification_policy(
     success,
     modified,
     notifications_enabled,
+    tmp_path,
 ) -> None:
     """Preserve notification policy for a single digest job."""
     manager = _action_manager()
+    manager.working_dir = str(tmp_path)
     manager._load_memory_config = lambda: SimpleNamespace(
         auto_dream_inbox_push_enabled=notifications_enabled,
     )
@@ -90,6 +92,9 @@ async def test_auto_dream_preserves_notification_policy(
             is response
         )
 
+    from qwenpaw.agents.memory.dream_history import DreamHistory
+
+    assert (DreamHistory(str(tmp_path)).last_success is not None) == success
     manager._reme.run_job.assert_awaited_once_with(
         "auto_dream",
         date="2026-10-23",
@@ -380,9 +385,11 @@ def test_auto_fin_payload_preserves_an_explicit_request_date() -> None:
 async def test_tag_failures_are_reported_without_losing_job_outcome(
     job_name,
     success,
+    tmp_path,
 ):
     """Warnings retain the main outcome and expose counts for every tag job."""
     manager = _action_manager()
+    manager.working_dir = str(tmp_path)
     manager._load_memory_config = lambda: SimpleNamespace(
         auto_memory_inbox_push_enabled=True,
         daily_paper_inbox_push_enabled=True,
@@ -432,9 +439,12 @@ async def test_tag_failures_are_reported_without_losing_job_outcome(
 
 
 @pytest.mark.asyncio
-async def test_tag_warning_remains_in_result_when_notifications_are_disabled():
+async def test_tag_warning_remains_in_result_when_notifications_are_disabled(
+    tmp_path,
+):
     """Returned results show tag failure even with notifications disabled."""
     manager = _action_manager()
+    manager.working_dir = str(tmp_path)
     manager._load_memory_config = lambda: SimpleNamespace(
         auto_dream_inbox_push_enabled=False,
     )
