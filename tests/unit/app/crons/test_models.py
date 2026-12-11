@@ -143,3 +143,85 @@ def test_cron_job_spec_text_rejects_silent_delivery():
                 silent=True,
             ),
         )
+
+
+# ---------------------------------------------------------------------------
+# ScheduleSpec — mixed naive/aware repeat bounds (QwenPaw#9188)
+# ---------------------------------------------------------------------------
+
+
+def test_schedule_until_accepts_naive_run_at_with_aware_deadline():
+    # run_at local to timezone; repeat_until in UTC. Same instant boundary is
+    # valid because the deadline is one minute after the (converted) start.
+    spec = ScheduleSpec.model_validate(
+        {
+            "type": "once",
+            "timezone": "America/New_York",
+            "run_at": "2026-01-10T09:00:00",
+            "repeat_every_days": 1,
+            "repeat_end_type": "until",
+            "repeat_until": "2026-01-10T14:01:00Z",
+        },
+    )
+    assert spec.repeat_count is None
+
+
+def test_schedule_until_accepts_aware_run_at_with_naive_deadline():
+    spec = ScheduleSpec.model_validate(
+        {
+            "type": "once",
+            "timezone": "America/New_York",
+            "run_at": "2026-01-10T14:00:00Z",
+            "repeat_every_days": 1,
+            "repeat_end_type": "until",
+            "repeat_until": "2026-01-10T09:01:00",
+        },
+    )
+    assert spec.repeat_count is None
+
+
+def test_schedule_until_rejects_equal_mixed_instant_with_value_error():
+    # 09:00 New York == 14:00 UTC: the deadline equals the start, so it must be
+    # rejected with the model's regular validation error, not TypeError.
+    with pytest.raises(ValidationError, match="must be later than run_at"):
+        ScheduleSpec.model_validate(
+            {
+                "type": "once",
+                "timezone": "America/New_York",
+                "run_at": "2026-01-10T09:00:00",
+                "repeat_every_days": 1,
+                "repeat_end_type": "until",
+                "repeat_until": "2026-01-10T14:00:00Z",
+            },
+        )
+
+
+def test_schedule_until_rejects_earlier_mixed_instant_with_value_error():
+    with pytest.raises(ValidationError, match="must be later than run_at"):
+        ScheduleSpec.model_validate(
+            {
+                "type": "once",
+                "timezone": "America/New_York",
+                "run_at": "2026-01-10T09:00:00",
+                "repeat_every_days": 1,
+                "repeat_end_type": "until",
+                "repeat_until": "2026-01-10T13:59:00Z",
+            },
+        )
+
+
+def test_schedule_until_preserves_original_offset_representation():
+    spec = ScheduleSpec.model_validate(
+        {
+            "type": "once",
+            "timezone": "America/New_York",
+            "run_at": "2026-01-10T09:00:00",
+            "repeat_every_days": 1,
+            "repeat_end_type": "until",
+            "repeat_until": "2026-01-10T14:01:00Z",
+        },
+    )
+    dumped = spec.model_dump(mode="json")
+    # The naive run_at must stay naive; the Z deadline must keep its offset.
+    assert dumped["run_at"] == "2026-01-10T09:00:00"
+    assert dumped["repeat_until"].endswith("Z")
