@@ -321,6 +321,24 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     auto_register_from_env()
     check_proxy_config_sanity()
 
+    # A background task can only run while this process owns its asyncio
+    # task. Anything still marked ``running`` was orphaned by a restart and
+    # would otherwise poll as running forever.
+    try:
+        from .task_store import reconcile_running
+
+        reconciled = await reconcile_running()
+        if reconciled:
+            logger.warning(
+                "Marked %d orphaned background task(s) as failed",
+                reconciled,
+            )
+    except Exception:
+        logger.warning(
+            "Background task reconciliation failed",
+            exc_info=True,
+        )
+
     try:
         from ..utils.telemetry import (
             collect_and_upload_telemetry,
@@ -838,6 +856,14 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     community_service = CommunityConnectionService()
     app.state.community_connection_service = community_service
     community_task = asyncio.create_task(community_service.poll_loop())
+    # Background-task completion notices: wake idle callers (see
+    # task_notification_delivery). One process-wide loop is enough while
+    # the server runs a single uvicorn worker.
+    from .task_notification_delivery import run_sweep as run_task_sweep
+
+    notification_task = asyncio.create_task(
+        run_task_sweep(workspace_registry),
+    )
     _bg_task = asyncio.create_task(_background_startup())
     daily_telemetry = start_daily_telemetry()
     api_address = read_last_api()
@@ -879,6 +905,11 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             )
         await stop("daily telemetry", daily_telemetry.close)
         await stop("community polling", cancel_task, community_task)
+        await stop(
+            "task notification sweep",
+            cancel_task,
+            notification_task,
+        )
         await stop("community connection", community_service.close)
 
         if not _bg_task.done():

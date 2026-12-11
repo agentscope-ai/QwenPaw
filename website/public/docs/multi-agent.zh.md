@@ -779,6 +779,11 @@ spawn_subagent(
          任务已提交，用 check_agent_task(task_id="task-cd34") 查询进度
 ```
 
+任务进入终态后，如果提交方会话空闲，会收到一条 `<task-notification>`
+消息，无需再次轮询即可得到结果。任务记录会持久化到
+`WORKING_DIR/background_tasks.json`，重启后仍可用 `check_agent_task`
+查询；进程停止时仍在运行的任务会标记为失败（`process restarted`）。
+
 #### fork=True + git 仓库 — 继承历史，隔离 worktree
 
 ```
