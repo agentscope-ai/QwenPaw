@@ -586,6 +586,234 @@ def test_format_tools_strips_schema_metadata_before_sdk_validation() -> None:
     assert tools == original_tools
 
 
+def test_sanitize_strips_unsupported_gemini_schema_keywords() -> None:
+    from qwenpaw.providers.gemini_provider import _sanitize_schema_for_gemini
+
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": False,
+        "patternProperties": {"^x-": {"type": "string", "deprecated": True}},
+        "examples": [{"timeout": 5.0}],
+        "properties": {
+            "timeout": {
+                "type": "number",
+                "deprecated": True,
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 60,
+                "multipleOf": 0.5,
+                "examples": [1.5, 3.0],
+                "example": 1.5,
+                "description": "Timeout in seconds.",
+            },
+            "tags": {
+                "type": "array",
+                "uniqueItems": True,
+                "items": {
+                    "type": "string",
+                    "deprecated": True,
+                    "examples": ["v1"],
+                },
+            },
+        },
+    }
+
+    result = _sanitize_schema_for_gemini(schema)
+
+    assert result == {
+        "type": "object",
+        "properties": {
+            "timeout": {
+                "type": "number",
+                "example": 1.5,
+                "description": "Timeout in seconds.",
+            },
+            "tags": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+        },
+    }
+
+
+def test_sanitize_preserves_property_names_matching_unsupported_keywords() -> (
+    None
+):
+    from qwenpaw.providers.gemini_provider import _sanitize_schema_for_gemini
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "deprecated": {
+                "type": "boolean",
+                "description": "Include deprecated items.",
+                "deprecated": True,
+            },
+            "examples": {
+                "type": "array",
+                "items": {"type": "string"},
+                "examples": [["a"]],
+            },
+            "uniqueItems": {
+                "type": "boolean",
+            },
+        },
+        "required": ["deprecated"],
+    }
+
+    result = _sanitize_schema_for_gemini(schema)
+
+    assert result == {
+        "type": "object",
+        "properties": {
+            "deprecated": {
+                "type": "boolean",
+                "description": "Include deprecated items.",
+            },
+            "examples": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+            "uniqueItems": {
+                "type": "boolean",
+            },
+        },
+        "required": ["deprecated"],
+    }
+
+
+def test_sanitize_strips_unsupported_keywords_from_nullable_anyof() -> None:
+    from qwenpaw.providers.gemini_provider import _sanitize_schema_for_gemini
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "timeout": {
+                "anyOf": [
+                    {"type": "number", "exclusiveMinimum": 0},
+                    {"type": "null"},
+                ],
+                "deprecated": True,
+                "examples": [10.0],
+                "default": None,
+                "description": "Deprecated request timeout.",
+            },
+        },
+    }
+
+    result = _sanitize_schema_for_gemini(schema)
+
+    assert result == {
+        "type": "object",
+        "properties": {
+            "timeout": {
+                "type": "number",
+                "default": None,
+                "description": "Deprecated request timeout.",
+            },
+        },
+    }
+
+
+def test_format_tools_strips_deprecated_and_unsupported_keywords_for_sdk() -> (
+    None
+):
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "write",
+                "description": "Write file via MCP.",
+                "parameters": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "$defs": {
+                        "TimeoutConfig": {
+                            "type": "object",
+                            "deprecated": True,
+                            "properties": {
+                                "seconds": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0,
+                                    "exclusiveMaximum": 300,
+                                    "multipleOf": 0.5,
+                                },
+                            },
+                        },
+                    },
+                    "type": "object",
+                    "additionalProperties": False,
+                    "patternProperties": {"^meta_": {"type": "string"}},
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "examples": ["/tmp/demo.txt"],
+                        },
+                        "timeout": {
+                            "anyOf": [
+                                {"type": "number", "exclusiveMinimum": 0},
+                                {"type": "null"},
+                            ],
+                            "deprecated": True,
+                            "default": None,
+                            "description": "Deprecated timeout parameter.",
+                        },
+                        "tags": {
+                            "type": "array",
+                            "uniqueItems": True,
+                            "items": {"type": "string"},
+                        },
+                        "timeout_config": {
+                            "$ref": "#/$defs/TimeoutConfig",
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+    ]
+    original_tools = copy.deepcopy(tools)
+
+    model = _make_provider().get_chat_model_instance("gemini-2.5-flash")
+    formatted_tools, tool_config = model._format_tools(tools, None)
+
+    config = genai_types.GenerateContentConfig(tools=formatted_tools)
+    assert tool_config is None
+    assert config.tools is not None
+    assert formatted_tools == [
+        {
+            "function_declarations": [
+                {
+                    "name": "write",
+                    "description": "Write file via MCP.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "timeout": {
+                                "type": "number",
+                                "default": None,
+                                "description": "Deprecated timeout parameter.",
+                            },
+                            "tags": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                            "timeout_config": {
+                                "type": "object",
+                                "properties": {
+                                    "seconds": {"type": "number"},
+                                },
+                            },
+                        },
+                        "required": ["path"],
+                    },
+                },
+            ],
+        },
+    ]
+    assert tools == original_tools
+
+
 # -- update_config ------------------------------------------------------------
 
 
