@@ -43,7 +43,8 @@ logger = logging.getLogger(__name__)
 # Parked cross-turn approval bindings keyed by (scope, tool_call_id) ->
 # (raw_file_path, resolved_file_path). Entries are immutable once created.
 _SEND_FILE_BINDINGS: OrderedDict[
-    tuple[str, str], tuple[str, str]
+    tuple[str, str],
+    tuple[str, str],
 ] = OrderedDict()
 _ACTIVE_SEND_FILE_CALL_ID: ContextVar[str | None] = ContextVar(
     f"active_send_file_call_id",

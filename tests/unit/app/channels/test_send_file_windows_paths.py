@@ -2414,7 +2414,7 @@ async def test_windows_ntfs_trailing_dot_sibling_preserves_exact_bytes(
             assert sp_chunk.content[0].name == f"notes "
             sp_part = _rendered_file_part(sp_chunk)
             staged_sp_local = Path(
-                file_url_to_local_path(sp_part[f"file_url"])
+                file_url_to_local_path(sp_part[f"file_url"]),
             )
             assert staged_sp_local.is_file() is True
             assert staged_sp_local.read_bytes() == b"spaced-tail"
