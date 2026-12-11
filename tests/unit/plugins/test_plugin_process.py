@@ -139,6 +139,8 @@ async def test_lifecycle_bidirectional_ipc_logs_and_repeated_stop(
         f"import os, sys\n"
         f"assert sys.stderr.encoding.lower() == 'utf-8'\n"
         f"assert sys.__stderr__.encoding.lower() == 'utf-8'\n"
+        f"assert sys.stderr.errors == 'backslashreplace'\n"
+        f"sys.stderr.write('stderr 群聊事件\\n')\n"
         "assert not {'HOME', 'QWENPAW_WORKING_DIR', 'QWENPAW_RUNTIME_ID'}"
         ".intersection(os.environ)\n" + source.read_text(encoding="utf-8"),
         encoding="utf-8",
@@ -176,7 +178,11 @@ async def test_lifecycle_bidirectional_ipc_logs_and_repeated_stop(
     assert stopped.exited and not stopped.forced and stopped.returncode == 0
     assert not alive(probe["pid"])
     assert (await process.stop()).exited
-    for marker in ("sample SDK connected", "sample SDK diagnostic"):
+    for marker in (
+        "sample SDK connected",
+        "sample SDK diagnostic",
+        f"stderr 群聊事件",
+    ):
         await eventually(lambda: marker in worker_logs.text)
         record = next(r for r in worker_logs.records if marker in r.message)
         assert record.name == "qwenpaw.plugins.worker"
@@ -282,7 +288,7 @@ def test_redirect_ordinary_output_configures_utf8_stderr(mode):
     """Ensure worker stderr uses UTF-8 even under non-UTF-8 host codepages."""
     setup = (
         f"sys.stderr = sys.__stderr__ = open("
-        f"2, 'w', encoding='cp936', errors='backslashreplace', "
+        f"2, 'w', encoding='cp936', errors='strict', "
         f"buffering=1, closefd=False)\n"
         if mode == f"cp936"
         else f"sys.stderr = None\n"
