@@ -643,8 +643,19 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 load_upgraded_local_model,
                 prepare_startup_local_model,
             )
+            from ..plugins.harness_migration import upgrade_installed_codex
             from .mcp_plugin_upgrade import prepare_startup_plugins
 
+            try:
+                config = load_config(get_config_path())
+                await upgrade_installed_codex(
+                    plugin_loader, config.plugins.get("qwenpaw-harness-codex")
+                )
+            except Exception:
+                logger.warning(
+                    "Could not upgrade the installed Codex Harness",
+                    exc_info=True,
+                )
             await prepare_startup_plugins(
                 plugin_loader,
                 workspace_registry,

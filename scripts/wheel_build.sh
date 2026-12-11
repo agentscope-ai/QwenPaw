@@ -12,6 +12,7 @@ CONSOLE_DEST="$REPO_ROOT/src/qwenpaw/console"
 echo "[wheel_build] Building console frontend..."
 (cd "$CONSOLE_DIR" && npm ci)
 (cd "$CONSOLE_DIR" && npm run build)
+bash scripts/pack/build_harness_frontends.sh codex
 
 echo "[wheel_build] Copying console/dist/* -> src/qwenpaw/console/..."
 rm -rf "$CONSOLE_DEST"/*

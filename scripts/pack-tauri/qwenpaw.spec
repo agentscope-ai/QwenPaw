@@ -95,20 +95,21 @@ datas.append((str(REPO_ROOT / "plugins/hub"), "qwenpaw/plugins/bundled/hub"))
 _packaging = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())[
     "tool"
 ]["setuptools"]
-_optional_package = "qwenpaw.plugins.bundled.optional.mcp"
-_optional_source = REPO_ROOT / _packaging["package-dir"][_optional_package]
-for _pattern in _packaging["package-data"][_optional_package]:
-    for _path in sorted(_optional_source.glob(_pattern)):
-        if _path.is_file():
-            datas.append(
-                (
-                    str(_path),
-                    str(
-                        Path(*_optional_package.split("."))
-                        / _path.relative_to(_optional_source).parent
+for _name in ("mcp", "codex"):
+    _optional_package = f"qwenpaw.plugins.bundled.optional.{_name}"
+    _optional_source = REPO_ROOT / _packaging["package-dir"][_optional_package]
+    for _pattern in _packaging["package-data"][_optional_package]:
+        for _path in sorted(_optional_source.glob(_pattern)):
+            if _path.is_file():
+                datas.append(
+                    (
+                        str(_path),
+                        str(
+                            Path(*_optional_package.split("."))
+                            / _path.relative_to(_optional_source).parent
+                        ),
                     ),
-                ),
-            )
+                )
 datas.append(
     (
         str(REPO_ROOT / "plugins/provider"),
