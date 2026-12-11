@@ -3,6 +3,8 @@
 
 from typing import Any, Dict, Optional
 
+from httpx import RemoteProtocolError
+
 
 # ==================== Base Exceptions ====================
 
@@ -96,14 +98,41 @@ class ModelTimeoutException(AgentRuntimeErrorException):
         self,
         model: str,
         details: dict[str, Any] | None = None,
+        *,
+        message: str | None = None,
         **kwargs: Any,
     ) -> None:
         self.model = model
         super().__init__(
             error_code="MODEL_TIMEOUT",
-            message=f"Model '{model}' timed out",
+            message=message or f"Model '{model}' timed out",
             details=details,
             **kwargs,
+        )
+
+
+class StreamIdleTimeoutError(TimeoutError):
+    """Raised when an LLM stream stops producing content-bearing chunks."""
+
+    def __init__(
+        self,
+        model_key: str,
+        timeout_seconds: float,
+        setting_name: str | None = None,
+        cleanup_deferred: bool = False,
+    ) -> None:
+        self.model_key = model_key
+        self.timeout_seconds = timeout_seconds
+        self.setting_name = setting_name
+        self.cleanup_deferred = cleanup_deferred
+        setting_hint = (
+            f". Set {setting_name} to adjust this timeout"
+            if setting_name
+            else ""
+        )
+        super().__init__(
+            f"LLM stream for {model_key} produced no content for "
+            f"{timeout_seconds:g}s{setting_hint}",
         )
 
 
@@ -722,6 +751,26 @@ def convert_model_exception(  # pylint: disable=too-many-return-statements
         "original_error_type": type(exc).__name__,
         "original_error_message": str(exc),
     }
+
+    if isinstance(exc, StreamIdleTimeoutError):
+        return ModelTimeoutException(
+            exc.model_key,
+            message=str(exc),
+            details={
+                **details,
+                "model_name": exc.model_key,
+                "timeout_seconds": exc.timeout_seconds,
+                "setting_name": exc.setting_name,
+                "cleanup_deferred": exc.cleanup_deferred,
+            },
+        )
+
+    if isinstance(exc, RemoteProtocolError) and model_name:
+        return AgentRuntimeErrorException(
+            error_code="MODEL_STREAM_INTERRUPTED",
+            message=f"The upstream stream for model '{model_name}' ended early.",
+            details=details,
+        )
 
     # Level 0: Check if this is a model-related error
     if not _is_model_related_error(exc):
