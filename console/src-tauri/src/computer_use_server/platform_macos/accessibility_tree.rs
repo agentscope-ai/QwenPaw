@@ -21,7 +21,7 @@ use super::super::state::{
     accessibility_revision, element_line, truncate_document_text, Observation, PendingAction,
     WindowInfo, ACCESSIBILITY_MAX_ELEMENTS,
 };
-use super::{_AXUIElementGetWindow, target_is_frontmost, transient_surface_points};
+use super::{_AXUIElementGetWindow, other_window_centers, target_is_frontmost};
 
 const AX_CONFIRM_ACTION: &str = "AXConfirm";
 const AX_OPEN_ACTION: &str = "AXOpen";
@@ -31,10 +31,16 @@ const AX_SELECTED_TEXT_ATTRIBUTE: &str = "AXSelectedText";
 const AX_SELECTED_TEXT_RANGE_ATTRIBUTE: &str = "AXSelectedTextRange";
 const AX_NUMBER_OF_CHARACTERS_ATTRIBUTE: &str = "AXNumberOfCharacters";
 
+mod steps;
+pub(crate) use steps::{related_surfaces, run_step};
+
 /// Native accessibility element handle for the shared observation store.
+#[derive(Clone)]
 pub(crate) struct AxElement {
     element: AXUIElement,
     scope: ElementScope,
+    role: String,
+    name: String,
 }
 
 #[derive(Clone)]
@@ -222,9 +228,9 @@ fn active_menu(app: &AXUIElement, expected_pid: i32, content_window: i64) -> Opt
     {
         return Some(menu);
     }
-    transient_surface_points(expected_pid, content_window)
+    other_window_centers(expected_pid, content_window)?
         .into_iter()
-        .find_map(|point| menu_at_point(point, expected_pid))
+        .find_map(|(_, point)| menu_at_point(point, expected_pid))
 }
 
 fn menu_at_point(point: CGPoint, expected_pid: i32) -> Option<AXUIElement> {
@@ -466,6 +472,14 @@ pub(crate) fn set_value(
         .and_then(Value::as_str)
         .ok_or(("invalid_request", "value is required.".to_string()))?;
     let element = accessibility_element(observation, params)?;
+    set_element_value(observation, element, value)
+}
+
+fn set_element_value(
+    observation: &Observation,
+    element: &AxElement,
+    value: &str,
+) -> Result<(Value, Option<PendingAction>), (&'static str, String)> {
     let attribute = AXAttribute::value();
     let actions = action_names(&element.element);
     // A resource URL means this value is a label for an object owned by the
@@ -510,10 +524,7 @@ pub(crate) fn set_value(
     let confirmation_required = actions.iter().any(|action| action == AX_CONFIRM_ACTION);
     let pending = confirmation_required.then(|| PendingAction {
         hwnd: observation.window.hwnd,
-        element: AxElement {
-            element: element.element.clone(),
-            scope: element.scope.clone(),
-        },
+        element: element.clone(),
         expected_value: actual.clone(),
     });
     Ok((
@@ -843,6 +854,37 @@ fn ax_url(element: &AXUIElement) -> Option<String> {
     Some(value.downcast::<CFURL>()?.get_string().to_string())
 }
 
+/// Some resource rows expose their display name only as an AXValue. Only
+/// promote it to a label when the local file URL independently confirms it.
+fn file_display_name<'a>(url: Option<&str>, value: &'a str) -> Option<&'a str> {
+    let path = tauri::Url::parse(url?).ok()?.to_file_path().ok()?;
+    let filename = path.file_name()?.to_str()?;
+    (!value.is_empty()
+        && (filename == value || path.file_stem().and_then(|s| s.to_str()) == Some(value)))
+        .then_some(value)
+}
+
+#[cfg(test)]
+mod resource_name_tests {
+    use super::file_display_name;
+
+    #[test]
+    fn only_promotes_the_displayed_name_of_the_local_file() {
+        let url = Some("file:///tmp/Team%20Notes.pdf");
+        assert_eq!(
+            file_display_name(url, "Team Notes.pdf"),
+            Some("Team Notes.pdf")
+        );
+        assert_eq!(file_display_name(url, "Team Notes"), Some("Team Notes"));
+        assert_eq!(file_display_name(url, "uncommitted edit"), None);
+        assert_eq!(
+            file_display_name(Some("https://example.org/Notes"), "Notes"),
+            None
+        );
+        assert_eq!(file_display_name(None, "Notes"), None);
+    }
+}
+
 pub(super) fn find_ax_window(app: &AXUIElement, target: u32) -> Option<AXUIElement> {
     find_ax_window_in(app, target, 0)
 }
@@ -961,15 +1003,17 @@ fn walk_accessibility(
         .ok()
         .and_then(|value: CFType| value.downcast::<CFString>().map(|text| text.to_string()))
         .unwrap_or_default();
-    let name = [&title, &description, &identifier]
+    let resource_url = ax_url(element);
+    let name = [title.as_str(), description.as_str(), identifier.as_str()]
         .into_iter()
         .find(|candidate| !candidate.is_empty())
-        .cloned()
-        .unwrap_or_default();
+        .or_else(|| file_display_name(resource_url.as_deref(), &value))
+        .unwrap_or_default()
+        .to_owned();
     let enabled = element_enabled(element);
     let selected = ax_bool(element, "AXSelected").unwrap_or(false);
     let actions = action_names(element);
-    let resource_backed = ax_url(element).is_some();
+    let resource_backed = resource_url.is_some();
     let settable = element.is_settable(&AXAttribute::value()).unwrap_or(false)
         && !(resource_backed && actions.iter().any(|action| action == "AXConfirm"));
     // Native collection views commonly expose a disabled, actionless group
@@ -994,7 +1038,7 @@ fn walk_accessibility(
                 element.clone(),
             ));
         }
-        descriptions.push(json!({
+        let mut description = json!({
             "id": element_id,
             "name": name,
             "value": value,
@@ -1008,12 +1052,30 @@ fn walk_accessibility(
             "settable": settable,
             "resource_backed": resource_backed,
             "actions": actions,
-        }));
+        });
+        if let Some(checked) = steps::checked_value(element, &role) {
+            description["checked"] = json!(checked);
+        }
+        if let (Some(point), Some(size)) =
+            (ax_point(element, "AXPosition"), ax_size(element, "AXSize"))
+        {
+            if size.width > 0.0 && size.height > 0.0 {
+                description["bounds"] = json!([
+                    point.x,
+                    point.y,
+                    point.x + size.width,
+                    point.y + size.height
+                ]);
+            }
+        }
+        descriptions.push(description);
         elements.insert(
             element_id,
             AxElement {
                 element: element.clone(),
                 scope: scope.clone(),
+                role,
+                name,
             },
         );
     }

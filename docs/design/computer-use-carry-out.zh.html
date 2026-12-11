@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Computer Use 清单交接</title>
+<style>
+  :root {
+    --bg: #faf9f6; --surface: #ffffff; --text: #1d1d1a; --muted: #66655e; --border: #e3e1d9;
+    --code-bg: #f3f1ea; --accent: #c2570c;
+    --ok: #17734a; --ok-bg: #e6f4ec; --ok-bd: #9fd3b6;
+    --no: #a8322a; --no-bg: #fbeceb; --no-bd: #e9b8b4;
+    --mid: #5d5c55; --mid-bg: #f4f3ee; --mid-bd: #d9d7ce;
+    --be: #2a5bb0; --be-bg: #eaf1fc; --be-bd: #b3c9ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161614; --surface: #1f1f1c; --text: #e9e7e0; --muted: #a3a197; --border: #36352f;
+      --code-bg: #272622; --accent: #f29a4f;
+      --ok: #6fcf9a; --ok-bg: #14301f; --ok-bd: #2c6a47;
+      --no: #f09a93; --no-bg: #371a18; --no-bd: #6e2f2a;
+      --mid: #c4c2b7; --mid-bg: #26251f; --mid-bd: #45433b;
+      --be: #8db4f2; --be-bg: #17243b; --be-bd: #2f4d80;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161614; --surface: #1f1f1c; --text: #e9e7e0; --muted: #a3a197; --border: #36352f;
+    --code-bg: #272622; --accent: #f29a4f;
+    --ok: #6fcf9a; --ok-bg: #14301f; --ok-bd: #2c6a47;
+    --no: #f09a93; --no-bg: #371a18; --no-bd: #6e2f2a;
+    --mid: #c4c2b7; --mid-bg: #26251f; --mid-bd: #45433b;
+    --be: #8db4f2; --be-bg: #17243b; --be-bd: #2f4d80;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15.5px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Segoe UI", sans-serif;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 40px 16px 96px; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 48px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 26px 0 8px; }
+  p { margin: 10px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; word-break: break-word; }
+  pre { margin: 10px 0; background: var(--code-bg); border-radius: 8px; padding: 10px 12px; font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; border-left: 3px solid var(--be-bd); }
+  .meta { color: var(--muted); font-size: 13.5px; margin-bottom: 18px; }
+  .lead { font-size: 16px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; padding: 14px 18px; margin: 18px 0 8px; }
+  .lead p { margin: 6px 0; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 18px 0 0; font-size: 13.5px; }
+  nav.toc a { color: var(--text); text-decoration: none; border: 1px solid var(--border); background: var(--surface); padding: 3px 10px; border-radius: 999px; }
+  nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+  .tablewrap { overflow-x: auto; margin: 12px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; background: var(--surface); }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--mid-bg); font-weight: 600; white-space: nowrap; }
+  td.nw { white-space: nowrap; }
+  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td code { font-size: 12px; }
+  .chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 8px; border-radius: 999px; border: 1px solid; line-height: 1.7; white-space: nowrap; }
+  .chip.ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-bd); }
+  .chip.no { color: var(--no); background: var(--no-bg); border-color: var(--no-bd); }
+  .chip.mid { color: var(--mid); background: var(--mid-bg); border-color: var(--mid-bd); }
+  .chip.be { color: var(--be); background: var(--be-bg); border-color: var(--be-bd); }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .card .t { font-weight: 650; margin-bottom: 4px; }
+  .card .d { font-size: 14px; color: var(--muted); line-height: 1.65; }
+  .card .d code { font-size: 12px; }
+  .notes { margin: 14px 0 0; padding: 9px 14px 9px 32px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; font-size: 14px; color: var(--muted); }
+  .notes li { margin: 3px 0; line-height: 1.65; }
+  .notes b { color: var(--text); font-weight: 600; }
+  .steps { counter-reset: s; list-style: none; padding-left: 0; }
+  .steps > li { counter-increment: s; position: relative; padding-left: 34px; margin: 10px 0; }
+  .steps > li::before { content: counter(s); position: absolute; left: 0; top: 2px; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  @media (max-width: 760px) { .cards { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Computer Use 清单交接（carry_out）方案</h1>
+<div class="meta">2026-12-01 起草，2026-12-02 按实现和端到端结果更新。代码在分支 <code>feat/computer-use-linux</code>。主模型 <code>qwen3.8-max</code>，Jev 为 TypeSafe <code>jev-latest</code>。验证和实测都在 Linux（X11）测试桌面上。接在 <code>computer-use-run-steps.zh.html</code> 之后。</div>
+
+<div class="lead">
+  <p><b>背景。</b>优先目标是少调用主模型，其次是少调用 Jev。成批执行（<code>run_steps</code>）之后，主模型剩下的调用主要是“每到一个新界面看一眼、做个小决定”。上一个办法（<code>then</code>）让主模型提前写出后面界面上的步骤，由 Jev 对控件。机制能用，但主模型不肯替没看到的界面写步骤，向导任务仍然要 17–19 次调用。</p>
+  <p><b>方案。</b>主模型不再写步骤，只把用户的要求整理成一份清单交给运行时（新动作 <code>carry_out</code>）。运行时一页一页往下走：这一页有清单里的哪几项、对应哪个控件，由代码和 Jev 判断；设置由代码执行并核对；这页没有待办项时，由 Jev 选往前走的控件。某一项拿不准时先跳过、留在清单里，后面的页上可能看得更清楚；走到走不下去时，把剩下的交回主模型。</p>
+  <p><b>关键假设的验证结果。</b>三个假设都成立：主模型在向导第一页 4 次里 4 次交出了完整清单；Jev 逐页判断“在不在这页、是哪个控件”，21 次判断里 19 次正确且有把握，2 次把握不够而交回，没有配错控件；Jev 选往前走的控件，换了问法后 14 次全对。</p>
+  <p><b>实测结果。</b>已接进工具并跑了端到端（每种配置 1–2 次）。传真向导主模型调用从约 23 次降到 13、15 次（约 −40%），Jev 每次 6–7 次。信函向导没省（20 → 26、20）：用户说的“公司名”在向导里没有对应字段，运行时走到最后交回，主模型自己翻回去补，省下的又用掉了。16 个 OSWorld Writer/Impress 任务里 <code>carry_out</code> 没被用上。见第 4 节。</p>
+</div>
+
+<nav class="toc">
+  <a href="#why">1 为什么换方案</a>
+  <a href="#design">2 方案</a>
+  <a href="#verify">3 关键假设和验证</a>
+  <a href="#gain">4 实测效果</a>
+  <a href="#risk">5 风险和没验证的</a>
+  <a href="#next">6 下一步</a>
+</nav>
+
+<h2 id="why">1 为什么换方案</h2>
+<p>主模型的调用分两类。固定开销是加载技能、第一次观测、命令行核对和收尾，每个任务约 5 次。另一类是每个新界面 1 次：每翻一页、每弹一个对话框，主模型都要看一眼再决定。要省第二类，就得有别的角色替它看新界面、做小决定，而且主模型必须在看到界面之前就把事情交出去。</p>
+<div class="tablewrap"><table>
+<tr><th>办法</th><th>主模型交出什么</th><th>实际情况</th></tr>
+<tr><td class="nw"><code>then</code></td><td>后面界面上的控件级步骤，标签靠猜，翻页也要自己写</td><td>只在菜单和已经看到的按钮上用。3 次向导冒烟测试，主模型调用 19、19、17 次，没有一次提前写出后面页面的步骤。加说明、加示例都没改变</td></tr>
+<tr><td class="nw"><code>carry_out</code></td><td>用户要求的清单，用用户的说法，不写翻页</td><td>在同一个决策点回放，4 次里 4 次交出完整清单（第 3 节）</td></tr>
+</table></div>
+<p>Jev 在 <code>then</code> 里并不是没用：绕过主模型直接给运行时一份计划时，代码对不上的 8 处标签，Jev 用 6 次调用全部选对。问题在于主模型不交，Jev 就没有机会。</p>
+
+<h2 id="design">2 方案</h2>
+
+<h3>2.1 分工</h3>
+<div class="tablewrap"><table>
+<tr><th>角色</th><th>做什么</th></tr>
+<tr><td class="nw">主模型</td><td>打开流程的第一页，把用户的要求整理成清单交出去；被交回时接着处理；最后核对和汇报</td></tr>
+<tr><td class="nw">运行时代码</td><td>先按名字把清单项和控件对上；执行并核对每一项（填的值读回比对，勾选状态检查）；判断界面有没有变；各种停下的条件</td></tr>
+<tr><td class="nw">Jev</td><td>代码对不上的项：是这一页的哪个控件，还是不在这页；这页没有待办项时：点哪个控件往前走</td></tr>
+</table></div>
+
+<h3>2.2 接口</h3>
+<pre>{"action": "carry_out", "window_id": "…", "items": [
+  {"do": "uncheck", "what": "公司 logo"},
+  {"do": "fill",    "what": "发件人公司名", "text": "…"},
+  {"do": "choose",  "what": "纸张大小", "option": "A4"},
+  {"do": "click",   "what": "完成"},
+  {"do": "click",   "what": "禁用宏", "if_shown": true}]}</pre>
+<ul>
+  <li><code>what</code> 是用户对这个设置或按钮的说法，不是界面标签。主模型不需要知道它叫什么、在哪一页。</li>
+  <li>不写“下一步”、标签页这类翻页动作，由运行时自己往前走。</li>
+  <li>设置类的项（<code>fill</code>、<code>choose</code>、<code>check</code>、<code>uncheck</code>）在哪一页出现就在哪一页做，不分先后。</li>
+  <li><code>click</code> 要等它前面的项都做完才执行，所以结束一个阶段的按钮（完成、确定、保存）写在对应设置的后面。只在弹出提示时才适用的点击加 <code>if_shown</code>。</li>
+  <li>最多 30 项。删除、发送、付款、改权限、覆盖文件、放弃未保存内容不交接，主模型自己做。</li>
+</ul>
+<p>返回值是停下时那个界面的观测，加一份报告：做完了哪些、还剩哪些、为什么停，以及拿不准而跳过的项（<code>passed_over</code>：在第几页、最接近哪个控件）。<code>then</code> 保留，用在菜单这类短的、已经看得到的跳转上。</p>
+
+<h3>2.3 运行时在每一页做什么</h3>
+<ol class="steps">
+  <li><b>确定当前能做的项。</b>清单里下一个必须执行的 <code>click</code> 之前的所有设置项，加上这个 <code>click</code>。</li>
+  <li><b>对控件。</b>名字完全对得上的由代码定；其余的问 Jev，每项一道选择题，选项是这一页上类型合适的控件，加一个“不在这页”。同一次请求里顺带问“往前走点哪个”。所以每页通常只问 Jev 1 次。</li>
+  <li><b>执行。</b>对上的设置项按清单顺序做成一批，交给 <code>run_steps</code> 执行并核对。如果下一个 <code>click</code> 之前的项都在这一批里，把这个点击放在最后。</li>
+  <li><b>再看一眼。</b>界面的控件集合变了（比如选了单选框后输入框变成可用）就重新对一次；没变就沿用刚才的判断。</li>
+  <li><b>往前走。</b>当前能做的项都不在这页或拿不准、而清单还没做完时，点 Jev 选的那个控件（向导里的“下一步”，或最可能有这些设置的标签页），到新的一页回到第 1 步。</li>
+</ol>
+
+<h3>2.4 什么时候停下交回主模型</h3>
+<div class="tablewrap"><table>
+<tr><th>情况</th><th>返回的原因</th></tr>
+<tr><td>清单做完</td><td>无（正常结束）</td></tr>
+<tr><td>某一项 Jev 既没把握是哪个控件，也没把握“不在这页”</td><td>不停：先跳过，留在清单里继续往前走。走到头还没做，就列在 <code>passed_over</code> 里交回</td></tr>
+<tr><td>某一项对上的控件是灰的</td><td><code>control_disabled</code></td></tr>
+<tr><td>还有待办项，但 Jev 选不出往前走的控件</td><td><code>no_way_forward</code>；当前这页还有拿不准的项时为 <code>no_confident_match</code></td></tr>
+<tr><td>点了往前走的控件，界面没变；或者回到了见过的界面</td><td><code>nothing_changed</code>、<code>going_in_circles</code></td></tr>
+<tr><td>某一步执行或核对失败、用户接手、Jev 不可用</td><td><code>step_failed</code> 等</td></tr>
+</table></div>
+<p>把握的门槛沿用 0.7（首选项的概率）。门槛没有为了让测试通过而调低。</p>
+<p>最初的设计是拿不准就停，不翻页，免得把这一项跳过去。端到端里这样不划算：信函向导上有“页脚”复选框的那页，“页脚中的页码”只有 0.62–0.63 的把握，运行时在那里就交回了，主模型随后自己逐页做完，没有再交接。改成先跳过以后，同一项在后面一页以 0.98–0.99 找到了“页码”复选框。漏掉的项最后照样交回，不会做错事。</p>
+
+<h3>2.5 发给 Jev 的内容</h3>
+<ul>
+  <li>发：窗口标题、控件的类型和名称、控件旁边的标签文字、清单项的 <code>what</code> 和 <code>choose</code> 的选项名。</li>
+  <li>不发：要填的文字、截图、文档正文。</li>
+  <li>用户名和主机名在发出前替换掉。</li>
+  <li>没配置决策模型时只按名字匹配：名字对不上的项和往前走都会交回主模型。</li>
+</ul>
+
+<h2 id="verify">3 关键假设和验证</h2>
+<div class="tablewrap"><table>
+<tr><th>假设</th><th>怎么验证</th><th>结果</th></tr>
+<tr>
+  <td><b>A1</b> 主模型会在看到后面页面之前交出清单</td>
+  <td>取录制的真实请求，只把工具说明和技能说明换成新接口，重发给主模型，看它这一步调什么。不执行</td>
+  <td><span class="chip ok">成立</span> 向导第一页 4/4 次调用 <code>carry_out</code>。两个标签页的首选项对话框 1/4 次，其余 3 次直接操作当前页</td>
+</tr>
+<tr>
+  <td><b>A2</b> Jev 能逐页判断每一项在不在这页、是哪个控件，不会有把握地配错</td>
+  <td>用主模型在 A1 里实际写出的清单，在真实信函向导的 4 页上跑运行时；再在录制的 gedit 首选项界面上问一次</td>
+  <td><span class="chip ok">成立</span> 21 次判断（实机向导 15 次，录制的首选项界面 6 次）：19 次正确且有把握，2 次把握不够而交回，没有配错控件。拿不到位置信息时无名输入框会被漏判，见下</td>
+</tr>
+<tr>
+  <td><b>A3</b> Jev 能选对往前走的控件，不会去点“完成”“取消”“上一步”</td>
+  <td>在真实向导第 5 页比较三种问法；再用定下来的问法在录制的向导 5 页和首选项界面上各问 2 次</td>
+  <td><span class="chip ok">成立</span>（换问法后）14 次全对：有下一页的 5 个界面都选了“下一步”或正确的标签页（0.93–1.0）；最后一页选“没有”（0.96–0.97）</td>
+</tr>
+</table></div>
+
+<h3>A1 的细节</h3>
+<ul>
+  <li>4 份清单都包含用户要求的 6 项设置和“点完成”，都用了用户的说法（如“公司 logo”“页脚中的页码”）。</li>
+  <li>3 份写了“发件人用新地址”这一项，1 份漏了。漏的那份会在第 4 页因为输入框是灰的而交回。</li>
+  <li>1 份多写了两项界面上不存在的东西（“保存为模板”“确定”）。运行时会一直找不到，最后把它们列在“还剩”里交回。</li>
+  <li>4 份都没有把保存对话框写进去，交接到“点完成”为止，后面的保存由主模型自己做。</li>
+  <li>主模型在这一步想得很久：每次 167–215 秒。次数省了，这一步本身不快。</li>
+</ul>
+
+<h3>A2 的细节</h3>
+<ul>
+  <li>把握不够的 2 个：“发件人公司名”对界面上的“姓名”栏（Jev 倾向“不在这页”，0.68）；首选项里没名字的数值框（选对了，但只有 0.52）。两个都是该让主模型看一眼的情况。</li>
+  <li>容易配错的几处都没错：第 3 页有“页脚”复选框，“页脚中的页码”仍判为不在这页（录制界面上 0.82–0.86）；第 4 页的输入框没有被“模板名称”误占（0.98–1.0）。</li>
+  <li><b>依赖位置信息。</b>没名字的输入框要靠它旁边的标签来认。把标签写进发给 Jev 的控件列表后，把握从约 0.6 升到 1.0。录制的界面文本里没有位置，同样的输入框在那里被判成“不在这页”（0.74–1.0）。实际运行时 helper 会给位置，但这说明拿不到位置的控件会被跳过。</li>
+</ul>
+
+<h3>A3 的细节</h3>
+<div class="tablewrap"><table>
+<tr><th>问法</th><th>第 5 页（只剩“模板名称”一项）</th></tr>
+<tr><td>哪个控件通向这些设置所在的地方</td><td><span class="chip no">不行</span> 选“没有”，0.42–0.55。前几页清单长时是对的（0.85–0.99），清单越短越拿不准</td></tr>
+<tr><td>继续往下找该点哪个：去下一页的，或最可能有这些设置的标签页</td><td><span class="chip ok">采用</span> “下一步”，0.93、0.96</td></tr>
+<tr><td>哪个控件去下一页（不提清单）</td><td>“下一步”，1.0、1.0。但不适用于标签页</td></tr>
+</table></div>
+
+<h2 id="gain">4 实测效果</h2>
+<p>LibreOffice 信函、传真向导，中文界面，任务里列了 6–8 项设置和保存位置。每格是一次运行的主模型调用次数，括号里是 Jev 调用次数；所有运行都做对了。</p>
+<div class="tablewrap"><table>
+<tr><th>版本</th><th>信函向导</th><th>传真向导</th></tr>
+<tr><td>不交接（同一份技能说明，去掉 <code>carry_out</code>，无 Jev）</td><td class="num">20</td><td class="num">23</td></tr>
+<tr><td>交接，拿不准就停（旧逻辑）</td><td class="num">26（2）</td><td class="num">24（0，主模型没交接）</td></tr>
+<tr><td>交接，拿不准先跳过（提交的版本）</td><td class="num">26（7）、20（7）</td><td class="num">13（6）、15（7）</td></tr>
+</table></div>
+<ul class="notes">
+  <li><b>传真省了约 40%。</b>主模型在第一页交出清单，运行时一口气走完 6 页。第 1 次 11 项全做完；第 2 次只剩主模型自己加的“保存为模板”（向导里没有这个控件），主模型又花 4 次补完。剩下的调用是打开向导约 5 次、交接 1 次、命令行核对 4–5 次。</li>
+  <li><b>信函没省。</b>“发件人公司名”在向导里没有对应字段（发件人只有姓名、街道、城市），Jev 判“不在这页”是对的。运行时走到最后一页交回，主模型自己翻回去填进“姓名”再完成，省下的被补救用掉了；其中一次还花 4 次调用去翻 LibreOffice 的源码找这个字段。</li>
+  <li><b>和估算比。</b>估算一次走完约 8 次，实测 13–15 次，多出来的主要是打开向导和命令行核对。</li>
+  <li><b>OSWorld。</b>16 个 Writer/Impress 任务各跑 1 次，加不加这套都通过 13 个。<code>carry_out</code> 一次没被调用，Jev 在 3 个任务里共被问 4 次：这些任务大多只改一两处设置，没有可交接的多页流程。两组都通过的 11 个任务平均主模型调用 13.0 和 11.0，差别来自波动。</li>
+  <li>每格只有 1–2 次，同一配置前后差 ±5 次很常见。</li>
+</ul>
+
+<h2 id="risk">5 风险和没验证的</h2>
+<ul>
+  <li><b>主模型不一定交接。</b>回放里向导第一页 4/4 次交接，端到端里旧技能说明那次传真主模型一页页自己做，没调用 <code>carry_out</code>。</li>
+  <li><b>交回后主模型不再交接。</b>端到端里，主模型被交回后都是自己逐页补完，没有把剩下的项再交一次，即使技能说明写了要这样做。所以只要交回一次，节省就基本没了。</li>
+  <li><b>测试面窄。</b>端到端只有两个中文向导，每格 1–2 次；OSWorld 那批任务用不上。没有在安装向导、多标签设置对话框和英文界面上测过。</li>
+  <li><b>漏判会跳页。</b>某一项实际在这页、Jev 却判“不在这页”或拿不准，运行时会翻过去，这一项最后出现在“还剩”里，主模型要退回去补。代价是多几次调用，不会做错事。拿不到位置信息的无名控件最容易这样。</li>
+  <li><b>往前走是真的点击。</b>Jev 选错往前走的控件会离开当前页。验证里没出现，候选里也排除了灰掉的控件，但“完成”“取消”仍在候选中，只靠问法排除。</li>
+  <li><b>清单本身可能有错。</b>主模型会漏项或写出不存在的项（各见过 1 次）。运行时不会猜，只会交回。</li>
+  <li><b>发给 Jev 的范围变大了。</b>以前只发控件名和步骤里的标签，现在多了用户对每项设置的说法。要填的值仍然不发。</li>
+  <li><b>平台支持。</b><code>carry_out</code> 通过 <code>run_steps</code> 执行。Linux（X11）和 macOS（Accessibility）已有实现。本文的向导实测数据来自 Linux。</li>
+</ul>
+
+<h2 id="next">6 下一步</h2>
+<ol>
+  <li>让交回后的补救只花 1 次调用：交回时附上走过的每一页有哪些字段；主模型改好说法再交接时，运行时能自己翻回那一页。用信函向导验证，目标是主模型调用低于 15 次。</li>
+  <li>在更多真实的多页流程上测（安装向导、多标签的设置对话框、英文界面），看交接的场景有多常见。</li>
+  <li>在 Windows（UI Automation）上实现逐步执行和勾选状态。</li>
+</ol>
+<p class="meta">代码：运行时在 <code>plugins/bundle/computer-use/computer_use/carry.py</code>（共用的匹配和 Jev 调用在 <code>then.py</code>），工具入口在 <code>dispatch.py</code>，技能说明在 <code>skills/computer_use/SKILL.md</code> 的 “A Flow Across Pages” 一节。A1 的 9 条回放结果在 <code>docs/design/computer-use-carry-out.files/replay-results.jsonl</code>（回放脚本依赖实验环境，没有提交）。</p>
+
+</main>
+</body>
+</html>

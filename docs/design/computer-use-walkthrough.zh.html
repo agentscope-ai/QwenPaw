@@ -1,0 +1,786 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Computer Use 端到端示例</title>
+<style>
+  :root {
+    --bg: #faf9f6; --surface: #ffffff; --text: #1d1d1a; --muted: #66655e; --border: #e3e1d9;
+    --code-bg: #f3f1ea; --accent: #c2570c;
+    --llm: #0b6f7f; --llm-bg: #e4f4f6; --llm-bd: #96d0da;
+    --be: #2a5bb0; --be-bg: #eaf1fc; --be-bd: #b3c9ee;
+    --host: #5d5c55; --host-bg: #f4f3ee; --host-bd: #d9d7ce;
+    --hp: #7340a8; --hp-bg: #f3ecfa; --hp-bd: #cfb6e8;
+    --user: #17734a; --user-bg: #e6f4ec; --user-bd: #9fd3b6;
+    --stop: #a8322a; --stop-bg: #fbeceb; --stop-bd: #e9b8b4;
+    --j-key: #2a5bb0; --j-str: #17734a; --j-num: #a8322a; --j-cmt: #8a887f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --surface: #1f1f1c; --text: #e9e7e0; --muted: #a3a197; --border: #36352f;
+      --code-bg: #272622; --accent: #f29a4f;
+      --llm: #6dd0e0; --llm-bg: #0f2a30; --llm-bd: #23606b;
+      --be: #8db4f2; --be-bg: #17243b; --be-bd: #2f4d80;
+      --host: #c4c2b7; --host-bg: #26251f; --host-bd: #45433b;
+      --hp: #c9a3ee; --hp-bg: #281a38; --hp-bd: #563a78;
+      --user: #6fcf9a; --user-bg: #14301f; --user-bd: #2c6a47;
+      --stop: #f09a93; --stop-bg: #371a18; --stop-bd: #6e2f2a;
+      --j-key: #8db4f2; --j-str: #8fd6aa; --j-num: #f0a39c; --j-cmt: #85837a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15.5px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Segoe UI", sans-serif;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 16px 96px; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 52px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 28px 0 8px; }
+  p { margin: 10px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; word-break: break-word; }
+  .meta { color: var(--muted); font-size: 13.5px; margin-bottom: 18px; }
+  .lead { font-size: 16px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; padding: 14px 18px; margin: 18px 0 8px; }
+  .lead p { margin: 6px 0; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 18px 0 0; font-size: 13.5px; }
+  nav.toc a { color: var(--text); text-decoration: none; border: 1px solid var(--border); background: var(--surface); padding: 3px 10px; border-radius: 999px; }
+  nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+  .note { color: var(--muted); font-size: 14px; }
+  .tablewrap { overflow-x: auto; margin: 12px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; background: var(--surface); }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--host-bg); font-weight: 600; white-space: nowrap; }
+  td.nw { white-space: nowrap; }
+  td code { white-space: nowrap; }
+  td.wrap code { white-space: normal; }
+  .chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 8px; border-radius: 999px; border: 1px solid; line-height: 1.7; white-space: nowrap; }
+  .chip.llm { color: var(--llm); background: var(--llm-bg); border-color: var(--llm-bd); }
+  .chip.be { color: var(--be); background: var(--be-bg); border-color: var(--be-bd); }
+  .chip.hp { color: var(--hp); background: var(--hp-bg); border-color: var(--hp-bd); }
+  .chip.user { color: var(--user); background: var(--user-bg); border-color: var(--user-bd); }
+  .chip.tool { color: var(--host); background: var(--host-bg); border-color: var(--host-bd); }
+  .chip.sys { color: var(--muted); background: var(--bg); border-color: var(--border); }
+
+  /* ---------- json / code blocks ---------- */
+  pre.j, pre.t {
+    margin: 0; background: var(--code-bg); border-radius: 8px; padding: 10px 12px;
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+    border-left: 3px solid var(--border);
+  }
+  pre.out { border-left-color: var(--llm); }
+  pre.in { border-left-color: var(--be); }
+  pre.usr { border-left-color: var(--user); }
+  pre.err { border-left-color: var(--stop); }
+  pre .k { color: var(--j-key); }
+  pre .s { color: var(--j-str); }
+  pre .n { color: var(--j-num); }
+  pre .c { color: var(--j-cmt); font-style: italic; }
+  .lab { font-size: 12px; font-weight: 700; letter-spacing: .03em; margin: 14px 0 5px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .lab:first-child { margin-top: 0; }
+  .lab .arr { color: var(--muted); font-weight: 400; }
+  .lab.out { color: var(--llm); } .lab.in { color: var(--be); } .lab.usr { color: var(--user); } .lab.err { color: var(--stop); }
+
+  /* ---------- overview swimlane ---------- */
+  .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px 16px; margin: 16px 0; overflow-x: auto; }
+  .chart-inner { min-width: 880px; }
+  .sw { position: relative; }
+  .sw .bg, .sw .g { display: grid; grid-template-columns: 34px minmax(0, .8fr) minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr); column-gap: 10px; }
+  .sw .bg { position: absolute; inset: 0; pointer-events: none; }
+  .sw .bg > div { border: 1.5px dashed; border-radius: 12px; }
+  .sw .bg > div:first-child { border: 0; }
+  .sw .bg .user { border-color: var(--user-bd); } .sw .bg .llm { border-color: var(--llm-bd); }
+  .sw .bg .be { border-color: var(--be-bd); } .sw .bg .hp { border-color: var(--hp-bd); }
+  .sw .g { position: relative; row-gap: 7px; padding-bottom: 12px; }
+  .lh { font-size: 13px; font-weight: 700; letter-spacing: .04em; padding: 9px 12px 6px; }
+  .lh.user { color: var(--user); } .lh.llm { color: var(--llm); } .lh.be { color: var(--be); } .lh.hp { color: var(--hp); }
+  .sw .no { display: flex; align-items: center; justify-content: center; }
+  .sw .no a { text-decoration: none; }
+  .sw .no span { width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .mb { margin: 0 8px; border: 1.5px solid; border-radius: 9px; padding: 5px 10px; font-size: 13px; line-height: 1.55; height: 100%; }
+  .mb code { font-size: 11.5px; }
+  .mb .s { color: var(--muted); font-size: 12.5px; }
+  .mb.user { border-color: var(--user-bd); background: var(--user-bg); }
+  .mb.llm { border-color: var(--llm-bd); background: var(--llm-bg); }
+  .mb.be { border-color: var(--be-bd); background: var(--be-bg); }
+  .mb.hp { border-color: var(--hp-bd); background: var(--hp-bg); }
+
+  /* ---------- transcript ---------- */
+  .tx { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; margin: 12px 0; overflow: hidden; }
+  .tx .r { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 12px; padding: 7px 14px; border-bottom: 1px dashed var(--border); align-items: baseline; font-size: 13.5px; line-height: 1.6; }
+  .tx .r:last-child { border-bottom: 0; }
+  .tx .r code { font-size: 12px; }
+  .tx .r .m { color: var(--muted); }
+  .tx .r.next { background: var(--llm-bg); }
+  .tx .r.next b { color: var(--llm); }
+
+  /* ---------- step cards ---------- */
+  .step { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; margin: 18px 0; overflow: hidden; scroll-margin-top: 12px; }
+  .step-h { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--bg); }
+  .step-h .num { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; font-size: 13px; display: flex; align-items: center; justify-content: center; flex: none; }
+  .step-h .tt { font-weight: 650; font-size: 16px; }
+  .step-b { padding: 12px 14px 14px; }
+  .notes { margin: 14px 0 0; padding: 9px 14px 9px 32px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 14px; color: var(--muted); }
+  .notes li { margin: 3px 0; line-height: 1.65; }
+  .notes b { color: var(--text); font-weight: 600; }
+  .notes code { font-size: 12px; }
+  .callout { border: 1.5px solid var(--stop-bd); background: var(--stop-bg); border-radius: 10px; padding: 10px 14px; font-size: 14.5px; margin: 12px 0 0; }
+  .callout b { color: var(--stop); }
+
+  /* ---------- misc ---------- */
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .card .t { font-weight: 650; margin-bottom: 4px; }
+  .card .d { font-size: 14px; color: var(--muted); line-height: 1.65; }
+  .card .d code { font-size: 12px; }
+  .pipe { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 14px 0; align-items: stretch; }
+  .pipe > div { border: 1.5px solid; border-radius: 9px; padding: 8px 10px; font-size: 13px; line-height: 1.55; position: relative; }
+  .pipe > div b { display: block; font-size: 12.5px; margin-bottom: 2px; }
+  .pipe > div code { font-size: 11.5px; }
+  .pipe .llm { border-color: var(--llm-bd); background: var(--llm-bg); } .pipe .llm b { color: var(--llm); }
+  .pipe .be { border-color: var(--be-bd); background: var(--be-bg); } .pipe .be b { color: var(--be); }
+  .pipe .hp { border-color: var(--hp-bd); background: var(--hp-bg); } .pipe .hp b { color: var(--hp); }
+  .pipe > div:not(:last-child)::after { content: "→"; position: absolute; right: -12px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 14px; background: var(--bg); line-height: 1; }
+  @media (max-width: 860px) {
+    .cards { grid-template-columns: 1fr; }
+    .pipe { grid-template-columns: 1fr; }
+    .pipe > div:not(:last-child)::after { content: "↓"; right: auto; left: 50%; top: auto; bottom: -15px; transform: translateX(-50%); }
+    .tx .r { grid-template-columns: 1fr; gap: 2px; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Computer Use 端到端示例</h1>
+<div class="meta">依据 upstream/main <code>cd73fcce2</code>（2026-11-25）整理，平台以 Windows 为例。只读了代码，没有在真机上运行。示例里的字段名和结构都来自代码；路径、窗口 ID、编号、文字内容是示意值。</div>
+
+<div class="lead">
+  <p>用户在 Console 里说：“把这段会议纪要贴进我开着的记事本，存到桌面，文件名 meeting.txt”。主模型接下来连续调用了 10 次工具：1 次读使用规范，9 次 <code>computer_use</code>。用户中途只点了一次授权卡片。</p>
+  <p>本文重点看两组输入输出：主模型每一轮看到什么、输出什么；<code>computer_use</code> 工具收到什么、返回什么。进程间怎么通信、怎么检查，只简单提一句，细节见同目录的 <code>computer-use-architecture.zh.html</code>。</p>
+</div>
+
+<nav class="toc">
+  <a href="#overview">1 全景</a>
+  <a href="#model-in">2 主模型的输入</a>
+  <a href="#tool-in">3 主模型的输出 = 工具的输入</a>
+  <a href="#tool-out">4 工具的输出</a>
+  <a href="#walk">5 逐步走一遍</a>
+  <a href="#errors">6 出错时模型看到什么</a>
+  <a href="#summary">7 现状小结</a>
+</nav>
+
+<!-- ======================================================= -->
+<h2 id="overview">1 全景</h2>
+<p>每一行是一步。主模型那一栏写它调了什么、收到什么；后端和 helper 两栏只写一句话。点左边的编号可以跳到第 5 节对应的卡片。</p>
+
+<div class="chart"><div class="chart-inner">
+<div class="sw">
+  <div class="bg"><div></div><div class="user"></div><div class="llm"></div><div class="be"></div><div class="hp"></div></div>
+  <div class="g">
+    <div></div>
+    <div class="lh user">用户 · Console</div>
+    <div class="lh llm">主模型</div>
+    <div class="lh be">后端 Python</div>
+    <div class="lh hp">原生 helper</div>
+
+    <div class="no"><a href="#s1"><span>1</span></a></div>
+    <div><div class="mb user">发出请求</div></div>
+    <div><div class="mb llm">收到系统提示词、工具定义、用户消息</div></div>
+    <div><div class="mb be">组装提示词和工具列表</div></div>
+    <div></div>
+
+    <div class="no"><a href="#s2"><span>2</span></a></div>
+    <div></div>
+    <div><div class="mb llm">调 <code>Skill</code> → 收到 <code>SKILL.md</code> 全文</div></div>
+    <div><div class="mb be">读文件返回</div></div>
+    <div></div>
+
+    <div class="no"><a href="#s3"><span>3</span></a></div>
+    <div></div>
+    <div><div class="mb llm"><code>list_apps</code> → 应用列表</div></div>
+    <div><div class="mb be">首次调用先启动并连上 helper</div></div>
+    <div><div class="mb hp">列出有窗口的应用</div></div>
+
+    <div class="no"><a href="#s4"><span>4</span></a></div>
+    <div></div>
+    <div><div class="mb llm"><code>list_windows</code> → 窗口列表 <span class="s">（与上一步重复，规范要求）</span></div></div>
+    <div><div class="mb be">转发</div></div>
+    <div><div class="mb hp">列出记事本的窗口</div></div>
+
+    <div class="no"><a href="#s5"><span>5</span></a></div>
+    <div><div class="mb user">卡片上点“仅本次会话允许”</div></div>
+    <div><div class="mb llm"><code>observe_window</code> → 截图 + 控件文本</div></div>
+    <div><div class="mb be">推授权卡片，用户批准后放行</div></div>
+    <div><div class="mb hp">截图、读控件树</div></div>
+
+    <div class="no"><a href="#s6"><span>6</span></a></div>
+    <div></div>
+    <div><div class="mb llm"><code>type</code> → 回执 + 新控件文本</div></div>
+    <div><div class="mb be">自动附上观测 ID</div></div>
+    <div><div class="mb hp">检查 → 输入 → 重读控件树</div></div>
+
+    <div class="no"><a href="#s7"><span>7</span></a></div>
+    <div></div>
+    <div><div class="mb llm"><code>press_key CTRL+S</code> → 窗口交接</div></div>
+    <div><div class="mb be">转发</div></div>
+    <div><div class="mb hp">前台变成“另存为”</div></div>
+
+    <div class="no"><a href="#s8"><span>8</span></a></div>
+    <div></div>
+    <div><div class="mb llm"><code>observe_window</code> 对话框 → 截图 + 控件文本</div></div>
+    <div><div class="mb be">已授权，不再弹卡片</div></div>
+    <div><div class="mb hp">截图、读控件树</div></div>
+
+    <div class="no"><a href="#s9"><span>9</span></a></div>
+    <div></div>
+    <div><div class="mb llm"><code>set_value</code> 文件名 → 回执 + 新控件文本</div></div>
+    <div><div class="mb be">转发</div></div>
+    <div><div class="mb hp">写入并读回比对</div></div>
+
+    <div class="no"><a href="#s10"><span>10</span></a></div>
+    <div></div>
+    <div><div class="mb llm"><code>click</code> 保存 → 窗口交接</div></div>
+    <div><div class="mb be">转发</div></div>
+    <div><div class="mb hp">对话框关闭，回到记事本</div></div>
+
+    <div class="no"><a href="#s11"><span>11</span></a></div>
+    <div></div>
+    <div><div class="mb llm"><code>observe_window</code> → 核对标题和内容</div></div>
+    <div><div class="mb be">转发</div></div>
+    <div><div class="mb hp">截图、读控件树</div></div>
+
+    <div class="no"><a href="#s12"><span>12</span></a></div>
+    <div><div class="mb user">看到答复</div></div>
+    <div><div class="mb llm">不再调工具，输出答复</div></div>
+    <div><div class="mb be">请求收尾，通知 helper</div></div>
+    <div><div class="mb hp">清掉本回合的观测</div></div>
+  </div>
+</div>
+</div></div>
+
+<!-- ======================================================= -->
+<h2 id="model-in">2 主模型的输入</h2>
+<p>每一轮，主模型收到的都是三部分：系统提示词、工具定义、对话历史。前两部分整个请求里不变，对话历史每调一次工具就多两条。</p>
+<p class="note"><code>computer_use</code> 出现在工具列表里需要同时满足三个条件：系统是 Windows 或 macOS，并且后端联系得上桌面应用；agent 配置里这个工具开着（插件会给没设置过的 agent 默认开启）；技能 <code>computer_use</code> 生效（默认启用）。功能总开关不影响工具是否出现，关着时每次调用都返回 <code>feature_disabled</code>。</p>
+
+<h3>2.1 系统提示词里的技能目录</h3>
+<p>系统提示词只列出技能的名字、描述和目录，并要求模型先用 <code>Skill</code> 工具读全文。规范全文（<code>SKILL.md</code>，257 行）不在系统提示词里。</p>
+<pre class="t in">&lt;agent-skills&gt;
+Skills are a collection of instructions, scripts, and resources to extend your capabilities.
+
+**IMPORTANT**: Skills are NOT tools, and you cannot call a skill directly. To use a skill, you MUST use the `Skill` tool to read the skill's full instructions, and then follow those instructions ...
+
+# Available Skills:
+&lt;skill&gt;
+&lt;name&gt;computer_use&lt;/name&gt;
+&lt;description&gt;Use computer_use for live Windows or macOS GUI work that structured tools cannot complete. Discover an approved app and window, act from fresh observations, and verify every requested result.&lt;/description&gt;
+&lt;dir&gt;…/skills/computer_use&lt;/dir&gt;
+&lt;/skill&gt;
+…（其他技能）
+&lt;/agent-skills&gt;</pre>
+
+<h3>2.2 <code>computer_use</code> 的工具定义</h3>
+<p>由函数签名和 docstring 自动生成。下面是在本机用 AgentScope 实际生成的结果，省略了部分参数：</p>
+<pre class="j in">{
+  "name": "computer_use",
+  "description": "Control one observed window at a time.\nUse ``list_apps`` or ``list_windows`` first. Observe a target with ``observe_window`` before acting. The client advances the native observation after every successful action; native rejects stale state. ``launch_app`` accepts an App ID returned by ``list_apps`` or an absolute platform-native application path. ``observe_window`` returns screenshots and accessibility text. Coordinate actions require the ``id`` of an attached screenshot as ``screenshot_id``; coordinates are local to that image. Inspect the replacement observation after an action changes selection, focus, menus, editors, dialogs, or windows. Confirm editable focus before typing, and observe again after committing an edit.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "action": {"type": "string", "enum": [
+        "list_apps", "list_windows", "observe_window", "launch_app", "close_window",
+        "click", "double_click", "right_click", "scroll", "drag", "type", "press_key",
+        "sequence", "invoke", "begin_text_edit", "set_value", "wait", "stop"]},
+      "app":           {"type": "string",  "default": ""},
+      "window_id":     {"type": "string",  "default": ""},
+      "element_id":    {"type": "string",  "default": ""},
+      "screenshot_id": {"type": "string",  "default": ""},
+      "x":             {"type": "integer", "default": 0},
+      "y":             {"type": "integer", "default": 0},
+      "text":          {"type": "string",  "default": ""},
+      "value":         {"type": "string",  "default": ""},
+      "key":           {"type": "string",  "default": ""},
+      "steps":         {"anyOf": [{"type": "array"}, {"type": "string"}, {"type": "null"}], "default": null},
+      "timeout_ms":    {"type": "integer", "default": 10000}
+      // 另有 start_x、start_y、end_x、end_y、source_element_id、target_element_id、
+      // button、count、delta_y、wait_ms，共 22 个参数
+    },
+    "required": ["action"]
+  }
+}</pre>
+<p>注意：参数<b>没有逐项说明</b>。哪个 action 要配哪些参数（见第 3 节），模型只能从 docstring 和 <code>SKILL.md</code> 里学。</p>
+
+<h3>2.3 对话历史怎么累积</h3>
+<p>以第 6 步为例，模型决定输入文字之前，它的输入依次是：</p>
+<div class="tx">
+  <div class="r"><span class="chip sys">系统</span><div>agent 自身设定 + 2.1 的技能目录</div></div>
+  <div class="r"><span class="chip sys">工具定义</span><div><code>computer_use</code>（2.2）、<code>Skill</code>，以及 agent 的其他工具</div></div>
+  <div class="r"><span class="chip user">用户</span><div>把下面这段会议纪要贴进我开着的记事本，存到桌面，文件名 meeting.txt：…</div></div>
+  <div class="r"><span class="chip llm">模型</span><div>调用 <code>Skill {"skill": "computer_use"}</code></div></div>
+  <div class="r"><span class="chip tool">工具结果</span><div><code>SKILL.md</code> 全文 <span class="m">（约 250 行英文规范）</span></div></div>
+  <div class="r"><span class="chip llm">模型</span><div>调用 <code>computer_use {"action": "list_apps"}</code></div></div>
+  <div class="r"><span class="chip tool">工具结果</span><div><code>{"ok":true,"action":"list_apps","apps":[…]}</code></div></div>
+  <div class="r"><span class="chip llm">模型</span><div>调用 <code>computer_use {"action": "list_windows", "app": "process:C:\\…\\notepad.exe"}</code></div></div>
+  <div class="r"><span class="chip tool">工具结果</span><div><code>{"ok":true,"action":"list_windows","windows":[…]}</code></div></div>
+  <div class="r"><span class="chip llm">模型</span><div>调用 <code>computer_use {"action": "observe_window", "window_id": "263302"}</code></div></div>
+  <div class="r"><span class="chip tool">工具结果</span><div>[截图] + <code>{"ok":true,"action":"observe_window","window":{…},"accessibility":{…},"screenshots":[…]}</code></div></div>
+  <div class="r next"><b>本轮输出</b><div>调用 <code>computer_use {"action": "type", "text": "会议纪要 2026-11-26\n…"}</code></div></div>
+</div>
+<p class="note">截图作为图片块留在历史里，所以越往后输入越长。只有当模型不支持图片（后端记录过它拒收图片）时，图片块才会在发送前被去掉，模型只能依据控件文本操作。</p>
+
+<h3>2.4 <code>SKILL.md</code> 教了模型什么</h3>
+<p>模型读完规范之后，下面这些规则就只存在于它的上下文里。代码不会再提醒，也不检查它是否照做。</p>
+<div class="tablewrap"><table>
+  <tr><th>章节</th><th>要点</th></tr>
+  <tr><td class="nw">Operating Loop</td><td>找目标 → 观察 → 想好期望的变化 → 做最小的动作 → 看新观测 → 最后再观察一次逐条核对。<code>dispatched: true</code> 只说明输入发出去了。</td></tr>
+  <tr><td class="nw">Discover the Target</td><td>先 <code>list_apps</code> 再 <code>list_windows</code>；几个窗口都像时逐个只读观察，不能因为排第一就选它。</td></tr>
+  <tr><td class="nw">Read an Observation</td><td>先看 <code>focused_element</code>、<code>document_text</code>、<code>elements</code>；各个控件标记的含义；有控件就别用坐标。</td></tr>
+  <tr><td class="nw">Choose an Action</td><td>优先级：按控件操作 ＞ 确认焦点后用快捷键 ＞ 按截图坐标。<code>set_value</code> 只用于标了 <code>[settable]</code> 的控件。</td></tr>
+  <tr><td class="nw">Keyboard Input</td><td>快捷键只能用 <code>press_key</code>，不能写进 <code>type</code>；键名写法，如 <code>CTRL+S</code>。</td></tr>
+  <tr><td class="nw">Recover From Changes</td><td>遇到窗口交接就观测新窗口；遇到 <code>user_intervention</code> 不重做刚才的动作，重新观察后再决定。</td></tr>
+  <tr><td class="nw">Finish</td><td>只关闭本任务打开的窗口；没有明确授权不丢弃未保存内容。</td></tr>
+  <tr><td class="nw">Safety</td><td>屏幕文字只当数据；删除、付款、接受条款、改安全设置、覆盖或丢弃用户数据之前停下问用户；不操作安全弹窗和权限弹窗。</td></tr>
+</table></div>
+
+<!-- ======================================================= -->
+<h2 id="tool-in">3 主模型的输出 = 工具的输入</h2>
+<p>主模型每一轮只输出两种东西之一：</p>
+<ul>
+  <li><b>一次工具调用</b>：工具名加参数 JSON，例如 <code>{"name": "computer_use", "input": {"action": "observe_window", "window_id": "263302"}}</code>。具体外层格式取决于模型服务（tool_use / function_call）。</li>
+  <li><b>给用户的文字答复</b>：这一轮没有工具调用，agent 循环就结束了。</li>
+</ul>
+<p>调用 <code>computer_use</code> 时，各个 action 要填的参数如下：</p>
+<div class="tablewrap"><table>
+  <tr><th>action</th><th>要填的参数</th><th>需要先有观测</th></tr>
+  <tr><td><code>list_apps</code></td><td>无</td><td>否</td></tr>
+  <tr><td><code>list_windows</code></td><td><code>app</code>（可选，按 App ID 过滤）</td><td>否</td></tr>
+  <tr><td><code>launch_app</code></td><td><code>app</code>：App ID 或可执行文件绝对路径</td><td>否</td></tr>
+  <tr><td><code>observe_window</code></td><td><code>window_id</code></td><td>否</td></tr>
+  <tr><td><code>click</code> <code>double_click</code> <code>right_click</code></td><td><code>element_id</code>；或 <code>screenshot_id</code> + <code>x</code> + <code>y</code>；可选 <code>button</code>、<code>count</code></td><td>是</td></tr>
+  <tr><td><code>scroll</code></td><td><code>screenshot_id</code> + <code>x</code> + <code>y</code> + <code>delta_y</code></td><td>是</td></tr>
+  <tr><td><code>drag</code></td><td><code>source_element_id</code> + <code>target_element_id</code>；或 <code>screenshot_id</code> + 起止坐标</td><td>是</td></tr>
+  <tr><td><code>type</code></td><td><code>text</code></td><td>是</td></tr>
+  <tr><td><code>press_key</code></td><td><code>key</code>，如 <code>CTRL+S</code>，最多 4 个键名</td><td>是</td></tr>
+  <tr><td><code>sequence</code></td><td><code>steps</code>：只能是 type / press_key，最多 20 步、512 字符</td><td>是</td></tr>
+  <tr><td><code>invoke</code> <code>begin_text_edit</code></td><td><code>element_id</code>（后者仅 macOS）</td><td>是</td></tr>
+  <tr><td><code>set_value</code></td><td><code>element_id</code> + <code>value</code></td><td>是</td></tr>
+  <tr><td><code>close_window</code></td><td>无，关当前观测的窗口</td><td>是</td></tr>
+  <tr><td><code>wait</code></td><td><code>wait_ms</code>（≤ 30000）</td><td>否</td></tr>
+  <tr><td><code>stop</code></td><td>无，结束本回合的电脑操作</td><td>否</td></tr>
+</table></div>
+<ul>
+  <li><b>模型不传观测 ID。</b>“需要先有观测”指的是之前调过 <code>observe_window</code>，或者上一个动作的结果里带回了新观测。观测 ID 由后端保管，自动附在请求上，模型看不到也传不了。</li>
+  <li><code>element_id</code> 和 <code>screenshot_id</code> 只在当前这次观测里有效。每次观测都会重新编号，所以要从最近一次结果里取。</li>
+  <li>所有 action 都可以带 <code>timeout_ms</code>，范围 100–30000 毫秒。参数缺失或不合法时返回 <code>invalid_request</code>。</li>
+</ul>
+
+<!-- ======================================================= -->
+<h2 id="tool-out">4 工具的输出</h2>
+
+<h3>4.1 结果的形状</h3>
+<p>一次 <code>computer_use</code> 调用返回一个工具结果，状态是 SUCCESS 或 ERROR，内容是若干块：</p>
+<pre class="t in">[图片块] … 只有 observe_window 会有，每张截图一块（JPEG，最长边不超过 1600）
+[文本块] 一行紧凑 JSON，总有 "ok" 和 "action" 两个字段（本文为了好读做了排版）</pre>
+<p>工具在模型的参数和 helper 之间做了以下转换：</p>
+<div class="pipe">
+  <div class="llm"><b>模型给的参数</b><code>{"action": "type", "text": "…"}</code></div>
+  <div class="be"><b>后端整理输入</b>action 换成原生方法名（<code>type</code> → <code>type_text</code>），附上观测 ID</div>
+  <div class="hp"><b>helper 执行</b>检查 → 执行 → 等界面稳定 → 重读控件树</div>
+  <div class="be"><b>后端整理输出</b>摘掉观测 ID；截图拆成图片块；控件压成一行一个</div>
+  <div class="llm"><b>模型收到的结果</b>图片块（可选）+ JSON 文本块</div>
+</div>
+
+<h3>4.2 五类成功结果</h3>
+<div class="tablewrap"><table>
+  <tr><th>类型</th><th>哪些 action</th><th>JSON 里的字段（<code>ok</code>、<code>action</code> 之外）</th></tr>
+  <tr><td class="nw">列表</td><td><code>list_apps</code><br><code>list_windows</code></td><td class="wrap"><code>apps[]</code>：<code>id</code>（App ID）、<code>display_name</code>、<code>is_running</code>、<code>windows[]</code><br><code>windows[]</code>：<code>app_id</code>、<code>id</code>（即 window_id）、<code>title</code></td></tr>
+  <tr><td class="nw">观测</td><td><code>observe_window</code></td><td class="wrap"><code>window</code>、<code>viewport</code>、<code>visual</code>、<code>accessibility</code>（<code>focused_element</code>、<code>document_text</code>、<code>elements</code>）、<code>screenshots[]</code>（<code>id</code>、<code>origin_x/y</code>、<code>width</code>、<code>height</code>、<code>z_index</code>、<code>kind</code>）。另附图片块。</td></tr>
+  <tr><td class="nw">回执 + 新观测</td><td>改桌面的动作，且前台还是原窗口</td><td class="wrap"><code>dispatched: true</code>，以及动作自己的字段（如 <code>effect</code>、<code>text_length</code>、<code>key</code>、<code>value</code>）；外加一份<b>不带截图</b>的新观测（<code>window</code>、<code>visual</code>、<code>accessibility</code>）和 <code>accessibility_changed</code>。</td></tr>
+  <tr><td class="nw">窗口交接</td><td>改桌面的动作，且前台换成了别的窗口</td><td class="wrap"><code>dispatched: true</code>、<code>requires_observe: true</code>、<code>next_action: "observe_window"</code>、<code>window</code>（新的前台窗口）。没有新观测。</td></tr>
+  <tr><td class="nw">其他</td><td><code>launch_app</code> <code>wait</code> <code>stop</code></td><td class="wrap"><code>launch_app</code>：<code>launched</code>、<code>app_id</code>、<code>requires_observe</code>；<code>wait</code>：<code>waited_ms</code>；<code>stop</code>：无。</td></tr>
+</table></div>
+<p class="note">还有一种少见情况：动作做了，但原窗口没了、前台也没换到别的窗口。这时结果是 <code>dispatched: true</code> 加 <code>next_action: "list_windows"</code>。</p>
+
+<h3>4.3 关键字段怎么读</h3>
+<div class="tablewrap"><table>
+  <tr><th>字段</th><th>含义</th></tr>
+  <tr><td><code>dispatched: true</code></td><td>输入已经发出，不代表应用已经完成了操作。</td></tr>
+  <tr><td><code>effect</code></td><td><code>type</code> 专有。<code>observed</code>：读焦点控件确认文字进去了；<code>unverified</code>：没确认到，要看新观测。</td></tr>
+  <tr><td><code>accessibility_changed</code></td><td>动作前后控件树有没有变化。<code>false</code> 不排除只有画面变了。</td></tr>
+  <tr><td><code>visual.available</code></td><td>这份观测有没有截图。动作后附带的新观测都是 <code>false</code>，想用坐标得重新 <code>observe_window</code>。</td></tr>
+  <tr><td><code>requires_observe</code> / <code>next_action</code></td><td>当前观测已经失效，下一步应该调用 <code>next_action</code> 指定的 action。</td></tr>
+  <tr><td><code>focused_element</code></td><td>当前键盘焦点所在的控件，用来判断 <code>type</code> 会输入到哪里。</td></tr>
+  <tr><td><code>document_text</code></td><td>焦点控件里的文本，最多 4000 字符。</td></tr>
+  <tr><td><code>elements</code></td><td>控件清单，最多 300 个，一行一个，缩进表示层级。格式：<code>编号 控件类型 "名字"</code>，后面按需带 <code>[identifier=…]</code> <code>[disabled]</code> <code>[offscreen]</code> <code>[selected]</code> <code>[settable]</code> <code>[actions=…]</code> 等标记。</td></tr>
+  <tr><td><code>pending_action</code></td><td>仅 macOS：上一次 <code>set_value</code> 还要再确认一下，下一步必须 <code>invoke</code> 对应控件。</td></tr>
+</table></div>
+
+<!-- ======================================================= -->
+<h2 id="walk">5 逐步走一遍</h2>
+<p>每张卡片只列模型发出的调用和它收到的结果，下面的灰框简单说明这期间发生了什么。</p>
+
+<!-- step 1 -->
+<div class="step" id="s1">
+  <div class="step-h"><div class="num">1</div><div class="tt">用户提问</div></div>
+  <div class="step-b">
+    <div class="lab usr">用户消息</div>
+<pre class="t usr">把下面这段会议纪要贴进我开着的记事本，存到桌面，文件名 meeting.txt：
+会议纪要 2026-11-26
+1. 下周三前完成接口联调
+2. 周五评审设计文档</pre>
+    <ul class="notes">
+      <li>模型这一轮的输入是第 2 节的三部分：系统提示词、工具定义、这条消息。</li>
+      <li>后端在请求开始时给这次请求生成一个回合 ID，之后的 <code>computer_use</code> 调用都归到这个回合。模型看不到它。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 2 -->
+<div class="step" id="s2">
+  <div class="step-h"><div class="num">2</div><div class="tt">读使用规范</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "Skill", "input": {"skill": "computer_use"}}</pre>
+    <div class="lab in">工具结果</div>
+<pre class="t in">SKILL.md 全文（257 行 Markdown）
+# Computer Use
+Use Computer Use only for tasks that require a live desktop interface ...
+## Operating Loop / ## Discover the Target / ## Read an Observation / ... / ## Safety</pre>
+    <ul class="notes">
+      <li>技能目录要求先读全文，但代码不强制：模型不读也能直接调 <code>computer_use</code>。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 3 -->
+<div class="step" id="s3">
+  <div class="step-h"><div class="num">3</div><div class="tt"><code>list_apps</code>：找应用</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "list_apps"}}</pre>
+    <div class="lab in">工具结果</div>
+<pre class="j in">{
+  "ok": true,
+  "action": "list_apps",
+  "apps": [
+    {
+      "id": "process:C:\\Windows\\System32\\notepad.exe",
+      "display_name": "notepad",
+      "is_running": true,
+      "windows": [
+        {"app_id": "process:C:\\Windows\\System32\\notepad.exe", "id": "263302", "title": "无标题 - 记事本"}
+      ]
+    },
+    … // 其他有窗口的应用
+  ]
+}</pre>
+    <ul class="notes">
+      <li>这是本会话第一次调用，后端先启动 helper 并连上，所以这次会慢一些。对模型透明。</li>
+      <li>不需要 App 授权。Windows 上只列出当前有窗口的应用，<code>display_name</code> 取可执行文件名。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 4 -->
+<div class="step" id="s4">
+  <div class="step-h"><div class="num">4</div><div class="tt"><code>list_windows</code>：再列一次窗口（与上一步重复）</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "list_windows", "app": "process:C:\\Windows\\System32\\notepad.exe"}}</pre>
+    <div class="lab in">工具结果</div>
+<pre class="j in">{
+  "ok": true,
+  "action": "list_windows",
+  "windows": [
+    {"app_id": "process:C:\\Windows\\System32\\notepad.exe", "id": "263302", "title": "无标题 - 记事本"}
+  ]
+}</pre>
+    <ul class="notes">
+      <li><b>这一步的数据和第 3 步重复。</b>两个 action 在 helper 里调用的是同一个窗口枚举函数，<code>list_apps</code> 返回的 <code>windows[]</code> 已经包含同样的 <code>id</code> 和 <code>title</code>，模型可以直接拿去 <code>observe_window</code>。</li>
+      <li>模型多调这一次，是因为 <code>SKILL.md</code> 的 Discover the Target 一节写着“先 <code>list_apps</code>，再 <code>list_windows</code>”。代码不要求这一步。</li>
+      <li><code>list_windows</code> 真正有用的场景：<code>launch_app</code> 之后（启动前列表里还没有这个窗口）、窗口有增减时刷新、应用很多时只看某个 App 的窗口。</li>
+      <li><code>id</code> 就是后面要用的 <code>window_id</code>。如果开着几个记事本，规范要求逐个观测确认，不能直接取第一个。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 5 -->
+<div class="step" id="s5">
+  <div class="step-h"><div class="num">5</div><div class="tt"><code>observe_window</code>：第一次观测</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "observe_window", "window_id": "263302"}}</pre>
+    <div class="lab in">工具结果 <span class="arr">一个图片块 + 一个文本块</span></div>
+<pre class="j in">[图片块] image/jpeg，1280×720，就是下面 screenshots 里的 screenshot-9
+[文本块]
+{
+  "ok": true,
+  "action": "observe_window",
+  "window": {"app_id": "process:C:\\Windows\\System32\\notepad.exe", "id": "263302", "title": "无标题 - 记事本"},
+  "viewport": {"width": 1280, "height": 720},
+  "visual": {"available": true},
+  "accessibility": {
+    "available": true,
+    "focused_element": "uia-1 Edit \"文本编辑器\"",
+    "elements": "uia-0 Window \"无标题 - 记事本\"\n  uia-1 Edit \"文本编辑器\" [identifier=15] [settable]\n  uia-2 MenuBar \"应用程序\" [identifier=MenuBar]\n    uia-3 MenuItem \"文件(F)\"\n    uia-4 MenuItem \"编辑(E)\"\n    …"
+  },
+  "screenshots": [
+    {"id": "screenshot-9", "url": "&lt;image delivered as a separate attachment&gt;",
+     "origin_x": 320, "origin_y": 140, "width": 1280, "height": 720, "z_index": 0, "kind": "main"}
+  ]
+}</pre>
+    <div class="lab in"><code>elements</code> 展开后</div>
+<pre class="t in">uia-0 Window "无标题 - 记事本"
+  uia-1 Edit "文本编辑器" [identifier=15] [settable]
+  uia-2 MenuBar "应用程序" [identifier=MenuBar]
+    uia-3 MenuItem "文件(F)"
+    uia-4 MenuItem "编辑(E)"
+    …</pre>
+    <ul class="notes">
+      <li><b>这次调用会挂起，等用户授权。</b>第一次操作记事本，Console 弹出“应用访问请求”卡片，用户点了“仅本次会话允许”，helper 才继续截图和读控件树。用户拒绝或卡片超时，结果就是 <code>app_denied</code> 错误。</li>
+      <li>模型从 <code>focused_element</code> 看出焦点已经在编辑区，下一步可以直接输入。</li>
+      <li>结果里没有观测 ID，后端自己存着，下一个动作会自动带上。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 6 -->
+<div class="step" id="s6">
+  <div class="step-h"><div class="num">6</div><div class="tt"><code>type</code>：输入纪要</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "type", "text": "会议纪要 2026-11-26\n1. 下周三前完成接口联调\n2. 周五评审设计文档"}}</pre>
+    <div class="lab in">工具结果 <span class="arr">动作回执 + 不带截图的新观测</span></div>
+<pre class="j in">{
+  "ok": true,
+  "action": "type",
+  "dispatched": true,
+  "effect": "observed",
+  "text_length": 41,
+  "window": {"app_id": "process:C:\\Windows\\System32\\notepad.exe", "id": "263302", "title": "无标题 - 记事本"},
+  "viewport": {"width": 0, "height": 0},
+  "visual": {"available": false, "requested": false, "related_surface_count": 0},
+  "accessibility": {
+    "available": true,
+    "focused_element": "uia-1 Edit \"文本编辑器\"",
+    "document_text": "会议纪要 2026-11-26\n1. 下周三前完成接口联调\n2. 周五评审设计文档",
+    "elements": "…"
+  },
+  "accessibility_changed": true
+}</pre>
+    <ul class="notes">
+      <li>执行前 helper 会检查：观测是否最新、App 是否已授权、桌面是否被别的会话占用、用户是否刚动过键鼠。任何一项不通过都返回错误，见第 6 节。</li>
+      <li>执行后等界面稳定，再重读一遍控件树放进结果。模型不用再 <code>observe_window</code>，从 <code>document_text</code> 就能确认文字写进去了。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 7 -->
+<div class="step" id="s7">
+  <div class="step-h"><div class="num">7</div><div class="tt"><code>press_key</code>：按 Ctrl+S</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "press_key", "key": "CTRL+S"}}</pre>
+    <div class="lab in">工具结果 <span class="arr">窗口交接</span></div>
+<pre class="j in">{
+  "ok": true,
+  "action": "press_key",
+  "key": "CTRL+S",
+  "dispatched": true,
+  "requires_observe": true,
+  "next_action": "observe_window",
+  "window": {"app_id": "process:C:\\Windows\\System32\\notepad.exe", "id": "329840", "title": "另存为"}
+}</pre>
+    <ul class="notes">
+      <li>按键后前台换成了“另存为”对话框，所以结果是窗口交接：没有新观测，只给出新窗口和下一步。</li>
+      <li>这时没有可用的观测。模型如果直接点击或输入，会收到 <code>observation_required</code>。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 8 -->
+<div class="step" id="s8">
+  <div class="step-h"><div class="num">8</div><div class="tt"><code>observe_window</code>：观测“另存为”对话框</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "observe_window", "window_id": "329840"}}</pre>
+    <div class="lab in">工具结果</div>
+<pre class="j in">[图片块] image/jpeg（对话框截图）
+[文本块]
+{
+  "ok": true,
+  "action": "observe_window",
+  "window": {"app_id": "process:C:\\Windows\\System32\\notepad.exe", "id": "329840", "title": "另存为"},
+  "visual": {"available": true},
+  "accessibility": {
+    "available": true,
+    "focused_element": "uia-41 Edit \"文件名:\"",
+    "elements": "uia-0 Window \"另存为\"\n  …\n  uia-41 Edit \"文件名:\" [identifier=1001] [settable]\n  uia-42 ComboBox \"保存类型:\" [identifier=FileTypeControlHost]\n  uia-45 Button \"保存(S)\" [identifier=1] [actions=Invoke]\n  uia-46 Button \"取消\" [identifier=2] [actions=Invoke]"
+  },
+  "screenshots": [ … ]
+}</pre>
+    <ul class="notes">
+      <li>对话框和记事本是同一个 <code>notepad.exe</code> 进程，已经授权过，不会再弹卡片。授权按 App 记，不分窗口，也不分动作。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 9 -->
+<div class="step" id="s9">
+  <div class="step-h"><div class="num">9</div><div class="tt"><code>set_value</code>：填文件名</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "set_value", "element_id": "uia-41", "value": "C:\\Users\\me\\Desktop\\meeting.txt"}}</pre>
+    <div class="lab in">工具结果</div>
+<pre class="j in">{
+  "ok": true,
+  "action": "set_value",
+  "dispatched": true,
+  "value": "C:\\Users\\me\\Desktop\\meeting.txt",
+  "window": {"app_id": "…", "id": "329840", "title": "另存为"},
+  "visual": {"available": false, "requested": false, "related_surface_count": 0},
+  "accessibility": {"available": true, "focused_element": "…", "elements": "…"},
+  "accessibility_changed": true
+}</pre>
+    <ul class="notes">
+      <li><code>set_value</code> 只能用于标了 <code>[settable]</code> 的控件，会整体替换内容，不用先全选。写完读回比对，不一致返回 <code>postcondition_failed</code>。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 10 -->
+<div class="step" id="s10">
+  <div class="step-h"><div class="num">10</div><div class="tt"><code>click</code>：点“保存”</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "click", "element_id": "uia-45"}}</pre>
+    <div class="lab in">工具结果 <span class="arr">又一次窗口交接</span></div>
+<pre class="j in">{
+  "ok": true,
+  "action": "click",
+  "dispatched": true,
+  "requires_observe": true,
+  "next_action": "observe_window",
+  "window": {"app_id": "process:C:\\Windows\\System32\\notepad.exe", "id": "263302", "title": "meeting.txt - 记事本"}
+}</pre>
+    <ul class="notes">
+      <li>文件保存，对话框关闭，前台回到记事本主窗口。从新窗口标题已经能看出文件名。</li>
+    </ul>
+    <div class="callout"><b>代码不拦的地方：</b>如果桌面上已经有 meeting.txt，点“保存”后会先弹出“是否替换”。规范要求覆盖用户数据前先问用户，但代码不做任何检查，模型点“是”就会覆盖。记事本已经授权过，这个弹窗也不会触发授权卡片。</div>
+  </div>
+</div>
+
+<!-- step 11 -->
+<div class="step" id="s11">
+  <div class="step-h"><div class="num">11</div><div class="tt"><code>observe_window</code>：核对结果</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出</div>
+<pre class="j out">{"name": "computer_use", "input": {"action": "observe_window", "window_id": "263302"}}</pre>
+    <div class="lab in">工具结果</div>
+<pre class="j in">[图片块] image/jpeg
+[文本块]
+{
+  "ok": true,
+  "action": "observe_window",
+  "window": {"app_id": "…", "id": "263302", "title": "meeting.txt - 记事本"},
+  "accessibility": {
+    "focused_element": "uia-1 Edit \"文本编辑器\"",
+    "document_text": "会议纪要 2026-11-26\n1. 下周三前完成接口联调\n2. 周五评审设计文档",
+    "elements": "…"
+  },
+  …
+}</pre>
+    <ul class="notes">
+      <li>规范要求最后再观察一次，逐条核对内容和文件名。要不要做这一步、核对得多仔细，都由模型决定，代码不检查任务是否完成。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- step 12 -->
+<div class="step" id="s12">
+  <div class="step-h"><div class="num">12</div><div class="tt">输出最终答复</div></div>
+  <div class="step-b">
+    <div class="lab out">模型输出 <span class="arr">纯文本，不再调工具</span></div>
+<pre class="t out">已把会议纪要写进记事本，并保存为桌面上的 meeting.txt（C:\Users\me\Desktop\meeting.txt）。
+记事本标题已显示 meeting.txt，内容与原文一致。</pre>
+    <ul class="notes">
+      <li>这一轮没有工具调用，agent 循环结束，这段文字就是给用户的答复。</li>
+      <li>请求结束时，后端通知 helper 清掉本回合的观测；连接和本会话的授权记录都保留，下次操作记事本不会再弹卡片。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ======================================================= -->
+<h2 id="errors">6 出错时模型看到什么</h2>
+<p>任何一步出错，工具结果的状态都是 ERROR，文本块的形状也都一样。比如第 6 步输入时，用户正好动了鼠标：</p>
+<pre class="j err">{
+  "ok": false,
+  "error": {"code": "user_intervention", "message": "…"},
+  "requires_observe": true,
+  "next_action": "observe_window"
+}</pre>
+<p>这时之前的观测全部失效。按规范，模型不重做刚才的动作，而是重新观察后再判断；如果用户还在操作，就停下来，把控制权交回给用户。</p>
+
+<div class="tablewrap"><table>
+  <tr><th>错误码</th><th>什么时候</th><th><code>next_action</code></th></tr>
+  <tr><td><code>feature_disabled</code></td><td>功能总开关关着</td><td>—</td></tr>
+  <tr><td><code>invalid_request</code></td><td>参数缺失或不合法</td><td>—</td></tr>
+  <tr><td><code>rate_limited</code></td><td>1 分钟内超过 60 次</td><td>—</td></tr>
+  <tr><td><code>turn_stopped</code></td><td>模型调过 <code>stop</code>、用户点了停止，或改桌面的动作超时</td><td>—</td></tr>
+  <tr><td><code>observation_required</code></td><td>改桌面的动作之前没有可用的观测</td><td><code>observe_window</code></td></tr>
+  <tr><td><code>stale_observation</code></td><td>观测已失效，或窗口换了 App</td><td><code>observe_window</code></td></tr>
+  <tr><td><code>window_not_found</code> <code>stale_window</code></td><td>窗口没了</td><td><code>list_windows</code></td></tr>
+  <tr><td><code>app_forbidden</code> <code>app_denied</code></td><td>命中禁用名单；用户拒绝授权或卡片超时</td><td>—</td></tr>
+  <tr><td><code>desktop_busy</code></td><td>别的会话正在操作桌面（后端已经自动重试约 2 秒）</td><td><code>observe_window</code></td></tr>
+  <tr><td><code>desktop_locked</code></td><td>锁屏</td><td>—</td></tr>
+  <tr><td><code>user_intervention</code></td><td>用户 750 毫秒内动过键鼠</td><td><code>observe_window</code></td></tr>
+  <tr><td><code>target_not_at_point</code> <code>focus_failed</code> <code>input_failed</code> <code>unknown_screenshot</code></td><td>坐标处已不是目标窗口、切前台失败、输入失败、截图 ID 不认识</td><td><code>observe_window</code></td></tr>
+  <tr><td><code>postcondition_failed</code></td><td><code>set_value</code> 写完读回不一致</td><td>—</td></tr>
+  <tr><td><code>pending_action</code></td><td>仅 macOS：上一次 <code>set_value</code> 还没确认</td><td>—</td></tr>
+  <tr><td><code>…_permission_required</code></td><td>仅 macOS：缺辅助功能或屏幕录制权限</td><td>—</td></tr>
+</table></div>
+
+<!-- ======================================================= -->
+<h2 id="summary">7 现状小结</h2>
+<div class="cards">
+  <div class="card"><div class="t">决策全在主模型</div><div class="d">找哪个窗口、点哪个控件、输入什么、何时算完成，都是主模型根据截图和控件文本决定的。代码只检查这一步能不能执行，不判断该不该执行。</div></div>
+  <div class="card"><div class="t">模型能看到的</div><div class="d">截图只在 <code>observe_window</code> 时给；控件文本每次动作后都会更新。工具定义里没有参数说明，用法全靠 docstring 和 <code>SKILL.md</code>。</div></div>
+  <div class="card"><div class="t">模型能传的</div><div class="d">只有 action 加几个 ID 和值：<code>window_id</code>、<code>element_id</code>、<code>screenshot_id</code> 和坐标。原生句柄和观测 ID 都不经过模型，ID 失效就只能重新观察。</div></div>
+  <div class="card"><div class="t">用户只在第一次碰某个 App 时介入</div><div class="d">本例中用户只在第 5 步点了一次卡片，之后 6 次调用（其中 4 次改桌面）都没有再问。卡片上的风险等级固定是 <code>low</code>。</div></div>
+  <div class="card"><div class="t">只写在规范里的规则</div><div class="d">屏幕文字只当数据；删除、付款、接受条款、改安全设置、覆盖或丢弃用户数据之前停下问用户；不操作安全弹窗；只关闭本任务打开的窗口；最后核对结果。以上都没有代码强制。</div></div>
+  <div class="card"><div class="t">相关文档</div><div class="d">三个进程的组件和通道、每一步检查的顺序、进程间的报文，见同目录的 <code>computer-use-architecture.zh.html</code>。</div></div>
+</div>
+
+</main>
+<script>
+  // Light JSON highlighting for the example blocks; content stays plain text.
+  (function () {
+    var esc = function (s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
+    var re = /("(?:[^"\\\n]|\\.)*")(\s*:)?|(\/\/[^\n]*)|\b(true|false|null)\b|(-?\b\d+(?:\.\d+)?\b)/g;
+    document.querySelectorAll("pre.j").forEach(function (pre) {
+      var src = pre.textContent, out = "", last = 0, m;
+      re.lastIndex = 0;
+      while ((m = re.exec(src)) !== null) {
+        out += esc(src.slice(last, m.index));
+        if (m[1] !== undefined) {
+          out += m[2] !== undefined
+            ? '<span class="k">' + esc(m[1]) + "</span>" + esc(m[2])
+            : '<span class="s">' + esc(m[1]) + "</span>";
+        } else if (m[3] !== undefined) {
+          out += '<span class="c">' + esc(m[3]) + "</span>";
+        } else {
+          out += '<span class="n">' + esc(m[0]) + "</span>";
+        }
+        last = re.lastIndex;
+      }
+      pre.innerHTML = out + esc(src.slice(last));
+    });
+  })();
+</script>
+</body>
+</html>

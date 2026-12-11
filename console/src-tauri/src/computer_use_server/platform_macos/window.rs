@@ -12,7 +12,7 @@ use core_graphics::window::{
     copy_window_info, kCGNullWindowID, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
     kCGWindowListOptionAll, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSModalPanelWindowLevel, NSNormalWindowLevel, NSWorkspace};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -130,7 +130,15 @@ pub(crate) fn is_forbidden(window: &WindowInfo) -> bool {
         || name.contains("keychain access")
 }
 
-/// Enumerate normal-layer application windows across Spaces via CoreGraphics.
+/// macOS can raise an application's dialog to the modal panel level while
+/// it is active and lower it again when the application loses focus.
+pub(super) fn is_application_window_layer(layer: Option<i64>) -> bool {
+    layer.is_some_and(|level| {
+        level == NSNormalWindowLevel as i64 || level == NSModalPanelWindowLevel as i64
+    })
+}
+
+/// Enumerate document windows and modal application panels across Spaces.
 /// Titles require Screen Recording permission; without it the window still
 /// lists but its title may be empty.
 fn enumerate_windows() -> Vec<WindowInfo> {
@@ -145,9 +153,7 @@ fn enumerate_windows() -> Vec<WindowInfo> {
             continue;
         }
         let dict = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(dict_ref) };
-        // Layer 0 is the normal application window layer; skip the menu bar,
-        // Dock, and other system/desktop layers.
-        if dict_i64(&dict, unsafe { kCGWindowLayer }).unwrap_or(1) != 0 {
+        if !is_application_window_layer(dict_i64(&dict, unsafe { kCGWindowLayer })) {
             continue;
         }
         let Some(number) = dict_i64(&dict, unsafe { kCGWindowNumber }) else {
@@ -286,4 +292,27 @@ pub(crate) fn close_window(window: &WindowInfo) -> Result<Value, (&'static str, 
         std::thread::sleep(std::time::Duration::from_millis(CLOSE_POLL_INTERVAL_MS));
     }
     Ok(json!({"closed": false}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2_app_kit::{NSMainMenuWindowLevel, NSStatusWindowLevel};
+
+    #[test]
+    fn normal_and_modal_windows_are_addressable_but_system_layers_are_not() {
+        assert!(is_application_window_layer(Some(
+            NSNormalWindowLevel as i64
+        )));
+        assert!(is_application_window_layer(Some(
+            NSModalPanelWindowLevel as i64
+        )));
+        assert!(!is_application_window_layer(Some(
+            NSMainMenuWindowLevel as i64
+        )));
+        assert!(!is_application_window_layer(Some(
+            NSStatusWindowLevel as i64
+        )));
+        assert!(!is_application_window_layer(None));
+    }
 }
