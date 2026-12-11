@@ -745,9 +745,25 @@ QwenPaw 需要 LLM 提供商才能运行。配置存储在 `$QWENPAW_SECRET_DIR/
 | `experimental` | bool   | `true`   | 是否使用新版统一浏览器；`false` 切回旧版实现。**改动需重启服务**        |
 | `backend`      | string | `"auto"` | 独立浏览器的获取方式：`auto` / `launch` / `managed_cdp` / `connect_cdp` |
 | `identity`     | string | `"auto"` | 浏览器身份：`auto` / `user` / `avatar` / `guest`                        |
+| `cdp_url`      | string \| null | `null` | 浏览器级 CDP 地址；`backend` 为 `connect_cdp` 时必填                     |
 | `headless`     | string | `"auto"` | `auto` 表示容器内或无图形界面时无头运行；也可写 `"true"` / `"false"`    |
 
 浏览器数据按智能体工作区隔离，存放在 `workspaces/{agent_id}/.browser-profile/`（`managed_cdp` 用 `.browser-cdp/`，旧版兼容模式用 `browser/`）。`user` 身份使用你自己 Chrome 的 profile，不落这些目录。
+
+要连接已经运行的 Chrome 实例，请使用 `connect_cdp`，并将 `cdp_url` 设为该实例的浏览器级 CDP 地址：
+
+```json
+{
+  "browser": {
+    "experimental": true,
+    "backend": "connect_cdp",
+    "cdp_url": "wss://browser.example.test/devtools/browser/REPLACE_ME",
+    "identity": "avatar"
+  }
+}
+```
+
+使用 `connect_cdp` 时，`avatar` 会在已连接浏览器的默认上下文中打开标签页，可以使用该 profile 中已有的网站登录状态；`guest` 会创建独立的隐身浏览器上下文，因此不会共享默认 profile 的登录状态。如果 URL 中包含凭据或令牌，请妥善保管该地址。
 
 > **完整配置说明：** 启动参数、视口、代理、空闲回收等全部字段，以及浏览器身份与接入方式的选择，请参见 [浏览器](./browser)。接入自己的 Chrome 需要安装 [Chrome 浏览器扩展](./chrome)。
 
