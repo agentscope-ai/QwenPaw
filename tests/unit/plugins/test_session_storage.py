@@ -80,6 +80,57 @@ def _plugin(tmp_path, source=SOURCE):
     return root
 
 
+async def test_provider_rejects_inherited_commit_stub_and_closes(tmp_path):
+    # Inherit just the protocol's commit stub; the remaining methods use the
+    # fixture's real implementation, so validation must name only commit_turn.
+    source = (
+        SOURCE.replace(
+            "SESSION_STORAGE, SessionStorageSpec\n",
+            "SESSION_STORAGE, SessionStorageSpec, SessionStorage\n",
+        )
+        .replace(
+            "class Storage:",
+            "class MissingCommit:\n"
+            "    commit_turn = SessionStorage.commit_turn\n\n"
+            "class Storage(MissingCommit):",
+        )
+        .replace(
+            "        self.inner.close()",
+            "        self.inner.close()\n"
+            "        (self.directory / 'closed').touch()",
+        )
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        await host.load(_plugin(tmp_path, source))
+        selection = SessionStorageConfig(
+            backend="extension-contract/external",
+            options={"directory": str(tmp_path / "external")},
+        )
+        await prepare_storage(selection)
+        with pytest.raises(
+            ConfigurationException,
+            match="incomplete API",
+        ) as error:
+            create_transcript_catalog(
+                tmp_path / "workspace",
+                config=selection,
+            ).close()
+        assert str(error.value).endswith("commit_turn")
+        assert (tmp_path / "external" / "closed").exists()
+        assert not host._loader.registry.session_storages
+
+
+def test_public_storage_identity_preserves_host_aliases():
+    from qwenpaw.plugins.session_storage import session_storage_identity
+
+    assert session_storage_identity("s1", "", "console") == (
+        session_storage_identity("s1", "s1", "console")
+    )
+    assert session_storage_identity("s1", "other", "console") != (
+        session_storage_identity("s1", "", "console")
+    )
+
+
 @pytest.mark.parametrize(
     "raw",
     [

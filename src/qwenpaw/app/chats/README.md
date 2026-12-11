@@ -104,6 +104,9 @@ and fork recovery, migration markers, checkpoints and final close. The smaller
 `TranscriptReader` and `TranscriptWriter` protocols describe the history and
 recorder consumers. Shared result types live in `transcript_models.py`.
 Implementations need not inherit from a host class.
+Startup rejects missing or asynchronous methods and inherited protocol stubs,
+and reports the names requiring an implementation. This structural check does
+not verify a provider's persistence or transaction semantics.
 
 Calls are synchronous and may arrive from different worker threads. The host
 offloads I/O and waits for admitted writes before propagating cancellation.
@@ -117,8 +120,12 @@ The provider owns thread safety, connection management and transactions:
   and export use this binding; do not read `chats.json` to discover it.
   Built-in SQLite retains its existing lazy creation and legacy migration path.
 - Scope identities to the workspace plus `(session_id, user_id, channel)`.
-  Follow `session_storage_identity` normalization and preserve immutable storage
-  IDs and chat bindings. A storage ID need not be a filesystem path.
+  Import `session_storage_identity` from `qwenpaw.plugins.session_storage`
+  and use it for storage keys on reads and writes. It returns
+  `(session_id, user_id or session_id, channel)`, so empty and self user IDs
+  identify the same conversation; different users and channels stay distinct.
+  Preserve immutable storage IDs and chat bindings. A storage ID need not be
+  a filesystem path.
 - Keep retries idempotent; reject conflicting idempotency keys. Commit final
   messages, runtime, usage and terminal status atomically before returning.
 - Honor stable pagination watermarks, independent forks, and durable recovery
