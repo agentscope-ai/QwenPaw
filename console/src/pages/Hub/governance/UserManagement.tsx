@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useId, useState, useRef } from "react";
 import {
   App,
   Button,
@@ -48,9 +48,10 @@ type Props = {
   onState: (value: string | undefined) => void;
   onPage: (page: number) => Promise<void>;
   onCreate: () => void;
+  updatingId: string | null;
   onUpdate: (
     user: HubUser,
-    values: { role?: HubUser["role"]; disabled?: boolean },
+    values: Partial<Pick<HubUser, "role" | "disabled" | "admin_note">>,
   ) => Promise<void>;
 };
 export default function UserManagement(props: Props) {
@@ -64,6 +65,8 @@ export default function UserManagement(props: Props) {
   const [mode, setMode] = useState<BudgetMode>("inherit");
   const [amount, setAmount] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const noteId = useId();
   const [tab, setTab] = useState("members");
   const load = useCallback(async () => {
     try {
@@ -82,6 +85,7 @@ export default function UserManagement(props: Props) {
   const open = async (u: HubUser) => {
     const current = report?.members.find((m) => m.user_id === u.user_id);
     setSelected(u.user_id);
+    setNote(u.admin_note ?? "");
     setMode(
       budgetMode(
         current?.token_limit ?? null,
@@ -249,6 +253,14 @@ export default function UserManagement(props: Props) {
                             </span>
                             <span>
                               <strong>{u.username}</strong>
+                              {u.admin_note && (
+                                <small
+                                  className={styles.accountNote}
+                                  title={u.admin_note}
+                                >
+                                  {u.admin_note}
+                                </small>
+                              )}
                               <small>
                                 {u.role === "admin"
                                   ? t("hub.roles.admin")
@@ -478,6 +490,27 @@ export default function UserManagement(props: Props) {
                             props.onUpdate(user, { disabled: !v })
                           }
                         />
+                      </div>
+                      <div className={styles.field}>
+                        <label htmlFor={noteId}>
+                          {t("hub.governance.users.adminNote")}
+                        </label>
+                        <Input.TextArea
+                          id={noteId}
+                          value={note}
+                          maxLength={512}
+                          rows={2}
+                          onChange={(event) => setNote(event.target.value)}
+                        />
+                        <Button
+                          disabled={note.trim() === (user.admin_note ?? "")}
+                          loading={props.updatingId === user.user_id}
+                          onClick={() =>
+                            props.onUpdate(user, { admin_note: note.trim() })
+                          }
+                        >
+                          {t("common.save")}
+                        </Button>
                       </div>
                       <PasswordReset user={user} />
                     </div>

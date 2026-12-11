@@ -412,6 +412,7 @@ QwenPaw 内置五层核心安全防护：
 | [多智能体](https://qwenpaw.agentscope.io/docs/multi-agent)           | 创建多个智能体并启用协作                         |
 | [安全](https://qwenpaw.agentscope.io/docs/security)                    | Sandbox、Tool Guard、File Guard、Skill Scanner、Access Policy |
 | [备份与恢复](https://qwenpaw.agentscope.io/docs/backup)              | 数据备份与恢复                                   |
+| [QwenPaw Hub](https://qwenpaw.agentscope.io/docs/hub) | 管理成员账号、管理员私有备注和个人运行环境 |
 | [配置与工作目录](https://qwenpaw.agentscope.io/docs/config)          | 工作目录与配置文件                               |
 | [REST API](https://qwenpaw.agentscope.io/docs/api-tutorial)          | 用于集成与自动化的 HTTP API                      |
 | [ACP 集成](https://qwenpaw.agentscope.io/docs/acp-integration)       | Agent Communication Protocol 集成                |

@@ -5352,6 +5352,7 @@
         "disabled": "已停用",
         "noModels": "尚未配置模型",
         "account": "账号",
+        "adminNote": "管理员备注",
         "accountSettings": "账号设置",
         "enabled": "启用账号",
         "instances": "运行实例",

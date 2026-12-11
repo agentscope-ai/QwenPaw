@@ -1218,6 +1218,7 @@
         "disabled": "Dinonaktifkan",
         "noModels": "Belum ada model dikonfigurasi",
         "account": "Akun",
+        "adminNote": "Catatan administrator",
         "accountSettings": "Pengaturan akun",
         "enabled": "Akun diaktifkan",
         "instances": "Instans",

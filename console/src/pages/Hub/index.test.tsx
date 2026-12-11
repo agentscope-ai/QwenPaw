@@ -86,6 +86,8 @@ vi.mock("../../api/modules/hub", async () => {
       updateSettings: vi.fn(),
       listRuntimes: vi.fn(),
       listUsers: vi.fn(),
+      createUser: vi.fn(),
+      updateUser: vi.fn(),
       listCredentials: vi.fn(),
       listAuditEvents: vi.fn(),
       startRuntime: vi.fn(),
@@ -119,6 +121,81 @@ describe("HubPage", () => {
     vi.mocked(hubApi.listDockerImagePulls).mockResolvedValue([]);
     vi.mocked(hubApi.listCredentials).mockResolvedValue(page());
     vi.mocked(hubApi.listAuditEvents).mockResolvedValue(page());
+  });
+
+  it("creates an account with an administrator note", async () => {
+    const member = hubUser({
+      user_id: "member-id",
+      username: "member",
+      role: "user",
+      admin_note: "Operations",
+    });
+    vi.mocked(hubApi.createUser).mockResolvedValue(member);
+    renderHubPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "hub.navigation.users" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "hub.governance.users.create",
+      }),
+    );
+    const create = within(
+      await screen.findByRole("dialog", { name: "hub.userForm.title" }),
+    );
+    fireEvent.change(create.getByLabelText("hub.userForm.username"), {
+      target: { value: "member" },
+    });
+    fireEvent.change(create.getByLabelText("hub.userForm.temporaryPassword"), {
+      target: { value: "temporary-password" },
+    });
+    fireEvent.change(create.getByLabelText("hub.governance.users.adminNote"), {
+      target: { value: "Operations" },
+    });
+    fireEvent.click(
+      create.getByRole("button", { name: "hub.userForm.submit" }),
+    );
+    await waitFor(() =>
+      expect(hubApi.createUser).toHaveBeenCalledWith(
+        "member",
+        "temporary-password",
+        "user",
+        "Operations",
+      ),
+    );
+  });
+
+  it("edits a private note from the member list", async () => {
+    vi.mocked(hubApi.listUsers).mockResolvedValue(
+      page([
+        hubUser({
+          user_id: "member-id",
+          username: "member",
+          role: "user",
+          admin_note: "Operations",
+        }),
+      ]),
+    );
+    renderHubPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "hub.navigation.users" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /member.*Operations/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("tab", { name: "hub.governance.users.account" }),
+    );
+    const detail = within(await screen.findByRole("dialog"));
+    const note = detail.getByLabelText("hub.governance.users.adminNote");
+    expect(note).toHaveValue("Operations");
+    fireEvent.change(note, { target: { value: "" } });
+    fireEvent.click(detail.getByRole("button", { name: "common.save" }));
+    await waitFor(() =>
+      expect(hubApi.updateUser).toHaveBeenCalledWith("member-id", {
+        admin_note: "",
+      }),
+    );
   });
 
   describe("logout navigation", () => {
