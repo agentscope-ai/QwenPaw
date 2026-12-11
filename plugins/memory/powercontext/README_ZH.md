@@ -73,20 +73,21 @@ Candidate。`artifact_replace` 必须使用读取时取得的 ETag，版本冲�
 
 ### 1. 启动 PowerContext 服务
 
-以下命令安装固定的 PowerContext v1.4.1 正式版，并启动新的本地服务：
+以下命令安装固定的 PowerContext v1.6.2 正式版，并启动新的本地服务：
 
 ```bash
-uv tool install "powercontext[cli,server]==1.4.1"
-POWERCONTEXT_HOME="$HOME/.powercontext-qwenpaw-1.4.1" powercontext server run
+uv tool install "powercontext[cli,server]==1.6.2"
+POWERCONTEXT_HOME="$HOME/.powercontext-qwenpaw-1.6.2" powercontext server run
 ```
 
 默认本地地址为 `http://127.0.0.1:8000`。QwenPaw 不会自动安装或启动 PowerContext 服务。
 
-PowerContext v1.4.1 的
-[发布说明](https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.4.1)
-介绍了 Server 迁移框架，并要求已有数据库具备针对具体目标发行物的已验收升级路径。
-执行迁移流程前，请确认当前后端和配置在支持范围内。本集成仅验证了新建 SQLite 数据库，
-未验证已有数据库升级。上述快速开始使用独立的 `POWERCONTEXT_HOME` 创建新数据库。
+PowerContext v1.6.2 的
+[发布说明](https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.6.2)
+要求已有数据库执行明确的兼容性检查和离线维护；安装默认值变化不会迁移数据。迁移前，
+请确认当前后端、配置和源版本具备到目标发行版的已验收升级路径。本集成仅验证了新建
+SQLite 数据库，未验证已有数据库升级。上述快速开始使用独立的 `POWERCONTEXT_HOME`
+创建新数据库。
 
 ### 2. 构建配置界面
 
@@ -192,7 +193,7 @@ qwenpaw plugin list
 
 ## 运行要求
 
-- 可访问的 PowerContext 服务；使用新数据库时，推荐 v1.4.1 正式版。
+- 可访问的 PowerContext 服务；使用新数据库时，推荐 v1.6.2 正式版。
 - QwenPaw 支持 memory backend 插件。
 - `requirements.txt` 中的 Python 包；QwenPaw 插件安装器会自动安装。
 
@@ -204,9 +205,9 @@ qwenpaw plugin list
 qwenpaw plugin install plugins/memory/powercontext --force
 ```
 
-已使用正式发布的 [PowerContext v1.4.1 包](https://pypi.org/project/powercontext/1.4.1/)，
-在全新、隔离的 SQLite 数据库上通过全部 13 项真实 HTTP 测试，测试服务关闭认证且未配置
-推理模型。256 项非集成插件测试和 6 项宿主 memory-backend 契约测试也全部通过。
+已使用正式发布的 [PowerContext v1.6.2 包](https://pypi.org/project/powercontext/1.6.2/)，
+在全新、隔离的 SQLite 数据库上通过全部 15 项真实 HTTP 测试，测试服务关闭认证且未配置
+推理模型。258 项非集成插件测试和 6 项宿主 memory-backend 契约测试也全部通过。
 该结果验证适配器与新建服务数据库的兼容性，不代表现有数据库迁移通过验收。
 
 其中 5 项插件测试通过受控 HTTP 故障服务运行真实的工作区记忆服务生命周期：作用域绑定
@@ -220,8 +221,11 @@ qwenpaw plugin install plugins/memory/powercontext --force
 
 当前服务版本的测试覆盖默认作用域创建与复用、显式作用域、记忆持久化与召回、七种 Artifact
 的创建/读取/列举/历史/替换、四种类型的搜索投影、作用域隔离、ETag 冲突，以及四类上下文
-组装结果的逐字节保留。这些测试通过真实 HTTP 和 SQLite 运行插件后端，不包含完整的
-Console 模型会话，也不包含 Candidate 审批、Skill 分发或 Handoff 生命周期操作。
+组装结果的逐字节保留。自定义组装检查覆盖分区子集和顺序、各分区条数限制、显示元数据、
+多字节内容，以及空分区配置不注入自动召回。Prompt 检查覆盖规范内容为空的自动模式
+修订；自定义 Prompt 指令需要配置推理 Provider，不在本次验收范围内。这些测试通过
+真实 HTTP 和 SQLite 运行插件后端，不包含完整的 Console 模型会话，也不包含
+Candidate 审批、Skill 分发或 Handoff 生命周期操作。
 
 运行 `pytest plugins/memory/powercontext/tests` 时，未设置 `POWERCONTEXT_TEST_URL`
 会跳过真实 HTTP 测试。要运行这些测试，请先启动独立、可丢弃且未启用认证的测试服务，再执行：

@@ -185,6 +185,11 @@ async def test_artifact_tools_create_read_search_and_history(
                 new_head["content"],
                 ensure_ascii=False,
             )
+        else:
+            # No inference provider is configured for this acceptance server.
+            # Auto Prompt revisions preserve the empty canonical content;
+            # this does not exercise custom instructions or model inference.
+            assert new_head["content"] == content
         if family in SEARCHABLE:
             fresh = _json_result(
                 await manager.artifact_search(family, updated_marker),
@@ -340,3 +345,74 @@ async def test_prepare_injects_four_families_with_exact_server_content(
         assert (
             len(block.hint.encode("utf-8")) <= search_config.max_context_bytes
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [False, True], ids=["ordered", "empty"])
+async def test_prepare_respects_configured_assembly(server, tmp_path, empty):
+    marker = "配置验收" + uuid.uuid4().hex
+    assembly = {
+        "format": "markdown",
+        "sections": (
+            []
+            if empty
+            else [
+                {"family": "memory", "limit": 1},
+                {"family": "profile", "limit": 1},
+            ]
+        ),
+        "show": ["recall_rank", "confidence"],
+    }
+    async with _running_manager(
+        server,
+        tmp_path / "host",
+        context_assembly=assembly,
+    ) as manager:
+        for family in ("profile", "topic-memory", "experience"):
+            _json_result(
+                await manager.artifact_create(
+                    family,
+                    _content(family, marker),
+                ),
+            )
+        memories = [f"{marker} first decision.", f"{marker} second decision."]
+        for text in memories:
+            _json_result(
+                await manager.artifact_create(
+                    "atomic-memory",
+                    {"kind": "decision", "text": text},
+                ),
+            )
+        raw = await server.post(
+            "/v1/context/prepare",
+            json={
+                "scope_id": manager._scope_id(),
+                "query": marker,
+                "max_bytes": 8000,
+                "assembly": assembly,
+            },
+        )
+        raw.raise_for_status()
+        prepared = raw.json()
+        result = await manager.prepare_context(marker, max_bytes=8000)
+        assert result.state == ToolResultState.SUCCESS
+        if empty:
+            assert prepared["status"] == "empty"
+            assert prepared["content"] is None
+            assert prepared["content_bytes"] == 0
+            assert _text(result) == ""
+            automatic = await manager.auto_memory_search(
+                [_message("user", marker)],
+            )
+            assert automatic is None
+        else:
+            content = _text(result)
+            assert content == prepared["content"]
+            assert len(content.encode("utf-8")) == prepared["content_bytes"]
+            assert len(content.encode("utf-8")) <= 8000
+            assert content.index("## Memory") < content.index("## Profile")
+            assert "## Topic Memory" not in content
+            assert "## Experience" not in content
+            assert sum(text in content for text in memories) == 1
+            assert "Recall rank:" in content
+            assert "Confidence:" in content

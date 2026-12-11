@@ -84,24 +84,25 @@ does not execute those lifecycle operations.
 
 ### 1. Start a PowerContext server
 
-Install the pinned PowerContext v1.4.1 release for a new local server:
+Install the pinned PowerContext v1.6.2 release for a new local server:
 
 ```bash
-uv tool install "powercontext[cli,server]==1.4.1"
-POWERCONTEXT_HOME="$HOME/.powercontext-qwenpaw-1.4.1" powercontext server run
+uv tool install "powercontext[cli,server]==1.6.2"
+POWERCONTEXT_HOME="$HOME/.powercontext-qwenpaw-1.6.2" powercontext server run
 ```
 
 The default local endpoint is `http://127.0.0.1:8000`. QwenPaw does not install
 or start the PowerContext server automatically.
 
-The PowerContext v1.4.1
-[release notes](https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.4.1)
-describe the Server migration framework and require an accepted upgrade path
-for the exact target artifact when upgrading an existing database. Check that
-your backend and configuration are covered before following the migration
-procedure. This integration has been validated against a fresh SQLite database
-only; existing-database upgrades have not been validated here. The quick-start
-example uses a separate `POWERCONTEXT_HOME` to create a new database.
+The PowerContext v1.6.2
+[release notes](https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.6.2)
+require explicit compatibility checks and offline maintenance for existing
+databases; changing installation defaults does not migrate data. Confirm that
+your backend, configuration, and source version have an accepted upgrade path
+to the target release before migration. This integration has been validated
+against a fresh SQLite database only; existing-database upgrades have not been
+validated here. The quick-start example uses a separate `POWERCONTEXT_HOME` to
+create a new database.
 
 ### 2. Build the configuration UI
 
@@ -223,7 +224,7 @@ server URL, token, and server availability in the QwenPaw logs.
 
 ## Requirements
 
-- A reachable PowerContext server; v1.4.1 is recommended for new databases.
+- A reachable PowerContext server; v1.6.2 is recommended for new databases.
 - QwenPaw with memory-backend plugin support.
 - The Python packages in `requirements.txt`; the plugin installer installs
   these automatically.
@@ -237,10 +238,10 @@ After changing the frontend, rebuild it and reinstall the plugin:
 qwenpaw plugin install plugins/memory/powercontext --force
 ```
 
-All 13 real HTTP tests passed against the published
-[PowerContext v1.4.1 package](https://pypi.org/project/powercontext/1.4.1/), using
+All 15 real HTTP tests passed against the published
+[PowerContext v1.6.2 package](https://pypi.org/project/powercontext/1.6.2/), using
 a fresh, isolated SQLite database with authentication and inference models
-disabled. The 256 non-integration plugin tests and six host memory-backend
+disabled. The 258 non-integration plugin tests and six host memory-backend
 contract tests also passed. This verifies adapter compatibility with a new
 server database, not migration of an existing database.
 
@@ -260,9 +261,13 @@ The current-server tests cover default Scope creation and reuse, explicit
 Scopes, memory persistence and recall, seven-family Artifact create/read/list/
 history/replace, four-family search projections, Scope isolation, ETag conflicts,
 and byte-for-byte preservation of prepared context containing the four configured
-families. These tests run the plugin backend over real HTTP with SQLite. They do
-not exercise a complete Console model conversation, Candidate approval, Skill
-distribution, or Handoff lifecycle operations.
+families. Custom assembly checks cover section subsets and order, per-section
+limits, displayed metadata, multibyte content, and empty sections suppressing
+automatic recall. Prompt checks cover Auto-mode revisions with empty canonical
+content; custom Prompt instructions require a configured inference provider and
+are not exercised here. These tests run the plugin backend over real HTTP with
+SQLite. They do not exercise a complete Console model conversation, Candidate
+approval, Skill distribution, or Handoff lifecycle operations.
 
 Running `pytest plugins/memory/powercontext/tests` skips the real HTTP tests
 unless `POWERCONTEXT_TEST_URL` is set. To run them, start a separate disposable

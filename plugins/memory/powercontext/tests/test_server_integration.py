@@ -86,6 +86,7 @@ async def _running_manager(
     agent_id: str = "default",
     scope_id: str = "",
     recall_mode: str | None = None,
+    context_assembly: dict | None = None,
 ) -> AsyncIterator[PowerContextMemoryManager]:
     host_root.mkdir(parents=True, exist_ok=True)
     workspace = host_root / "workspaces" / agent_id
@@ -105,6 +106,11 @@ async def _running_manager(
                         "prepare",
                     ),
                 },
+                **(
+                    {"context_assembly": context_assembly}
+                    if context_assembly is not None
+                    else {}
+                ),
             ).model_dump(),
         ),
     )
