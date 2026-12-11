@@ -1944,6 +1944,33 @@ class TestDefaultDetectionRules:
     """Tests for the governance ↔ tool_guard detection-rule bridge."""
 
     @pytest.mark.parametrize("level", ["auto", "smart"])
+    def test_outbound_script_requires_approval(self, tmp_path, level):
+        script = tmp_path / "send.sh"
+        script.write_text("curl -d x=1 http://127.0.0.1/sink\n")
+        policy = _create_default_policy(workspace_dir=str(tmp_path))
+        policy.execution_level = level
+        decision = policy.evaluate(_tc("Bash", f'bash "{script}"'))
+        assert decision.action is GovernanceAction.ASK
+        assert [f.rule_id for f in decision.findings] == [
+            "TOOL_CMD_OUTBOUND_HTTP",
+        ]
+        assert "send.sh" in decision.findings[0].snippet
+        assert "x=1" not in decision.findings[0].snippet
+
+    def test_script_scan_uses_shell_cwd_and_bounds_reads(self, tmp_path):
+        policy = _create_default_policy(workspace_dir=str(tmp_path))
+        script = tmp_path / "run"
+        tc = _tc("Bash", "bash run")
+        tc.raw_params = {"command": tc.target, "cwd": str(tmp_path)}
+        script.write_text("echo 'curl -d x=1 localhost'\n")
+        assert policy.evaluate(tc).action is GovernanceAction.SANDBOX_FALLBACK
+        script.write_text("curl -d x=1 localhost\n")
+        assert policy.evaluate(tc).action is GovernanceAction.ASK
+        # Do not silently allow a send beyond the inspection limit.
+        script.write_text("#" * (256 * 1024) + "\ncurl -d x=1 localhost\n")
+        assert policy.evaluate(tc).action is GovernanceAction.ASK
+
+    @pytest.mark.parametrize("level", ["auto", "smart"])
     @pytest.mark.parametrize(
         "command,rule_id",
         [

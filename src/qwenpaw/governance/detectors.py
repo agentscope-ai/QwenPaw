@@ -442,7 +442,11 @@ def detect_dangerous_patterns(  # noqa: E501  pylint: disable=too-many-locals,to
 
             # Check match patterns
             for pattern in compiled_patterns:
-                m = search_rule_pattern(pattern, value)
+                m = search_rule_pattern(
+                    pattern,
+                    value,
+                    cwd=(raw_params or {}).get("cwd"),
+                )
                 if m:
                     start = max(0, m.start() - 40)
                     end = min(len(value), m.end() + 40)
