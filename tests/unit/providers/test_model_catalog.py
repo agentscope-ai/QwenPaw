@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -844,3 +846,77 @@ def test_update_model_metadata_skips_invalid_remote_model_entry(
     model_ids = [model.id for model in dashscope.models]
     assert model_ids == [f"qwen-good"]
     assert dashscope.template_model_ids == [f"qwen-good"]
+
+
+def test_update_model_metadata_preserves_cache_when_all_remote_fields_invalid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invalid remote rows must not overwrite the previous good cache."""
+    cache_path = tmp_path / f"model_info.remote.json"
+    monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
+
+    good_payload = json.dumps(
+        {
+            f"zhipuai": {
+                f"models": {
+                    f"glm-5.9-preview": {
+                        f"limit": {f"context": 1_500_000, f"output": 131_072},
+                    },
+                },
+            },
+        },
+    ).encode(f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda _url, _timeout: good_payload,
+    )
+    model_catalog.update_model_metadata()
+
+    before_bytes = cache_path.read_bytes()
+    codingplan = ProviderManager().get_provider(f"zhipu-cn-codingplan")
+    assert codingplan is not None
+    assert codingplan.get_context_size(f"glm-5.9-preview") == 1_500_000
+
+    # Expire the cache so the next call fetches the broken remote payload.
+    expired = time.time() - (model_catalog.METADATA_REFRESH_INTERVAL + 60)
+    os.utime(cache_path, (expired, expired))
+
+    # Every remote field is invalid, while the IDs match packaged cards
+    # that carry documentation-backed fields such as thinking_control.
+    bad_payload = json.dumps(
+        {
+            f"anthropic": {
+                f"models": {
+                    f"claude-opus-5-5": {
+                        f"limit": {f"context": f"bad", f"output": 0},
+                        f"tool_call": f"yes",
+                        f"modalities": f"text",
+                        f"release_date": f"not-a-date",
+                    },
+                },
+            },
+            f"zhipuai": {
+                f"models": {
+                    f"glm-5.3": {
+                        f"limit": {f"context": 500, f"output": -1},
+                    },
+                },
+            },
+        },
+    ).encode(f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda _url, _timeout: bad_payload,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=f"Remote catalog contains no model limits",
+    ):
+        model_catalog.update_model_metadata()
+
+    assert cache_path.read_bytes() == before_bytes
+    assert codingplan.get_context_size(f"glm-5.9-preview") == 1_500_000

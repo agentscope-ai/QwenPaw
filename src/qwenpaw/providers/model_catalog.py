@@ -619,29 +619,30 @@ def update_model_metadata(timeout: float = 10) -> None:
                 value = limits.get(source)
                 if type(value) is int and value >= minimum:
                     fields[target] = value
+            if not fields:
+                continue
             provenance = _apply_documented_provenance(
                 documented.get(model_id),
                 fields,
             )
-            if fields:
-                try:
-                    model = ModelInfo(
-                        id=model_id,
-                        name=model_id,
-                        capability_provenance=provenance,
-                        **fields,
-                    )
-                except ValidationError as exc:
-                    logger.warning(
-                        f"Skipping invalid remote metadata for %s/%s: %s",
-                        key,
-                        model_id,
-                        exc,
-                    )
-                    continue
-                if row.get(f"family") in provider.template_families:
-                    template_ids.append(model_id)
-                models.append(model)
+            try:
+                model = ModelInfo(
+                    id=model_id,
+                    name=model_id,
+                    capability_provenance=provenance,
+                    **fields,
+                )
+            except ValidationError as exc:
+                logger.warning(
+                    f"Skipping invalid remote metadata for %s/%s: %s",
+                    key,
+                    model_id,
+                    exc,
+                )
+                continue
+            if row.get(f"family") in provider.template_families:
+                template_ids.append(model_id)
+            models.append(model)
         if models:
             providers[key] = provider.model_copy(
                 update={
