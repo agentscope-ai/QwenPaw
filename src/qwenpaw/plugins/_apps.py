@@ -598,21 +598,21 @@ class Services:  # pylint: disable=protected-access
 
             yield Event(object="response", status=outcome)
 
-        from .custody import stop_task
-        from ..app.sessions.runtime import RunRequest
+        from .custody import TASK_STOP_SECONDS
+        from ..app.sessions.runtime import (
+            RunRequest,
+            foreground_tool_cancellation,
+        )
+        from ..tool_calls import CancelReason
 
-        created, task = False, None
+        execution = None
 
         async def cleanup():
-            nonlocal task
-            if created:
-                if task is None:
-                    tasks = await workspace.sessions.snapshot_active_tasks(
-                        owner=self.plugin._instance,
-                    )
-                    task = tasks.get(run_id)
-                if task is not None:
-                    await stop_task(task, f"app task:{run_id}")
+            if execution is not None and not execution.events.closed:
+                cancel = execution.stop(CancelReason.SHUTDOWN)
+                await asyncio.wait_for(execution.wait(), TASK_STOP_SECONDS)
+                if cancel is not None:
+                    cancel.result()
 
         handle = self.plugin.resources._defer(cleanup, f"app task:{run_id}")
 
@@ -630,13 +630,20 @@ class Services:  # pylint: disable=protected-access
                     )
                 execution = workspace.sessions.start_if_idle(
                     run_id,
-                    RunRequest(None, produce, owner=self.plugin._instance),
+                    RunRequest(
+                        None,
+                        produce,
+                        owner=self.plugin._instance,
+                        cancel_tools=foreground_tool_cancellation(
+                            self.legacy._app_services,
+                            workspace,
+                            sid,
+                        ),
+                    ),
                 )
-                created = execution is not None
-                if created:
+                if execution is not None:
                     records[key] = status
-                    task = execution.task
-                    task.add_done_callback(finished)
+                    execution.task.add_done_callback(finished)
                 else:
                     finished()
                 ready.set()
@@ -644,7 +651,7 @@ class Services:  # pylint: disable=protected-access
             # Failed stops retain the registered handle and block replacement.
             await handle.close()
             finished()
-            if created:
+            if execution is not None:
                 records.pop(key, None)
             raise
         return records.get(key, status)
@@ -750,43 +757,26 @@ class Services:  # pylint: disable=protected-access
         return self.plugin._managed_stream(snapshots, "app task subscription")
 
     async def cancel_task(self, run_id, timeout):
-        workspace, chat = await self._owned_chat(run_id)
+        from ..tool_calls import CancelReason
 
-        async def stop():
-            from ..tool_calls import CancelReason
+        workspace, _ = await self._owned_chat(run_id)
 
-            target = workspace.sessions.begin_stop(run_id)
-            if target is None:
-                return False
-            coordinator = getattr(
-                self.legacy._app_services,
-                "tool_coordinator",
-                None,
-            )
-            try:
-                if coordinator is not None:
-                    await coordinator.cancel_running_for_session(
-                        chat.session_id,
-                        agent_id=self.legacy.agent_id,
-                        reason=CancelReason.USER,
-                        run_id=target.run_id,
-                    )
-            finally:
-                await workspace.sessions.request_stop(
-                    run_id,
-                    reason=CancelReason.USER.value,
-                    expected_run_id=target.run_id,
-                )
-            return True
+        target = workspace.sessions.begin_stop(run_id)
+        if target is None:
+            return CancelResult(False, True)
+        cleanup = target.stop(CancelReason.USER)
 
-        task = self.plugin.resources.task(stop(), f"cancel app task:{run_id}")
+        task = self.plugin.resources.task(
+            target.wait(),
+            f"cancel app task:{run_id}",
+        )
         done, _ = await asyncio.wait({task}, timeout=timeout)
         if not done:
             return CancelResult(True, False, True)
-        return CancelResult(
-            bool(task.result()),
-            await workspace.sessions.get_status(run_id) != "running",
-        )
+        task.result()
+        if cleanup is not None:
+            cleanup.result()
+        return CancelResult(True, True)
 
     def _owns_approval(self, pending):
         return (

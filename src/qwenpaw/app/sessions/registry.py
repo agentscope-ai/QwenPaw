@@ -151,21 +151,31 @@ class SessionRegistry:
             lock = self._writers[key] = asyncio.Lock()
         return lock
 
-    async def stream_direct(self, workspace, request, execute, wait_ready):
+    async def stream_direct(
+        self,
+        workspace,
+        request,
+        execute,
+        wait_ready,
+        cancel_tools=None,
+    ):
         """Register a direct caller with its existing chat and preserve typed output."""
         channel = getattr(request, "channel", "") or ""
+        session_id, user_id = request.session_id, request.user_id
         chat_id = None
-        if workspace.chat_manager:
-            chat_id = await workspace.chat_manager.get_chat_id_by_session(
-                request.session_id,
-                channel,
-                request.user_id,
-            )
-        key = chat_id or "direct:" + json.dumps(
-            [channel, request.user_id, request.session_id],
-        )
+        direct_key = "direct:" + json.dumps([channel, user_id, session_id])
         while True:
             await wait_ready()
+            if workspace.chat_manager:
+                resolved = await workspace.chat_manager.get_chat_id_by_session(
+                    session_id,
+                    channel,
+                    user_id,
+                )
+                if chat_id is not None and resolved != chat_id:
+                    raise RunUnavailableError("conversation no longer exists")
+                chat_id = resolved
+            key = chat_id or direct_key
             prior = self.active_run(key)
             if prior is None:
                 break
@@ -189,6 +199,7 @@ class SessionRegistry:
                 ),
                 steering=steerable,
                 replayable=chat_id is not None,
+                cancel_tools=cancel_tools,
             ),
         )
         events = run.events
@@ -217,7 +228,7 @@ class SessionRegistry:
                 reader.get_nowait()
                 reader.task_done()
             if not run.task.done():
-                run.cancel("direct caller closed")
+                run.stop(CancelReason.AGENT)
                 await run_async_to_completion(run.wait())
             if isinstance(run.error, Exception):
                 raise run.error
@@ -764,7 +775,7 @@ class SessionRegistry:
                 session = self._sessions.get(key)
                 if session and session.active:
                     self._cancel_reserved_input(session, session.active)
-                    session.active.cancel("chat_deleted")
+                    session.active.stop(CancelReason.AGENT)
             if runs:
                 await run_async_to_completion(
                     asyncio.gather(*(run.wait() for run in runs)),
@@ -1040,13 +1051,13 @@ class SessionRegistry:
         self,
         run_key,
         *,
-        reason="user",
+        reason=CancelReason.USER,
         expected_run_id=None,
     ):
         run = self.begin_stop(run_key, expected_run_id)
         if run is None:
             return False
-        run.cancel(reason)
+        run.stop(CancelReason(reason))
         await run.wait()
         return True
 
@@ -1059,7 +1070,7 @@ class SessionRegistry:
             work.receipt.status = "cancelled"
             session.pending.appendleft(work)
 
-    async def stop_owned_runs(self, owner, reason: str) -> None:
+    async def stop_owned_runs(self, owner, reason: CancelReason) -> None:
         """Cancel and join the workspace's runs and independent session writers."""
         runs = [
             session.active
@@ -1073,10 +1084,10 @@ class SessionRegistry:
         for session in self._active_sessions():
             if session.active.request.owner is owner:
                 self._cancel_reserved_input(session, session.active)
-                session.active.cancel(reason)
+                session.active.stop(reason)
         for task in writers:
             if not task.done() and not task.cancelling():
-                task.cancel(reason)
+                task.cancel(reason.value)
         await run_async_to_completion(
             asyncio.gather(
                 *(run.wait() for run in runs),

@@ -15,8 +15,9 @@ Provides access to QwenPaw capabilities via thin delegation:
 from __future__ import annotations
 
 import logging
+from contextlib import aclosing
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
@@ -233,22 +234,15 @@ class PawAppContext:
             channel: Channel name (defaults to context's channel)
             user_id: User ID (defaults to context's user_id)
         """
-        workspace = await self._get_workspace()
-        if workspace is None:
-            raise RuntimeError("No workspace available for chat")
-
-        chunks: List[Any] = []
-        async for event in self._stream_query(
-            workspace,
+        stream = self.chat_stream(
             message,
-            skill,
+            skill=skill,
             session_id=session_id,
-            channel=channel or self.channel,
-            user_id=user_id or self.user_id,
-        ):
-            chunks.append(event)
-
-        return ChatReply(chunks=chunks)
+            channel=channel,
+            user_id=user_id,
+        )
+        async with aclosing(stream):
+            return ChatReply(chunks=[event async for event in stream])
 
     async def chat_stream(
         self,
@@ -258,7 +252,7 @@ class PawAppContext:
         session_id: Optional[str] = None,
         channel: Optional[str] = None,
         user_id: Optional[str] = None,
-    ) -> AsyncIterator[Any]:
+    ) -> AsyncGenerator[Any, None]:
         """Stream chat responses (async generator).
 
         Args:
@@ -274,15 +268,34 @@ class PawAppContext:
                 "No workspace available for chat_stream",
             )
 
-        async for event in self._stream_query(
-            workspace,
-            message,
-            skill,
-            session_id=session_id,
-            channel=channel or self.channel,
-            user_id=user_id or self.user_id,
-        ):
-            yield event
+        if hasattr(workspace, "stream_query"):
+            from ..schemas import AgentRequest
+
+            sid = session_id or f"pawapp:{self.app_id}"
+            request = AgentRequest(
+                input=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": message},
+                        ],
+                    },
+                ],
+                session_id=sid,
+                user_id=user_id or self.user_id,
+                channel=channel or self.channel,
+                agent_id=self.agent_id or "default",
+            )
+            async with aclosing(workspace.stream_query(request)) as stream:
+                async for event in stream:
+                    yield event
+        else:
+            # Fallback: try direct agent call
+            logger.warning("Workspace has no stream_query; using fallback")
+            yield {
+                "type": "text",
+                "content": f"[PawApp ctx.chat fallback] {message}",
+            }
 
     async def get_session_history(
         self,
@@ -579,51 +592,6 @@ class PawAppContext:
             return await self._workspace_registry.get_agent(self.agent_id)
         except Exception:
             return None
-
-    async def _stream_query(
-        self,
-        workspace: Any,
-        message: str,
-        skill: Optional[str],
-        *,
-        session_id: Optional[str] = None,
-        channel: Optional[str] = None,
-        user_id: Optional[str] = None,
-    ) -> AsyncIterator[Any]:
-        """Internal: delegate to workspace's stream_query.
-
-        ``session_id`` overrides the default ``pawapp:{app_id}``
-        session key, allowing callers to isolate conversations
-        (e.g. per-issue in Kanban).
-        """
-        # pylint: disable=unused-argument
-        if hasattr(workspace, "stream_query"):
-            from ..schemas import AgentRequest
-
-            sid = session_id or f"pawapp:{self.app_id}"
-            request = AgentRequest(
-                input=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": message},
-                        ],
-                    },
-                ],
-                session_id=sid,
-                user_id=user_id or self.user_id,
-                channel=channel or self.channel,
-                agent_id=self.agent_id or "default",
-            )
-            async for event in workspace.stream_query(request):
-                yield event
-        else:
-            # Fallback: try direct agent call
-            logger.warning("Workspace has no stream_query; using fallback")
-            yield {
-                "type": "text",
-                "content": f"[PawApp ctx.chat fallback] {message}",
-            }
 
     # ─── Cached sub-objects ────────────────────────────────────────
 
