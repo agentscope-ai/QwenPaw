@@ -1412,6 +1412,10 @@ class QwenPawAgent(Agent):
             # tokens (M) exceeds the context (C); requests are never
             # truncated".
             ("max tokens", "exceeds the context"),
+            # Strata's prompt-only phrasing: "request exceeds the context
+            # window: prompt (N tokens) leaves no room to answer in the
+            # context (M); requests are never truncated".
+            ("exceeds the context window", "leaves no room to answer"),
         )
         return any(
             all(marker in error_str for marker in marker_group)

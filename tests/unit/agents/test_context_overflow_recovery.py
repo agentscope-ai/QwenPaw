@@ -147,6 +147,41 @@ async def test_context_overflow_forces_scroll_rebuilds_and_retries_once(
 
 
 @pytest.mark.asyncio
+async def test_strata_prompt_only_overflow_forces_scroll_rebuild_and_retry(
+    monkeypatch,
+):
+    calls = []
+
+    async def fake_call_model(self, messages, tools, tool_choice=None):
+        calls.append((messages, tools, tool_choice))
+        if len(calls) == 1:
+            raise _ContextOverflowError(
+                "Error code: 400 - request exceeds the context window: "
+                "prompt (262249 tokens) leaves no room to answer in the "
+                "context (262144); requests are never truncated",
+            )
+        return "ok"
+
+    monkeypatch.setattr(Agent, "_call_model", fake_call_model)
+    scroll = _ScrollManager(["compacted"])
+    agent = _agent(context_manager=scroll)
+
+    result = await agent._call_model(
+        messages=["system", "old-1", "old-2"],
+        tools=[{"name": "old-tool"}],
+        tool_choice="auto",
+    )
+
+    assert result == "ok"
+    assert len(scroll.calls) == 1
+    assert agent._prepare_model_input.await_count == 1
+    assert [messages for messages, _, _ in calls] == [
+        ["system", "old-1", "old-2"],
+        ["system", "compacted"],
+    ]
+
+
+@pytest.mark.asyncio
 async def test_context_overflow_retries_at_most_twice(monkeypatch):
     calls = 0
 
@@ -308,6 +343,23 @@ async def test_context_overflow_with_other_manager_does_not_retry(monkeypatch):
             "Error code: 400 - prompt (83000 tokens) + max tokens (32768) "
             "exceeds the context (131072); requests are never truncated",
             True,
+        ),
+        (
+            "Error code: 400 - request exceeds the context window: prompt "
+            "(262249 tokens) leaves no room to answer in the context "
+            "(262144); requests are never truncated",
+            True,
+        ),
+        (
+            "Error code: 500 - request exceeds the context window: prompt "
+            "(262249 tokens) leaves no room to answer in the context "
+            "(262144); requests are never truncated",
+            False,
+        ),
+        (
+            "Error code: 400 - request exceeds the context window; the "
+            "prompt was truncated to fit",
+            False,
         ),
         (
             "Error code: 400 - invalid tool schema; "

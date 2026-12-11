@@ -12,6 +12,11 @@ import pytest
 
 from qwenpaw.providers.model_error_policy import classify_model_error
 
+_STRATA_PROMPT_OVERFLOW = (
+    "request exceeds the context window: prompt (262249 tokens) leaves no "
+    "room to answer in the context (262144); requests are never truncated"
+)
+
 
 class HttpError(Exception):
     """Exception carrying a provider-style status code."""
@@ -106,6 +111,7 @@ def test_client_rate_limit_messages_allow_retry_and_fallback(
         "Invalid parameter: rate limit is not supported",
         "invalid tool schema; requests are never truncated",
         "payload exceeds the context",
+        "request exceeds the context window; the prompt was truncated to fit",
     ],
 )
 def test_unrelated_client_messages_remain_bad_request(message: str) -> None:
@@ -234,6 +240,76 @@ def test_context_overflow_does_not_fallback() -> None:
 )
 def test_gateway_context_overflow_is_classified(message: str) -> None:
     decision = classify_model_error(HttpError(400, message))
+
+    assert asdict(decision) == {
+        "kind": "context_overflow",
+        "status_code": 400,
+        "retryable": False,
+        "fallback_eligible": False,
+    }
+
+
+def test_prompt_only_context_overflow_is_classified() -> None:
+    decision = classify_model_error(HttpError(400, _STRATA_PROMPT_OVERFLOW))
+
+    assert asdict(decision) == {
+        "kind": "context_overflow",
+        "status_code": 400,
+        "retryable": False,
+        "fallback_eligible": False,
+    }
+
+
+def test_prompt_only_context_overflow_survives_wrapped_api_error() -> None:
+    request = httpx.Request(
+        "POST",
+        "https://example.invalid/v1/chat/completions",
+    )
+    payload = f"{{'error': {{'message': '{_STRATA_PROMPT_OVERFLOW}'}}}}"
+    error = openai.APIError(
+        f"Error code: 400 - {payload}",
+        request=request,
+        body=None,
+    )
+
+    decision = classify_model_error(error)
+
+    assert decision.kind == "context_overflow"
+    assert decision.retryable is False
+    assert decision.fallback_eligible is False
+
+
+async def test_prompt_only_context_overflow_survives_openai_status_error() -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": _STRATA_PROMPT_OVERFLOW,
+                },
+            },
+            request=request,
+        )
+
+    transport = httpx.MockTransport(_handler)
+    async with httpx.AsyncClient(
+        transport=transport,
+        trust_env=False,
+    ) as http_client:
+        client = openai.AsyncOpenAI(
+            api_key="dummy",
+            base_url="https://example.invalid/v1",
+            http_client=http_client,
+            max_retries=0,
+        )
+        with pytest.raises(openai.BadRequestError) as exc_info:
+            await client.chat.completions.create(
+                model="primary",
+                messages=[{"role": "user", "content": "hi"}],
+            )
+
+    decision = classify_model_error(exc_info.value)
 
     assert asdict(decision) == {
         "kind": "context_overflow",
