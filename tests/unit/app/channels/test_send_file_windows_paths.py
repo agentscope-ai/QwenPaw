@@ -28,6 +28,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -1142,6 +1143,229 @@ async def test_legacy_outbound_staging_dir_history_recovery_and_fallback(
         )
     assert f"Media file no longer exists" in caplog.text
     assert _extract_png_bytes(wire_fake) == []
+
+
+@pytest.mark.asyncio
+async def test_agent_order_freeze_then_format_recovers_outbound_staging_dir(
+    tmp_path,
+):
+    """Agent order (freeze -> format) recovers legacy staged dir images."""
+    ws = tmp_path / f"ws_agent_dir"
+    outside = tmp_path / f"outside_agent_dir"
+    ws.mkdir()
+    outside.mkdir()
+    img_bytes = _solid_png_bytes((190, 60, 140))
+    outside_img = outside / f"截图-规划.png"
+    outside_img.write_bytes(img_bytes)
+
+    ws_tok = current_workspace_dir.set(ws)
+    proj_tok = current_project_dir.set(None)
+    projs_tok = current_project_dirs.set(None)
+    try:
+        chunk = await send_file_to_user(str(outside_img))
+        assert chunk.state == ToolResultState.SUCCESS
+    finally:
+        current_project_dirs.reset(projs_tok)
+        current_project_dir.reset(proj_tok)
+        current_workspace_dir.reset(ws_tok)
+
+    staged_file = Path(
+        file_url_to_local_path(str(chunk.content[0].source.url)),
+    )
+    data_dir = staged_file.parent
+    entry_dir = data_dir.parent
+    state_file = entry_dir / f".state.json"
+
+    formatter_cls = mf._create_file_block_support_formatter(
+        OpenAIChatFormatter,
+    )
+    formatter = formatter_cls()
+
+    def _build_history(url: str) -> list[Msg]:
+        return [
+            Msg(name=f"user", role=f"user", content=[TextBlock(text=f"hi")]),
+            Msg(
+                name=f"assistant",
+                role=f"assistant",
+                content=[
+                    ToolCallBlock(
+                        id=f"c-agent-dir",
+                        name=f"send_file_to_user",
+                        input=f"{{}}",
+                    ),
+                    ToolResultBlock(
+                        id=f"c-agent-dir",
+                        name=f"send_file_to_user",
+                        output=[
+                            DataBlock(
+                                source=URLSource(
+                                    url=url,
+                                    media_type=f"image/png",
+                                ),
+                                name=f"截图-规划.png",
+                            ),
+                            TextBlock(text=f"File sent successfully."),
+                        ],
+                    ),
+                ],
+            ),
+        ]
+
+    def _extract_png_bytes(wire: list[dict]) -> list[bytes]:
+        out: list[bytes] = []
+        for msg in wire:
+            content = msg.get(f"content")
+            if isinstance(content, list):
+                for item in content:
+                    if (
+                        isinstance(item, dict)
+                        and item.get(f"type") == f"image_url"
+                    ):
+                        out.append(
+                            base64.b64decode(
+                                item[f"image_url"][f"url"].split(f",", 1)[1],
+                            ),
+                        )
+        return out
+
+    dir_urls = [
+        _path_to_file_url(str(data_dir)),
+        _path_to_file_url(str(entry_dir)),
+    ]
+    if os.name == f"nt":
+        posix_data_dir = str(data_dir.resolve()).replace(f"\\", f"/")
+        corrupted_dir_url = str(
+            URLSource(
+                url=f"file://?/{posix_data_dir}",
+                media_type=f"image/png",
+            ).url,
+        )
+        dir_urls.append(corrupted_dir_url)
+
+    # 1) Intact staged directory: freeze_local_images_async freezes exact PNG
+    # bytes (never replaced with text), and formatter.format() emits them.
+    for url in dir_urls:
+        history = _build_history(url)
+        frozen_count = await freeze_local_images_async(history)
+        assert frozen_count == 1
+        frozen_block = history[1].content[1].output[0]
+        assert isinstance(frozen_block, DataBlock)
+        assert base64.b64decode(frozen_block.source.data) == img_bytes
+        wire = await formatter.format(history)
+        assert _extract_png_bytes(wire) == [img_bytes]
+
+    # 2) Corrupt .state.json degrades cleanly to unavailable text block.
+    saved_state = state_file.read_text(encoding=f"utf-8")
+    state_file.write_text(f"{{corrupt", encoding=f"utf-8")
+    bad_history = _build_history(dir_urls[0])
+    await freeze_local_images_async(bad_history)
+    assert isinstance(bad_history[1].content[1].output[0], TextBlock)
+    assert f"Image unavailable" in bad_history[1].content[1].output[0].text
+    assert _extract_png_bytes(await formatter.format(bad_history)) == []
+
+    # 3) Deleted payload inside data/ dir also degrades to unavailable text.
+    state_file.write_text(saved_state, encoding=f"utf-8")
+    staged_file.unlink()
+    gone_history = _build_history(dir_urls[0])
+    await freeze_local_images_async(gone_history)
+    assert isinstance(gone_history[1].content[1].output[0], TextBlock)
+    assert f"Image unavailable" in gone_history[1].content[1].output[0].text
+    assert _extract_png_bytes(await formatter.format(gone_history)) == []
+
+
+@pytest.mark.asyncio
+async def test_format_text_outbound_staging_dir_reads_state_once_off_loop(
+    tmp_path,
+    monkeypatch,
+):
+    """format() reads .state.json once in worker thread, never on loop."""
+    ws = tmp_path / f"ws_text_stage"
+    outside = tmp_path / f"outside_text_stage"
+    ws.mkdir()
+    outside.mkdir()
+    outside_txt = outside / f"report.txt"
+    outside_txt.write_text(f"hello staged text", encoding=f"utf-8")
+
+    ws_tok = current_workspace_dir.set(ws)
+    proj_tok = current_project_dir.set(None)
+    projs_tok = current_project_dirs.set(None)
+    try:
+        chunk = await send_file_to_user(str(outside_txt))
+        assert chunk.state == ToolResultState.SUCCESS
+    finally:
+        current_project_dirs.reset(projs_tok)
+        current_project_dir.reset(proj_tok)
+        current_workspace_dir.reset(ws_tok)
+
+    staged_file = Path(
+        file_url_to_local_path(str(chunk.content[0].source.url)),
+    )
+    data_dir_url = _path_to_file_url(str(staged_file.parent))
+
+    read_tids: list[int] = []
+    orig_read_state = outbound_media_mod._read_state
+
+    def _spy_read_state(directory: Path) -> dict:
+        read_tids.append(threading.get_ident())
+        return orig_read_state(directory)
+
+    monkeypatch.setattr(outbound_media_mod, f"_read_state", _spy_read_state)
+
+    formatter_cls = mf._create_file_block_support_formatter(
+        OpenAIChatFormatter,
+    )
+    formatter = formatter_cls()
+    history = [
+        Msg(name=f"user", role=f"user", content=[TextBlock(text=f"hi")]),
+        Msg(
+            name=f"assistant",
+            role=f"assistant",
+            content=[
+                ToolCallBlock(
+                    id=f"c-txt-dir",
+                    name=f"send_file_to_user",
+                    input=f"{{}}",
+                ),
+                ToolResultBlock(
+                    id=f"c-txt-dir",
+                    name=f"send_file_to_user",
+                    output=[
+                        DataBlock(
+                            source=URLSource(
+                                url=data_dir_url,
+                                media_type=f"text/plain",
+                            ),
+                            name=f"report.txt",
+                        ),
+                        TextBlock(text=f"File sent successfully."),
+                    ],
+                ),
+            ],
+        ),
+    ]
+
+    loop_tid = threading.get_ident()
+    await formatter.format(history)
+    assert len(read_tids) == 1
+    assert loop_tid not in read_tids
+
+    # Direct _fixup_media_list -> _rewrite_local_media_urls pipeline rewrites
+    # the staging directory URL to .../report.txt with zero extra disk reads.
+    read_tids.clear()
+    block = DataBlock(
+        source=URLSource(url=data_dir_url, media_type=f"text/plain"),
+        name=f"report.txt",
+    )
+    resolved: dict[str, str] = {}
+    mf._fixup_media_list(
+        [block],
+        rewrite_local_urls=False,
+        resolved_local_paths=resolved,
+    )
+    assert len(read_tids) == 1
+    mf._rewrite_local_media_urls([block], resolved_local_paths=resolved)
+    assert len(read_tids) == 1
+    assert str(block.source.url).endswith(f"/report.txt")
 
 
 # ---------------------------------------------------------------------------

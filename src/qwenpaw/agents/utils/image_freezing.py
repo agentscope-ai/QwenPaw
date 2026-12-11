@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 from io import BytesIO
+import os
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,8 @@ from PIL import Image, UnidentifiedImageError
 from ...app.channels.utils import file_url_to_local_path
 from ...providers.capping_formatter import MAX_INLINE_MEDIA_BYTES
 from ...utils.io_utils import run_sync_io
+from ...utils.media_paths import to_windows_extended_path
+from ...utils.outbound_media import resolve_outbound_staging_dir
 
 _NATIVE_IMAGE_MEDIA_TYPES = frozenset(
     {
@@ -68,9 +71,20 @@ def _local_path_from_url(url: str) -> Path | None:
     local = file_url_to_local_path(url)
     if not local:
         return None
-    if local.startswith((f"\\\\?\\", f"//?/")):
-        return Path(local)
-    return Path(local).expanduser()
+    path = (
+        Path(local)
+        if local.startswith((f"\\\\?\\", f"//?/"))
+        else Path(local).expanduser()
+    )
+    if os.name == f"nt" and not path.exists():
+        extended = Path(to_windows_extended_path(str(path)))
+        if extended != path and extended.exists():
+            path = extended
+    if path.is_dir():
+        recovered = resolve_outbound_staging_dir(path)
+        if recovered is not None:
+            return recovered
+    return path
 
 
 def freeze_image_bytes(

@@ -122,6 +122,36 @@ def _read_state(directory: Path) -> dict:
     return state
 
 
+def resolve_outbound_staging_dir(dir_path: Path | str) -> Path | None:
+    """Recover staged payload file for a legacy outbound directory path."""
+    candidate = _openable_path(Path(dir_path))
+    if candidate.is_symlink() or not candidate.is_dir():
+        return None
+    entry_dir = candidate.parent if candidate.name == f"data" else candidate
+    if (
+        entry_dir.is_symlink()
+        or not re.fullmatch(r"[0-9a-f]{32}", entry_dir.name)
+        or entry_dir.parent.name != f"outbound"
+        or entry_dir.parent.parent.name != f"media"
+    ):
+        return None
+    try:
+        state = _read_state(entry_dir)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    data_dir = entry_dir / f"data"
+    if os.name == f"nt" and windows_path_requires_verbatim(str(data_dir)):
+        data_dir = Path(to_windows_extended_path(str(data_dir)))
+    if data_dir.is_symlink():
+        return None
+    payload = data_dir / state[f"name"]
+    if os.name == f"nt" and windows_path_requires_verbatim(str(payload)):
+        payload = Path(to_windows_extended_path(str(payload)))
+    if payload.is_symlink() or not payload.is_file():
+        return None
+    return payload
+
+
 def _remove(directory: Path, name: str) -> None:
     # Remove only our known files, never recursively sweep workspace media.
     directory = _win_io_dir_for_target(directory, directory / f"data" / name)
