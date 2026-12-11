@@ -61,7 +61,11 @@ from .reme_reranker import (
     rerank_and_cap_response,
     rerank_search_results,
 )
-from .reme_tags import MAX_MEMORY_TAG_QUERY_LENGTH, list_tag_files
+from .reme_tags import (
+    MAX_MEMORY_TAG_QUERY_LENGTH,
+    TagIndexUnavailableError,
+    list_tag_files,
+)
 from ..model_factory import create_model_and_formatter_async
 from ...app.inbox_store import append_event as append_inbox_event
 from ...app.crons.contracts import ServiceCronJob
@@ -1173,6 +1177,16 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             actions.update(deepcopy(_HOST_MEMORY_ACTIONS))
             return actions
 
+    @staticmethod
+    def _require_healthy_tag_index(reme: Any) -> None:
+        """Raise the dedicated error ReMe's list_tags job does not raise."""
+        store = reme.context.components["file_store"]["default"]
+        index = store.require_tag_index()
+        if not index.is_healthy:
+            raise TagIndexUnavailableError(
+                "Memory tag index is unavailable",
+            )
+
     async def run_action(
         self,
         action: str,
@@ -1203,14 +1217,32 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                     success=True,
                     answer=await list_tag_files(reme, **kwargs),
                 )
+            if action == "list_tags":
+                # ReMe 0.4.2.0 raises a plain RuntimeError from the tag index,
+                # so the route answered the list view with the old flat 503
+                # while the file view already carried the structured detail.
+                # Fail both entry points through the same dedicated error.
+                self._require_healthy_tag_index(reme)
             if action not in {"reindex", "undo_reindex"}:
-                return await self._run_reme_job(
-                    action,
-                    needs_llm=action in _REME_LLM_ACTIONS,
-                    raise_on_error=True,
-                    lifecycle_locked=True,
-                    **kwargs,
-                )
+                try:
+                    return await self._run_reme_job(
+                        action,
+                        needs_llm=action in _REME_LLM_ACTIONS,
+                        raise_on_error=True,
+                        lifecycle_locked=True,
+                        **kwargs,
+                    )
+                except RuntimeError as exc:
+                    message = str(exc).lower()
+                    if (
+                        action == "list_tags"
+                        and "tag index" in message
+                        and "unavailable" in message
+                    ):
+                        # The index can turn unhealthy between the check above
+                        # and the job; keep the same structured answer.
+                        raise TagIndexUnavailableError(str(exc)) from exc
+                    raise
 
         # Host-managed actions acquire the exclusive lifecycle lock and must
         # therefore run after releasing the ordinary ReMe job lease.

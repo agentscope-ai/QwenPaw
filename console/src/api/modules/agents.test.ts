@@ -109,6 +109,15 @@ describe("agentsApi", () => {
       },
     );
 
+    await agentsApi.rebuildMemoryIndex("a1", "tag");
+    expect(request).toHaveBeenCalledWith(
+      "/agents/a1/memory/reindex?scope=tag",
+      {
+        method: "POST",
+        timeout: 10 * 60 * 1000,
+      },
+    );
+
     await agentsApi.undoEmbeddingReindex("a1");
     expect(request).toHaveBeenLastCalledWith("/agents/a1/memory/reindex/undo", {
       method: "POST",
