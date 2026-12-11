@@ -26,7 +26,7 @@ from .codec import (
     _run_in_thread,
     session_id,
 )
-from .media import OneBotInboundMedia, is_path_within_roots
+from .media import OneBotInboundMedia
 
 logger = logging.getLogger(__name__)
 
@@ -1033,9 +1033,10 @@ class OneBotPlatform:
                 local_text = file_url_to_local_path(ref)
                 if local_text:
                     path = Path(local_text).expanduser()
-                    if (
-                        path.is_absolute() or path.is_file()
-                    ) and not is_path_within_roots(path, self._roots):
+                    if (path.is_absolute() or path.is_file()) and not any(
+                        path.resolve().is_relative_to(root)
+                        for root in self._roots
+                    ):
                         raise OneBotPlatformError("MEDIA_PATH_UNAUTHORIZED")
                 ref = await _normalize_media_ref(
                     ref,

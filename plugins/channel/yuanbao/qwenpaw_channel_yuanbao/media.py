@@ -29,30 +29,6 @@ from qwenpaw.app.channels.utils import (
     parse_data_url_async,
 )
 
-try:
-    from qwenpaw.app.channels.utils import is_path_within_roots
-except ImportError:
-
-    def _strip_win_verbatim(value: str) -> str:
-        if value[:8].casefold() in (f"\\\\?\\unc\\", f"//?/unc/"):
-            prefix = f"\\\\" if value.startswith(f"\\\\") else f"//"
-            return f"{prefix}{value[8:]}"
-        if value.startswith((f"\\\\?\\", f"//?/")):
-            rest = value[4:]
-            if len(rest) >= 3 and rest[0].isalpha() and rest[1] == f":":
-                return rest
-        return value
-
-    def is_path_within_roots(path, roots):
-        resolved = Path(_strip_win_verbatim(str(Path(path).resolve())))
-        return any(
-            resolved.is_relative_to(
-                Path(_strip_win_verbatim(str(Path(root).resolve()))),
-            )
-            for root in roots
-        )
-
-
 logger = logging.getLogger(__name__)
 
 UPLOAD_INFO_PATH = "/api/resource/genUploadInfo"
@@ -422,7 +398,7 @@ def _read_local_media(value, allowed_roots):
             (
                 Path(r).resolve()
                 for r in allowed_roots
-                if is_path_within_roots(path, (r,))
+                if path.is_relative_to(Path(r).resolve())
             ),
             None,
         )

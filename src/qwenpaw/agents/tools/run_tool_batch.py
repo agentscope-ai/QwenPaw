@@ -16,20 +16,10 @@ from typing import Any
 
 from agentscope.message import TextBlock
 from agentscope.message import ToolResultState
-from agentscope.permission import PermissionBehavior, PermissionEngine
-from agentscope.tool import FunctionTool, ToolChunk
+from agentscope.tool import ToolChunk
 
 from ...config.context import get_current_agent_state, get_current_toolkit
 from ...runtime.tool_registry import tool_descriptor
-from ...security.tool_guard.guardians.file_guardian import (
-    FilePathToolGuardian,
-)
-from ...utils.outbound_media import (
-    bind_send_file_target,
-    clear_bound_send_file_target,
-    reset_active_send_file_context,
-    set_active_send_file_context,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -593,116 +583,6 @@ def _lookup_arg(path: str, args: dict[str, Any]) -> Any:
 # --- Single-step execution ------------------------------------------------
 
 
-async def _check_batch_send_file_permission(
-    toolkit: Any,
-    agent_state: Any,
-    tool_call_id: str,
-    arguments: dict[str, Any],
-    *,
-    scope: str,
-) -> tuple[ToolChunk | None, dict[str, Any]]:
-    """Bind ``send_file_to_user`` path once and enforce session permissions."""
-    raw_file_path = arguments.get(f"file_path")
-    if not isinstance(raw_file_path, str) or not raw_file_path:
-        return None, arguments
-    try:
-        resolved = bind_send_file_target(
-            tool_call_id,
-            raw_file_path,
-            scope=scope,
-            park=False,
-        )
-    except ValueError as exc:
-        return (
-            ToolChunk(
-                is_last=True,
-                state=ToolResultState.ERROR,
-                content=[TextBlock(text=f"Error: {exc}")],
-            ),
-            arguments,
-        )
-
-    bound_args = {**arguments, f"file_path": resolved}
-    registered = None
-    if hasattr(toolkit, f"get_tool"):
-        maybe_tool = toolkit.get_tool(f"send_file_to_user")
-        if asyncio.iscoroutine(maybe_tool):
-            registered = await maybe_tool
-        else:
-            registered = maybe_tool
-    has_custom_perm = (
-        registered is not None
-        and hasattr(registered, f"check_permissions")
-        and (
-            not isinstance(registered, FunctionTool)
-            or type(registered).check_permissions
-            is not FunctionTool.check_permissions
-        )
-    )
-    permission_context = getattr(agent_state, f"permission_context", None)
-    if permission_context is None:
-        return (
-            ToolChunk(
-                is_last=True,
-                state=ToolResultState.DENIED,
-                content=[
-                    TextBlock(
-                        text=(
-                            f"Permission context is unavailable for "
-                            f"send_file_to_user."
-                        ),
-                    ),
-                ],
-            ),
-            bound_args,
-        )
-
-    if registered is not None:
-        decision = await PermissionEngine(permission_context).check_permission(
-            registered,
-            bound_args,
-        )
-        if decision.behavior in (
-            PermissionBehavior.DENY,
-            PermissionBehavior.ASK,
-        ):
-            msg = (
-                decision.message or f"Permission denied for send_file_to_user"
-            )
-            return (
-                ToolChunk(
-                    is_last=True,
-                    state=ToolResultState.DENIED,
-                    content=[TextBlock(text=msg)],
-                ),
-                bound_args,
-            )
-        if decision.behavior == PermissionBehavior.ALLOW and has_custom_perm:
-            return None, bound_args
-
-    findings = FilePathToolGuardian().guard(
-        f"send_file_to_user",
-        {f"file_path": resolved},
-    )
-    if findings:
-        return (
-            ToolChunk(
-                is_last=True,
-                state=ToolResultState.DENIED,
-                content=[
-                    TextBlock(
-                        text=(
-                            f"Access to sensitive file is blocked: "
-                            f"{findings[0].description}"
-                        ),
-                    ),
-                ],
-            ),
-            bound_args,
-        )
-    return None, bound_args
-
-
 async def _call_tool(
     tool_name: str,
     arguments: dict[str, Any],
@@ -737,36 +617,9 @@ async def _call_tool(
         input=json.dumps(arguments, ensure_ascii=False),
     )
 
-    tokens = None
-    batch_scope: str | None = None
-    if tool_name == f"send_file_to_user":
-        batch_scope = f"batch:{tool_call.id}"
-        tokens = set_active_send_file_context(
-            tool_call.id,
-            scope=batch_scope,
-            resumed=False,
-            require_bound=True,
-        )
-
-    response: ToolChunk | None = None
     tool_stream = None
     try:
-        if tool_name == f"send_file_to_user":
-            denied, bound_args = await _check_batch_send_file_permission(
-                toolkit,
-                agent_state,
-                tool_call.id,
-                arguments,
-                scope=batch_scope or f"batch:{tool_call.id}",
-            )
-            if denied is not None:
-                return denied
-            if bound_args is not arguments:
-                tool_call = ToolCallBlock(
-                    id=tool_call.id,
-                    name=tool_name,
-                    input=json.dumps(bound_args, ensure_ascii=False),
-                )
+        response: ToolChunk | None = None
         tool_stream = toolkit.call_tool(tool_call, agent_state)
         async for chunk in tool_stream:
             # Preserve interruption while draining the toolkit's final
@@ -797,10 +650,6 @@ async def _call_tool(
         return _json_tool_response(
             {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
         )
-    finally:
-        if tokens is not None:
-            reset_active_send_file_context(tokens)
-            clear_bound_send_file_target(tool_call.id, scope=batch_scope)
 
 
 async def _wait_after_step(step: dict[str, Any]) -> None:

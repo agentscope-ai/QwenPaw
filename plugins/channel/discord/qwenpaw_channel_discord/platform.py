@@ -18,31 +18,6 @@ from qwenpaw.app.channels.utils import (
     file_url_to_local_path,
     materialize_data_url,
 )
-
-try:
-    from qwenpaw.app.channels.utils import is_path_within_roots
-except ImportError:
-
-    def _strip_win_verbatim(value: str) -> str:
-        if value[:8].casefold() in (f"\\\\?\\unc\\", f"//?/unc/"):
-            prefix = f"\\\\" if value.startswith(f"\\\\") else f"//"
-            return f"{prefix}{value[8:]}"
-        if value.startswith((f"\\\\?\\", f"//?/")):
-            rest = value[4:]
-            if len(rest) >= 3 and rest[0].isalpha() and rest[1] == f":":
-                return rest
-        return value
-
-    def is_path_within_roots(path, roots):
-        resolved = Path(_strip_win_verbatim(str(Path(path).resolve())))
-        return any(
-            resolved.is_relative_to(
-                Path(_strip_win_verbatim(str(Path(root).resolve()))),
-            )
-            for root in roots
-        )
-
-
 from .formatting import (
     build_stream_display_text,
     chunk_text,
@@ -434,7 +409,7 @@ class DiscordPlatform:
         roots = [self._media_dir.resolve()]
         if self.config.get("workspace_dir"):
             roots.append(Path(self.config["workspace_dir"]).resolve())
-        if not is_path_within_roots(path, roots):
+        if not any(path.resolve().is_relative_to(root) for root in roots):
             raise DiscordDeliveryError("MEDIA_PATH_UNAUTHORIZED")
 
     async def _send_file(self, target, path, filename=None):

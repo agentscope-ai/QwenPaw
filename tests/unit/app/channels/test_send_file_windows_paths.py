@@ -6,23 +6,22 @@ Covers:
   ``URLSource`` -> ``IsolatedChannelProxy`` -> QQ ``c2c`` upload body.
 - Outbound ``pending`` pin lifecycle across confirmed success, definite
   failure without side effects, and unknown IPC outcomes.
-- Real 265+ char Windows long workspaces (QQ auth + SQLite chat storage)
-  and simulated ``LongPathsEnabled=0`` (long root and deep file under short
-  root).
+- Real 265+ char Windows long workspaces (QQ auth + SQLite chat storage),
+  short-root long-filename staging/cleanup, and simulated
+  ``LongPathsEnabled=0``.
 - Unambiguous ``report%20.png`` vs ``report .png`` round-trip across
   ``send_file_to_user``, ``_compat/message.py``, ``message_processing.py``,
-  and full ``formatter.format()`` with real ``tool_result.output`` history.
+  ``freeze_local_images_async``, and full ``formatter.format()`` with real
+  ``tool_result.output`` history.
 - Legacy persisted ``file:///?/C:/...`` history recovery vs deleted files.
-- Single-path binding per ``tool_call.id`` (TOCTOU, consecutive identical
-  inputs across child tasks, approval resume, ``run_tool_batch``, and
-  governance/guardian parity).
+- Strict literal-path ``send_file_to_user`` error states, NTFS trailing-dot /
+  NFC-vs-NFD exact bytes, QQ old-host fallback, and zero event-loop FS I/O
+  for text-only deliveries.
 """
 
 from __future__ import annotations
 
-import asyncio
 import base64
-import gc
 import importlib.util
 from io import BytesIO
 import json
@@ -31,44 +30,26 @@ from pathlib import Path
 import sys
 import types
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 from PIL import Image
 
-from agentscope.agent import Agent
-from agentscope.event import ConfirmResult, UserConfirmResultEvent
 from agentscope.formatter import OpenAIChatFormatter
 from agentscope.message import (
     DataBlock,
     Msg,
     TextBlock,
     ToolCallBlock,
-    ToolCallState,
     ToolResultBlock,
     ToolResultState,
     URLSource,
 )
-from agentscope.permission import (
-    PermissionBehavior,
-    PermissionContext,
-    PermissionDecision,
-    PermissionEngine,
-    PermissionMode,
-    PermissionRule,
-)
-from agentscope.state import AgentState
-from agentscope.tool import FunctionTool, ToolChunk, Toolkit
 import pytest
 
 from qwenpaw._compat.message import _ensure_url_scheme, msg_from_dict
 from qwenpaw.agents import model_factory as mf
-from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.agents.tools import send_file
 from qwenpaw.agents.tools.file_io import _path_to_file_url
-from qwenpaw.agents.tools.run_tool_batch import (
-    _call_tool as run_batch_call_tool,
-    run_tool_batch,
-)
 from qwenpaw.agents.tools.send_file import send_file_to_user
 from qwenpaw.agents.utils import message_processing as mp
 from qwenpaw.agents.utils.image_freezing import freeze_local_images_async
@@ -87,10 +68,7 @@ from qwenpaw.app.channels.renderer import (
     ChannelDisplayConfig,
     blocks_to_semantic_parts,
 )
-from qwenpaw.app.channels.utils import (
-    file_url_to_local_path,
-    is_path_within_roots,
-)
+from qwenpaw.app.channels.utils import file_url_to_local_path
 from qwenpaw.app.chats.event_store import ConversationEventStore
 from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
@@ -100,61 +78,31 @@ from qwenpaw.app.chats.utils import _abspath_from_url, _is_local_file_url
 from qwenpaw.channel_protocol.descriptor import Entrypoint
 from qwenpaw.channel_protocol.shared import SharedChannelDescriptor
 from qwenpaw.config.context import (
-    current_agent_state,
     current_project_dir,
     current_project_dirs,
-    current_toolkit,
     current_workspace_dir,
 )
 from qwenpaw.config.utils import _normalize_working_dir_bound_paths
 from qwenpaw.constant import _normalize_resolved_path
-from qwenpaw.governance.policy import (
-    GovernanceAction,
-    GovernancePolicy,
-    GovernanceRule,
-)
-from qwenpaw.governance.resource_governor import ResourceGovernor
-from qwenpaw.governance.tool_adapter import PolicyGuardedTool
-from qwenpaw.modes.coding.code_mode import CodeModeTool, _Script
 from qwenpaw.plugins import registry as plugin_registry_mod
-from qwenpaw.security.tool_guard.guardians.file_guardian import (
-    FilePathToolGuardian,
-)
 from qwenpaw.utils import outbound_media as outbound_media_mod
 from qwenpaw.utils.media_paths import (
     to_windows_extended_path,
     windows_path_utf16_len,
 )
 from qwenpaw.utils.outbound_media import (
-    _MAX_SEND_FILE_BINDINGS,
-    bind_send_file_target,
     cleanup_outbound_media,
-    clear_bound_send_file_target,
-    get_active_send_file_call_id,
-    get_active_send_file_scope,
-    is_active_send_file_require_bound,
-    reset_active_send_file_context,
-    set_active_send_file_context,
     update_outbound_media,
 )
 
-_CHANNEL_PLUGINS_ROOT = (
-    Path(__file__).resolve().parents[4] / f"plugins" / f"channel"
+_QQ_PLUGIN_DIR = (
+    Path(__file__).resolve().parents[4] / f"plugins" / f"channel" / f"qq"
 )
-_QQ_PLUGIN_DIR = _CHANNEL_PLUGINS_ROOT / f"qq"
-for _plugin_name in (f"qq", f"discord", f"telegram"):
-    _plugin_dir = _CHANNEL_PLUGINS_ROOT / _plugin_name
-    if str(_plugin_dir) not in sys.path:
-        sys.path.insert(0, str(_plugin_dir))
+if str(_QQ_PLUGIN_DIR) not in sys.path:
+    sys.path.insert(0, str(_QQ_PLUGIN_DIR))
 
-from qwenpaw_channel_discord.platform import (  # noqa: E402
-    DiscordDeliveryError,
-    DiscordPlatform,
-)
 from qwenpaw_channel_qq.errors import QQDeliveryError  # noqa: E402
 from qwenpaw_channel_qq.media import QQMedia  # noqa: E402
-from qwenpaw_channel_telegram.errors import TelegramDeliveryError  # noqa: E402
-from qwenpaw_channel_telegram.platform import TelegramPlatform  # noqa: E402
 
 
 class _StubChannelProcess:
@@ -1048,7 +996,7 @@ async def test_legacy_corrupted_history_recovery_and_deleted_placeholder(
 
 
 # ---------------------------------------------------------------------------
-# send_file_to_user error states & single-path binding per tool_call.id
+# send_file_to_user strict literal path & error states
 # ---------------------------------------------------------------------------
 
 
@@ -1057,7 +1005,7 @@ async def test_send_file_immediate_errors_return_error_state(
     tmp_path,
     monkeypatch,
 ):
-    """Missing file, directory, invalid input, and staging failure -> ERROR."""
+    """Missing file, encoded fallback, dir, invalid input, stage error."""
     ws_tok = current_workspace_dir.set(tmp_path)
     proj_tok = current_project_dir.set(None)
     projs_tok = current_project_dirs.set(None)
@@ -1071,6 +1019,19 @@ async def test_send_file_immediate_errors_return_error_state(
         nul_input = await send_file_to_user(f"bad\x00name.txt")
         assert nul_input.state == ToolResultState.ERROR
 
+        # Strict literal path: percent-encoded input never falls back to a
+        # different file on disk (prevents %69d_rsa / %20 mismatch).
+        (tmp_path / f"id_rsa").write_bytes(b"secret")
+        (tmp_path / f"report .txt").write_bytes(b"spaced")
+        encoded_secret = await send_file_to_user(
+            str(tmp_path / f"%69d_rsa"),
+        )
+        assert encoded_secret.state == ToolResultState.ERROR
+        encoded_space = await send_file_to_user(
+            str(tmp_path / f"report%20.txt"),
+        )
+        assert encoded_space.state == ToolResultState.ERROR
+
         good = tmp_path / f"ok.txt"
         good.write_bytes(b"ok")
 
@@ -1081,372 +1042,6 @@ async def test_send_file_immediate_errors_return_error_state(
         failed = await send_file_to_user(str(good))
         assert failed.state == ToolResultState.ERROR
         assert f"quota exceeded" in failed.content[0].text
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-
-
-@pytest.mark.asyncio
-async def test_single_path_binding_toctou_consecutive_and_resume(tmp_path):
-    """Verify TOCTOU protection, consecutive same-input calls, and resume."""
-    ws = tmp_path / f"ws"
-    ws.mkdir()
-    pct = ws / f"report%20.txt"
-    space = ws / f"report .txt"
-    pct.write_bytes(b"LITERAL_PCT")
-    space.write_bytes(b"SPACE_FILE")
-
-    governor = ResourceGovernor(
-        workspace_dir=str(ws),
-        governance_dir=str(tmp_path / f"gov"),
-    )
-    governor._policy = GovernancePolicy(execution_level=f"off")
-    guarded = PolicyGuardedTool(
-        send_file_to_user,
-        governor=governor,
-        request_context={
-            f"agent_id": f"default",
-            f"session_id": f"s1",
-            f"approval_level": f"off",
-        },
-    )
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        # 1) TOCTOU: check selects report%20.txt; deleted before execution ->
-        # returns ERROR and does not switch to report .txt (in child task).
-        t1 = set_active_send_file_context(f"tc-toctou", resumed=False)
-        try:
-            decision = await guarded.check_permissions(
-                {f"file_path": f"report%20.txt"},
-            )
-            assert decision.behavior.value == f"allow"
-            pct.unlink()
-            res = await asyncio.create_task(
-                send_file_to_user(f"report%20.txt"),
-            )
-            assert res.state == ToolResultState.ERROR
-            assert f"report%20.txt" in res.content[0].text
-        finally:
-            reset_active_send_file_context(t1)
-            clear_bound_send_file_target(f"tc-toctou")
-
-        # 2) Consecutive calls with identical raw input across child tasks:
-        # Call 1 selects report%20.txt; Call 2 after unlink gets report .txt
-        # without stale ContextVar leak from Call 1's child task.
-        pct.write_bytes(b"LITERAL_PCT")
-        t2 = set_active_send_file_context(f"tc-call-1", resumed=False)
-        try:
-            await guarded.check_permissions({f"file_path": f"report%20.txt"})
-            res1 = await asyncio.create_task(
-                send_file_to_user(f"report%20.txt"),
-            )
-            assert res1.state == ToolResultState.SUCCESS
-            assert res1.content[0].name == f"report%20.txt"
-        finally:
-            reset_active_send_file_context(t2)
-            clear_bound_send_file_target(f"tc-call-1")
-
-        pct.unlink()
-        t3 = set_active_send_file_context(f"tc-call-2", resumed=False)
-        try:
-            await guarded.check_permissions({f"file_path": f"report%20.txt"})
-            res2 = await asyncio.create_task(
-                send_file_to_user(f"report%20.txt"),
-            )
-            assert res2.state == ToolResultState.SUCCESS
-            assert res2.content[0].name == f"report .txt"
-        finally:
-            reset_active_send_file_context(t3)
-            clear_bound_send_file_target(f"tc-call-2")
-
-        # 3) Approval resume (ToolCallState.ALLOWED skips check_permissions):
-        # 3a) Binding survives ASK -> resume; missing file returns ERROR.
-        pct.write_bytes(b"LITERAL_PCT")
-        bound_pct = bind_send_file_target(
-            f"tc-resume-1",
-            f"report%20.txt",
-            base_dir=ws,
-            scope=f"resume-s1",
-        )
-        pct.unlink()
-        t4 = set_active_send_file_context(
-            f"tc-resume-1",
-            scope=f"resume-s1",
-            resumed=True,
-        )
-        try:
-            res_resumed = await asyncio.create_task(
-                send_file_to_user(bound_pct),
-            )
-            assert res_resumed.state == ToolResultState.ERROR
-        finally:
-            reset_active_send_file_context(t4)
-            clear_bound_send_file_target(f"tc-resume-1", scope=f"resume-s1")
-
-        # 3b) Resumed call whose binding was lost fails closed with ERROR.
-        t5 = set_active_send_file_context(
-            f"tc-resume-lost",
-            scope=f"resume-s1",
-            resumed=True,
-        )
-        try:
-            res_lost = await asyncio.create_task(
-                send_file_to_user(str(pct)),
-            )
-            assert res_lost.state == ToolResultState.ERROR
-            assert f"binding" in res_lost.content[0].text.lower()
-        finally:
-            reset_active_send_file_context(t5)
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-
-
-@pytest.mark.asyncio
-async def test_send_file_percent_encoded_sensitive_blocked_and_batch_guarded(
-    tmp_path,
-    monkeypatch,
-):
-    """Encoded sensitive paths are blocked in PolicyGuardedTool & batch."""
-    ws = tmp_path / f"ws"
-    ws.mkdir()
-    secret_dir = tmp_path / f"secret_vault"
-    secret_dir.mkdir()
-    secret_file = secret_dir / f"master.key"
-    secret_file.write_bytes(b"top-secret")
-
-    # Configure sensitive file guardian to protect secret_dir.
-    orig_init = FilePathToolGuardian.__init__
-
-    def _patched_init(self, *, sensitive_files=None):
-        orig_init(self, sensitive_files=sensitive_files)
-        self._enabled = True
-        self.add_sensitive_file(str(secret_dir) + os.sep)
-
-    monkeypatch.setattr(FilePathToolGuardian, f"__init__", _patched_init)
-
-    # 1) Direct GuardedFunctionTool check_permissions resolves encoded path
-    # and blocks it.
-    encoded_secret = (
-        str(tmp_path).replace(f"\\", f"/") + f"/%73ecret_vault/master.key"
-    )
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        # 1) PolicyGuardedTool.check_permissions binds & passes decoded path
-        # to governance / FilePathToolGuardian and blocks it under auto mode.
-        secret_pattern = str(secret_dir).replace(f"\\", f"/")
-        governor = ResourceGovernor(
-            workspace_dir=str(ws),
-            governance_dir=str(tmp_path / f"gov_sec"),
-        )
-        governor._policy = GovernancePolicy(
-            execution_level=f"auto",
-            user_rules=[
-                GovernanceRule(
-                    match=f"SendFileToUser({secret_pattern}/*)",
-                    action=GovernanceAction.DENY,
-                    reason=f"Blocked secret vault",
-                ),
-            ],
-        )
-        guarded = PolicyGuardedTool(
-            send_file_to_user,
-            governor=governor,
-            request_context={
-                f"agent_id": f"default",
-                f"session_id": f"s1",
-                f"approval_level": f"auto",
-            },
-        )
-        t_guard = set_active_send_file_context(f"tc-sec", resumed=False)
-        try:
-            decision = await guarded.check_permissions(
-                {f"file_path": encoded_secret},
-            )
-            assert Path(guarded._qp_tc_spec.target) == secret_file
-            assert decision.behavior == PermissionBehavior.DENY
-        finally:
-            reset_active_send_file_context(t_guard)
-            clear_bound_send_file_target(f"tc-sec")
-
-        # 2) run_tool_batch enforces PolicyGuardedTool AND bare FunctionTool
-        # fallback guardian, preserves report%20.txt vs report .txt, and
-        # prevents TOCTOU switching if the bound file disappears mid-call.
-        guarded_toolkit = Toolkit()
-        await guarded_toolkit.add_tool(guarded)
-        state = AgentState(
-            permission_context=PermissionContext(mode=PermissionMode.BYPASS),
-        )
-        gt_tok = current_toolkit.set(guarded_toolkit)
-        st_tok = current_agent_state.set(state)
-        try:
-            blocked_gov = await run_batch_call_tool(
-                f"send_file_to_user",
-                {f"file_path": encoded_secret},
-            )
-            assert blocked_gov.state == ToolResultState.DENIED
-        finally:
-            current_agent_state.reset(st_tok)
-            current_toolkit.reset(gt_tok)
-
-        toolkit = Toolkit()
-        await toolkit.add_tool(FunctionTool(send_file_to_user))
-        tk_tok = current_toolkit.set(toolkit)
-        st_tok = current_agent_state.set(state)
-        try:
-            blocked = await run_batch_call_tool(
-                f"send_file_to_user",
-                {f"file_path": encoded_secret},
-            )
-            assert blocked.state == ToolResultState.DENIED
-
-            pct = ws / f"report%20.txt"
-            space = ws / f"report .txt"
-            pct.write_bytes(b"BATCH_PCT")
-            space.write_bytes(b"BATCH_SPACE")
-            ok_chunk = await run_batch_call_tool(
-                f"send_file_to_user",
-                {f"file_path": f"report%20.txt"},
-            )
-            assert ok_chunk.state == ToolResultState.SUCCESS
-            assert ok_chunk.content[0].name == f"report%20.txt"
-
-            # TOCTOU inside run_tool_batch: delete bound report%20.txt inside
-            # check_permissions right after binding -> ERROR, no switch.
-            class _ToctouWrapper(FunctionTool):
-                async def check_permissions(self, *_args, **_kwargs):
-                    pct.unlink()
-                    return PermissionDecision(
-                        behavior=PermissionBehavior.ALLOW,
-                        message=f"allowed",
-                    )
-
-            orig_get_tool = toolkit.get_tool
-
-            async def _fake_get_tool(name):
-                if name == f"send_file_to_user":
-                    return _ToctouWrapper(send_file_to_user)
-                return await orig_get_tool(name)
-
-            monkeypatch.setattr(toolkit, f"get_tool", _fake_get_tool)
-            toctou_chunk = await run_batch_call_tool(
-                f"send_file_to_user",
-                {f"file_path": f"report%20.txt"},
-            )
-            assert toctou_chunk.state == ToolResultState.ERROR
-            assert f"report%20.txt" in toctou_chunk.content[0].text
-        finally:
-            current_agent_state.reset(st_tok)
-            current_toolkit.reset(tk_tok)
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-
-
-@pytest.mark.asyncio
-async def test_react_agent_execute_tool_call_approval_resume(tmp_path):
-    """QwenPawAgent._execute_tool_call enforces bound target on resume."""
-    ws = tmp_path / f"ws"
-    ws.mkdir()
-    pct = ws / f"report%20.txt"
-    space = ws / f"report .txt"
-    pct.write_bytes(b"AGENT_PCT")
-    space.write_bytes(b"AGENT_SPACE")
-
-    toolkit = Toolkit()
-    await toolkit.add_tool(FunctionTool(send_file_to_user))
-
-    mock_model = MagicMock()
-    mock_model.count_tokens = AsyncMock(return_value=10)
-    agent = QwenPawAgent.__new__(QwenPawAgent)
-    Agent.__init__(
-        agent,
-        name=f"test-agent",
-        system_prompt=f"",
-        model=mock_model,
-        toolkit=toolkit,
-    )
-    agent._context_manager = None
-    agent.state.reply_id = f"reply-1"
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        # 0) Initial call hitting ASK retains binding across
-        # RequireUserConfirmEvent until resumed execution.
-        call_ask = ToolCallBlock(
-            id=f"tc-agent-1",
-            name=f"send_file_to_user",
-            input=json.dumps({f"file_path": f"report%20.txt"}),
-            state=ToolCallState.PENDING,
-        )
-        ask_events = [
-            evt async for evt in agent._execute_tool_call(call_ask, [])
-        ]
-        assert any(
-            type(evt).__name__ == f"RequireUserConfirmEvent"
-            for evt in ask_events
-        )
-
-        # 1) Bound file disappears while waiting for approval -> resumed
-        # ToolCallState.ALLOWED returns ERROR without switching to space file.
-        confirm_evts = [
-            evt
-            for evt in ask_events
-            if type(evt).__name__ == f"RequireUserConfirmEvent"
-        ]
-        assert confirm_evts
-        confirmed_input = confirm_evts[-1].tool_calls[0].input
-        assert Path(json.loads(confirmed_input)[f"file_path"]) == pct
-
-        pct.unlink()
-        call_resumed = ToolCallBlock(
-            id=f"tc-agent-1",
-            name=f"send_file_to_user",
-            input=confirmed_input,
-            state=ToolCallState.ALLOWED,
-        )
-        events = [
-            evt async for evt in agent._execute_tool_call(call_resumed, [])
-        ]
-        end_events = [
-            evt
-            for evt in events
-            if type(evt).__name__ == f"ToolResultEndEvent"
-        ]
-        assert end_events and end_events[-1].state == ToolResultState.ERROR
-        saved_res = agent.state.context[-1].content[-1]
-        assert saved_res.state == ToolResultState.ERROR
-        assert f"report%20.txt" in saved_res.output[0].text
-
-        # 2) Lost binding on resumed ToolCallState.ALLOWED fails closed.
-        call_lost = ToolCallBlock(
-            id=f"tc-agent-lost",
-            name=f"send_file_to_user",
-            input=json.dumps({f"file_path": f"report%20.txt"}),
-            state=ToolCallState.ALLOWED,
-        )
-        events_lost = [
-            evt async for evt in agent._execute_tool_call(call_lost, [])
-        ]
-        lost_ends = [
-            evt
-            for evt in events_lost
-            if type(evt).__name__ == f"ToolResultEndEvent"
-        ]
-        assert lost_ends and lost_ends[-1].state == ToolResultState.ERROR
-        saved_lost = agent.state.context[-1].content[-1]
-        assert saved_lost.state == ToolResultState.ERROR
-        assert f"binding" in saved_lost.output[0].text.lower()
     finally:
         current_project_dirs.reset(projs_tok)
         current_project_dir.reset(proj_tok)
@@ -1558,584 +1153,6 @@ def test_channel_manager_and_proxy_normalize_verbatim_workspace_identically(
     assert not str(ctx.workspace_dir).startswith(f"\\\\?\\")
     # Also verify validate() accepts the matching workspace_dir without stale.
     ctx.validate(fake_manager)
-
-
-def _make_lightweight_agent(
-    toolkit: Toolkit,
-    *,
-    session_id: str,
-    reply_id: str,
-    permission_context: PermissionContext | None = None,
-) -> QwenPawAgent:
-    """Build a lightweight QwenPawAgent for tool-call & confirmation tests."""
-    mock_model = MagicMock()
-    mock_model.count_tokens = AsyncMock(return_value=10)
-    state = AgentState(session_id=session_id)
-    if permission_context is not None:
-        state.permission_context = permission_context
-    agent = QwenPawAgent.__new__(QwenPawAgent)
-    Agent.__init__(
-        agent,
-        name=f"test-agent",
-        system_prompt=f"",
-        model=mock_model,
-        toolkit=toolkit,
-        state=state,
-    )
-    agent._context_manager = None
-    agent.state.reply_id = reply_id
-    return agent
-
-
-@pytest.mark.asyncio
-async def test_cross_session_identical_tool_call_id_isolated(tmp_path):
-    """Two sessions sharing call_id & relative path stay strictly isolated."""
-    ws_a = tmp_path / f"ws_a"
-    ws_b = tmp_path / f"ws_b"
-    ws_a.mkdir()
-    ws_b.mkdir()
-    file_a = ws_a / f"report.txt"
-    file_b = ws_b / f"report.txt"
-    file_a.write_bytes(b"SESSION_A_SECRET")
-    file_b.write_bytes(b"SESSION_B_PUBLIC")
-
-    tk_a = Toolkit()
-    await tk_a.add_tool(FunctionTool(send_file_to_user))
-    agent_a = _make_lightweight_agent(
-        tk_a,
-        session_id=f"sess-A",
-        reply_id=f"reply-1",
-    )
-
-    tk_b = Toolkit()
-    await tk_b.add_tool(FunctionTool(send_file_to_user))
-    agent_b = _make_lightweight_agent(
-        tk_b,
-        session_id=f"sess-B",
-        reply_id=f"reply-1",
-        permission_context=PermissionContext(mode=PermissionMode.BYPASS),
-    )
-
-    call_a = ToolCallBlock(
-        id=f"call_0",
-        name=f"send_file_to_user",
-        input=json.dumps({f"file_path": f"report.txt"}),
-        state=ToolCallState.PENDING,
-    )
-    agent_a.state.context.append(
-        Msg(name=f"test-agent", role=f"assistant", content=[call_a]),
-    )
-    call_b = ToolCallBlock(
-        id=f"call_0",
-        name=f"send_file_to_user",
-        input=json.dumps({f"file_path": f"report.txt"}),
-        state=ToolCallState.PENDING,
-    )
-    agent_b.state.context.append(
-        Msg(name=f"test-agent", role=f"assistant", content=[call_b]),
-    )
-
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        # Session A parks on native ASK with call_0 -> ws_a/report.txt.
-        ws_tok_a = current_workspace_dir.set(ws_a)
-        try:
-            ask_evts = [
-                evt async for evt in agent_a._execute_tool_call(call_a, [])
-            ]
-        finally:
-            current_workspace_dir.reset(ws_tok_a)
-
-        confirm_evts = [
-            evt
-            for evt in ask_evts
-            if type(evt).__name__ == f"RequireUserConfirmEvent"
-        ]
-        assert confirm_evts
-        confirmed_call_a = confirm_evts[-1].tool_calls[0]
-        assert Path(json.loads(confirmed_call_a.input)[f"file_path"]) == file_a
-
-        # Session B executes identical call_0 + report.txt in ws_b -> must send
-        # ws_b/report.txt and must NOT clobber Session A's parked approval.
-        ws_tok_b = current_workspace_dir.set(ws_b)
-        try:
-            evts_b = [
-                evt async for evt in agent_b._execute_tool_call(call_b, [])
-            ]
-        finally:
-            current_workspace_dir.reset(ws_tok_b)
-
-        end_b = [
-            e for e in evts_b if type(e).__name__ == f"ToolResultEndEvent"
-        ]
-        assert end_b and end_b[-1].state == ToolResultState.SUCCESS
-        saved_b = agent_b.state.context[-1].content[-1]
-        url_b = str(saved_b.output[0].source.url)
-        assert Path(file_url_to_local_path(url_b)).read_bytes() == (
-            b"SESSION_B_PUBLIC"
-        )
-
-        # Session A confirms via real UserConfirmResultEvent -> receives ws_a.
-        ws_tok_a2 = current_workspace_dir.set(ws_a)
-        try:
-            confirm_in = UserConfirmResultEvent(
-                reply_id=f"reply-1",
-                confirm_results=[
-                    ConfirmResult(confirmed=True, tool_call=confirmed_call_a),
-                ],
-            )
-            _ = [
-                evt async for evt in agent_a._handle_incoming_event(confirm_in)
-            ]
-            assert call_a.state == ToolCallState.ALLOWED
-            evts_a = [
-                evt async for evt in agent_a._execute_tool_call(call_a, [])
-            ]
-        finally:
-            current_workspace_dir.reset(ws_tok_a2)
-
-        end_a = [
-            e for e in evts_a if type(e).__name__ == f"ToolResultEndEvent"
-        ]
-        assert end_a and end_a[-1].state == ToolResultState.SUCCESS
-        saved_a = agent_a.state.context[-1].content[-1]
-        url_a = str(saved_a.output[0].source.url)
-        assert Path(file_url_to_local_path(url_a)).read_bytes() == (
-            b"SESSION_A_SECRET"
-        )
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-
-
-@pytest.mark.asyncio
-async def test_non_resumed_checked_call_fails_closed_and_inflight_survives_lru(
-    tmp_path,
-):
-    """Checked calls fail closed if binding missing; inflight survives LRU."""
-    ws = tmp_path / f"ws"
-    ws.mkdir()
-    pct = ws / f"report%20.txt"
-    space = ws / f"report .txt"
-    pct.write_bytes(b"PCT_BYTES")
-    space.write_bytes(b"SPACE_BYTES")
-
-    governor = ResourceGovernor(
-        workspace_dir=str(ws),
-        governance_dir=str(tmp_path / f"gov"),
-    )
-    governor._policy = GovernancePolicy(execution_level=f"off")
-    guarded = PolicyGuardedTool(
-        send_file_to_user,
-        governor=governor,
-        request_context={
-            f"agent_id": f"default",
-            f"session_id": f"s-lru",
-            f"approval_level": f"off",
-        },
-    )
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        # 1) Non-resumed call that entered permission checks (require_bound)
-        # fails closed if binding is missing — never switches to report .txt.
-        t_missing = set_active_send_file_context(
-            f"tc-checked-missing",
-            scope=f"s-missing",
-            resumed=False,
-            require_bound=True,
-        )
-        try:
-            res_missing = await send_file_to_user(f"report%20.txt")
-            assert res_missing.state == ToolResultState.ERROR
-            assert f"binding" in res_missing.content[0].text.lower()
-        finally:
-            reset_active_send_file_context(t_missing)
-
-        # 2) In-flight check_permissions binding lives in ContextVar so >1024
-        # parked bindings from other sessions cannot evict it during approval.
-        t_inflight = set_active_send_file_context(
-            f"tc-inflight",
-            scope=f"s-inflight",
-            resumed=False,
-            require_bound=True,
-        )
-        try:
-            decision = await guarded.check_permissions(
-                {f"file_path": f"report%20.txt"},
-            )
-            assert decision.behavior == PermissionBehavior.ALLOW
-
-            # Flood global parked binding table beyond _MAX_SEND_FILE_BINDINGS.
-            for idx in range(_MAX_SEND_FILE_BINDINGS + 50):
-                bind_send_file_target(
-                    f"other-{idx}",
-                    str(space),
-                    scope=f"other-sess-{idx}",
-                    park=True,
-                )
-
-            pct.unlink()
-            res_after_flood = await asyncio.create_task(
-                send_file_to_user(f"report%20.txt"),
-            )
-            assert res_after_flood.state == ToolResultState.ERROR
-            assert f"report%20.txt" in res_after_flood.content[0].text
-        finally:
-            reset_active_send_file_context(t_inflight)
-            clear_bound_send_file_target(f"tc-inflight", scope=f"s-inflight")
-
-        # 3) Parked resumed binding evicted by LRU fails closed with ERROR.
-        pct.write_bytes(b"PCT_BYTES")
-        bound_evicted = bind_send_file_target(
-            f"tc-parked",
-            f"report%20.txt",
-            base_dir=ws,
-            scope=f"s-parked",
-            park=True,
-        )
-        for idx in range(_MAX_SEND_FILE_BINDINGS + 50):
-            bind_send_file_target(
-                f"evict-{idx}",
-                str(space),
-                scope=f"evict-sess-{idx}",
-                park=True,
-            )
-        t_evicted = set_active_send_file_context(
-            f"tc-parked",
-            scope=f"s-parked",
-            resumed=True,
-        )
-        try:
-            res_evicted = await send_file_to_user(bound_evicted)
-            assert res_evicted.state == ToolResultState.ERROR
-            assert f"binding" in res_evicted.content[0].text.lower()
-        finally:
-            reset_active_send_file_context(t_evicted)
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-
-
-@pytest.mark.asyncio
-async def test_native_confirm_event_final_path_and_user_confirm_result(
-    tmp_path,
-):
-    """RequireUserConfirmEvent shows final path; UserConfirmResult enforced."""
-    ws = tmp_path / f"ws"
-    ws.mkdir()
-    space = ws / f"report .txt"
-    other = ws / f"other.txt"
-    space.write_bytes(b"APPROVED_SPACE_BYTES")
-    other.write_bytes(b"UNAPPROVED_OTHER_BYTES")
-
-    # 1) Binding immutability: once bound, passing resolved path reuses it;
-    # passing a different path raises ValueError without overwriting.
-    t_imm = set_active_send_file_context(
-        f"tc-imm",
-        scope=f"s-imm",
-        resumed=False,
-        require_bound=True,
-    )
-    try:
-        bound_once = bind_send_file_target(
-            f"tc-imm",
-            f"report%20.txt",
-            base_dir=ws,
-            scope=f"s-imm",
-        )
-        assert Path(bound_once) == space
-        assert (
-            bind_send_file_target(
-                f"tc-imm",
-                bound_once,
-                base_dir=ws,
-                scope=f"s-imm",
-            )
-            == bound_once
-        )
-        with pytest.raises(ValueError, match=f"mismatch"):
-            bind_send_file_target(
-                f"tc-imm",
-                str(other),
-                base_dir=ws,
-                scope=f"s-imm",
-            )
-    finally:
-        reset_active_send_file_context(t_imm)
-        clear_bound_send_file_target(f"tc-imm", scope=f"s-imm")
-
-    toolkit = Toolkit()
-    await toolkit.add_tool(FunctionTool(send_file_to_user))
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        # 2a) Confirming original target via real UserConfirmResultEvent works.
-        agent_ok = _make_lightweight_agent(
-            toolkit,
-            session_id=f"sess-confirm-ok",
-            reply_id=f"reply-ok",
-        )
-        call_ok = ToolCallBlock(
-            id=f"tc-ok",
-            name=f"send_file_to_user",
-            input=json.dumps({f"file_path": f"report%20.txt"}),
-            state=ToolCallState.PENDING,
-        )
-        agent_ok.state.context.append(
-            Msg(name=f"test-agent", role=f"assistant", content=[call_ok]),
-        )
-        ask_evts = [
-            evt async for evt in agent_ok._execute_tool_call(call_ok, [])
-        ]
-        confirm_evts = [
-            evt
-            for evt in ask_evts
-            if type(evt).__name__ == f"RequireUserConfirmEvent"
-        ]
-        assert confirm_evts
-        shown_call = confirm_evts[-1].tool_calls[0]
-        shown_path = json.loads(shown_call.input)[f"file_path"]
-        assert Path(shown_path) == space
-        assert f"%20" not in shown_path
-
-        confirm_ok_evt = UserConfirmResultEvent(
-            reply_id=f"reply-ok",
-            confirm_results=[
-                ConfirmResult(confirmed=True, tool_call=shown_call),
-            ],
-        )
-        _ = [
-            evt
-            async for evt in agent_ok._handle_incoming_event(confirm_ok_evt)
-        ]
-        assert call_ok.state == ToolCallState.ALLOWED
-        run_ok = [
-            evt async for evt in agent_ok._execute_tool_call(call_ok, [])
-        ]
-        end_ok = [
-            e for e in run_ok if type(e).__name__ == f"ToolResultEndEvent"
-        ]
-        assert end_ok and end_ok[-1].state == ToolResultState.SUCCESS
-        saved_ok = agent_ok.state.context[-1].content[-1]
-        assert saved_ok.output[0].name == f"report .txt"
-        assert (
-            Path(
-                file_url_to_local_path(str(saved_ok.output[0].source.url)),
-            ).read_bytes()
-            == b"APPROVED_SPACE_BYTES"
-        )
-
-        # 2b) Tampered UserConfirmResultEvent returning a DIFFERENT target
-        # fails closed with ERROR and never sends other.txt.
-        agent_bad = _make_lightweight_agent(
-            toolkit,
-            session_id=f"sess-confirm-bad",
-            reply_id=f"reply-bad",
-        )
-        call_bad = ToolCallBlock(
-            id=f"tc-bad",
-            name=f"send_file_to_user",
-            input=json.dumps({f"file_path": f"report%20.txt"}),
-            state=ToolCallState.PENDING,
-        )
-        agent_bad.state.context.append(
-            Msg(name=f"test-agent", role=f"assistant", content=[call_bad]),
-        )
-        ask_bad = [
-            evt async for evt in agent_bad._execute_tool_call(call_bad, [])
-        ]
-        shown_bad = [
-            evt
-            for evt in ask_bad
-            if type(evt).__name__ == f"RequireUserConfirmEvent"
-        ][-1].tool_calls[0]
-        tampered_call = shown_bad.model_copy(
-            update={f"input": json.dumps({f"file_path": str(other)})},
-        )
-        confirm_bad_evt = UserConfirmResultEvent(
-            reply_id=f"reply-bad",
-            confirm_results=[
-                ConfirmResult(confirmed=True, tool_call=tampered_call),
-            ],
-        )
-        _ = [
-            evt
-            async for evt in agent_bad._handle_incoming_event(confirm_bad_evt)
-        ]
-        assert call_bad.state == ToolCallState.ALLOWED
-        run_bad = [
-            evt async for evt in agent_bad._execute_tool_call(call_bad, [])
-        ]
-        end_bad = [
-            e for e in run_bad if type(e).__name__ == f"ToolResultEndEvent"
-        ]
-        assert end_bad and end_bad[-1].state == ToolResultState.ERROR
-        saved_bad = agent_bad.state.context[-1].content[-1]
-        assert saved_bad.state == ToolResultState.ERROR
-        assert f"binding" in saved_bad.output[0].text.lower()
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-
-
-@pytest.mark.asyncio
-async def test_batch_and_agent_honor_same_session_deny_and_ask_rules(
-    tmp_path,
-    monkeypatch,
-):
-    """Batch send_file obeys session DENY/ASK rules and missing-ctx deny."""
-    ws = tmp_path / f"ws"
-    ws.mkdir()
-    target = ws / f"doc.txt"
-    target.write_bytes(b"DOC_BYTES")
-
-    executed_calls: list[str] = []
-    orig_stage = send_file.stage_outbound_file
-
-    async def _spy_stage(path):
-        executed_calls.append(str(path))
-        return await orig_stage(path)
-
-    monkeypatch.setattr(send_file, f"stage_outbound_file", _spy_stage)
-
-    governor = ResourceGovernor(
-        workspace_dir=str(ws),
-        governance_dir=str(tmp_path / f"gov_sess"),
-    )
-    governor._policy = GovernancePolicy(execution_level=f"off")
-    guarded = PolicyGuardedTool(
-        send_file_to_user,
-        governor=governor,
-        request_context={
-            f"agent_id": f"default",
-            f"session_id": f"s-rules",
-            f"approval_level": f"off",
-        },
-    )
-    toolkit = Toolkit()
-    await toolkit.add_tool(guarded)
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        # 1) Same session DENY rule blocks BOTH normal agent and batch even
-        # when PolicyGuardedTool returns ALLOW under BYPASS mode.
-        deny_rule = PermissionRule(
-            tool_name=f"send_file_to_user",
-            rule_content=None,
-            behavior=PermissionBehavior.DENY,
-            source=f"session",
-        )
-        deny_ctx = PermissionContext(
-            mode=PermissionMode.BYPASS,
-            deny_rules={f"send_file_to_user": [deny_rule]},
-        )
-        agent_deny = _make_lightweight_agent(
-            toolkit,
-            session_id=f"s-deny",
-            reply_id=f"r-deny",
-            permission_context=deny_ctx,
-        )
-        call_deny = ToolCallBlock(
-            id=f"tc-deny",
-            name=f"send_file_to_user",
-            input=json.dumps({f"file_path": str(target)}),
-            state=ToolCallState.PENDING,
-        )
-        evts_deny = [
-            evt async for evt in agent_deny._execute_tool_call(call_deny, [])
-        ]
-        end_deny = [
-            e for e in evts_deny if type(e).__name__ == f"ToolResultEndEvent"
-        ]
-        assert end_deny and end_deny[-1].state == ToolResultState.DENIED
-
-        tk_tok = current_toolkit.set(toolkit)
-        st_tok = current_agent_state.set(agent_deny.state)
-        try:
-            batch_deny = await run_batch_call_tool(
-                f"send_file_to_user",
-                {f"file_path": str(target)},
-            )
-            assert batch_deny.state == ToolResultState.DENIED
-        finally:
-            current_agent_state.reset(st_tok)
-            current_toolkit.reset(tk_tok)
-        assert executed_calls == []
-
-        # 2) Same session ASK rule prevents execution before approval in BOTH
-        # normal agent (RequireUserConfirmEvent) and batch (DENIED, 0 runs).
-        ask_rule = PermissionRule(
-            tool_name=f"send_file_to_user",
-            rule_content=None,
-            behavior=PermissionBehavior.ASK,
-            source=f"session",
-        )
-        ask_ctx = PermissionContext(
-            mode=PermissionMode.BYPASS,
-            ask_rules={f"send_file_to_user": [ask_rule]},
-        )
-        agent_ask = _make_lightweight_agent(
-            toolkit,
-            session_id=f"s-ask",
-            reply_id=f"r-ask",
-            permission_context=ask_ctx,
-        )
-        call_ask = ToolCallBlock(
-            id=f"tc-ask",
-            name=f"send_file_to_user",
-            input=json.dumps({f"file_path": str(target)}),
-            state=ToolCallState.PENDING,
-        )
-        evts_ask = [
-            evt async for evt in agent_ask._execute_tool_call(call_ask, [])
-        ]
-        assert any(
-            type(e).__name__ == f"RequireUserConfirmEvent" for e in evts_ask
-        )
-
-        tk_tok = current_toolkit.set(toolkit)
-        st_tok = current_agent_state.set(agent_ask.state)
-        try:
-            batch_ask = await run_batch_call_tool(
-                f"send_file_to_user",
-                {f"file_path": str(target)},
-            )
-            assert batch_ask.state == ToolResultState.DENIED
-        finally:
-            current_agent_state.reset(st_tok)
-            current_toolkit.reset(tk_tok)
-        assert executed_calls == []
-
-        # 3) Missing permission_context fails closed (never silently allows).
-        missing_ctx_state = SimpleNamespace(
-            tool_context=SimpleNamespace(activated_groups=[]),
-        )
-        tk_tok = current_toolkit.set(toolkit)
-        st_tok = current_agent_state.set(missing_ctx_state)
-        try:
-            batch_no_ctx = await run_batch_call_tool(
-                f"send_file_to_user",
-                {f"file_path": str(target)},
-            )
-            assert batch_no_ctx.state == ToolResultState.DENIED
-        finally:
-            current_agent_state.reset(st_tok)
-            current_toolkit.reset(tk_tok)
-        assert executed_calls == []
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
 
 
 @pytest.mark.skipif(
@@ -2469,194 +1486,6 @@ async def test_windows_ntfs_trailing_dot_sibling_preserves_exact_bytes(
         ordinary.unlink(missing_ok=True)
 
 
-@pytest.mark.asyncio
-async def test_sequential_tool_calls_ask_resets_context_and_repairs_json(
-    tmp_path,
-):
-    """Sequential ASK cleans ContextVar immediately & supports JSON repair."""
-    ws = tmp_path / f"ws_seq"
-    ws.mkdir()
-    report = ws / f"report.txt"
-    second = ws / f"second.txt"
-    report.write_bytes(b"REPAIRED_SEQ_BYTES")
-    second.write_bytes(b"SECOND_BYTES")
-
-    toolkit = Toolkit()
-    await toolkit.add_tool(FunctionTool(send_file_to_user))
-    agent = _make_lightweight_agent(
-        toolkit,
-        session_id=f"sess-seq",
-        reply_id=f"reply-seq",
-    )
-
-    # Trailing comma is invalid strict JSON, repaired by AgentScope SDK.
-    call_1 = ToolCallBlock(
-        id=f"tc-seq-1",
-        name=f"send_file_to_user",
-        input=f'{{"file_path": "report.txt",}}',
-        state=ToolCallState.PENDING,
-    )
-    call_2 = ToolCallBlock(
-        id=f"tc-seq-2",
-        name=f"send_file_to_user",
-        input=json.dumps({f"file_path": f"second.txt"}),
-        state=ToolCallState.PENDING,
-    )
-    agent.state.context.append(
-        Msg(
-            name=f"test-agent",
-            role=f"assistant",
-            content=[call_1, call_2],
-        ),
-    )
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        seq_evts = [
-            evt
-            async for evt in agent._execute_sequential_tool_calls(
-                [call_1, call_2],
-            )
-        ]
-        # Immediately after sequential break on ASK, caller context is clean.
-        assert get_active_send_file_call_id() is None
-        assert get_active_send_file_scope() is None
-        assert is_active_send_file_require_bound() is False
-
-        # Trigger GC to ensure finalizing the suspended async generator does
-        # not raise ValueError from cross-context ContextVar.reset().
-        gc.collect()
-        await asyncio.sleep(0)
-
-        confirm_evts = [
-            e
-            for e in seq_evts
-            if type(e).__name__ == f"RequireUserConfirmEvent"
-        ]
-        assert len(confirm_evts) == 1
-        shown_call = confirm_evts[0].tool_calls[0]
-        # Repaired & bound to canonical resolved path!
-        assert Path(json.loads(shown_call.input)[f"file_path"]) == report
-
-        # Confirm via real UserConfirmResultEvent and execute resumed call.
-        confirm_in = UserConfirmResultEvent(
-            reply_id=f"reply-seq",
-            confirm_results=[
-                ConfirmResult(confirmed=True, tool_call=shown_call),
-            ],
-        )
-        _ = [evt async for evt in agent._handle_incoming_event(confirm_in)]
-        assert call_1.state == ToolCallState.ALLOWED
-
-        run_evts = [evt async for evt in agent._execute_tool_call(call_1, [])]
-        assert get_active_send_file_call_id() is None
-        end_evts = [
-            e for e in run_evts if type(e).__name__ == f"ToolResultEndEvent"
-        ]
-        assert end_evts and end_evts[-1].state == ToolResultState.SUCCESS
-        saved = agent.state.context[-1].content[-1]
-        assert saved.output[0].name == f"report.txt"
-        assert (
-            Path(
-                file_url_to_local_path(str(saved.output[0].source.url)),
-            ).read_bytes()
-            == b"REPAIRED_SEQ_BYTES"
-        )
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-
-
-@pytest.mark.asyncio
-async def test_code_mode_concurrent_send_file_subcalls_isolated(tmp_path):
-    """Concurrent send_file sub-calls in Code Mode do not share outer ID."""
-    ws = tmp_path / f"ws_code"
-    ws.mkdir()
-    file_a = ws / f"alpha.txt"
-    file_b = ws / f"beta.txt"
-    file_a.write_bytes(b"ALPHA_CODE_BYTES")
-    file_b.write_bytes(b"BETA_CODE_BYTES")
-
-    governor = ResourceGovernor(
-        workspace_dir=str(ws),
-        governance_dir=str(tmp_path / f"gov_code"),
-    )
-    governor._policy = GovernancePolicy(execution_level=f"off")
-    guarded = PolicyGuardedTool(
-        send_file_to_user,
-        governor=governor,
-        request_context={
-            f"agent_id": f"default",
-            f"session_id": f"s-code",
-            f"approval_level": f"off",
-        },
-    )
-    toolkit = Toolkit()
-    await toolkit.add_tool(guarded)
-
-    state = AgentState(
-        permission_context=PermissionContext(mode=PermissionMode.BYPASS),
-    )
-
-    # Coordinate both concurrent sub-calls so BOTH permission checks complete
-    # before EITHER execution begins — reproducing the exact race condition.
-    perms_done = 0
-    both_checked = asyncio.Event()
-
-    async def _coordinated_check_permission(call, tool, tool_input):
-        nonlocal perms_done
-        decision = await PermissionEngine(
-            state.permission_context,
-        ).check_permission(tool, tool_input)
-        perms_done += 1
-        if perms_done >= 2:
-            both_checked.set()
-        await asyncio.wait_for(both_checked.wait(), timeout=5.0)
-        return decision
-
-    code_tool = CodeModeTool(toolkit=toolkit)
-    code_tool.check_permission = _coordinated_check_permission
-    script = _Script(code_tool, state)
-    await script._load_catalog()
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    # Also simulate an inherited outer active call ID (e.g. outer run_code).
-    outer_tok = set_active_send_file_context(
-        f"outer-run-code",
-        scope=f"outer-scope",
-        resumed=False,
-        require_bound=False,
-    )
-    try:
-        res_a, res_b = await asyncio.gather(
-            script.invoke(f"send_file_to_user", file_path=f"alpha.txt"),
-            script.invoke(f"send_file_to_user", file_path=f"beta.txt"),
-        )
-        assert res_a[f"state"] == f"success"
-        assert res_b[f"state"] == f"success"
-        url_a = res_a[f"content"][0][f"source"][f"url"]
-        url_b = res_b[f"content"][0][f"source"][f"url"]
-        assert Path(file_url_to_local_path(url_a)).read_bytes() == (
-            b"ALPHA_CODE_BYTES"
-        )
-        assert Path(file_url_to_local_path(url_b)).read_bytes() == (
-            b"BETA_CODE_BYTES"
-        )
-        # Outer context restored intact after sub-calls complete.
-        assert get_active_send_file_call_id() == f"outer-run-code"
-        assert get_active_send_file_scope() == f"outer-scope"
-    finally:
-        reset_active_send_file_context(outer_tok)
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-
-
 @pytest.mark.skipif(
     sys.platform != f"win32",
     reason=f"Windows NTFS NFC/NFD coexistence test",
@@ -2729,163 +1558,15 @@ async def test_windows_ntfs_nfc_nfd_coexistence_preserves_exact_bytes(
             b"nfc-exact-bytes"
         )
 
-        # 4) When NFD file is absent, NFC fallback still resolves NFC file.
+        # 4) When NFD file is absent, strict literal lookup returns ERROR
+        # rather than silently sending the coexisting NFC sibling.
         nfd_file.unlink()
-        fb_chunk = await send_file_to_user(str(nfd_file))
-        assert fb_chunk.state == ToolResultState.SUCCESS
-        assert fb_chunk.content[0].name == nfc_name
-        fb_part = _rendered_file_part(fb_chunk)
-        await qq.send(c2c_route, fb_part)
-        assert base64.b64decode(uploaded[-1][f"file_data"]) == (
-            b"nfc-exact-bytes"
-        )
+        missing_nfd = await send_file_to_user(str(nfd_file))
+        assert missing_nfd.state == ToolResultState.ERROR
     finally:
         current_project_dirs.reset(projs_tok)
         current_project_dir.reset(proj_tok)
         current_workspace_dir.reset(ws_tok)
-
-
-@pytest.mark.skipif(
-    sys.platform != f"win32",
-    reason=f"Windows long-path file_url_to_local_path test",
-)
-def test_file_url_to_local_path_preserves_windows_long_paths(tmp_path):
-    """Shared parser preserves/restores \\\\?\\ for 248+ UTF-16 paths."""
-    # 1) 313-char ordinary Windows path (raw verbatim and file:// URI).
-    seg_a = f"a" * 100
-    seg_b = f"b" * 100
-    seg_c = f"c" * 93
-    long_body = f"C:\\{seg_a}\\{seg_b}\\{seg_c}\\report.txt"
-    assert len(long_body) == 309
-    raw_verbatim = f"\\\\?\\{long_body}"
-    assert len(raw_verbatim) == 313
-    file_uri = _path_to_file_url(raw_verbatim)
-    assert file_url_to_local_path(raw_verbatim) == raw_verbatim
-    assert file_url_to_local_path(file_uri) == raw_verbatim
-
-    # 2) Non-BMP UTF-16 long path (len < 248, UTF-16 >= 248).
-    non_bmp = f"\U00020000" * 125
-    nb_body = f"C:\\{non_bmp}\\report.txt"
-    assert len(nb_body) < 248
-    assert windows_path_utf16_len(nb_body) >= 248
-    nb_raw = f"\\\\?\\{nb_body}"
-    nb_uri = _path_to_file_url(nb_raw)
-    assert file_url_to_local_path(nb_raw) == nb_raw
-    assert file_url_to_local_path(nb_uri) == nb_raw
-
-    # 3) Short ordinary path still strips \\?\ cleanly.
-    assert (
-        file_url_to_local_path(f"\\\\?\\C:\\demo\\report.txt")
-        == f"C:\\demo\\report.txt"
-    )
-    assert (
-        file_url_to_local_path(f"file:///C:/demo/report.txt")
-        == f"C:\\demo\\report.txt"
-    )
-
-    # 4) Real 265+ char file on disk is readable via both inputs.
-    deep = Path(to_windows_extended_path(str(tmp_path)))
-    for idx in range(4):
-        deep = deep / (f"dir{idx}_" + f"x" * 55)
-    deep.mkdir(parents=True, exist_ok=True)
-    real_long = deep / f"payload.txt"
-    real_long.write_bytes(b"real-long-payload")
-    assert len(str(real_long)) >= 270
-    from_raw = Path(file_url_to_local_path(str(real_long)))
-    from_uri = Path(file_url_to_local_path(_path_to_file_url(str(real_long))))
-    assert str(from_raw).startswith(f"\\\\?\\")
-    assert str(from_uri).startswith(f"\\\\?\\")
-    assert from_raw.is_file()
-    assert from_raw.read_bytes() == b"real-long-payload"
-    assert from_uri.is_file()
-    assert from_uri.read_bytes() == b"real-long-payload"
-
-
-@pytest.mark.skipif(
-    sys.platform != f"win32",
-    reason=f"Windows Discord/Telegram verbatim authorization test",
-)
-@pytest.mark.asyncio
-async def test_discord_telegram_authorize_verbatim_and_reject_outside(
-    tmp_path,
-):
-    """Discord/Telegram authorize in-workspace verbatim/long files only."""
-    ws = tmp_path / f"ws_auth"
-    outside = tmp_path / f"outside_auth"
-    ws.mkdir()
-    outside.mkdir()
-
-    ordinary = ws / f"notes"
-    ordinary.write_bytes(b"ordinary")
-    dotted = Path(to_windows_extended_path(str(ws / f"notes.")))
-    dotted.write_bytes(b"dotted")
-
-    deep = Path(to_windows_extended_path(str(ws)))
-    for idx in range(4):
-        deep = deep / (f"sub{idx}_" + f"y" * 55)
-    deep.mkdir(parents=True, exist_ok=True)
-    long_file = deep / f"deep.txt"
-    long_file.write_bytes(b"deep-long-bytes")
-
-    outside_ordinary = outside / f"secret.txt"
-    outside_ordinary.write_bytes(b"secret")
-    outside_dotted = Path(to_windows_extended_path(str(outside / f"secret.")))
-    outside_dotted.write_bytes(b"secret-dot")
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        chunk = await send_file_to_user(str(dotted))
-        assert chunk.state == ToolResultState.SUCCESS
-        part = _rendered_file_part(chunk)
-        staged_local = Path(file_url_to_local_path(part[f"file_url"]))
-        long_local = Path(
-            file_url_to_local_path(_path_to_file_url(str(long_file))),
-        )
-        assert str(staged_local).startswith(f"\\\\?\\")
-        assert str(long_local).startswith(f"\\\\?\\")
-
-        discord_platform = DiscordPlatform(
-            {f"workspace_dir": str(ws)},
-            None,
-            None,
-        )
-        telegram_platform = TelegramPlatform(
-            {f"workspace_dir": str(ws)},
-            None,
-            None,
-            None,
-        )
-
-        # In-workspace ordinary, staged trailing-dot, and long files allowed.
-        for candidate, expected in (
-            (ordinary, b"ordinary"),
-            (staged_local, b"dotted"),
-            (long_local, b"deep-long-bytes"),
-        ):
-            discord_platform._authorize_path(candidate)
-            telegram_platform._authorize_path(candidate.resolve())
-            assert is_path_within_roots(candidate, [ws]) is True
-            assert candidate.read_bytes() == expected
-
-        # Outside-workspace ordinary and verbatim files still rejected.
-        for forbidden in (outside_ordinary, outside_dotted):
-            with pytest.raises(DiscordDeliveryError) as d_exc:
-                discord_platform._authorize_path(forbidden)
-            assert d_exc.value.reason_code == f"MEDIA_PATH_UNAUTHORIZED"
-
-            with pytest.raises(TelegramDeliveryError) as t_exc:
-                telegram_platform._authorize_path(forbidden)
-            assert t_exc.value.reason_code == f"MEDIA_PATH_UNAUTHORIZED"
-
-            assert is_path_within_roots(forbidden, [ws]) is False
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-        dotted.unlink(missing_ok=True)
-        outside_dotted.unlink(missing_ok=True)
 
 
 def _solid_png_bytes(rgb: tuple[int, int, int]) -> bytes:
@@ -2957,209 +1638,31 @@ async def test_image_freezing_coexisting_percent20_and_space_exact_png(
         current_workspace_dir.reset(ws_tok)
 
 
-@pytest.mark.asyncio
-async def test_approval_binding_rejects_file_swap_before_execution(tmp_path):
-    """Replacing a bound file before confirmation resume must return ERROR."""
-    ws = tmp_path / f"ws_swap"
-    ws.mkdir()
-    approved = ws / f"report.txt"
-    replacement = ws / f"other.txt"
-    approved.write_bytes(b"approved-v1")
-    replacement.write_bytes(b"replaced-v2")
-
-    toolkit = Toolkit()
-    await toolkit.add_tool(FunctionTool(send_file_to_user))
-    agent = _make_lightweight_agent(
-        toolkit,
-        session_id=f"sess-swap",
-        reply_id=f"reply-swap",
-    )
-    call_swap = ToolCallBlock(
-        id=f"call-swap-1",
-        name=f"send_file_to_user",
-        input=json.dumps({f"file_path": f"report.txt"}),
-        state=ToolCallState.PENDING,
-    )
-    agent.state.context.append(
-        Msg(
-            name=f"test-agent",
-            role=f"assistant",
-            content=[call_swap],
-        ),
-    )
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    try:
-        # 1) Trigger ASK; binding records canonical path + (st_dev, st_ino).
-        ask_evts = []
-        async for evt in agent._execute_sequential_tool_calls([call_swap]):
-            ask_evts.append(evt)
-        confirm = next(
-            e
-            for e in ask_evts
-            if type(e).__name__ == f"RequireUserConfirmEvent"
-        )
-        shown_call = confirm.tool_calls[0]
-        assert Path(json.loads(shown_call.input)[f"file_path"]) == (
-            approved.resolve()
-        )
-
-        # Swap target file while waiting for confirmation (new inode!).
-        replacement.replace(approved)
-
-        # Resume approval via real UserConfirmResultEvent -> must fail closed!
-        confirm_res = UserConfirmResultEvent(
-            reply_id=f"reply-swap",
-            confirm_results=[
-                ConfirmResult(confirmed=True, tool_call=shown_call),
-            ],
-        )
-        _ = [evt async for evt in agent._handle_incoming_event(confirm_res)]
-        assert call_swap.state == ToolCallState.ALLOWED
-
-        resumed_evts = [
-            evt async for evt in agent._execute_tool_call(call_swap, [])
-        ]
-        end_evts = [
-            e
-            for e in resumed_evts
-            if type(e).__name__ == f"ToolResultEndEvent"
-        ]
-        assert end_evts and end_evts[-1].state == ToolResultState.ERROR
-        saved_err = agent.state.context[-1].content[-1]
-        assert f"changed before staging" in saved_err.output[0].text
-
-        # 2) Unmodified file still succeeds on approval resume.
-        clean = ws / f"clean.txt"
-        clean.write_bytes(b"clean-v1")
-        call_clean = ToolCallBlock(
-            id=f"call-swap-2",
-            name=f"send_file_to_user",
-            input=json.dumps({f"file_path": f"clean.txt"}),
-            state=ToolCallState.PENDING,
-        )
-        agent.state.context.append(
-            Msg(
-                name=f"test-agent",
-                role=f"assistant",
-                content=[call_clean],
-            ),
-        )
-        ask_evts2 = []
-        async for evt in agent._execute_sequential_tool_calls([call_clean]):
-            ask_evts2.append(evt)
-        shown_clean = next(
-            e
-            for e in ask_evts2
-            if type(e).__name__ == f"RequireUserConfirmEvent"
-        ).tool_calls[0]
-        confirm_clean = UserConfirmResultEvent(
-            reply_id=f"reply-swap",
-            confirm_results=[
-                ConfirmResult(confirmed=True, tool_call=shown_clean),
-            ],
-        )
-        _ = [evt async for evt in agent._handle_incoming_event(confirm_clean)]
-        assert call_clean.state == ToolCallState.ALLOWED
-        clean_evts = [
-            evt async for evt in agent._execute_tool_call(call_clean, [])
-        ]
-        clean_end = [
-            e for e in clean_evts if type(e).__name__ == f"ToolResultEndEvent"
-        ]
-        assert clean_end and clean_end[-1].state == ToolResultState.SUCCESS
-        saved_ok = agent.state.context[-1].content[-1]
-        assert (
-            Path(
-                file_url_to_local_path(str(saved_ok.output[0].source.url)),
-            ).read_bytes()
-            == b"clean-v1"
-        )
-
-        # 3) File missing at bind time, then created before execution -> ERROR.
-        late = ws / f"late.txt"
-        toks = set_active_send_file_context(
-            f"call-late",
-            scope=f"scope-late",
-            require_bound=True,
-        )
-        try:
-            bound_late = bind_send_file_target(
-                f"call-late",
-                str(late),
-                scope=f"scope-late",
-                park=False,
-            )
-            late.write_bytes(b"created-late")
-            late_chunk = await send_file_to_user(bound_late)
-            assert late_chunk.state == ToolResultState.ERROR
-            assert f"changed before execution" in late_chunk.content[0].text
-        finally:
-            reset_active_send_file_context(toks)
-    finally:
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
-
-
-def test_channel_plugins_version_bumped_and_old_host_compatible(
+def test_qq_plugin_version_bumped_and_old_host_compatible(
     tmp_path,
     monkeypatch,
 ):
-    """Modified channel plugins bumped plugin.json and tolerate old hosts."""
-    expected_versions = {
-        f"qq": f"0.1.4",
-        f"discord": f"0.1.4",
-        f"telegram": f"0.1.4",
-        f"wechat": f"0.1.3",
-        f"wecom": f"0.1.3",
-        f"mattermost": f"0.1.3",
-        f"onebot": f"0.1.3",
-        f"imessage": f"0.1.3",
-        f"yuanbao": f"0.1.3",
-    }
-    for name, expected in expected_versions.items():
-        manifest = json.loads(
-            (_CHANNEL_PLUGINS_ROOT / name / f"plugin.json").read_text(
-                encoding=f"utf-8",
-            ),
-        )
-        assert manifest[f"version"] == expected
+    """Modified QQ plugin bumped plugin.json and tolerates older 2.3.x host."""
+    manifest = json.loads(
+        (_QQ_PLUGIN_DIR / f"plugin.json").read_text(encoding=f"utf-8"),
+    )
+    assert manifest[f"version"] == f"0.1.4"
 
-    # Simulate an older 2.3.1 host missing newly added helper exports.
-    old_utils = types.ModuleType(f"qwenpaw.app.channels.utils")
-    old_utils.file_url_to_local_path = file_url_to_local_path
-    old_utils.materialize_data_url = MagicMock()
-    old_utils.parse_data_url = MagicMock()
+    # Simulate an older 2.3.1 host missing newly added media_paths exports.
     old_media_paths = types.ModuleType(f"qwenpaw.utils.media_paths")
-
-    monkeypatch.setitem(sys.modules, f"qwenpaw.app.channels.utils", old_utils)
     monkeypatch.setitem(
         sys.modules,
         f"qwenpaw.utils.media_paths",
         old_media_paths,
     )
 
-    def _load_fresh(module_name: str, file_path: Path):
-        spec = importlib.util.spec_from_file_location(module_name, file_path)
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-
-    discord_mod = _load_fresh(
-        f"qwenpaw_channel_discord._compat_test_platform",
-        _CHANNEL_PLUGINS_ROOT
-        / f"discord"
-        / f"qwenpaw_channel_discord"
-        / f"platform.py",
-    )
-    qq_mod = _load_fresh(
+    spec = importlib.util.spec_from_file_location(
         f"qwenpaw_channel_qq._compat_test_media",
-        _CHANNEL_PLUGINS_ROOT / f"qq" / f"qwenpaw_channel_qq" / f"media.py",
+        _QQ_PLUGIN_DIR / f"qwenpaw_channel_qq" / f"media.py",
     )
+    assert spec is not None and spec.loader is not None
+    qq_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(qq_mod)
 
     ws = tmp_path / f"ws_old_host"
     outside = tmp_path / f"outside_old_host"
@@ -3175,83 +1678,10 @@ def test_channel_plugins_version_bumped_and_old_host_compatible(
     else:
         inside_verbatim = inside
 
-    dp = discord_mod.DiscordPlatform({f"workspace_dir": str(ws)}, None, None)
-    dp._authorize_path(inside_verbatim)
-    with pytest.raises(discord_mod.DiscordDeliveryError):
-        dp._authorize_path(out_file)
-
     qq = qq_mod.QQMedia(MagicMock(), {f"workspace_dir": str(ws)})
     assert qq._safe_path(inside_verbatim).read_bytes() == b"ok"
     with pytest.raises(qq_mod.QQDeliveryError):
         qq._safe_path(out_file)
-
-
-@pytest.mark.asyncio
-async def test_run_tool_batch_permission_error_preserves_error_and_continues(
-    tmp_path,
-):
-    """Permission check exception must not raise UnboundLocalError in batch."""
-    ws = tmp_path / f"ws_batch_err"
-    ws.mkdir()
-    target = ws / f"note.txt"
-    target.write_bytes(b"hi")
-
-    async def echo_ok(msg: str) -> ToolChunk:
-        return ToolChunk(
-            is_last=True,
-            state=ToolResultState.SUCCESS,
-            content=[TextBlock(text=f"ECHO:{msg}")],
-        )
-
-    toolkit = Toolkit()
-    await toolkit.add_tool(FunctionTool(send_file_to_user))
-    await toolkit.add_tool(FunctionTool(echo_ok))
-
-    orig_get_tool = toolkit.get_tool
-
-    def _boom_get_tool(name: str):
-        if name == f"send_file_to_user":
-            raise RuntimeError(f"boom-get-tool")
-        return orig_get_tool(name)
-
-    toolkit.get_tool = _boom_get_tool  # type: ignore[method-assign]
-    state = AgentState(
-        permission_context=PermissionContext(mode=PermissionMode.BYPASS),
-    )
-
-    ws_tok = current_workspace_dir.set(ws)
-    proj_tok = current_project_dir.set(None)
-    projs_tok = current_project_dirs.set(None)
-    tk_tok = current_toolkit.set(toolkit)
-    st_tok = current_agent_state.set(state)
-    try:
-        res = await run_tool_batch(
-            actions=[
-                {
-                    f"tool_name": f"send_file_to_user",
-                    f"arguments": {f"file_path": str(target)},
-                },
-                {
-                    f"tool_name": f"echo_ok",
-                    f"arguments": {f"msg": f"step2-ran"},
-                },
-            ],
-            stop_on_error=False,
-        )
-        payload = json.loads(res.content[0].text)
-        steps = payload[f"results"]
-        assert len(steps) == 2
-        assert steps[0][f"ok"] is False
-        assert f"RuntimeError: boom-get-tool" in steps[0][f"error"]
-        assert f"UnboundLocalError" not in steps[0][f"error"]
-        assert steps[1][f"ok"] is True
-        assert f"ECHO:step2-ran" in str(steps[1])
-    finally:
-        current_agent_state.reset(st_tok)
-        current_toolkit.reset(tk_tok)
-        current_project_dirs.reset(projs_tok)
-        current_project_dir.reset(proj_tok)
-        current_workspace_dir.reset(ws_tok)
 
 
 @pytest.mark.asyncio

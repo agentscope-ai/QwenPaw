@@ -27,12 +27,6 @@ from ...governance import PolicyGuardedTool
 from ...governance.policy import ToolCallSpec
 from ...utils.io_utils import run_sync_io
 from ...utils.json_schema import schema_validator
-from ...utils.outbound_media import (
-    bind_send_file_target,
-    clear_bound_send_file_target,
-    reset_active_send_file_context,
-    set_active_send_file_context,
-)
 from ...config.context import get_current_recent_max_bytes
 from ...config.context import current_script_tool_call
 from ._process import WorkerProcess
@@ -440,53 +434,20 @@ class _Script:
                 name=name,
                 input=json.dumps(arguments, ensure_ascii=False),
             )
-            send_file_tokens = None
-            send_file_scope: str | None = None
-            if name == f"send_file_to_user":
-                send_file_scope = f"code:{call.id}"
-                send_file_tokens = set_active_send_file_context(
-                    call.id,
-                    scope=send_file_scope,
-                    resumed=False,
-                    require_bound=True,
+            if self.tool.check_permission is not None:
+                decision = await self.tool.check_permission(
+                    call,
+                    tool,
+                    arguments,
                 )
-            try:
-                if name == f"send_file_to_user":
-                    raw_path = arguments.get(f"file_path")
-                    if isinstance(raw_path, str) and raw_path:
-                        resolved = bind_send_file_target(
-                            call.id,
-                            raw_path,
-                            scope=send_file_scope,
-                            park=False,
-                        )
-                        arguments = {**arguments, f"file_path": resolved}
-                        call = ToolCallBlock(
-                            id=call.id,
-                            name=name,
-                            input=json.dumps(arguments, ensure_ascii=False),
-                        )
-                if self.tool.check_permission is not None:
-                    decision = await self.tool.check_permission(
-                        call,
-                        tool,
-                        arguments,
-                    )
-                else:
-                    decision = await PermissionEngine(
-                        self.state.permission_context,
-                    ).check_permission(tool, arguments)
-                if decision.behavior != PermissionBehavior.ALLOW:
-                    record["state"] = "denied"
-                    raise PermissionError(decision.message)
-                response = await self.tool.execute_tool(tool, call, self.state)
-            finally:
-                if send_file_tokens is not None:
-                    reset_active_send_file_context(send_file_tokens)
-                    clear_bound_send_file_target(
-                        call.id,
-                        scope=send_file_scope,
-                    )
+            else:
+                decision = await PermissionEngine(
+                    self.state.permission_context,
+                ).check_permission(tool, arguments)
+            if decision.behavior != PermissionBehavior.ALLOW:
+                record["state"] = "denied"
+                raise PermissionError(decision.message)
+            response = await self.tool.execute_tool(tool, call, self.state)
             record["state"] = response.state.value
             if response.state == ToolResultState.INTERRUPTED:
                 raise asyncio.CancelledError()

@@ -20,30 +20,6 @@ from qwenpaw.app.channels.utils import (
     materialize_data_url,
 )
 
-try:
-    from qwenpaw.app.channels.utils import is_path_within_roots
-except ImportError:
-
-    def _strip_win_verbatim(value: str) -> str:
-        if value[:8].casefold() in (f"\\\\?\\unc\\", f"//?/unc/"):
-            prefix = f"\\\\" if value.startswith(f"\\\\") else f"//"
-            return f"{prefix}{value[8:]}"
-        if value.startswith((f"\\\\?\\", f"//?/")):
-            rest = value[4:]
-            if len(rest) >= 3 and rest[0].isalpha() and rest[1] == f":":
-                return rest
-        return value
-
-    def is_path_within_roots(path, roots):
-        resolved = Path(_strip_win_verbatim(str(Path(path).resolve())))
-        return any(
-            resolved.is_relative_to(
-                Path(_strip_win_verbatim(str(Path(root).resolve()))),
-            )
-            for root in roots
-        )
-
-
 logger = logging.getLogger(__name__)
 MATTERMOST_POST_CHUNK_SIZE = 4000
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}
@@ -748,7 +724,9 @@ class MattermostPlatform:
         roots = [self._media_dir.resolve()]
         if self.config.get("workspace_dir"):
             roots.append(Path(self.config["workspace_dir"]).resolve())
-        if path.exists() and not is_path_within_roots(path, roots):
+        if path.exists() and not any(
+            path.resolve().is_relative_to(root) for root in roots
+        ):
             raise MattermostDeliveryError("MEDIA_PATH_UNAUTHORIZED")
         if not path.exists():
             logger.warning(f"Mattermost local upload source is missing")

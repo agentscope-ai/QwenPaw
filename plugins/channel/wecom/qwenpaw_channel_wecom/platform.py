@@ -20,30 +20,6 @@ from qwenpaw.app.channels.utils import (
     split_text,
 )
 
-try:
-    from qwenpaw.app.channels.utils import is_path_within_roots
-except ImportError:
-
-    def _strip_win_verbatim(value: str) -> str:
-        if value[:8].casefold() in (f"\\\\?\\unc\\", f"//?/unc/"):
-            prefix = f"\\\\" if value.startswith(f"\\\\") else f"//"
-            return f"{prefix}{value[8:]}"
-        if value.startswith((f"\\\\?\\", f"//?/")):
-            rest = value[4:]
-            if len(rest) >= 3 and rest[0].isalpha() and rest[1] == f":":
-                return rest
-        return value
-
-    def is_path_within_roots(path, roots):
-        resolved = Path(_strip_win_verbatim(str(Path(path).resolve())))
-        return any(
-            resolved.is_relative_to(
-                Path(_strip_win_verbatim(str(Path(root).resolve()))),
-            )
-            for root in roots
-        )
-
-
 from .cards.tool_guard import (
     build_approval_card,
     build_resolved_card,
@@ -805,7 +781,7 @@ class WeComPlatform(InboundDecoder):
                 .expanduser()
                 .resolve()
             )
-            if not is_path_within_roots(local, self._roots):
+            if not any(local.is_relative_to(root) for root in self._roots):
                 raise WeComDeliveryError("MEDIA_PATH_UNAUTHORIZED")
             if not local.is_file():
                 logger.warning(f"WeCom local media file unavailable")

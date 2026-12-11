@@ -19,30 +19,6 @@ from qwenpaw.app.channels.utils import (
     parse_data_url,
 )
 
-try:
-    from qwenpaw.app.channels.utils import is_path_within_roots
-except ImportError:
-
-    def _strip_win_verbatim(value: str) -> str:
-        if value[:8].casefold() in (f"\\\\?\\unc\\", f"//?/unc/"):
-            prefix = f"\\\\" if value.startswith(f"\\\\") else f"//"
-            return f"{prefix}{value[8:]}"
-        if value.startswith((f"\\\\?\\", f"//?/")):
-            rest = value[4:]
-            if len(rest) >= 3 and rest[0].isalpha() and rest[1] == f":":
-                return rest
-        return value
-
-    def is_path_within_roots(path, roots):
-        resolved = Path(_strip_win_verbatim(str(Path(path).resolve())))
-        return any(
-            resolved.is_relative_to(
-                Path(_strip_win_verbatim(str(Path(root).resolve()))),
-            )
-            for root in roots
-        )
-
-
 logger = logging.getLogger(__name__)
 
 
@@ -138,7 +114,7 @@ class IMessageMedia:
         except (OSError, RuntimeError) as exc:
             raise self.error("MEDIA_FILE_UNREADABLE") from exc
         try:
-            if not is_path_within_roots(resolved, self.roots):
+            if not any(resolved.is_relative_to(root) for root in self.roots):
                 raise self.error("MEDIA_PATH_UNAUTHORIZED")
             # Resolve legal symlinks first, then open the canonical path
             # without following any replaced directory or final symlink.

@@ -9,9 +9,6 @@ than evicting a file whose platform result is unknown.
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
-from contextvars import ContextVar, Token
-from dataclasses import dataclass
 import json
 import logging
 import math
@@ -20,8 +17,6 @@ from pathlib import Path
 import re
 import stat
 import time
-import unicodedata
-from urllib.parse import unquote
 import uuid
 
 from .io_utils import get_sync_path_lock, run_sync_io, write_json_atomic
@@ -38,369 +33,7 @@ from .media_paths import (
 OUTBOUND_MEDIA_TTL_SECONDS = 7 * 86400
 OUTBOUND_MEDIA_MAX_BYTES = 512 * 1024 * 1024
 OUTBOUND_MEDIA_MAX_FILES = 256
-_MAX_SEND_FILE_BINDINGS = 1024
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class BoundSendFileTarget:
-    """Immutable approved target path and file identity snapshot."""
-
-    raw_path: str
-    resolved_path: str
-    file_identity: tuple[int, int] | None
-    existed_at_bind: bool
-
-
-# Parked cross-turn approval bindings keyed by (scope, tool_call_id) ->
-# BoundSendFileTarget. Entries are immutable once created.
-_SEND_FILE_BINDINGS: OrderedDict[
-    tuple[str, str],
-    BoundSendFileTarget,
-] = OrderedDict()
-_ACTIVE_SEND_FILE_CALL_ID: ContextVar[str | None] = ContextVar(
-    f"active_send_file_call_id",
-    default=None,
-)
-_ACTIVE_SEND_FILE_SCOPE: ContextVar[str | None] = ContextVar(
-    f"active_send_file_scope",
-    default=None,
-)
-_ACTIVE_SEND_FILE_RESUMED: ContextVar[bool] = ContextVar(
-    f"active_send_file_resumed",
-    default=False,
-)
-_ACTIVE_SEND_FILE_REQUIRE_BOUND: ContextVar[bool] = ContextVar(
-    f"active_send_file_require_bound",
-    default=False,
-)
-# Per-turn in-flight immutable binding:
-# (scope, tool_call_id, BoundSendFileTarget).
-_ACTIVE_SEND_FILE_INFLIGHT: ContextVar[
-    tuple[str, str, BoundSendFileTarget] | None
-] = ContextVar(
-    f"active_send_file_inflight",
-    default=None,
-)
-
-
-def _resolve_send_file_candidate(
-    raw_path: str,
-    base_dir: Path | str | None,
-) -> str:
-    """Resolve one candidate file path against *base_dir* or project root."""
-    expanded = os.path.expanduser(raw_path)
-    candidate = Path(expanded).expanduser()
-    if candidate.is_absolute():
-        return str(candidate)
-    if base_dir is not None:
-        return str(Path(base_dir) / expanded)
-    from ..config.context import get_all_project_dir_paths, get_tool_base_dir
-
-    roots = get_all_project_dir_paths()
-    root = roots[0] if roots else get_tool_base_dir()
-    return str(root / expanded)
-
-
-def _path_exists_for_selection(path_str: str) -> bool:
-    """Return True if *path_str* exists on disk (including Windows long)."""
-    try:
-        if os.name == f"nt" and windows_path_has_verbatim_component(path_str):
-            return os.path.exists(to_windows_extended_path(path_str))
-        if os.path.exists(path_str):
-            return True
-        if os.name == f"nt":
-            extended = to_windows_extended_path(path_str)
-            if extended != path_str and os.path.exists(extended):
-                return True
-    except OSError:
-        return False
-    return False
-
-
-def resolve_send_file_path(
-    file_path: str,
-    *,
-    base_dir: Path | str | None = None,
-) -> str:
-    """Select target path once: exact literal first, then compat fallbacks.
-
-    Preserves exact Unicode code points (NFC vs NFD) and literal percent
-    sequences (such as ``report%20.txt``), falling back to NFC normalization
-    and/or ``unquote()`` only when the exact literal path does not exist and
-    a fallback candidate exists on disk.
-    """
-    literal = _resolve_send_file_candidate(file_path, base_dir)
-    if _path_exists_for_selection(literal):
-        return literal
-    seen = {file_path}
-    decoded = unquote(file_path)
-    fallbacks = (
-        unicodedata.normalize(f"NFC", file_path),
-        decoded,
-        unicodedata.normalize(f"NFC", decoded),
-    )
-    for raw_candidate in fallbacks:
-        if raw_candidate in seen:
-            continue
-        seen.add(raw_candidate)
-        candidate = _resolve_send_file_candidate(raw_candidate, base_dir)
-        if _path_exists_for_selection(candidate):
-            return candidate
-    return literal
-
-
-def _effective_binding_scope(scope: str | None) -> str:
-    """Resolve the active binding isolation scope."""
-    return scope or _ACTIVE_SEND_FILE_SCOPE.get() or f"default"
-
-
-def _matches_active_context(scope: str, tool_call_id: str) -> bool:
-    """Return True when *(scope, tool_call_id)* matches active context."""
-    active_call_id = _ACTIVE_SEND_FILE_CALL_ID.get()
-    if not active_call_id or active_call_id != tool_call_id:
-        return False
-    return _effective_binding_scope(None) == scope
-
-
-def _canonicalize_for_binding(
-    resolved: str,
-) -> tuple[str, tuple[int, int] | None, bool]:
-    """Resolve symlinks and capture ``(st_dev, st_ino)`` for a regular file."""
-    try:
-        openable = _openable_path(Path(resolved))
-        canonical = openable.resolve(strict=True)
-        st = canonical.lstat()
-    except OSError:
-        return resolved, None, False
-    canonical_str = str(_normalize_fs_path(canonical))
-    if not stat.S_ISREG(st.st_mode):
-        return canonical_str, None, True
-    return canonical_str, (st.st_dev, st.st_ino), True
-
-
-def bind_send_file_target(
-    tool_call_id: str,
-    raw_file_path: str,
-    *,
-    base_dir: Path | str | None = None,
-    scope: str | None = None,
-    park: bool = True,
-) -> str:
-    """Bind one immutable canonical path and file identity to a tool call.
-
-    Once created, a binding is never re-resolved or overwritten. Subsequent
-    permission hooks receiving either the original raw path or the already
-    canonicalized resolved path receive the bound target directly; mismatched
-    inputs fail closed with ``ValueError``.
-    """
-    effective_scope = _effective_binding_scope(scope)
-    key = (effective_scope, tool_call_id)
-    matches_active = _matches_active_context(effective_scope, tool_call_id)
-
-    inflight = _ACTIVE_SEND_FILE_INFLIGHT.get()
-    if (
-        inflight is not None
-        and inflight[0] == effective_scope
-        and inflight[1] == tool_call_id
-    ):
-        record = inflight[2]
-        if raw_file_path in (record.raw_path, record.resolved_path):
-            return record.resolved_path
-        raise ValueError(
-            f"Send file target mismatch for bound tool call {tool_call_id}",
-        )
-
-    existing = _SEND_FILE_BINDINGS.get(key)
-    if existing is not None:
-        if raw_file_path in (existing.raw_path, existing.resolved_path):
-            _SEND_FILE_BINDINGS.move_to_end(key)
-            if matches_active:
-                _ACTIVE_SEND_FILE_INFLIGHT.set(
-                    (effective_scope, tool_call_id, existing),
-                )
-            return existing.resolved_path
-        raise ValueError(
-            f"Send file target mismatch for bound tool call {tool_call_id}",
-        )
-
-    selected = resolve_send_file_path(raw_file_path, base_dir=base_dir)
-    canonical_path, file_identity, existed = _canonicalize_for_binding(
-        selected,
-    )
-    record = BoundSendFileTarget(
-        raw_path=raw_file_path,
-        resolved_path=canonical_path,
-        file_identity=file_identity,
-        existed_at_bind=existed,
-    )
-    if matches_active:
-        _ACTIVE_SEND_FILE_INFLIGHT.set(
-            (effective_scope, tool_call_id, record),
-        )
-    if park:
-        _SEND_FILE_BINDINGS[key] = record
-        _SEND_FILE_BINDINGS.move_to_end(key)
-        while len(_SEND_FILE_BINDINGS) > _MAX_SEND_FILE_BINDINGS:
-            _SEND_FILE_BINDINGS.popitem(last=False)
-    return canonical_path
-
-
-def consume_bound_send_file_record(
-    tool_call_id: str,
-    raw_file_path: str,
-    *,
-    scope: str | None = None,
-    exact_resolved_only: bool = False,
-) -> BoundSendFileTarget | None:
-    """Consume and verify the bound path and file identity for a tool call."""
-    effective_scope = _effective_binding_scope(scope)
-    key = (effective_scope, tool_call_id)
-
-    inflight = _ACTIVE_SEND_FILE_INFLIGHT.get()
-    parked = _SEND_FILE_BINDINGS.pop(key, None)
-
-    record: BoundSendFileTarget | None = None
-    if (
-        inflight is not None
-        and inflight[0] == effective_scope
-        and inflight[1] == tool_call_id
-    ):
-        record = inflight[2]
-        _ACTIVE_SEND_FILE_INFLIGHT.set(None)
-    elif parked is not None:
-        record = parked
-
-    if record is None:
-        return None
-    if exact_resolved_only:
-        return record if raw_file_path == record.resolved_path else None
-    if raw_file_path not in (record.raw_path, record.resolved_path):
-        return None
-    return record
-
-
-def consume_bound_send_file_target(
-    tool_call_id: str,
-    raw_file_path: str,
-    *,
-    scope: str | None = None,
-    exact_resolved_only: bool = False,
-) -> str | None:
-    """Consume and verify the bound path for *(scope, tool_call_id)*."""
-    record = consume_bound_send_file_record(
-        tool_call_id,
-        raw_file_path,
-        scope=scope,
-        exact_resolved_only=exact_resolved_only,
-    )
-    return record.resolved_path if record is not None else None
-
-
-def clear_bound_send_file_target(
-    tool_call_id: str,
-    *,
-    scope: str | None = None,
-) -> None:
-    """Remove any pending bound path for *(scope, tool_call_id)*."""
-    effective_scope = _effective_binding_scope(scope)
-    _SEND_FILE_BINDINGS.pop((effective_scope, tool_call_id), None)
-    inflight = _ACTIVE_SEND_FILE_INFLIGHT.get()
-    if (
-        inflight is not None
-        and inflight[0] == effective_scope
-        and inflight[1] == tool_call_id
-    ):
-        _ACTIVE_SEND_FILE_INFLIGHT.set(None)
-
-
-def set_active_send_file_context(
-    call_id: str | None,
-    *,
-    scope: str | None = None,
-    resumed: bool = False,
-    require_bound: bool = False,
-    inflight: tuple[str, str, BoundSendFileTarget] | None = None,
-) -> tuple[
-    Token[str | None],
-    Token[str | None],
-    Token[bool],
-    Token[bool],
-    Token[tuple[str, str, BoundSendFileTarget] | None],
-]:
-    """Bind current tool call identity, scope, and enforcement flags."""
-    call_token = _ACTIVE_SEND_FILE_CALL_ID.set(call_id)
-    scope_token = _ACTIVE_SEND_FILE_SCOPE.set(scope)
-    resumed_token = _ACTIVE_SEND_FILE_RESUMED.set(resumed)
-    require_token = _ACTIVE_SEND_FILE_REQUIRE_BOUND.set(
-        require_bound or resumed,
-    )
-    inflight_token = _ACTIVE_SEND_FILE_INFLIGHT.set(inflight)
-    return (
-        call_token,
-        scope_token,
-        resumed_token,
-        require_token,
-        inflight_token,
-    )
-
-
-def reset_active_send_file_context(
-    tokens: tuple[
-        Token[str | None],
-        Token[str | None],
-        Token[bool],
-        Token[bool],
-        Token[tuple[str, str, BoundSendFileTarget] | None],
-    ],
-) -> None:
-    """Restore previous send-file context var values."""
-    (
-        call_token,
-        scope_token,
-        resumed_token,
-        require_token,
-        inflight_token,
-    ) = tokens
-    _ACTIVE_SEND_FILE_CALL_ID.reset(call_token)
-    _ACTIVE_SEND_FILE_SCOPE.reset(scope_token)
-    _ACTIVE_SEND_FILE_RESUMED.reset(resumed_token)
-    _ACTIVE_SEND_FILE_REQUIRE_BOUND.reset(require_token)
-    _ACTIVE_SEND_FILE_INFLIGHT.reset(inflight_token)
-
-
-def get_active_send_file_call_id() -> str | None:
-    """Return the active send-file tool_call_id from context, if any."""
-    return _ACTIVE_SEND_FILE_CALL_ID.get()
-
-
-def get_active_send_file_scope() -> str | None:
-    """Return the active send-file isolation scope from context, if any."""
-    return _ACTIVE_SEND_FILE_SCOPE.get()
-
-
-def is_active_send_file_resumed() -> bool:
-    """Return True when executing a previously approved resumed tool call."""
-    return _ACTIVE_SEND_FILE_RESUMED.get()
-
-
-def is_active_send_file_require_bound() -> bool:
-    """Return True when execution entered permission checks and needs bind."""
-    return _ACTIVE_SEND_FILE_REQUIRE_BOUND.get()
-
-
-def get_active_send_file_inflight() -> (
-    tuple[str, str, BoundSendFileTarget] | None
-):
-    """Return the active in-flight send-file binding tuple, if any."""
-    return _ACTIVE_SEND_FILE_INFLIGHT.get()
-
-
-def mark_active_send_file_checked(*, scope: str | None = None) -> None:
-    """Mark the current send-file call as having entered permission checks."""
-    _ACTIVE_SEND_FILE_REQUIRE_BOUND.set(True)
-    if scope and _ACTIVE_SEND_FILE_SCOPE.get() is None:
-        _ACTIVE_SEND_FILE_SCOPE.set(scope)
 
 
 def _normalize_fs_path(path: Path) -> Path:
@@ -555,22 +188,9 @@ def _cleanup(root: Path) -> tuple[int, int]:
     return total, count
 
 
-def _stage(
-    path: Path,
-    workspace: Path,
-    created: list[Path],
-    *,
-    expected_identity: tuple[int, int] | None = None,
-) -> Path:
+def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
     name = path.name
-    openable = _openable_path(path)
-    if expected_identity is not None:
-        before_link = openable.lstat()
-        if not stat.S_ISREG(before_link.st_mode):
-            raise ValueError(
-                f"Approved file target changed before staging",
-            )
-    path = openable.resolve(strict=True)
+    path = _openable_path(path).resolve(strict=True)
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise ValueError("Outbound media source must be a regular file")
@@ -586,13 +206,6 @@ def _stage(
             before.st_ino,
         ):
             raise ValueError("Outbound media source must be a regular file")
-        if (
-            expected_identity is not None
-            and (info.st_dev, info.st_ino) != expected_identity
-        ):
-            raise ValueError(
-                f"Approved file target changed before staging",
-            )
         resolved = path.resolve()
         workspace_resolved = _openable_path(workspace).resolve()
         needs_verbatim_isolation = (
@@ -648,11 +261,7 @@ def _stage(
                 raise
 
 
-async def stage_outbound_file(
-    path: Path | str,
-    *,
-    expected_identity: tuple[int, int] | None = None,
-) -> Path:
+async def stage_outbound_file(path: Path | str) -> Path:
     """Snapshot an authorized local file before returning an attachment."""
     from ..config.context import get_current_workspace_dir
     from ..constant import WORKING_DIR
@@ -660,13 +269,7 @@ async def stage_outbound_file(
     workspace = Path(get_current_workspace_dir() or WORKING_DIR)
     created: list[Path] = []
     try:
-        return await run_sync_io(
-            _stage,
-            Path(path),
-            workspace,
-            created,
-            expected_identity=expected_identity,
-        )
+        return await run_sync_io(_stage, Path(path), workspace, created)
     except asyncio.CancelledError:
         # run_sync_io waits until handles are closed before cancellation.
         if created and created[0].exists():

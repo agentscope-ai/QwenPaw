@@ -17,15 +17,14 @@ import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import AsyncIterator, Iterable, List, Optional, Tuple
+from typing import AsyncIterator, List, Optional, Tuple
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from ...utils.media_paths import (
-    comparison_path,
     normalize_windows_verbatim_file_url,
     to_windows_extended_path,
-    windows_path_requires_verbatim,
+    windows_path_has_verbatim_component,
 )
 
 logger = logging.getLogger(__name__)
@@ -409,26 +408,9 @@ def split_text(text: str, max_len: int = 3000) -> List[str]:
     return buf.finalize()
 
 
-def is_path_within_roots(
-    path: Path | str,
-    roots: Iterable[Path | str],
-) -> bool:
-    """Return True when resolved *path* lies within any allowed *roots*.
-
-    Compares verbatim-stripped views so Windows ``\\\\?\\`` I/O paths match
-    regular workspace/media roots without stripping prefixes from the caller's
-    original ``Path`` used for file I/O.
-    """
-    resolved = comparison_path(Path(path).resolve())
-    return any(
-        resolved.is_relative_to(comparison_path(Path(root).resolve()))
-        for root in roots
-    )
-
-
 def _preserve_windows_verbatim_path(path: str) -> str:
-    """Restore ``\\\\?\\`` when a Windows path requires verbatim I/O."""
-    if os.name == f"nt" and windows_path_requires_verbatim(path):
+    """Restore ``\\\\?\\`` when a Windows path has verbatim-only segments."""
+    if os.name == f"nt" and windows_path_has_verbatim_component(path):
         return to_windows_extended_path(path)
     return path
 

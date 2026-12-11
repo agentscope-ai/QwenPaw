@@ -18,31 +18,6 @@ import aiofiles
 import aiohttp
 
 from qwenpaw.app.channels.utils import file_url_to_local_path
-
-try:
-    from qwenpaw.app.channels.utils import is_path_within_roots
-except ImportError:
-
-    def _strip_win_verbatim(value: str) -> str:
-        if value[:8].casefold() in (f"\\\\?\\unc\\", f"//?/unc/"):
-            prefix = f"\\\\" if value.startswith(f"\\\\") else f"//"
-            return f"{prefix}{value[8:]}"
-        if value.startswith((f"\\\\?\\", f"//?/")):
-            rest = value[4:]
-            if len(rest) >= 3 and rest[0].isalpha() and rest[1] == f":":
-                return rest
-        return value
-
-    def is_path_within_roots(path, roots):
-        resolved = Path(_strip_win_verbatim(str(Path(path).resolve())))
-        return any(
-            resolved.is_relative_to(
-                Path(_strip_win_verbatim(str(Path(root).resolve()))),
-            )
-            for root in roots
-        )
-
-
 from .codec import _run_in_thread
 
 logger = logging.getLogger(__name__)
@@ -411,7 +386,10 @@ class OneBotInboundMedia:
         )
 
     def _authorized(self, path: str) -> bool:
-        return is_path_within_roots(path, self._allowed_roots)
+        return any(
+            Path(path).resolve().is_relative_to(root)
+            for root in self._allowed_roots
+        )
 
     async def _resolve_from_api(
         self,
