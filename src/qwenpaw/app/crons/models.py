@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Literal, Optional
+from zoneinfo import ZoneInfo
 
 from pydantic import (
     BaseModel,
@@ -52,6 +53,26 @@ def _crontab_dow_to_name(field: str) -> str:
         return _CRONTAB_NUM_TO_NAME.get(tok, tok)
 
     return ",".join(_convert_token(t) for t in field.split(","))
+
+
+def _as_aware(dt: datetime, tz_name: str) -> datetime:
+    """Return ``dt`` as an aware datetime for safe cross-boundary comparison.
+
+    QwenPaw#9188: a schedule mixes a naive ``run_at`` (interpreted as local
+    to ``timezone``) with an ISO ``Z``-suffixed ``repeat_until``. Python
+    raises ``TypeError: can't compare offset-naive and offset-aware
+    datetimes`` on ``<=``; this attaches the configured timezone to whichever
+    side lacks one, without rewriting the stored fields so serialization
+    still preserves the caller's representation. Invalid tz names fall back
+    to UTC so the validator never raises a new error where a comparison
+    previously succeeded.
+    """
+    if dt.tzinfo is not None:
+        return dt
+    try:
+        return dt.replace(tzinfo=ZoneInfo(tz_name))
+    except Exception:
+        return dt.replace(tzinfo=timezone.utc)
 
 
 class ScheduleSpec(BaseModel):
@@ -122,7 +143,10 @@ class ScheduleSpec(BaseModel):
                 raise ValueError(
                     "repeat_end_type is until but repeat_until is missing",
                 )
-            if self.repeat_until <= self.run_at:
+            if _as_aware(self.repeat_until, self.timezone) <= _as_aware(
+                self.run_at,
+                self.timezone,
+            ):
                 raise ValueError(
                     "repeat_until must be later than run_at "
                     "(deadline must be after execution time)",
