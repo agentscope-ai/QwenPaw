@@ -3352,6 +3352,11 @@ class BrowserConfig(BaseModel):
     headless: Literal["auto", "true", "false"] = "auto"
     context: Literal["auto", "profile", "incognito"] = "auto"
     user_data_dir: Optional[str] = None
+    screenshot_dir: Optional[str] = Field(
+        default=None,
+        description="Screenshot output directory; relative to the agent "
+        "workspace. When unset, use the normal tool base directory.",
+    )
     args: List[str] = Field(default_factory=list)
     viewport: Optional[Tuple[int, int]] = None
     proxy: Optional[str] = None
