@@ -254,6 +254,7 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
                         "expires_at": time.time() + OUTBOUND_MEDIA_TTL_SECONDS,
                         "pending": [],
                     },
+                    retry_windows_replace=True,
                 )
                 return _normalize_fs_path(destination)
             except BaseException:
@@ -331,7 +332,11 @@ def _update(
                 pins.discard(delivery_id)
                 state[f"expires_at"] = time.time() + OUTBOUND_MEDIA_TTL_SECONDS
             state[f"pending"] = sorted(pins)
-            write_json_atomic(directory / f".state.json", state)
+            write_json_atomic(
+                directory / f".state.json",
+                state,
+                retry_windows_replace=True,
+            )
 
 
 async def update_outbound_media(

@@ -995,6 +995,155 @@ async def test_legacy_corrupted_history_recovery_and_deleted_placeholder(
     )
 
 
+@pytest.mark.asyncio
+async def test_legacy_outbound_staging_dir_history_recovery_and_fallback(
+    tmp_path,
+    caplog,
+):
+    """History URLs truncated to outbound <id>/data recover via .state.json."""
+    ws = tmp_path / f"ws_stage_dir"
+    outside = tmp_path / f"outside_stage_dir"
+    ws.mkdir()
+    outside.mkdir()
+    img_bytes = _solid_png_bytes((30, 180, 90))
+    outside_img = outside / f"截图-规划.png"
+    outside_img.write_bytes(img_bytes)
+
+    ws_tok = current_workspace_dir.set(ws)
+    proj_tok = current_project_dir.set(None)
+    projs_tok = current_project_dirs.set(None)
+    try:
+        chunk = await send_file_to_user(str(outside_img))
+        assert chunk.state == ToolResultState.SUCCESS
+    finally:
+        current_project_dirs.reset(projs_tok)
+        current_project_dir.reset(proj_tok)
+        current_workspace_dir.reset(ws_tok)
+
+    staged_file = Path(
+        file_url_to_local_path(str(chunk.content[0].source.url)),
+    )
+    data_dir = staged_file.parent
+    entry_dir = data_dir.parent
+    state_file = entry_dir / f".state.json"
+    assert staged_file.is_file() and state_file.is_file()
+
+    formatter_cls = mf._create_file_block_support_formatter(
+        OpenAIChatFormatter,
+    )
+    formatter = formatter_cls()
+
+    def _build_history(url: str) -> list[Msg]:
+        return [
+            Msg(name=f"user", role=f"user", content=[TextBlock(text=f"hi")]),
+            Msg(
+                name=f"assistant",
+                role=f"assistant",
+                content=[
+                    ToolCallBlock(
+                        id=f"c-dir",
+                        name=f"send_file_to_user",
+                        input=f"{{}}",
+                    ),
+                    ToolResultBlock(
+                        id=f"c-dir",
+                        name=f"send_file_to_user",
+                        output=[
+                            DataBlock(
+                                source=URLSource(
+                                    url=url,
+                                    media_type=f"image/png",
+                                ),
+                                name=f"截图-规划.png",
+                            ),
+                            TextBlock(text=f"File sent successfully."),
+                        ],
+                    ),
+                ],
+            ),
+        ]
+
+    def _extract_png_bytes(wire: list[dict]) -> list[bytes]:
+        out: list[bytes] = []
+        for msg in wire:
+            content = msg.get(f"content")
+            if isinstance(content, list):
+                for item in content:
+                    if (
+                        isinstance(item, dict)
+                        and item.get(f"type") == f"image_url"
+                    ):
+                        out.append(
+                            base64.b64decode(
+                                item[f"image_url"][f"url"].split(f",", 1)[1],
+                            ),
+                        )
+        return out
+
+    dir_urls = [
+        _path_to_file_url(str(data_dir)),
+        _path_to_file_url(str(entry_dir)),
+    ]
+    if os.name == f"nt":
+        posix_data_dir = str(data_dir.resolve()).replace(f"\\", f"/")
+        corrupted_dir_url = str(
+            URLSource(
+                url=f"file://?/{posix_data_dir}",
+                media_type=f"image/png",
+            ).url,
+        )
+        assert corrupted_dir_url.startswith(f"file:///?/")
+        dir_urls.append(corrupted_dir_url)
+
+    # 1) Valid staged directory URLs recover exact image bytes without warning.
+    for url in dir_urls:
+        caplog.clear()
+        with caplog.at_level(f"WARNING"):
+            wire_ok = await formatter.format(_build_history(url))
+        assert f"Media file no longer exists" not in caplog.text
+        assert _extract_png_bytes(wire_ok) == [img_bytes]
+
+    # 2) Corrupt .state.json degrades cleanly to unavailable placeholder.
+    saved_state = state_file.read_text(encoding=f"utf-8")
+    state_file.write_text(f"{{not-valid-json", encoding=f"utf-8")
+    caplog.clear()
+    with caplog.at_level(f"WARNING"):
+        wire_bad_state = await formatter.format(_build_history(dir_urls[0]))
+    assert f"Media file no longer exists" in caplog.text
+    assert any(
+        f"[Image unavailable — file deleted from disk]"
+        in json.dumps(msg, ensure_ascii=False)
+        for msg in wire_bad_state
+    )
+
+    # 3) Deleted payload inside intact data/ dir degrades to placeholder.
+    state_file.write_text(saved_state, encoding=f"utf-8")
+    staged_file.unlink()
+    caplog.clear()
+    with caplog.at_level(f"WARNING"):
+        wire_deleted = await formatter.format(_build_history(dir_urls[0]))
+    assert f"Media file no longer exists" in caplog.text
+    assert any(
+        f"[Image unavailable — file deleted from disk]"
+        in json.dumps(msg, ensure_ascii=False)
+        for msg in wire_deleted
+    )
+
+    # 4) Ordinary non-staging directory is never recovered.
+    fake_entry = ws / f"other" / (f"a" * 32)
+    fake_data = fake_entry / f"data"
+    fake_data.mkdir(parents=True)
+    (fake_entry / f".state.json").write_text(saved_state, encoding=f"utf-8")
+    (fake_data / f"截图-规划.png").write_bytes(img_bytes)
+    caplog.clear()
+    with caplog.at_level(f"WARNING"):
+        wire_fake = await formatter.format(
+            _build_history(_path_to_file_url(str(fake_data))),
+        )
+    assert f"Media file no longer exists" in caplog.text
+    assert _extract_png_bytes(wire_fake) == []
+
+
 # ---------------------------------------------------------------------------
 # send_file_to_user strict literal path & error states
 # ---------------------------------------------------------------------------
@@ -1068,6 +1217,33 @@ def test_file_url_to_local_path_direct_cases():
             file_url_to_local_path(f"file:///C:/demo/report%20.txt")
             == f"C:\\demo\\report .txt"
         )
+        assert (
+            file_url_to_local_path(f"file://localhost/C:/demo/notes.png")
+            == f"C:\\demo\\notes.png"
+        )
+        assert (
+            file_url_to_local_path(
+                f"file://LOCALHOST/C:/demo/report%2520.png",
+            )
+            == f"C:\\demo\\report%20.png"
+        )
+        assert file_url_to_local_path(f"file://localhost") is None
+
+        # Explicit raw \\?\ long path preserves prefix; short raw \\?\ strips
+        # prefix; ordinary long file:/// URI stays unprefixed for compat.
+        seg = f"seg_" + (f"a" * 30)
+        long_segs = f"\\".join(seg for _ in range(9))
+        long_body = f"C:\\{long_segs}\\report.txt"
+        assert windows_path_utf16_len(long_body) > 300
+        explicit_long = f"\\\\?\\{long_body}"
+        assert file_url_to_local_path(explicit_long) == explicit_long
+        assert (
+            file_url_to_local_path(f"\\\\?\\C:\\demo\\report.txt")
+            == f"C:\\demo\\report.txt"
+        )
+        long_posix = long_body.replace(f"\\", f"/")
+        long_uri = f"file:///{long_posix}"
+        assert file_url_to_local_path(long_uri) == long_body
     else:
         assert (
             file_url_to_local_path(f"file:///tmp/report%231.txt")
@@ -1081,6 +1257,15 @@ def test_file_url_to_local_path_direct_cases():
             file_url_to_local_path(f"file:///tmp/report%20.txt")
             == f"/tmp/report .txt"
         )
+        assert (
+            file_url_to_local_path(f"file://localhost/tmp/notes.png")
+            == f"/tmp/notes.png"
+        )
+        assert (
+            file_url_to_local_path(f"file://localhost/tmp/report%2520.png")
+            == f"/tmp/report%20.png"
+        )
+        assert file_url_to_local_path(f"file://localhost") is None
 
 
 @pytest.mark.skipif(
@@ -1636,6 +1821,84 @@ async def test_image_freezing_coexisting_percent20_and_space_exact_png(
         current_project_dirs.reset(projs_tok)
         current_project_dir.reset(proj_tok)
         current_workspace_dir.reset(ws_tok)
+
+
+@pytest.mark.asyncio
+async def test_image_freezing_localhost_file_url_matches_empty_host(tmp_path):
+    """file://localhost/... freezes identical image bytes as file:///..."""
+    ws = tmp_path / f"ws_freeze_localhost"
+    ws.mkdir()
+    notes_bytes = _solid_png_bytes((25, 160, 210))
+    pct_bytes = _solid_png_bytes((210, 40, 40))
+    space_bytes = _solid_png_bytes((40, 60, 210))
+    notes_img = ws / f"notes.png"
+    pct_img = ws / f"report%20.png"
+    space_img = ws / f"report .png"
+    notes_img.write_bytes(notes_bytes)
+    pct_img.write_bytes(pct_bytes)
+    space_img.write_bytes(space_bytes)
+
+    empty_host_notes = _path_to_file_url(str(notes_img))
+    assert empty_host_notes.startswith(f"file:///")
+    localhost_notes = empty_host_notes.replace(
+        f"file:///",
+        f"file://localhost/",
+        1,
+    )
+    localhost_pct = _path_to_file_url(str(pct_img)).replace(
+        f"file:///",
+        f"file://localhost/",
+        1,
+    )
+
+    msg_empty = Msg(
+        name=f"user",
+        role=f"user",
+        content=[
+            DataBlock(
+                source=URLSource(
+                    url=empty_host_notes,
+                    media_type=f"image/png",
+                ),
+            ),
+        ],
+    )
+    msg_local = Msg(
+        name=f"user",
+        role=f"user",
+        content=[
+            DataBlock(
+                source=URLSource(
+                    url=localhost_notes,
+                    media_type=f"image/png",
+                ),
+            ),
+        ],
+    )
+    msg_local_pct = Msg(
+        name=f"user",
+        role=f"user",
+        content=[
+            DataBlock(
+                source=URLSource(
+                    url=localhost_pct,
+                    media_type=f"image/png",
+                ),
+            ),
+        ],
+    )
+
+    frozen_count = await freeze_local_images_async(
+        [msg_empty, msg_local, msg_local_pct],
+    )
+    assert frozen_count == 3
+    empty_frozen = base64.b64decode(msg_empty.content[0].source.data)
+    local_frozen = base64.b64decode(msg_local.content[0].source.data)
+    pct_frozen = base64.b64decode(msg_local_pct.content[0].source.data)
+    assert empty_frozen == notes_bytes
+    assert local_frozen == empty_frozen
+    assert pct_frozen == pct_bytes
+    assert pct_frozen != space_bytes
 
 
 def test_qq_plugin_version_bumped_and_old_host_compatible(

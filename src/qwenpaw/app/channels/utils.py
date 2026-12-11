@@ -23,6 +23,7 @@ from urllib.request import url2pathname
 
 from ...utils.media_paths import (
     normalize_windows_verbatim_file_url,
+    strip_windows_verbatim_prefix,
     to_windows_extended_path,
     windows_path_has_verbatim_component,
 )
@@ -432,25 +433,30 @@ def file_url_to_local_path(url: str) -> Optional[str]:
     left_trimmed = url.lstrip()
     if left_trimmed.startswith((f"\\\\?\\", f"//?/")):
         s = left_trimmed.rstrip(f"\r\n\t")
+        s = strip_windows_verbatim_prefix(s, preserve_long_paths=True)
     else:
         s = url.strip()
+        s = normalize_windows_verbatim_file_url(s)
     if not s:
         return None
-    s = normalize_windows_verbatim_file_url(s)
     parsed = urlparse(s)
     if parsed.scheme == "file":
         path = url2pathname(parsed.path)
-        if not path and parsed.netloc:
+        is_localhost = parsed.netloc.lower() == f"localhost"
+        if not path and parsed.netloc and not is_localhost:
             path = url2pathname(parsed.netloc.replace("\\", "/"))
         elif (
-            path and parsed.netloc and _is_windows_drive(netloc=parsed.netloc)
+            path
+            and parsed.netloc
+            and not is_localhost
+            and _is_windows_drive(netloc=parsed.netloc)
         ):
             # netloc may be "C:" (new format) or "C" (legacy format)
             drive = (
                 parsed.netloc if ":" in parsed.netloc else f"{parsed.netloc}:"
             )
             path = f"{drive}{path}"
-        elif path and parsed.netloc and os.name == "nt":
+        elif path and parsed.netloc and not is_localhost and os.name == "nt":
             # UNC: file://server/share/… → \\server\share\…
             path = f"\\\\{parsed.netloc}{path}"
         return _preserve_windows_verbatim_path(path) if path else None

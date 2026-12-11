@@ -15,6 +15,7 @@ from io import BytesIO
 import hashlib
 import logging
 import os
+from pathlib import Path
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -98,7 +99,9 @@ from ..utils.media_paths import (
     strip_windows_verbatim_prefix,
     to_windows_extended_path,
     windows_path_has_verbatim_component,
+    windows_path_requires_verbatim,
 )
+from ..utils.outbound_media import _read_state as _read_outbound_state
 
 # Only SDK single-request consumers opt into construction-time ownership.
 # Normal agent construction retains its existing provider lifecycle.
@@ -184,16 +187,52 @@ class _LocalMediaRead:
 # can reset it between its measuring and enforcing passes.
 
 
+def _resolve_outbound_staging_dir(dir_path: str) -> str | None:
+    """Recover staged payload file for a legacy outbound directory URL."""
+    candidate = Path(dir_path)
+    if candidate.is_symlink():
+        return None
+    entry_dir = candidate.parent if candidate.name == f"data" else candidate
+    if (
+        entry_dir.is_symlink()
+        or not re.fullmatch(r"[0-9a-f]{32}", entry_dir.name)
+        or entry_dir.parent.name != f"outbound"
+        or entry_dir.parent.parent.name != f"media"
+    ):
+        return None
+    try:
+        state = _read_outbound_state(entry_dir)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    data_dir = entry_dir / f"data"
+    if os.name == f"nt" and windows_path_requires_verbatim(str(data_dir)):
+        data_dir = Path(to_windows_extended_path(str(data_dir)))
+    if data_dir.is_symlink():
+        return None
+    payload = data_dir / state[f"name"]
+    payload_str = str(payload)
+    if os.name == f"nt" and windows_path_requires_verbatim(payload_str):
+        payload = Path(to_windows_extended_path(payload_str))
+    if payload.is_symlink() or not payload.is_file():
+        return None
+    return str(payload)
+
+
 def _resolve_readable_local_path(path: str) -> str:
-    """Return *path*, adding a Windows verbatim prefix when required."""
+    """Return *path*, adding Windows verbatim prefix or recovering stage."""
+    readable = path
     if os.name == f"nt" and path:
         if windows_path_has_verbatim_component(path):
-            return to_windows_extended_path(path)
-        if not os.path.exists(path):
+            readable = to_windows_extended_path(path)
+        elif not os.path.exists(path):
             extended = to_windows_extended_path(path)
             if extended != path and os.path.exists(extended):
-                return extended
-    return path
+                readable = extended
+    if readable and os.path.isdir(readable):
+        recovered = _resolve_outbound_staging_dir(readable)
+        if recovered is not None:
+            return recovered
+    return readable
 
 
 def _read_local_media(
@@ -1870,12 +1909,18 @@ def _rewrite_local_media_urls(items: list) -> None:
                 and isinstance(source.get(f"url"), str)
                 and source[f"url"].startswith(f"file://")
             ):
-                source[f"url"] = _file_url_to_path(source[f"url"])
+                source[f"url"] = strip_windows_verbatim_prefix(
+                    _resolve_readable_local_path(
+                        _file_url_to_path(source[f"url"]),
+                    ),
+                )
         elif btype == f"data":
             source = getattr(block, f"source", None)
             url_str = str(getattr(source, f"url", f"")) if source else f""
             if source is not None and url_str.startswith(f"file://"):
-                local_path = _file_url_to_path(url_str)
+                local_path = _resolve_readable_local_path(
+                    _file_url_to_path(url_str),
+                )
                 source.url = _local_path_to_file_url(local_path)
         elif btype == f"tool_result":
             output = (
@@ -1924,8 +1969,6 @@ def _fixup_media_list(
                     continue
                 if source["url"].startswith("file://"):
                     url = _file_url_to_path(source["url"])
-                    if rewrite_local_urls:
-                        source["url"] = url
                 else:
                     url = source["url"]
             else:
@@ -1934,7 +1977,9 @@ def _fixup_media_list(
             readable_url = _resolve_readable_local_path(url)
             if not url.startswith(
                 ("http://", "https://", "data:"),
-            ) and not os.path.exists(readable_url):
+            ) and (
+                not os.path.exists(readable_url) or os.path.isdir(readable_url)
+            ):
                 logger.warning(
                     "Media file no longer exists, "
                     "replacing with placeholder: %s",
@@ -1947,6 +1992,8 @@ def _fixup_media_list(
                         f" — file deleted from disk]"
                     ),
                 )
+            elif rewrite_local_urls and source["url"].startswith("file://"):
+                source["url"] = strip_windows_verbatim_prefix(readable_url)
         elif btype == "data":
             # 2.0 DataBlock — decode percent-encoded file:// URLs and
             # check if local file still exists. Keep the file scheme so
@@ -1956,7 +2003,9 @@ def _fixup_media_list(
             if url_str.startswith("file://"):
                 local_path = _file_url_to_path(url_str)
                 readable_path = _resolve_readable_local_path(local_path)
-                if not os.path.exists(readable_path):
+                if not os.path.exists(readable_path) or os.path.isdir(
+                    readable_path,
+                ):
                     mt = getattr(source, "media_type", "") or ""
                     media_name = mt.split("/")[0] or "media"
                     logger.warning(
@@ -1972,7 +2021,7 @@ def _fixup_media_list(
                         ),
                     )
                 elif rewrite_local_urls and source is not None:
-                    source.url = _local_path_to_file_url(local_path)
+                    source.url = _local_path_to_file_url(readable_path)
         elif btype == "file":
             if isinstance(block, dict):
                 source = block.get("source") or {}
