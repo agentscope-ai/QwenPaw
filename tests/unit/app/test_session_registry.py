@@ -207,6 +207,82 @@ async def test_closing_a_replaced_direct_stream_keeps_its_successor_running():
         assert await registry.wait_all_done(1)
 
 
+async def test_closing_direct_stream_joins_its_foreground_tools():
+    registry = SessionRegistry()
+    workspace = SimpleNamespace(chat_manager=None)
+    request = SimpleNamespace(channel="api", session_id="session", user_id="u")
+    cancel_tools = AsyncMock()
+
+    async def stream(_):
+        yield "started"
+        await asyncio.Future()
+
+    direct = registry.stream_direct(
+        workspace,
+        request,
+        stream,
+        AsyncMock(),
+        cancel_tools,
+    )
+    async with asyncio.timeout(1):
+        try:
+            assert await anext(direct) == "started"
+            [key] = await registry.list_active_tasks()
+            run_id = registry.active_run(key).run_id
+        finally:
+            await direct.aclose()
+    cancel_tools.assert_awaited_once()
+    assert cancel_tools.await_args.kwargs["run_id"] == run_id
+    assert await registry.list_active_tasks() == []
+
+
+async def test_waiting_direct_request_does_not_reopen_deleted_chat():
+    from qwenpaw.app.sessions.registry import RunUnavailableError
+
+    registry = SessionRegistry()
+    lookup = AsyncMock(return_value="original-chat")
+    workspace = SimpleNamespace(
+        chat_manager=SimpleNamespace(get_chat_id_by_session=lookup),
+    )
+    request = SimpleNamespace(channel="api", session_id="session", user_id="u")
+    looked_up = asyncio.Event()
+    deleted = asyncio.Event()
+    queued = False
+
+    async def ready():
+        nonlocal queued
+        if queued:
+            await deleted.wait()
+        else:
+            queued = True
+            looked_up.set()
+
+    async def active(_):
+        await asyncio.Future()
+        yield
+
+    async def unexpected(_):
+        pytest.fail("A request waiting on a deleted chat started executing")
+        yield
+
+    registry.start_if_idle("original-chat", RunRequest(None, active))
+    direct = registry.stream_direct(workspace, request, unexpected, ready)
+    waiting = asyncio.create_task(anext(direct))
+    try:
+        async with asyncio.timeout(1):
+            await looked_up.wait()
+            async with registry.close_chats(["original-chat"]):
+                lookup.return_value = "replacement-chat"
+            deleted.set()
+            with pytest.raises(RunUnavailableError, match="no longer exists"):
+                await waiting
+    finally:
+        deleted.set()
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        await direct.aclose()
+
+
 async def test_unaddressed_direct_stream_preserves_chat_replay(monkeypatch):
     from qwenpaw.app.sessions.runtime import current_run
     from qwenpaw.schemas import Event, RunStatus
@@ -723,3 +799,50 @@ async def test_attach_appends_replay_end_marker_after_buffer():
         "data: second\n\n",
         None,
     ]
+
+
+async def test_same_session_name_in_two_agents_keeps_each_runs_usage():
+    from qwenpaw.app.agent_context import (
+        set_current_agent_id,
+        set_current_session_id,
+    )
+    from qwenpaw.token_usage.counter import (
+        record_session_tokens,
+        track_session_tokens,
+    )
+    from qwenpaw.token_usage.model_wrapper import (
+        TokenRecordingModelWrapper,
+        set_conversation_context_tokens,
+    )
+
+    first_ready, second_ready, first_read = (asyncio.Event() for _ in range(3))
+    observed = {}
+
+    async def stream(agent):
+        set_current_agent_id(agent)
+        set_current_session_id("main")
+        if agent == "second":
+            await first_ready.wait()
+        goal = track_session_tokens("main")
+        if agent == "first":
+            set_conversation_context_tokens(12)
+            first_ready.set()
+            await second_ready.wait()
+        else:
+            set_conversation_context_tokens(34)
+            second_ready.set()
+            await first_read.wait()
+        record_session_tokens("main", 1)
+        snapshot = TokenRecordingModelWrapper.peek_usage_for_session("main")
+        observed[agent] = (snapshot["context_tokens"], goal.tokens)
+        if agent == "first":
+            first_read.set()
+        yield Event(object="response", status=RunStatus.Completed)
+
+    async with asyncio.timeout(2):
+        runs = [
+            SessionRegistry().start_if_idle("main", RunRequest(agent, stream))
+            for agent in ("first", "second")
+        ]
+        await asyncio.gather(*(run.wait() for run in runs))
+    assert observed == {"first": (12, 1), "second": (34, 1)}

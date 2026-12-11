@@ -51,11 +51,11 @@ from ...config.config import ModelSlotConfig, load_agent_config
 from ...utils.io_utils import run_sync_io
 from ...utils.logging import LOG_FILE_PATH, sanitize_log_value
 from ..sessions.delivery import (
-    foreground_tool_cancellation,
     prepare_channel_run,
     receive_channel,
     workspace_accepts_input,
 )
+from ..sessions.runtime import foreground_tool_cancellation
 from ..agent_context import get_agent_for_request
 from ..approvals.display import approval_display_fields
 from ..chats.models import ChatUpdate
@@ -944,7 +944,6 @@ async def post_console_chat_stop(
     tool_cancelled = await _stop_console_run(
         request,
         workspace,
-        resolved_chat_id,
         runtime_session_id,
         cancel_reason,
         target,
@@ -968,39 +967,24 @@ async def post_console_chat_stop(
     return {"stopped": stopped}
 
 
-async def _stop_console_run(
-    request,
-    workspace,
-    chat_id,
-    session_id,
-    reason,
-    target,
-):
-    """Cancel the chat's foreground tools and join its pinned run."""
-    tool_cancelled = 0
-    app_services = getattr(request.app.state, "app_services", None)
-    coordinator = getattr(app_services, "tool_coordinator", None)
-    cancel_session = getattr(
-        coordinator,
-        "cancel_running_for_session",
-        None,
+async def _stop_console_run(request, workspace, session_id, reason, target):
+    """Join the pinned run, or stop tools from a legacy untracked request."""
+    cancel_tools = (
+        foreground_tool_cancellation(
+            getattr(request.app.state, "app_services", None),
+            workspace,
+            session_id,
+        )
+        if session_id
+        else None
     )
-    try:
-        if session_id and callable(cancel_session):
-            tool_cancelled = await cancel_session(
-                session_id,
-                agent_id=workspace.agent_id,
-                reason=reason,
-                run_id=target.run_id if target else None,
-            )
-    finally:
-        if target:
-            await workspace.sessions.request_stop(
-                chat_id,
-                reason=reason.value,
-                expected_run_id=target.run_id,
-            )
-    return tool_cancelled
+    if target is not None:
+        cleanup = target.stop(reason, cancel_tools)
+        await target.wait()
+        return cleanup.result() if cleanup is not None else 0
+    if cancel_tools is not None:
+        return await cancel_tools(reason=reason, run_id=None)
+    return 0
 
 
 @router.post("/upload", response_model=dict, summary="Upload file for chat")

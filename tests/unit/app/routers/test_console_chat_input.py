@@ -233,7 +233,7 @@ async def test_delete_chat_cancels_reserved_send_now(
 
         def observe_cancel(reason):
             cancel(reason)
-            if reason == "chat_deleted":
+            if reason == "agent":
                 deletion_requested.set()
 
         monkeypatch.setattr(old_run, "cancel", observe_cancel)

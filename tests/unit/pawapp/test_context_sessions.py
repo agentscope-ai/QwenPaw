@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -129,3 +130,27 @@ async def test_pawapp_dialogue_pin_and_delete_respect_ownership(
     assert await context.delete_chat_session(created["id"]) is True
     assert await manager.get_chat(created["id"]) is None
     assert await manager.get_chat(foreign.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_closing_app_chat_stream_joins_workspace_execution():
+    closed_by = None
+
+    async def stream_query(_request):
+        nonlocal closed_by
+        try:
+            yield "first"
+        finally:
+            closed_by = asyncio.current_task()
+
+    context = PawAppContext(
+        app_id="qwenpaw-data",
+        agent_id="qwenpaw-data",
+        _workspace_registry=_WorkspaceRegistry(
+            SimpleNamespace(stream_query=stream_query),
+        ),
+    )
+    stream = context.chat_stream("hello")
+    assert await anext(stream) == "first"
+    await stream.aclose()
+    assert closed_by is asyncio.current_task()

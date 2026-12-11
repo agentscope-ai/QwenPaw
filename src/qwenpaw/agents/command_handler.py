@@ -1763,7 +1763,7 @@ class CommandHandler(ConversationCommandHandlerMixin):
             try:
                 workspace = getattr(self._prompt_context, "workspace", None)
                 result = enable_proactive_for_session(
-                    self.agent_name,
+                    active_agent_id,
                     30,
                     workspace=workspace,
                 )
@@ -1784,7 +1784,7 @@ class CommandHandler(ConversationCommandHandlerMixin):
                 from .memory import disable_proactive_for_session
 
                 result = await disable_proactive_for_session(
-                    self.agent_name,
+                    active_agent_id,
                 )
                 return await self._make_system_msg(
                     msgs["disabled"],
@@ -1801,7 +1801,7 @@ class CommandHandler(ConversationCommandHandlerMixin):
 
                 workspace = getattr(self._prompt_context, "workspace", None)
                 result = enable_proactive_for_session(
-                    self.agent_name,
+                    active_agent_id,
                     minutes,
                     workspace=workspace,
                 )

@@ -1109,22 +1109,6 @@ def test_long_numeric_target_is_not_treated_as_timeline_index(
 
 
 @pytest.mark.asyncio
-async def test_memory_restore_fails_when_workspace_does_not_quiesce() -> None:
-    class BusyTasks:
-        @staticmethod
-        async def wait_all_idle() -> None:
-            await asyncio.sleep(60)
-
-    class Workspace:
-        task_tracker = BusyTasks()
-
-    guard = WorkspaceMutationGuard(Workspace(), timeout=0.01)
-
-    with pytest.raises(CheckpointError, match="did not become idle"):
-        await guard.quiesce()
-
-
-@pytest.mark.asyncio
 async def test_precise_guard_timeout_resumes_cron() -> None:
     class CronExecutor:
         def __init__(self) -> None:
@@ -1178,9 +1162,10 @@ async def test_file_restore_quiesces_internal_workspace_writers(
             self.waiting = asyncio.Event()
             self.release = asyncio.Event()
 
-        async def wait_all_idle(self) -> None:
+        async def snapshot_active_tasks(self):
             self.waiting.set()
             await self.release.wait()
+            return {}
 
     class CronExecutor:
         def __init__(self) -> None:

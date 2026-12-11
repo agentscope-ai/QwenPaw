@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import partial
 from typing import TYPE_CHECKING
 
 from ...exceptions import ConfigurationException
@@ -16,7 +15,7 @@ from ...runtime.session_input import (
     authored_messages,
 )
 from ...schemas import AgentRequest
-from .runtime import RunRequest
+from .runtime import RunRequest, foreground_tool_cancellation
 
 if TYPE_CHECKING:
     from ..chats.models import ChatSpec
@@ -69,17 +68,6 @@ async def _channel_admission_error(workspace, channel, envelope, request):
             return "access_denied"
         if not await _channel_is_current(workspace, channel, envelope):
             return "stale_generation"
-    return None
-
-
-def foreground_tool_cancellation(services, workspace, session_id):
-    coordinator = getattr(services, "tool_coordinator", None)
-    if coordinator is not None:
-        return partial(
-            coordinator.cancel_running_for_session,
-            session_id,
-            agent_id=workspace.agent_id,
-        )
     return None
 
 
@@ -285,6 +273,11 @@ async def deliver(workspace, envelope, native_request=None):
             steering=getattr(workspace.config, "backend", "qwenpaw")
             == "qwenpaw",
             reauthorize=still_authorized,
+            cancel_tools=foreground_tool_cancellation(
+                getattr(workspace, "_app_services", None),
+                workspace,
+                request.session_id,
+            ),
         )
         receipt, _ = await workspace.sessions.admit(
             work,

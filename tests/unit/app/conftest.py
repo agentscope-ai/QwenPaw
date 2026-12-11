@@ -145,7 +145,14 @@ def make_cron_job_spec(
     if task_type == "text":
         kwargs["text"] = text or "Hello"
     else:
-        kwargs["request"] = CronJobRequest(input="ping")
+        kwargs["request"] = CronJobRequest(
+            input=[
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "ping"}],
+                },
+            ],
+        )
 
     return CronJobSpec(**kwargs)
 

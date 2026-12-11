@@ -110,18 +110,18 @@ class CheckpointRuntime:
         service.workspace = workspace
         return service
 
-    async def get_existing_for_workspace_async(
+    async def wait_for_background_access(
         self,
         workspace: Any,
-    ) -> CheckpointService | None:
-        """Find an initialized service without creating checkpoint storage.
-
-        Callers already tracked as workspace writers can run without a
-        service: a subsequently initialized restore must wait for them.
+    ) -> None:
+        """Park a registered writer for an existing restore. A later restore
+        observes the writer in the workspace registry.
         """
         key = await run_sync_io(self._workspace_key, workspace.workspace_dir)
         with self._lock:
-            return self._services.get(key)
+            service = self._services.get(key)
+        if service is not None:
+            await service.wait_for_query_access()
 
     async def get_for_workspace_dir_async(
         self,

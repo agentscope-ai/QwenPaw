@@ -112,6 +112,54 @@ async def test_notice_starts_only_work_authorized_by_policy(notice_workspace):
     assert messages[0].metadata["session_input_origin"]["actor"] == "ci"
 
 
+async def test_stopping_policy_work_joins_its_foreground_tools(
+    notice_workspace,
+):
+    workspace, _ = notice_workspace
+    workspace.agent_id = "worker"
+    chat = await workspace.chat_manager.get_or_create_chat(
+        "chat",
+        "human",
+        "console",
+    )
+    entered, cleaning, release = (asyncio.Event() for _ in range(3))
+
+    async def stream(_request):
+        entered.set()
+        await asyncio.Future()
+        yield DONE
+
+    async def cancel(session, *, agent_id, reason, run_id):
+        assert (session, agent_id, run_id) == (
+            "chat",
+            "worker",
+            receipt.run_id,
+        )
+        cleaning.set()
+        await release.wait()
+
+    workspace.stream_query = stream
+    workspace._app_services = SimpleNamespace(
+        tool_coordinator=SimpleNamespace(cancel_running_for_session=cancel),
+    )
+    workspace.sessions.notice_policy = lambda *_: StartWork(
+        user_input(chat.id, "summarize build status").payload,
+    )
+    async with asyncio.timeout(2):
+        receipt = await workspace.deliver(build_notice(chat.id, "42"))
+        await entered.wait()
+        stopping = asyncio.create_task(
+            workspace.sessions.request_stop(chat.id),
+        )
+        try:
+            await cleaning.wait()
+            assert not stopping.done()
+        finally:
+            release.set()
+        assert await stopping
+        assert receipt.status == "cancelled"
+
+
 @pytest.mark.parametrize("renewed_text", ["summarize", "delete"])
 async def test_queued_notice_rechecks_the_policy_instruction(
     notice_workspace,

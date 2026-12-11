@@ -10,6 +10,7 @@ from contextlib import aclosing
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -20,6 +21,7 @@ from typing import (
 )
 from uuid import uuid4
 
+from ...runtime.turn_context import turn_usage_for
 from ...exceptions import ReplyDeliveryError
 from ...security.tool_guard.execution_level import ToolExecutionLevel
 from ...tool_calls._hint import BackgroundToolResults
@@ -38,6 +40,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 current_run = ContextVar("qwenpaw_session_run", default=None)
+
+
+def foreground_tool_cancellation(services, workspace, session_id):
+    """Bind foreground tool cleanup to the execution's agent and session."""
+    coordinator = getattr(services, "tool_coordinator", None)
+    if coordinator is not None:
+        return partial(
+            coordinator.cancel_running_for_session,
+            session_id,
+            agent_id=workspace.agent_id,
+        )
+    return None
 
 
 def response_outcome(object_type, status, error):
@@ -182,11 +196,12 @@ class AgentRun:
     def stop(self, reason, cancel_tools=None):
         """Close output immediately and supervise one foreground cleanup for this run."""
         self.cancel(reason.value)
-        cancel_tools = cancel_tools or self.request.cancel_tools
+        cancel_tools = self.request.cancel_tools or cancel_tools
         if self.tool_cleanup is None and cancel_tools is not None:
             self.tool_cleanup = asyncio.create_task(
                 cancel_tools(reason=reason, run_id=self.run_id),
             )
+        return self.tool_cleanup
 
     def offer_notice(self, work):
         """Offer authorized data only to the addressed workspace and reply scope."""
@@ -233,13 +248,19 @@ class AgentRun:
                 request.receipt.reason = "authorization_changed"
                 return outcome
             self.used_route = True
-            async with aclosing(request.stream(request.payload)) as stream:
-                async for event in stream:
-                    if isinstance(event, str) and self.events.reader is None:
-                        self.events.publish(event)
-                    else:
-                        self.observe_response(event)
-                        await self.events.publish_native(event)
+            with turn_usage_for(
+                request.payload if request.payload is not None else request,
+            ):
+                async with aclosing(request.stream(request.payload)) as stream:
+                    async for event in stream:
+                        if (
+                            isinstance(event, str)
+                            and self.events.reader is None
+                        ):
+                            self.events.publish(event)
+                        else:
+                            self.observe_response(event)
+                            await self.events.publish_native(event)
             outcome = self.outcome or "failed"
         except asyncio.CancelledError as exc:
             self.error = exc

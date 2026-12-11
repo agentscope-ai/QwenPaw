@@ -286,7 +286,10 @@ async def test_workflow_retains_thread_and_clears_ambient_request(
             with pytest.raises(CheckpointError, match="did not become idle"):
                 await guard.quiesce()
             assert await workspace.sessions.has_active_tasks()
-            active = await workspace.sessions.snapshot_active_tasks()
+            active = await workspace.sessions.snapshot_active_tasks(
+                owner=workspace,
+            )
+            assert len(active) == 1
             stopping = asyncio.create_task(
                 workspace.sessions.request_stop(next(iter(active))),
             )
@@ -316,8 +319,9 @@ async def test_workflow_retains_thread_and_clears_ambient_request(
                 await manager.stop()
 
 
-async def test_workflow_rejected_by_shared_tracker_does_not_start(
+async def test_workflow_admission_and_cancellation_before_start(
     sdk_component,
+    monkeypatch,
 ):
     calls = []
 
@@ -352,6 +356,22 @@ async def test_workflow_rejected_by_shared_tracker_does_not_start(
             assert await tracker.snapshot_active_tasks() == {key: old}
             release.set()
             await old
+            register = tracker.start_background_task
+
+            def cancel_on_admission(*args, **kwargs):
+                task = register(*args, **kwargs)
+                task.cancel()
+                return task
+
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    tracker,
+                    "start_background_task",
+                    cancel_on_admission,
+                )
+                with pytest.raises(asyncio.CancelledError):
+                    await declaration.callback()
+            assert calls == []
             await declaration.callback()
             assert calls == ["one"]
         finally:

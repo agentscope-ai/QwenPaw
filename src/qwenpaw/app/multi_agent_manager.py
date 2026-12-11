@@ -619,6 +619,11 @@ class MultiAgentManager:
         cron_manager = getattr(workspace, "cron_manager", None)
         if cron_manager is not None:
             cron_manager.resume_scheduling()
+        from ..agents.memory.proactive.proactive_trigger import (
+            rebind_proactive_workspace,
+        )
+
+        rebind_proactive_workspace(workspace)
         return True
 
     async def _complete_initial_workspace_startup(self, workspace):
