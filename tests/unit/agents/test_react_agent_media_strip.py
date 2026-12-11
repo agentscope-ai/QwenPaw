@@ -66,6 +66,10 @@ _VIDEO_SCHEMA_ERROR = (
 _VIDEO_ZERO_LIMIT = (
     "At most 0 video(s) may be provided in one prompt. (parameter=video)"
 )
+_VIDEO_ACCOUNT_REJECTION = (
+    "Video input isn't available on this account yet. It opens up as your "
+    "account builds history. Send text or images instead."
+)
 
 
 def _agent_with_context(context: list) -> QwenPawAgent:
@@ -616,6 +620,20 @@ def _error(status: int, message: str) -> httpx.Response:
     )
 
 
+def _video_account_rejection() -> httpx.Response:
+    return httpx.Response(
+        403,
+        json={
+            "error": {
+                "message": _VIDEO_ACCOUNT_REJECTION,
+                "type": "permission_error",
+                "param": None,
+                "code": "video_not_available",
+            },
+        },
+    )
+
+
 def _mimo_bad_request(
     status: int = 400,
     param: str = "",
@@ -1020,7 +1038,10 @@ async def test_generic_400_media_free_retry_is_attempted_only_once(
 
 @pytest.mark.parametrize(
     ("status", "message"),
-    [(422, _VIDEO_SCHEMA_ERROR), (400, _VIDEO_ZERO_LIMIT)],
+    [
+        (422, _VIDEO_SCHEMA_ERROR),
+        (400, _VIDEO_ZERO_LIMIT),
+    ],
     ids=["deepseek-schema", "zero-video-budget"],
 )
 async def test_video_rejection_recovers_and_next_turn_skips_video(
@@ -1032,6 +1053,25 @@ async def test_video_rejection_recovers_and_next_turn_skips_video(
     agent = session.agent
     before = [msg.model_dump() for msg in agent.state.context]
     session.errors.append(_error(status, message))
+    first = [event async for event in agent._reasoning()]
+    second = [event async for event in agent._reasoning()]
+
+    assert [events[-1].content[0].text for events in (first, second)] == [
+        "done",
+        "done",
+    ]
+    _assert_recovery(session, [2, 0, 0], learned=True)
+    assert [msg.model_dump() for msg in agent.state.context] == before
+
+
+async def test_video_account_rejection_recovers_and_next_turn_skips_video(
+    video_session,
+):
+    session = video_session
+    agent = session.agent
+    before = [msg.model_dump() for msg in agent.state.context]
+    session.errors.append(_video_account_rejection())
+
     first = [event async for event in agent._reasoning()]
     second = [event async for event in agent._reasoning()]
 
@@ -1188,6 +1228,7 @@ async def test_video_cache_expires_and_is_scoped_to_model(
         ("unknown variant `input_video`", True, True),
         ("This model does not support video input", True, True),
         ("video input is not supported", True, True),
+        (_VIDEO_ACCOUNT_REJECTION, True, True),
         ("At most 2 videos may be provided in one prompt", True, False),
         ("unknown variant `input_audio`, expected `video_url`", False, False),
         ("unknown variant `image_url`", False, False),
@@ -1205,6 +1246,21 @@ def test_video_classifier_distinguishes_capability_from_request_limits(
         "retry": QwenPawAgent._is_video_fallback_error(error),
         "learn": QwenPawAgent._is_video_capability_error(error),
     } == {"retry": retry, "learn": learn}
+
+
+def test_video_classifier_uses_structured_account_rejection_code():
+    error = SimpleNamespace(
+        code="video_not_available",
+        body={
+            "message": "Send text or images instead.",
+            "type": "permission_error",
+            "param": None,
+            "code": "video_not_available",
+        },
+    )
+
+    assert QwenPawAgent._is_video_fallback_error(error) is True
+    assert QwenPawAgent._is_video_capability_error(error) is True
 
 
 # ---------------------------------------------------------------------------

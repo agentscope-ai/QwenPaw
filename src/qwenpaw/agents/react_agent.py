@@ -104,6 +104,11 @@ _VIDEO_PART_REJECTION_RE = re.compile(
     r"\b(?:unknown|unexpected)\s+(?:variant|field|part|content(?: type)?)"
     r"\s*[:=]?\s*[`'\"]?(?:video_url|input_video)\b",
 )
+_VIDEO_ACCOUNT_REJECTION_RE = re.compile(
+    r"\bvideo\s+inputs?\s+(?:isn't|is\s+not|aren't|are\s+not)\s+"
+    r"(?:available|enabled|allowed)\b",
+    re.IGNORECASE,
+)
 
 
 _GLOBAL_MEDIA_CAPABILITY_PATTERNS = (
@@ -1238,6 +1243,20 @@ class QwenPawAgent(Agent):
         if QwenPawAgent._is_content_safety_error(exc):
             return False
         error_str = " ".join(str(exc).lower().split())
+        body = getattr(exc, "body", None)
+        error_codes = [getattr(exc, "code", None)]
+        if isinstance(body, dict):
+            error_codes.append(body.get("code"))
+            nested_error = body.get("error")
+            if isinstance(nested_error, dict):
+                error_codes.append(nested_error.get("code"))
+        if any(
+            isinstance(code, str) and code.lower() == "video_not_available"
+            for code in error_codes
+        ):
+            return True
+        if _VIDEO_ACCOUNT_REJECTION_RE.search(error_str):
+            return True
         # Schema errors can list image/audio parts as accepted alternatives.
         if _VIDEO_PART_REJECTION_RE.search(error_str):
             return True
