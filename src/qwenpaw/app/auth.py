@@ -46,6 +46,7 @@ from ..security.secret_store import (
     encrypt_dict_fields,
     is_encrypted,
 )
+from ..utils.io_utils import get_sync_path_lock, write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -145,13 +146,18 @@ def verify_password(password: str, stored_hash: str, salt: str) -> bool:
 
 def _get_jwt_secret() -> str:
     """Return the signing secret, creating one if absent."""
-    data = _load_auth_data()
-    secret = data.get("jwt_secret", "")
-    if not secret:
-        secret = secrets.token_hex(32)
-        data["jwt_secret"] = secret
-        _save_auth_data(data)
-    return secret
+    with get_sync_path_lock(AUTH_FILE):
+        data = _load_auth_data()
+        if data.get("_auth_load_error"):
+            raise ValueError(
+                "Failed to read auth data. Check auth.json for corruption.",
+            )
+        secret = data.get("jwt_secret", "")
+        if not secret:
+            secret = secrets.token_hex(32)
+            data["jwt_secret"] = secret
+            _save_auth_data(data)
+        return secret
 
 
 def create_token(username: str, expiry_seconds: Optional[int] = None) -> str:
@@ -244,10 +250,26 @@ def _load_auth_data() -> dict:
     Encrypted fields (``jwt_secret``) are transparently decrypted.
     Legacy plaintext values trigger an automatic re-encryption.
     """
-    if AUTH_FILE.is_file():
+    with get_sync_path_lock(AUTH_FILE):
         try:
+            if not AUTH_FILE.exists() and not AUTH_FILE.is_symlink():
+                return {}
+            if not AUTH_FILE.is_file():
+                logger.error(
+                    "Auth file %s exists but is not a regular file",
+                    AUTH_FILE,
+                )
+                return {"_auth_load_error": True}
             with open(AUTH_FILE, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
+            if not isinstance(data, dict):
+                logger.error(
+                    "Failed to load auth file %s: expected JSON object",
+                    AUTH_FILE,
+                )
+                return {"_auth_load_error": True}
+            if data.get("_auth_load_error"):
+                return data
 
             needs_rewrite = any(
                 isinstance(data.get(field), str)
@@ -266,22 +288,32 @@ def _load_auth_data() -> dict:
                         enc_err,
                     )
             return data
-        except (json.JSONDecodeError, OSError) as exc:
+        except (json.JSONDecodeError, UnicodeError, OSError) as exc:
             logger.error("Failed to load auth file %s: %s", AUTH_FILE, exc)
             return {"_auth_load_error": True}
-    return {}
 
 
 def _save_auth_data(data: dict) -> None:
     """Save ``auth.json`` to ``SECRET_DIR`` with restrictive permissions.
 
     Sensitive fields (``jwt_secret``) are encrypted before writing.
+    Uses atomic replacement so concurrent readers never observe a
+    partially written or truncated file.
     """
-    _prepare_secret_parent(AUTH_FILE)
-    encrypted_data = encrypt_dict_fields(data, AUTH_SECRET_FIELDS)
-    with open(AUTH_FILE, "w", encoding="utf-8") as f:
-        json.dump(encrypted_data, f, indent=2, ensure_ascii=False)
-    _chmod_best_effort(AUTH_FILE, 0o600)
+    if data.get("_auth_load_error"):
+        raise ValueError(
+            "Refusing to persist auth data marked with _auth_load_error.",
+        )
+    with get_sync_path_lock(AUTH_FILE):
+        _prepare_secret_parent(AUTH_FILE)
+        encrypted_data = encrypt_dict_fields(data, AUTH_SECRET_FIELDS)
+        write_json_atomic(
+            AUTH_FILE,
+            encrypted_data,
+            indent=2,
+            new_file_mode=0o600,
+        )
+        _chmod_best_effort(AUTH_FILE, 0o600)
 
 
 # ---------------------------------------------------------------------------
@@ -293,68 +325,75 @@ def _is_token_revoked(jti: str) -> bool:
     """Check if a token ID (jti) is in the revocation list.
 
     Uses O(1) dict lookup via revoked_tokens_meta for performance.
+    Fails closed (returns ``True``) when ``auth.json`` cannot be loaded.
     """
     data = _load_auth_data()
+    if data.get("_auth_load_error"):
+        return True
     meta = data.get("revoked_tokens_meta", {})
     return jti in meta
 
 
-def _add_to_revocation_list(jti: str, exp: int) -> None:
+def _add_to_revocation_list(jti: str, exp: int) -> bool:
     """Add a token ID to the revocation list with its expiry time.
 
     Uses revoked_tokens_meta dict for O(1) lookups. The revoked_tokens list
     is kept for backwards compatibility but not used for membership checks.
+    Returns ``True`` when persisted and ``False`` on load error.
     """
-    data = _load_auth_data()
-    if data.get("_auth_load_error"):
-        return
+    with get_sync_path_lock(AUTH_FILE):
+        data = _load_auth_data()
+        if data.get("_auth_load_error"):
+            return False
 
-    # Initialize revoked_tokens_meta if not present
-    if "revoked_tokens_meta" not in data:
-        data["revoked_tokens_meta"] = {}
+        # Initialize revoked_tokens_meta if not present
+        if "revoked_tokens_meta" not in data:
+            data["revoked_tokens_meta"] = {}
 
-    # O(1) check using dict
-    if jti not in data["revoked_tokens_meta"]:
-        data["revoked_tokens_meta"][jti] = exp
+        # O(1) check using dict
+        if jti not in data["revoked_tokens_meta"]:
+            data["revoked_tokens_meta"][jti] = exp
 
-        # Also add to list for backwards compatibility
-        if "revoked_tokens" not in data:
-            data["revoked_tokens"] = []
-        data["revoked_tokens"].append(jti)
+            # Also add to list for backwards compatibility
+            if "revoked_tokens" not in data:
+                data["revoked_tokens"] = []
+            data["revoked_tokens"].append(jti)
 
-    _save_auth_data(data)
+        _save_auth_data(data)
+        return True
 
 
 def _clean_expired_revocations() -> None:
     """
     Remove expired tokens from the revocation list to prevent unbounded growth.
     """
-    data = _load_auth_data()
-    if data.get("_auth_load_error"):
-        return
+    with get_sync_path_lock(AUTH_FILE):
+        data = _load_auth_data()
+        if data.get("_auth_load_error"):
+            return
 
-    revoked = data.get("revoked_tokens", [])
-    meta = data.get("revoked_tokens_meta", {})
-    current_time = int(time.time())
+        revoked = data.get("revoked_tokens", [])
+        meta = data.get("revoked_tokens_meta", {})
+        current_time = int(time.time())
 
-    # Remove expired tokens
-    cleaned_revoked = []
-    cleaned_meta = {}
+        # Remove expired tokens
+        cleaned_revoked = []
+        cleaned_meta = {}
 
-    for jti in revoked:
-        exp = meta.get(jti, 0)
-        if exp > current_time:
-            cleaned_revoked.append(jti)
-            cleaned_meta[jti] = exp
+        for jti in revoked:
+            exp = meta.get(jti, 0)
+            if exp > current_time:
+                cleaned_revoked.append(jti)
+                cleaned_meta[jti] = exp
 
-    if len(cleaned_revoked) < len(revoked):
-        data["revoked_tokens"] = cleaned_revoked
-        data["revoked_tokens_meta"] = cleaned_meta
-        _save_auth_data(data)
-        logger.info(
-            "Cleaned %d expired tokens from revocation list",
-            len(revoked) - len(cleaned_revoked),
-        )
+        if len(cleaned_revoked) < len(revoked):
+            data["revoked_tokens"] = cleaned_revoked
+            data["revoked_tokens_meta"] = cleaned_meta
+            _save_auth_data(data)
+            logger.info(
+                "Cleaned %d expired tokens from revocation list",
+                len(revoked) - len(cleaned_revoked),
+            )
 
 
 def is_auth_enabled() -> bool:
@@ -370,8 +409,15 @@ def is_auth_enabled() -> bool:
 
 
 def has_registered_users() -> bool:
-    """Return ``True`` if a user has been registered."""
+    """Return ``True`` if a user has been registered.
+
+    Fails closed (returns ``True``) when ``auth.json`` exists but cannot
+    be loaded so auth middleware and registration endpoints do not bypass
+    authentication or permit account takeover.
+    """
     data = _load_auth_data()
+    if data.get("_auth_load_error"):
+        return True
     return bool(data.get("user"))
 
 
@@ -382,10 +428,12 @@ def platform_runtime_headers() -> dict[str, str]:
         {"X-QwenPaw-Runtime-Token": runtime_token} if runtime_token else {}
     )
     if is_auth_enabled():
-        username = _load_auth_data().get("user", {}).get("username")
-        if username:
-            token = create_token(username, expiry_seconds=60)
-            headers["Authorization"] = f"Bearer {token}"
+        data = _load_auth_data()
+        if not data.get("_auth_load_error"):
+            username = (data.get("user") or {}).get("username")
+            if username:
+                token = create_token(username, expiry_seconds=60)
+                headers["Authorization"] = f"Bearer {token}"
     return headers
 
 
@@ -395,7 +443,10 @@ def owns_default_console_chat(username: str) -> bool:
     # its conversations under "default", regardless of that account's name.
     if not is_auth_enabled():
         return False
-    user = _load_auth_data().get("user")
+    data = _load_auth_data()
+    if data.get("_auth_load_error"):
+        return False
+    user = data.get("user")
     return bool(user and user.get("username") == username)
 
 
@@ -428,16 +479,17 @@ def reset_password(new_password: str) -> bool:
     """
     if not new_password or not new_password.strip():
         raise ValueError("Password cannot be empty.")
-    data = _load_recovery_data()
-    user = data.get("user")
-    if not user:
-        return False
-    pw_hash, salt = _hash_password(new_password)
-    user["password_hash"] = pw_hash
-    user["password_salt"] = salt
-    data["jwt_secret"] = secrets.token_hex(32)
-    _save_auth_data(data)
-    return True
+    with get_sync_path_lock(AUTH_FILE):
+        data = _load_recovery_data()
+        user = data.get("user")
+        if not user:
+            return False
+        pw_hash, salt = _hash_password(new_password)
+        user["password_hash"] = pw_hash
+        user["password_salt"] = salt
+        data["jwt_secret"] = secrets.token_hex(32)
+        _save_auth_data(data)
+        return True
 
 
 def register_user(
@@ -452,28 +504,30 @@ def register_user(
         password: The password to register.
         expiry_seconds: Custom token expiry time in seconds.
 
-    Returns a token on success, ``None`` if a user already exists.
+    Returns a token on success, ``None`` if a user already exists or auth
+    data cannot be loaded.
     """
-    data = _load_auth_data()
+    with get_sync_path_lock(AUTH_FILE):
+        data = _load_auth_data()
 
-    # Only one user allowed
-    if data.get("user"):
-        return None
+        # Fail closed on load error; only one user allowed
+        if data.get("_auth_load_error") or data.get("user"):
+            return None
 
-    pw_hash, salt = _hash_password(password)
-    data["user"] = {
-        "username": username,
-        "password_hash": pw_hash,
-        "password_salt": salt,
-    }
+        pw_hash, salt = _hash_password(password)
+        data["user"] = {
+            "username": username,
+            "password_hash": pw_hash,
+            "password_salt": salt,
+        }
 
-    # Ensure jwt_secret exists
-    if not data.get("jwt_secret"):
-        data["jwt_secret"] = secrets.token_hex(32)
+        # Ensure jwt_secret exists
+        if not data.get("jwt_secret"):
+            data["jwt_secret"] = secrets.token_hex(32)
 
-    _save_auth_data(data)
-    logger.info("User '%s' registered", username)
-    return create_token(username, expiry_seconds)
+        _save_auth_data(data)
+        logger.info("User '%s' registered", username)
+        return create_token(username, expiry_seconds)
 
 
 def auto_register_from_env() -> None:
@@ -526,30 +580,33 @@ def update_credentials(
         new_password: The new password (optional).
         expiry_seconds: Custom token expiry time in seconds.
     """
-    data = _load_auth_data()
-    user = data.get("user")
-    if not user:
-        return None
+    with get_sync_path_lock(AUTH_FILE):
+        data = _load_auth_data()
+        if data.get("_auth_load_error"):
+            return None
+        user = data.get("user")
+        if not user:
+            return None
 
-    stored_hash = user.get("password_hash", "")
-    stored_salt = user.get("password_salt", "")
-    if not verify_password(current_password, stored_hash, stored_salt):
-        return None
+        stored_hash = user.get("password_hash", "")
+        stored_salt = user.get("password_salt", "")
+        if not verify_password(current_password, stored_hash, stored_salt):
+            return None
 
-    if new_username and new_username.strip():
-        user["username"] = new_username.strip()
+        if new_username and new_username.strip():
+            user["username"] = new_username.strip()
 
-    if new_password:
-        pw_hash, salt = _hash_password(new_password)
-        user["password_hash"] = pw_hash
-        user["password_salt"] = salt
-        # Rotate JWT secret to invalidate all existing sessions
-        data["jwt_secret"] = secrets.token_hex(32)
+        if new_password:
+            pw_hash, salt = _hash_password(new_password)
+            user["password_hash"] = pw_hash
+            user["password_salt"] = salt
+            # Rotate JWT secret to invalidate all existing sessions
+            data["jwt_secret"] = secrets.token_hex(32)
 
-    data["user"] = user
-    _save_auth_data(data)
-    logger.info("Credentials updated for user '%s'", user["username"])
-    return create_token(user["username"], expiry_seconds)
+        data["user"] = user
+        _save_auth_data(data)
+        logger.info("Credentials updated for user '%s'", user["username"])
+        return create_token(user["username"], expiry_seconds)
 
 
 # ---------------------------------------------------------------------------
@@ -570,6 +627,8 @@ def authenticate(
         expiry_seconds: Custom token expiry time in seconds.
     """
     data = _load_auth_data()
+    if data.get("_auth_load_error"):
+        return None
     user = data.get("user")
     if not user:
         return None
@@ -611,7 +670,8 @@ def revoke_token(token: str) -> bool:
             logger.warning("Token has no jti, cannot revoke individually")
             return False
 
-        _add_to_revocation_list(jti, exp)
+        if not _add_to_revocation_list(jti, exp):
+            return False
         logger.info("Token %s revoked", jti[:8])
 
         # Clean up expired tokens periodically
@@ -631,20 +691,21 @@ def revoke_all_tokens() -> bool:
     Returns True on success, False on failure.
     """
     try:
-        data = _load_auth_data()
-        if data.get("_auth_load_error"):
-            return False
+        with get_sync_path_lock(AUTH_FILE):
+            data = _load_auth_data()
+            if data.get("_auth_load_error"):
+                return False
 
-        # Rotate JWT secret to invalidate all existing tokens
-        data["jwt_secret"] = secrets.token_hex(32)
+            # Rotate JWT secret to invalidate all existing tokens
+            data["jwt_secret"] = secrets.token_hex(32)
 
-        # Clear revocation list since all tokens are now invalid
-        data["revoked_tokens"] = []
-        data["revoked_tokens_meta"] = {}
+            # Clear revocation list since all tokens are now invalid
+            data["revoked_tokens"] = []
+            data["revoked_tokens_meta"] = {}
 
-        _save_auth_data(data)
-        logger.info("All tokens revoked (JWT secret rotated)")
-        return True
+            _save_auth_data(data)
+            logger.info("All tokens revoked (JWT secret rotated)")
+            return True
     except Exception as exc:
         logger.error("Failed to revoke tokens: %s", exc)
         return False
