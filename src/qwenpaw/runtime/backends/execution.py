@@ -141,7 +141,8 @@ class BackendExecution:
         return entry.spec.capabilities
 
     async def resume_binding(
-        self, harness, identity, *, cwd=None, state=None, verify_live=False
+        self, harness, identity, *, cwd=None, state=None, verify_live=False,
+        allow_legacy=False,
     ):
         """Check persisted ownership before launching a CLI or recording input."""
         if self._store is None:
@@ -178,6 +179,12 @@ class BackendExecution:
             return None
 
         binding = state["binding"]
+        if managed and not descriptor.capabilities.verified_resume:
+            if binding and binding.get("cwd") != str(cwd):
+                raise HarnessResumeError(
+                    harness, "The project differs from the saved session.", replacement=consent
+                )
+            return None
         if not managed and (
             state["has_history"] or (binding or {}).get("external_session_id")
         ):
@@ -198,7 +205,10 @@ class BackendExecution:
             return None
         namespace = binding.get("namespace")
         saved_cwd = binding.get("cwd")
-        if (
+        legacy = bool(allow_legacy and managed and state.get("legacy_codex"))
+        if legacy:
+            cwd = self._workspace_dir
+        elif (
             not namespace
             or not saved_cwd
             or namespace.startswith("unidentified-")
@@ -208,7 +218,7 @@ class BackendExecution:
                 "This chat has no verified record of its original account and project.",
                 replacement=consent,
             )
-        if cwd is not None and Path(saved_cwd) != Path(cwd):
+        if saved_cwd and cwd is not None and Path(saved_cwd) != Path(cwd):
             raise HarnessResumeError(
                 harness,
                 "The selected project differs from the saved thread's project.",
@@ -221,7 +231,8 @@ class BackendExecution:
                 replacement=consent,
             )
         thread = HarnessThreadBinding(
-            namespace, binding["external_session_id"], state["receipt"]
+            namespace, binding["external_session_id"], state["receipt"], legacy=legacy,
+            legacy_fork_parent=state.get("legacy_fork_parent") if legacy else None,
         )
         if verify_live:
             try:
@@ -253,7 +264,11 @@ class BackendExecution:
         allow_injection=True,
     ):
         async with AsyncExitStack() as stack:
-            if self._entry(harness).spec.capabilities.qwenpaw_mcp_projection:
+            binding = context.thread_binding
+            if binding and binding.legacy:
+                context = replace(context, cwd=self._workspace_dir)
+            capabilities = self._entry(harness).spec.capabilities
+            if capabilities.qwenpaw_mcp_projection:
                 from .recall_mcp import RecallMCP
 
                 from ...app.chats.harness_history import chat_record_reader
@@ -269,7 +284,6 @@ class BackendExecution:
                 context = await stack.enter_async_context(
                     self._recall_mcp.bind(context, read)
                 )
-            binding = context.thread_binding
             if regenerating:
                 # A resumed native thread could recall the discarded answer
                 # even when the host has removed every public reference to it.
@@ -278,6 +292,12 @@ class BackendExecution:
             prepared = await stack.enter_async_context(
                 backend.prepare_turn(context, context.thread_binding)
             )
+            if not capabilities.verified_resume:
+                # A fresh session has seen no turns, even if this Harness
+                # executed every previous turn in this chat.
+                after_turn = 0
+            elif not prepared.namespace and not (binding and binding.legacy):
+                raise HarnessResumeError(harness, "Missing native account namespace.")
             if binding is not None:
                 if prepared.namespace != binding.namespace:
                     raise HarnessResumeError(
@@ -307,7 +327,7 @@ class BackendExecution:
             # A runtime that can store history as thread items gets it that
             # way. Other runtimes get the same history as text ahead of the
             # user's message.
-            inject = getattr(backend, "inject_history", None)
+            inject = backend.inject_history if capabilities.native_history_injection else None
 
             async def quoted(**shape):
                 from ...app.chats import harness_history
@@ -317,9 +337,7 @@ class BackendExecution:
                     budget=harness_history.HANDOFF_BUDGET_BYTES,
                     after_turn=0 if replacement else after_turn,
                     recall_tool="recall_history"
-                    if self._entry(
-                        harness
-                    ).spec.capabilities.qwenpaw_mcp_projection
+                    if capabilities.qwenpaw_mcp_projection
                     else None,
                     session_id=context.session_id,
                     user_id=context.user_id,
@@ -384,9 +402,8 @@ class BackendExecution:
                     history = await quoted()
             if history:
                 request = replace(request, prompt=history + request.prompt)
-            async with aclosing(
-                backend.run_prepared(context, prepared, request)
-            ) as events:
+            request = replace(request, prepared=prepared)
+            async with aclosing(backend.run_turn(context, request)) as events:
                 async for event in events:
                     if event.kind == HarnessEventKind.SESSION_BOUND:
                         if (
@@ -469,6 +486,18 @@ class BackendExecution:
                 # Direct release preserves the SDK cleanup task's storage
                 # ownership while retaining bounded, retryable close custody.
                 scope.defer(backend.close, f"harness:{entry.spec.id}")
+                caps = entry.spec.capabilities
+                if caps.session_handoff:
+                    hooks = ["prepare_turn", "run_turn"]
+                    if caps.verified_resume:
+                        hooks.append("verify_thread")
+                    if caps.native_history_injection:
+                        hooks.append("inject_history")
+                    for name in hooks:
+                        if not callable(getattr(backend, name, None)):
+                            raise SDKError(f"Harness {entry.spec.id!r} requires {name}()")
+                    if callable(getattr(backend, "run_prepared", None)) and not caps.verified_resume:
+                        raise SDKError("Update the Harness plugin to use the current handoff contract")
                 instance.backend = backend
                 return instance
             except BaseException:
@@ -958,6 +987,7 @@ class BackendExecution:
                             identity,
                             cwd=context.cwd,
                             state=state,
+                            allow_legacy=not command and not regenerating,
                         )
                         if state.get("needs_handoff"):
                             after_turn = state["covered"]
@@ -1072,6 +1102,10 @@ class BackendExecution:
                         and attachments
                         and not entry.spec.capabilities.attachments
                     ):
+                        if not entry.spec.capabilities.attachment_paths:
+                            raise HarnessOperationNotSupportedError(
+                                "This Harness cannot receive uploads. Paste text or select a Harness that supports files."
+                            )
                         incoming = self._name_uploads(incoming)
                     event_stream = (
                         self._run_prepared(

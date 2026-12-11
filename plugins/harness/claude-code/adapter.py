@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import re
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from importlib.resources import files
 from pathlib import Path
@@ -329,14 +329,12 @@ class ClaudeCodeBackend:
             )
 
     async def run_turn(self, context, request):
-        async with self.prepare_turn(
-            context, context.thread_binding
-        ) as prepared:
-            async for event in self.run_prepared(context, prepared, request):
-                yield event
-
-    def run_prepared(self, context, prepared, request):
-        return self._submit(prepared, request, compact=False)
+        target = (nullcontext(request.prepared) if request.prepared is not None
+                  else self.prepare_turn(context, context.thread_binding))
+        async with target as prepared:
+            async with aclosing(self._submit(prepared, request, compact=False)) as events:
+                async for event in events:
+                    yield event
 
     async def _submit(self, prepared, request, *, compact):
         if request.attachments:

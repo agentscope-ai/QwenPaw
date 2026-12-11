@@ -7,14 +7,19 @@ import asyncio
 import atexit
 import os
 import shutil
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 import psutil
 
-from acp import PROTOCOL_VERSION, spawn_agent_process, text_block
+from acp import PROTOCOL_VERSION, RequestError, spawn_agent_process, text_block
 from acp.schema import ClientCapabilities, Implementation
+from acp.task import (
+    DefaultMessageDispatcher,
+    InMemoryMessageQueue,
+    RpcTaskKind,
+)
 
 from ...config.config import ACPAgentConfig, ACPConfig
 from .client import ACPHostedClient
@@ -25,6 +30,48 @@ from .core import (
 from .node_runtime import build_acp_process_env
 
 MessageHandler = Callable[[dict[str, Any], bool], Awaitable[None]]
+
+
+class _FreshSessionQueue(InMemoryMessageQueue):
+    """Deliver session updates before a later new-session or prompt reply."""
+
+    def __init__(self, client):
+        super().__init__()
+        self.client = client
+
+    def dispatcher(
+        self, queue, supervisor, state, request_runner, notification_runner
+    ):
+        self.run_request = request_runner
+        self.run_notification = notification_runner
+        return DefaultMessageDispatcher(
+            queue=queue,
+            supervisor=supervisor,
+            store=state,
+            request_runner=request_runner,
+            notification_runner=notification_runner,
+        )
+
+    async def publish(self, task):
+        method = task.message.get("method")
+        if (
+            task.kind is RpcTaskKind.NOTIFICATION
+            and method == "session/update"
+        ):
+            await self.run_notification(task.message)
+        elif (
+            task.kind is RpcTaskKind.REQUEST
+            and method == "session/request_permission"
+            and self.client.prompt_session_id is None
+        ):
+            # The SDK runner replies immediately to an out-of-turn request.
+            # Interactive approvals must still run in the ordinary dispatcher.
+            try:
+                await self.run_request(task.message)
+            except RequestError:
+                pass  # The SDK has already sent its JSON-RPC error response.
+        else:
+            await super().publish(task)
 
 
 def _kill_process_tree(pid: int) -> None:
@@ -45,12 +92,16 @@ def _kill_process_tree(pid: int) -> None:
         pass
 
 
-def _resolve_process_command(command: str, env: dict[str, str]) -> str:
+def find_acp_command(command: str, env: dict[str, str]) -> str | None:
     path = next(
         (value for key, value in env.items() if key.lower() == "path"),
         None,
     )
-    return shutil.which(command, path=path) or command
+    return shutil.which(command, path=path)
+
+
+def _resolve_process_command(command: str, env: dict[str, str]) -> str:
+    return find_acp_command(command, env) or command
 
 
 @dataclass
@@ -73,6 +124,21 @@ class ACPService:
         self.agent_id = agent_id
         self._lock = asyncio.Lock()
         self._sessions: dict[tuple[str, str], _Conversation] = {}
+
+    @asynccontextmanager
+    async def fresh_session(self, *, chat_id, agent, cwd):
+        """Own a new ACP process and session for one externally managed turn."""
+        conversation = await self._open_conversation(
+            chat_id=chat_id,
+            agent=agent,
+            cwd=cwd,
+            agent_config=self._get_agent_config(agent),
+            fresh=True,
+        )
+        try:
+            yield conversation
+        finally:
+            await self._close_conversation(conversation)
 
     async def run_turn(
         self,
@@ -303,6 +369,7 @@ class ACPService:
         agent: str,
         cwd: str,
         agent_config: ACPAgentConfig,
+        fresh: bool = False,
     ) -> _Conversation:
         from ...app.mcp.feature_gate import require_mcp_ready
 
@@ -311,12 +378,14 @@ class ACPService:
             agent_name=agent,
             agent_config=agent_config,
             cwd=cwd,
+            fresh=fresh,
         )
         exit_stack = AsyncExitStack()
         try:
             process_env = build_acp_process_env(
                 {**os.environ, **agent_config.env},
             )
+            queue = _FreshSessionQueue(client) if fresh else None
             conn, process = await exit_stack.enter_async_context(
                 spawn_agent_process(
                     client,
@@ -330,6 +399,8 @@ class ACPService:
                     transport_kwargs={
                         "limit": agent_config.stdio_buffer_limit_bytes,
                     },
+                    queue=queue,
+                    dispatcher_factory=queue.dispatcher if queue else None,
                 ),
             )
             initialized = await conn.initialize(
@@ -356,7 +427,7 @@ class ACPService:
                 exit_stack=exit_stack,
                 turn_lock=asyncio.Lock(),
             )
-        except Exception:
+        except BaseException:
             await exit_stack.aclose()
             raise
 
@@ -450,7 +521,12 @@ class ACPService:
             # by binary.
             # Force kill the entire process tree to prevent resource leaks.
             _kill_process_tree(conversation.process.pid)
-            await conversation.exit_stack.aclose()
+            try:
+                await conversation.exit_stack.aclose()
+            except ProcessLookupError:
+                # The SDK can attempt terminate() just after our kill was reaped.
+                if conversation.process.returncode is None:
+                    raise
 
     @staticmethod
     def _prompt_blocks_to_models(blocks: list[dict[str, Any]]) -> list[Any]:

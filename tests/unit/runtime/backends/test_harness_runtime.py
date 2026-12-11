@@ -575,6 +575,22 @@ async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
         assert len(plugin(test_host).created[0].calls) == 1
 
 
+async def test_switching_capability_requires_preparation_before_first_send(tmp_path):
+    root = package(tmp_path)
+    (root / "main.py").write_text(
+        SOURCE.replace("external_history=True", "session_handoff=True")
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        assert (await host.install(root)).ok
+        workspace = await host._workspace("test")
+        from qwenpaw.plugins.errors import SDKError
+
+        with pytest.raises(SDKError, match=r"requires prepare_turn\(\)"):
+            await workspace.backend_runtime.call("codex", "status")
+        [instance] = plugin(host).created
+        assert instance.closed and not instance.calls
+
+
 async def test_public_provider_error_reaches_failed_response(
     host, monkeypatch
 ):

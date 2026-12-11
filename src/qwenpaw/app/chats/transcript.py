@@ -427,8 +427,51 @@ class TranscriptStore(SteerStoreMixin):
                 [self._storage_id, harness, cutoff, binding_seq, last_turn]
             ).encode()
         ).hexdigest()
+        legacy_codex = False
+        legacy_fork_parent = None
+        if (
+            harness == "codex"
+            and thread_id
+            and not binding.get("namespace")
+            and set(latest) == {"codex"}
+            and not diverged
+        ):
+            # Preview preferences and an aborted admission do not migrate the
+            # chat. An actual foreign dispatch does, even if its outcome is unknown.
+            old_generation = db.execute(
+                "SELECT 1 FROM (SELECT payload_json FROM event_log "
+                "WHERE event_type='turn.started' AND seq>? ORDER BY seq LIMIT 1) "
+                "WHERE json_extract(payload_json,'$.harness') IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM event_log WHERE seq>? "
+                "AND event_type='harness.dispatch' "
+                "AND json_extract(payload_json,'$.harness') IS NOT 'codex')",
+                (cutoff, cutoff),
+            ).fetchone()
+            if old_generation and not receipt:
+                # An upstream fork copied its parent's boundary and then bound
+                # a distinct child thread. Its first send must verify that the
+                # actual child still ends at that exact inherited turn.
+                fork = db.execute(
+                    "SELECT json_extract(b.payload_json,'$.boundary_id'), "
+                    "json_extract(b.payload_json,'$.external_session_id') FROM event_log f "
+                    "JOIN transcript_turns t ON t.turn_id=json_extract(f.payload_json,'$.turn_id') "
+                    "JOIN event_log b ON b.turn_id=t.turn_id "
+                    "WHERE f.event_type='session.forked' AND f.seq>? "
+                    "AND t.session_id=? AND t.status='completed' AND t.turn_seq=? "
+                    "AND b.event_type='provider.turn_boundary' AND b.seq>f.seq AND b.seq<? "
+                    "AND json_extract(b.payload_json,'$.provider')='codex' "
+                    "AND json_extract(b.payload_json,'$.external_session_id')<>? "
+                    "ORDER BY b.seq DESC LIMIT 1",
+                    (cutoff, session_id, latest["codex"], binding_seq, thread_id),
+                ).fetchone()
+                if fork and fork[0]:
+                    receipt, covered = fork[0], latest["codex"]
+                    legacy_fork_parent = fork[1]
+            legacy_codex = bool(old_generation and receipt and covered == latest["codex"])
         return {
             "binding": binding,
+            "legacy_codex": legacy_codex,
+            "legacy_fork_parent": legacy_fork_parent,
             "receipt": receipt,
             "diverged": diverged,
             "revision": revision,

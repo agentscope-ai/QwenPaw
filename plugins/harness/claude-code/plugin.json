@@ -1,7 +1,7 @@
 {
   "id": "qwenpaw-harness-claude-code",
   "name": "Claude Code Harness",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Claude Code sessions in the QwenPaw chat worktree",
   "author": "QwenPaw Team",
   "type": "general",

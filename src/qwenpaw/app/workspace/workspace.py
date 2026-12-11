@@ -657,7 +657,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 raise
             if backend != "qwenpaw":
                 await self.backend_runtime.resume_binding(
-                    backend, identity, cwd=cwd
+                    backend, identity, cwd=cwd, allow_legacy=True
                 )
         recorder = TranscriptRecorder(
             store=transcript_store,

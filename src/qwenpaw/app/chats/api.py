@@ -2367,6 +2367,7 @@ async def check_harness_admission(workspace, chat, *, expected=None):
                 },
                 cwd=cwd,
                 verify_live=True,
+                allow_legacy=True,
             )
         except HarnessResumeError as exc:
             return {"harness": harness, "issue": exc.detail()}

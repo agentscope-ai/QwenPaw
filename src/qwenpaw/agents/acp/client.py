@@ -51,10 +51,16 @@ class ACPHostedClient:
         agent_name: str,
         agent_config: ACPAgentConfig,
         cwd: str,
+        fresh: bool = False,
     ) -> None:
         self.agent_name = agent_name
         self.tool_parse_mode = agent_config.tool_parse_mode
         self._trusted = agent_config.trusted
+        self._fresh = fresh
+        self.prompt_session_id: str | None = None
+        self.permission_handler: (
+            Callable[[SuspendedPermission], Awaitable[bool]] | None
+        ) = None
         self._permission_adapter = ACPPermissionAdapter(
             cwd=cwd,
             trusted=agent_config.trusted,
@@ -205,7 +211,11 @@ class ACPHostedClient:
         tool_call: Any,
         **_: Any,
     ) -> RequestPermissionResponse:
-        _ = session_id
+        if self._fresh and (
+            session_id != self.prompt_session_id
+            or self.permission_handler is None
+        ):
+            return self._permission_adapter.cancelled_response()
         await self.flush_assistant_text()
 
         adapter = self._permission_adapter
@@ -250,6 +260,16 @@ class ACPHostedClient:
             await self._emit_hard_block_cancel(suspended)
             return adapter.cancelled_response()
 
+        if self.permission_handler is not None:
+            # A single host approval may only authorize this operation.
+            once = next(
+                (opt for opt in suspended.options if opt.get("kind") == "allow_once"),
+                None,
+            )
+            if once is not None and await self.permission_handler(suspended):
+                return adapter.selected_response(once)
+            return adapter.cancelled_response()
+
         await self._emit_message(
             {
                 "type": "permission_request",
@@ -284,8 +304,17 @@ class ACPHostedClient:
         | CurrentModeUpdate,
         **_: Any,
     ) -> None:
+        if self._fresh and session_id != self.prompt_session_id:
+            return
         if isinstance(update, AgentMessageChunk):
             self._thinking_active = False
+            if self._fresh:
+                text = self._extract_text_from_content(update.content)
+                if text:
+                    await self._emit_message(
+                        {"type": "text", "text": text, "is_chunk": True}, False
+                    )
+                return
             await self._accumulate_assistant_content(update.content)
             return
 
