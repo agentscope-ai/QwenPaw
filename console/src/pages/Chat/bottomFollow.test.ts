@@ -310,6 +310,52 @@ describe("Chat bottom following", () => {
     expect(s.scroll.scrollTop).toBe(0);
     s.control.dispose();
   });
+
+  it("does not resume following when a message button causes a scroll", () => {
+    const s = setup(true);
+    s.flush();
+    s.manual(-100);
+    s.tick();
+    const button = s.scroll.appendChild(document.createElement("button"));
+    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    document.dispatchEvent(new MouseEvent("pointerup"));
+    s.scroll.scrollTop = 0;
+    s.scroll.dispatchEvent(new Event("scroll"));
+    expect(s.scroll.scrollTop).toBe(-100);
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(-100);
+    s.control.dispose();
+  });
+
+  it("keeps following when a message button is clicked at the bottom", () => {
+    const s = setup(true);
+    s.flush();
+    const button = s.scroll.appendChild(document.createElement("button"));
+    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    document.dispatchEvent(new MouseEvent("pointerup"));
+    s.grow();
+    s.flush();
+    expect(s.report).toHaveBeenLastCalledWith(false);
+    expect(s.scroll.scrollTop).toBe(0);
+    s.control.dispose();
+  });
+
+  it("resumes following when a scrollbar drag reaches the bottom", () => {
+    const s = setup(true);
+    s.flush();
+    s.manual(-100);
+    s.tick();
+    s.scroll.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    s.scroll.scrollTop = 0;
+    s.scroll.dispatchEvent(new Event("scroll"));
+    document.dispatchEvent(new MouseEvent("pointerup"));
+    s.grow();
+    s.flush();
+    expect(s.report).toHaveBeenLastCalledWith(false);
+    expect(s.scroll.scrollTop).toBe(0);
+    s.control.dispose();
+  });
   it("keeps a directory target and cleans up pending frames", () => {
     const s = setup();
     s.flush();
