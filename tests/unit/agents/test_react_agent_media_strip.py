@@ -269,6 +269,22 @@ class TestIsMediaBlock:
         )
 
 
+class TestMediaCapabilityErrors:
+    def test_nested_file_error_allows_media_fallback(self):
+        error = RuntimeError(
+            "Error code: 400 - file must have a file_id or file_data",
+        )
+
+        assert QwenPawAgent._is_explicit_media_capability_error(error) is True
+
+    def test_nested_file_error_does_not_poison_global_capability(self):
+        error = RuntimeError(
+            "Error code: 400 - file must have a file_id or file_data",
+        )
+
+        assert QwenPawAgent._is_global_media_capability_error(error) is False
+
+
 # ---------------------------------------------------------------------------
 # _strip_media_blocks_from_memory
 # ---------------------------------------------------------------------------
