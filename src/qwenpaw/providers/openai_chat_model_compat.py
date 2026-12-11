@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import re
+import uuid
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable
@@ -49,6 +50,12 @@ def _bset(block: Any, key: str, value: Any) -> None:
         block[key] = value
     else:
         setattr(block, key, value)
+
+
+def _recovered_tool_call_id(prefix: str, parsed_id: str) -> str:
+    """Build a session-unique ID for a tool call recovered from text."""
+    suffix = parsed_id.strip().removeprefix("call_") or uuid.uuid4().hex[:12]
+    return f"{prefix}_{suffix}"
 
 
 def _clone_with_overrides(obj: Any, **overrides: Any) -> Any:
@@ -972,8 +979,6 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         response: Any,
     ) -> AsyncGenerator[ChatResponse, None]:
         sanitized_response = _SanitizedStream(response)
-        next_think_tool_call_id = 0
-        next_text_tool_call_id = 0
 
         async for parsed in super()._parse_stream_response(
             start_datetime=start_datetime,
@@ -1071,12 +1076,14 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     for tool_call in think_parsed.tool_calls:
                         recovered_tool_calls.append(
                             ToolCallBlock(
-                                id=f"think_call_{next_think_tool_call_id}",
+                                id=_recovered_tool_call_id(
+                                    "think_call",
+                                    tool_call.id,
+                                ),
                                 name=tool_call.name,
                                 input=tool_call.raw_arguments,
                             ),
                         )
-                        next_think_tool_call_id += 1
 
                 # --- 2. Scan text/content blocks ---
                 new_content: list | None = None
@@ -1095,12 +1102,14 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                         for tool_call in text_parsed.tool_calls:
                             recovered_tool_calls.append(
                                 ToolCallBlock(
-                                    id=f"text_call_{next_text_tool_call_id}",
+                                    id=_recovered_tool_call_id(
+                                        "text_call",
+                                        tool_call.id,
+                                    ),
                                     name=tool_call.name,
                                     input=tool_call.raw_arguments,
                                 ),
                             )
-                            next_text_tool_call_id += 1
 
                     # If the text block is now empty, mark it for removal.
                     if not clean_text:
