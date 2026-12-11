@@ -17,7 +17,7 @@ from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
 
 from packaging.version import InvalidVersion, Version
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..constant import EnvVarLoader, WORKING_DIR
 from .model_info import ModelInfo, release_date
@@ -534,6 +534,32 @@ METADATA_CACHE_PATH = CATALOG_CACHE_DIR / f"model_info.remote.json"
 METADATA_URL = f"https://models.dev/api.json"
 METADATA_ENABLED_ENV = f"QWENPAW_MODEL_METADATA_ENABLED"
 METADATA_REFRESH_INTERVAL = 24 * 60 * 60
+_RESERVED_METADATA_FIELDS = frozenset(
+    {f"id", f"name", f"capability_provenance"},
+)
+_COPYABLE_METADATA_FIELDS = (
+    frozenset(ModelInfo.model_fields) - _RESERVED_METADATA_FIELDS
+)
+
+
+def _apply_documented_provenance(
+    baseline_model: ModelInfo | None,
+    fields: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Preserve documentation-backed model fields and provenance entries."""
+    provenance: dict[str, dict[str, Any]] = {}
+    if baseline_model is None:
+        return provenance
+    for field, origin in baseline_model.capability_provenance.items():
+        if not (
+            isinstance(origin, dict)
+            and origin.get(f"source") == f"documentation"
+        ):
+            continue
+        if field in _COPYABLE_METADATA_FIELDS:
+            fields[field] = getattr(baseline_model, field)
+        provenance[field] = origin
+    return provenance
 
 
 # Keep metadata ingestion gates adjacent to their provenance updates.
@@ -593,27 +619,29 @@ def update_model_metadata(timeout: float = 10) -> None:
                 value = limits.get(source)
                 if type(value) is int and value >= minimum:
                     fields[target] = value
-            baseline_model = documented.get(model_id)
-            provenance = {}
-            if baseline_model is not None:
-                for (
-                    field,
-                    origin,
-                ) in baseline_model.capability_provenance.items():
-                    if origin.get(f"source") == f"documentation":
-                        fields[field] = getattr(baseline_model, field)
-                        provenance[field] = origin
+            provenance = _apply_documented_provenance(
+                documented.get(model_id),
+                fields,
+            )
             if fields:
-                if row.get(f"family") in provider.template_families:
-                    template_ids.append(model_id)
-                models.append(
-                    ModelInfo(
+                try:
+                    model = ModelInfo(
                         id=model_id,
                         name=model_id,
                         capability_provenance=provenance,
                         **fields,
-                    ),
-                )
+                    )
+                except ValidationError as exc:
+                    logger.warning(
+                        f"Skipping invalid remote metadata for %s/%s: %s",
+                        key,
+                        model_id,
+                        exc,
+                    )
+                    continue
+                if row.get(f"family") in provider.template_families:
+                    template_ids.append(model_id)
+                models.append(model)
         if models:
             providers[key] = provider.model_copy(
                 update={
@@ -636,6 +664,7 @@ def update_model_metadata(timeout: float = 10) -> None:
         providers=providers,
     )
     install_catalog_document(document, destination)
+    _read_json.cache_clear()
     read_catalog_cached.cache_clear()
 
 
