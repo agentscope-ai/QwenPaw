@@ -529,6 +529,67 @@ def test_policy_overrides_follow_current_catalog_and_do_not_forward_empty_grants
     assert empty.environment == {}
 
 
+async def test_old_chat_requires_matching_mapping_workspace_and_native_tip(runtime):
+    call = runtime.call()
+    old = runtime.context.workspace_dir / "harnesses" / "codex_sessions.json"
+    old.parent.mkdir()
+    old.write_text(json.dumps({json.dumps(["alice", "console", "chat"]): "old"}))
+    backend = runtime.backend()
+    binding = HarnessThreadBinding(None, "old", "last", legacy=True)
+    # Supply the native thread returned by app-server, independently of host state.
+    await backend.status(call)
+    runtime.processes[-1].threads["old"] = {
+        "id": "old", "cwd": str(call.cwd), "turns": [{"id": "last", "status": "completed"}],
+    }
+    await backend.verify_thread(call, binding=binding)
+    async with backend.prepare_turn(call, binding) as prepared:
+        assert prepared.thread_id == "old" and prepared.namespace is None
+        methods = [method for method, _ in runtime.processes[-1].requests]
+        assert methods.count("thread/resume") == 1
+        assert "thread/start" not in methods and "turn/start" not in methods
+    for wrong_call, wrong_binding, reason in (
+        (runtime.call("bob"), binding, "mapping"),
+        (replace(call, cwd=call.cwd / "different"), binding, "project"),
+        (call, replace(binding, receipt="stale"), "history"),
+    ):
+        with pytest.raises(CodexAppServerError, match=reason):
+            await backend.verify_thread(wrong_call, binding=wrong_binding)
+        methods = [method for method, _ in runtime.processes[-1].requests]
+        assert "thread/start" not in methods and "turn/start" not in methods
+
+
+async def test_unsent_upstream_fork_verifies_parent_before_saving_child(runtime):
+    call = runtime.call()
+    backend = runtime.backend()
+    await backend.status(call)
+    child = {
+        "id": "child",
+        "cwd": str(call.cwd),
+        "turns": [{"id": "inherited", "status": "completed"}],
+        "forkedFromId": "parent",
+    }
+    runtime.processes[-1].threads["child"] = child
+    binding = HarnessThreadBinding(
+        None, "child", "inherited", legacy=True, legacy_fork_parent="parent"
+    )
+    saved = runtime.context.state_dir / "codex_sessions.json"
+    with pytest.raises(CodexAppServerError, match="fork parent"):
+        await backend.verify_thread(
+            call, binding=replace(binding, legacy_fork_parent="other")
+        )
+    await backend.verify_thread(call, binding=binding)
+    assert not saved.exists()
+    async with backend.prepare_turn(call, binding) as prepared:
+        assert prepared.thread_id == "child"
+    assert json.loads(saved.read_text()) == {
+        json.dumps(["alice", "console", "chat"]): "child"
+    }
+    assert all(
+        name not in {"thread/start", "turn/start"}
+        for proc in runtime.processes for name, _ in proc.requests
+    )
+
+
 async def test_legacy_session_reopens_with_same_identity_and_clears(runtime):
     old = runtime.context.workspace_dir / "harnesses" / "codex_sessions.json"
     old.parent.mkdir()
@@ -718,7 +779,7 @@ async def test_prepared_turn_closes_owned_process_on_unmatched_lifecycle(
     backend, call = runtime.backend(), runtime.call()
     with pytest.raises(CodexAppServerError, match="outcome is unknown"):
         async with backend.prepare_turn(call, None) as prepared:
-            stream = backend.run_prepared(call, prepared, HarnessRunRequest("wait"))
+            stream = backend.run_turn(call, HarnessRunRequest("wait", prepared=prepared))
             assert (await anext(stream)).kind == HarnessEventKind.SESSION_BOUND
             assert (await anext(stream)).kind == HarnessEventKind.INPUT_ACCEPTED
             assert (await anext(stream)).kind == HarnessEventKind.TURN_BOUNDARY

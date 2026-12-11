@@ -404,6 +404,11 @@ def _handoff_header(
                 "answer depends on one, read it first; do not answer from a "
                 "partial view or say it is absent before reading."
             )
+        elif omitted or folded:
+            lines.append(
+                "This session can only see the excerpts included here. "
+                "If a missing detail is essential, ask the user for that passage."
+            )
         if unconfirmed:
             shown = ", ".join(map(str, unconfirmed[:5]))
             if len(unconfirmed) > 5:

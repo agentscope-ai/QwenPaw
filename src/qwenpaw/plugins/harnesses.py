@@ -12,7 +12,6 @@ import hashlib
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from pathlib import Path
@@ -157,6 +156,9 @@ class HarnessCapabilities:
     commands: tuple[HarnessCommand, ...] = ()
     approval_presets: tuple[HarnessApprovalPreset, ...] = ()
     session_handoff: bool = False
+    verified_resume: bool = False
+    native_history_injection: bool = False
+    attachment_paths: bool = False
 
     def __post_init__(self):
         for attribute in fields(self):
@@ -179,6 +181,10 @@ class HarnessCapabilities:
                     raise SDKError("Invalid native fork mode")
             elif not isinstance(value, bool):
                 raise SDKError(f"{attribute.name} must be boolean")
+        if not self.session_handoff and (
+            self.verified_resume or self.native_history_injection
+        ):
+            raise SDKError("Native handoff capabilities require session_handoff")
 
 
 @dataclass(frozen=True)
@@ -421,87 +427,48 @@ class HarnessRunRequest:
     prompt: str
     attachments: tuple[HarnessAttachment, ...] = ()
     delivery_id: str = ""
+    prepared: HarnessPreparedTurn | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
 class HarnessThreadBinding:
     """Last native thread registered for this chat, backend and working directory."""
 
-    namespace: str
+    namespace: str | None
     thread_id: str
     receipt: str | None = None
+    legacy: bool = False
+    legacy_fork_parent: str | None = None
 
 
 @dataclass(frozen=True)
 class HarnessPreparedTurn:
     """An open submission handle and the native facts the adapter can verify."""
 
-    namespace: str
+    namespace: str | None
     thread_id: str
     handle: Any = field(repr=False, compare=False)
 
     def __post_init__(self):
-        if not all(
-            isinstance(value, str) and value.strip()
-            for value in (self.namespace, self.thread_id)
+        if not isinstance(self.thread_id, str) or not self.thread_id.strip():
+            raise SDKError("A prepared turn requires a native thread ID")
+        if self.namespace is not None and not (
+            isinstance(self.namespace, str) and self.namespace.strip()
         ):
-            raise SDKError(
-                "A prepared turn requires a native namespace and thread ID"
-            )
-
-
-class HarnessSwitchingBackend(Protocol):
-    """Optional SDK contract for plugins advertising session_handoff."""
-
-    async def verify_thread(
-        self,
-        context: HarnessCallContext,
-        *,
-        binding: HarnessThreadBinding,
-    ) -> None:
-        """Read the current account and branch without opening or writing a turn."""
-        ...
-
-    def prepare_turn(
-        self,
-        context: HarnessCallContext,
-        binding: HarnessThreadBinding | None,
-    ) -> AbstractAsyncContextManager[HarnessPreparedTurn]:
-        ...
-
-    def run_prepared(
-        self,
-        context: HarnessCallContext,
-        prepared: HarnessPreparedTurn,
-        request: HarnessRunRequest,
-    ) -> AsyncIterator[HarnessEvent]:
-        ...
-
-
-class HarnessHistoryInjection(Protocol):
-    """Optional for switching backends whose runtime stores thread items.
-
-    The host calls ``inject_history`` only on a backend that defines it,
-    after ``prepare_turn`` and before ``run_prepared``.
-    """
-
-    async def inject_history(
-        self,
-        context: HarnessCallContext,
-        prepared: HarnessPreparedTurn,
-        messages: tuple[tuple[str, str], ...],
-    ) -> bool:
-        """Append quoted chat history to the native thread as its own items.
-
-        Each message is ``(role, text)`` with role ``user`` or ``assistant``.
-        The first one is a note saying the rest are quotations. Return False
-        when the runtime cannot do this; the host then sends the same history
-        as text ahead of the user's message.
-        """
-        ...
+            raise SDKError("A native namespace must be nonempty when supplied")
 
 
 class HarnessBackend(Protocol):
+    """Submit all user turns via run_turn(context, request).
+
+    session_handoff adds prepare_turn(context, binding), an async context
+    manager yielding a HarnessPreparedTurn without submitting input. The host
+    passes that exact handle in request.prepared. verified_resume adds
+    verify_thread(context, *, binding), a read-only ownership check.
+    native_history_injection adds inject_history(context, prepared, messages)
+    before submission. These capability hooks are optional for ordinary plugins.
+    """
+
     async def status(self, context: HarnessCallContext) -> HarnessStatus:
         ...
 
@@ -665,8 +632,6 @@ __all__ = [
     "HarnessBackend",
     "HarnessThreadBinding",
     "HarnessPreparedTurn",
-    "HarnessHistoryInjection",
-    "HarnessSwitchingBackend",
     "HarnessArchiveBackend",
     "HarnessOperationNotSupportedError",
     "MCPTransport",

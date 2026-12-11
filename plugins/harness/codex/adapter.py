@@ -517,8 +517,23 @@ class CodexBackend:
                 history.extend(self._history_item(item))
         return tuple(history)
 
-    async def _read_bound_thread(self, client, binding, cwd, namespace):
-        if namespace != binding.namespace:
+    async def _read_bound_thread(self, client, binding, context, namespace):
+        if binding.legacy:
+            await self.prepare()
+            async with self._session_lock:
+                mapped = self._threads.get(
+                    self._session_key(context), self._threads.get(context.session_id)
+                )
+            # Upstream stored the child mapping in the chat DB at fork time.
+            # Its plugin-side entry only appeared on the first ordinary send.
+            if not binding.receipt or (
+                mapped != binding.thread_id
+                and not (mapped is None and binding.legacy_fork_parent)
+            ):
+                raise CodexAppServerError(
+                    "The original Codex chat mapping or turn boundary is missing"
+                )
+        elif namespace != binding.namespace:
             raise CodexAppServerError(
                 "The saved Codex thread belongs to another account or profile"
             )
@@ -526,7 +541,14 @@ class CodexBackend:
             "thread/read",
             {"threadId": binding.thread_id, "includeTurns": True},
         )
-        return self._check_bound_thread(seen, binding, cwd)
+        thread = self._check_bound_thread(seen, binding, context.cwd)
+        if binding.legacy_fork_parent and (
+            thread.get("forkedFromId") != binding.legacy_fork_parent
+        ):
+            raise CodexAppServerError(
+                "The original Codex fork parent could not be verified"
+            )
+        return thread
 
     async def verify_thread(self, context, *, binding):
         """Admission check with fresh account data and no native resume or send."""
@@ -535,7 +557,7 @@ class CodexBackend:
             await client.start()
             namespace = await self._current_namespace(client, context.cwd)
             await self._read_bound_thread(
-                client, binding, context.cwd, namespace
+                client, binding, context, namespace
             )
         finally:
             await finish(client.stop())
@@ -568,7 +590,7 @@ class CodexBackend:
             options = self._thread_options(context.cwd, context.settings)
             if binding is not None:
                 await self._read_bound_thread(
-                    client, binding, context.cwd, namespace
+                    client, binding, context, namespace
                 )
                 resumed = await client.request(
                     "thread/resume", {"threadId": binding.thread_id, **options}
@@ -576,6 +598,22 @@ class CodexBackend:
                 thread = self._check_bound_thread(
                     resumed, binding, context.cwd
                 )
+                if binding.legacy_fork_parent:
+                    async with self._session_lock:
+                        key = self._session_key(context)
+                        mapped = self._threads.get(
+                            key, self._threads.get(context.session_id)
+                        )
+                        if mapped is None:
+                            threads = {**self._threads, key: binding.thread_id}
+                            await self._context.storage.awrite_json(
+                                "codex_sessions.json", threads
+                            )
+                            self._threads = threads
+                        elif mapped != binding.thread_id:
+                            raise CodexAppServerError(
+                                "The original Codex chat mapping changed"
+                            )
             else:
                 thread = (await client.request("thread/start", options)).get(
                     "thread"
@@ -586,7 +624,10 @@ class CodexBackend:
                     raise CodexAppServerError(
                         "Codex did not prepare the requested worktree"
                     )
-            yield HarnessPreparedTurn(namespace, thread["id"], client)
+            # Continuing an old local mapping does not attest its historical account.
+            yield HarnessPreparedTurn(
+                None if binding and binding.legacy else namespace, thread["id"], client
+            )
         finally:
             await finish(client.stop())
 
@@ -688,15 +729,6 @@ class CodexBackend:
             return False
         return True
 
-    def run_prepared(self, context, prepared, request):
-        return self._submit_turn(
-            context,
-            request,
-            prepared.handle,
-            prepared.thread_id,
-            prepared=True,
-        )
-
     # The preserved notification/turn protocol has several terminal cases.
     # pylint: disable-next=too-many-branches
     async def run_turn(
@@ -705,21 +737,19 @@ class CodexBackend:
         request: HarnessRunRequest,
     ) -> AsyncIterator[HarnessEvent]:
         """Start or resume a Codex thread and stream one turn."""
-        await self.prepare()
-        session_id = self._session_key(context)
-        cwd, settings = context.cwd, context.settings
-        client = await self._prepare_runtime(
-            session_id,
-            context.runtime_capabilities,
-        )
-        thread_id = await self._thread_for_session(
-            client,
-            context,
-            cwd,
-            settings,
-        )
+        prepared = request.prepared
+        if prepared is None:
+            await self.prepare()
+            client = await self._prepare_runtime(
+                self._session_key(context), context.runtime_capabilities
+            )
+            thread_id = await self._thread_for_session(
+                client, context, context.cwd, context.settings
+            )
+        else:
+            client, thread_id = prepared.handle, prepared.thread_id
         async with aclosing(
-            self._submit_turn(context, request, client, thread_id)
+            self._submit_turn(context, request, client, thread_id, prepared=prepared is not None)
         ) as stream:
             async for event in stream:
                 yield event
@@ -1364,7 +1394,7 @@ class CodexBackend:
                         "Cannot verify the source thread of this fork"
                     )
                 thread = await self._read_bound_thread(
-                    client, binding, context.cwd, namespace
+                    client, binding, context, namespace
                 )
                 if not any(
                     turn["id"] == boundary["boundary_id"]

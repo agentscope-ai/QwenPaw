@@ -229,8 +229,8 @@ async def test_final_result_must_confirm_current_input(
 
     backend = adapter.ClaudeCodeBackend()
     prepared = adapter.HarnessPreparedTurn("owner", "bound-thread", Session())
-    stream = backend.run_prepared(
-        None, prepared, adapter.HarnessRunRequest("Review", (), "mine")
+    stream = backend.run_turn(
+        None, adapter.HarnessRunRequest("Review", (), "mine", prepared=prepared)
     )
     events = []
     if completed:
@@ -294,10 +294,10 @@ async def test_only_confirmed_provider_failure_carries_diagnostics(
                 user_message_uuid="mine",
             )
 
-    stream = adapter.ClaudeCodeBackend().run_prepared(
+    stream = adapter.ClaudeCodeBackend().run_turn(
         None,
-        adapter.HarnessPreparedTurn("owner", "thread", Session()),
-        adapter.HarnessRunRequest("Review", (), "mine"),
+        adapter.HarnessRunRequest("Review", (), "mine",
+            prepared=adapter.HarnessPreparedTurn("owner", "thread", Session())),
     )
     events = [e async for e in stream]
     assert [

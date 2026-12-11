@@ -12,6 +12,7 @@ from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.plugins.harnesses import (
     HarnessAttachment,
     HarnessAttachmentKind,
+    HarnessCapabilities,
     HarnessEvent,
     HarnessEventKind,
     HarnessPreparedTurn,
@@ -29,8 +30,8 @@ def said(message_id, text, role="user"):
     ).completed()
 
 
-def write(catalog, turn, harness, question, answer):
-    catalog.start_turn(**CHAT, turn_id=turn, harness=harness)
+def write(catalog, turn, harness, question, answer, *, legacy=False):
+    catalog.start_turn(**CHAT, turn_id=turn, harness=None if legacy else harness)
     for ordinal, message in enumerate(
         (said(turn + "-q", question), said(turn + "-a", answer, "assistant"))
     ):
@@ -86,9 +87,14 @@ class Backend:
 
     @asynccontextmanager
     async def prepare_turn(self, context, binding):
-        yield HarnessPreparedTurn("account", "thread-1", handle=None)
+        self.open_turn = HarnessPreparedTurn("account", "thread-1", handle=object())
+        try:
+            yield self.open_turn
+        finally:
+            self.open_turn = None
 
-    async def run_prepared(self, context, prepared, request):
+    async def run_turn(self, context, request):
+        assert request.prepared is self.open_turn and self.open_turn is not None
         self.prompts.append(request.prompt)
         yield HarnessEvent(HarnessEventKind.COMPLETED)
 
@@ -106,12 +112,15 @@ class InjectingBackend(Backend):
         return self.accepts
 
 
-async def deliver(catalog, prompt, backend=None, **arguments):
+async def deliver(catalog, prompt, backend=None, *, harness="codex", capabilities=None, **arguments):
     """Run the host's prepared-turn path and return what the plugin received."""
     execution = object.__new__(BackendExecution)
     execution._store = catalog  # pylint: disable=protected-access
     execution._recall_mcp = None  # pylint: disable=protected-access
-    capabilities = SimpleNamespace(qwenpaw_mcp_projection=False, attachments=True)
+    capabilities = capabilities or HarnessCapabilities(
+        session_handoff=True, verified_resume=True,
+        native_history_injection=isinstance(backend, InjectingBackend), attachments=True,
+    )
     execution._entry = lambda harness: SimpleNamespace(  # pylint: disable=protected-access
         spec=SimpleNamespace(capabilities=capabilities)
     )
@@ -120,12 +129,47 @@ async def deliver(catalog, prompt, backend=None, **arguments):
     events = [
         event
         async for event in execution._run_prepared(  # pylint: disable=protected-access
-            "codex", backend, context, HarnessRunRequest(prompt), **arguments
+            harness, backend, context, HarnessRunRequest(prompt), **arguments
         )
     ]
     assert events[0].kind == HarnessEventKind.SESSION_BOUND
     [received] = backend.prompts
     return received
+
+
+async def test_fresh_acp_after_restart_gets_prior_same_harness_turn(tmp_path):
+    catalog = TranscriptCatalog(tmp_path)
+    write(catalog, "acp-1", "acp", "Use release B", "The rollback file is ready")
+    catalog.close()
+    catalog = TranscriptCatalog(tmp_path)
+    try:
+        assert gap(catalog, "acp") is None
+        received = await deliver(
+            catalog, "continue", harness="acp", after_turn=None,
+            capabilities=HarnessCapabilities(session_handoff=True),
+        )
+        assert received.count("Use release B") == 1
+        assert received.count("The rollback file is ready") == 1
+        assert "recall_history" not in received
+        assert received.endswith("</system-info>\n\ncontinue")
+    finally:
+        catalog.close()
+
+
+def test_legacy_continuity_ends_at_first_foreign_dispatch(catalog):
+    write(catalog, "old", "codex", "original question", "original answer", legacy=True)
+    state = lambda: catalog.harness_resume_state(**CHAT, harness="codex")
+    assert state()["legacy_codex"]
+    write(catalog, "again", "codex", "continue", "next answer")
+    assert state()["legacy_codex"] and state()["covered"] == 2
+    catalog.start_turn(**CHAT, turn_id="foreign", harness="claude-code")
+    assert state()["legacy_codex"]
+    catalog.record_delivery(
+        **CHAT, turn_id="foreign", phase="dispatch", data={"harness": "claude-code"}
+    )
+    assert not state()["legacy_codex"]
+    catalog.finish_turn(**CHAT, turn_id="foreign", status="failed")
+    assert not state()["legacy_codex"]
 
 
 async def test_plugin_receives_the_user_text_unchanged_without_a_gap(catalog):
@@ -138,7 +182,6 @@ async def test_plugin_receives_the_user_text_unchanged_without_a_gap(catalog):
 
 def test_a_harness_without_an_attachment_channel_is_told_where_files_are(tmp_path):
     from qwenpaw.plugins._harness_http import _console_capabilities
-    from qwenpaw.plugins.harnesses import HarnessCapabilities
 
     stored = tmp_path / "media" / ("a" * 32 + "_spec.txt")
     picture = tmp_path / "media" / ("b" * 32 + "_图.png")
@@ -155,12 +198,11 @@ def test_a_harness_without_an_attachment_channel_is_told_where_files_are(tmp_pat
     assert named.prompt == "看附件\n" + notes and named.attachments == ()
     # A message that is only files still says something.
     assert BackendExecution._name_uploads(HarnessRunRequest("", files)).prompt == notes
-    # So the Console offers uploads under every Harness it manages.
-    for native, managed in ((True, False), (False, True), (False, False)):
+    for native, paths in ((True, False), (False, True), (False, False)):
         shown = _console_capabilities(
-            HarnessCapabilities(attachments=native, session_handoff=managed)
+            HarnessCapabilities(attachments=native, session_handoff=True, attachment_paths=paths)
         )
-        assert shown["attachments"] is (native or managed)
+        assert shown["attachments"] is (native or paths)
 
 
 async def test_plugin_receives_only_the_turns_it_missed(catalog):

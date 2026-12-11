@@ -348,6 +348,7 @@ def test_lookups_and_calls_without_a_shown_result_are_not_quoted(catalog):
     bare = catalog.public_handoff(**CHAT, budget=2048, recall_tool=None)
     assert "[folded] tool result content not shown (6 KB)\n" in bare
     assert "recover with" not in bare and "read it first" not in bare
+    assert "ask the user for that passage" in bare
     tight = catalog.public_handoff(**CHAT, budget=1536)
     assert "[folded]" not in tight
     assert (

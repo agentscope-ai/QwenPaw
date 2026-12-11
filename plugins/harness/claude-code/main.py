@@ -37,6 +37,8 @@ class Plugin:
                     tool_stream=True,
                     session_resume=True,
                     session_handoff=True,
+                    verified_resume=True,
+                    attachment_paths=True,
                     qwenpaw_mcp_projection=True,
                     mcp_tool_allowlist=True,
                     commands=(

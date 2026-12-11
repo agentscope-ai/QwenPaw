@@ -56,9 +56,8 @@ def _merge_device_settings(entry, config, changes):
 
 def _console_capabilities(caps):
     result = asdict(caps)
-    # A managed Harness without an attachment channel is told where each
-    # Console upload is stored. Plugins keep their own declaration.
-    result["attachments"] = caps.attachments or caps.session_handoff
+    # A local file reader can receive upload paths in its prompt.
+    result["attachments"] = caps.attachments or caps.attachment_paths
     return result
 
 
