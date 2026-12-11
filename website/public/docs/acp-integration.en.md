@@ -52,6 +52,10 @@ Specifically:
 - `env` passes environment variables;
 - `tool_parse_mode` and `stdio_buffer_limit_bytes` control ACP output parsing and stdio buffering behavior. In most cases, the default values are fine and do not need to be changed.
 
+In the ACP page's **Model** field (or via `acp.agents.<runner>.model` in the config file / ACP config API), each runner entry also supports an optional `model` key:
+
+- `model` selects a specific model for new sessions via `session/set_model`. When the runner advertises available models, this value must be one of the model IDs advertised by the runner; an empty string (`""`) or omitted value keeps the runner's default model.
+
 On Linux/macOS, `command` is usually the command that starts the external agent in ACP mode, such as `opencode` or `qwen`, or the command that launches the corresponding ACP plugin, such as `npx`. Put the remaining flags and arguments in `args`, such as `--acp` or `-y`. Each argument must be entered on its own line. The source code ships with these built-in runner examples: `opencode`, `qwen_code`, `claude_code`, and `codex`. You can also add custom runners on the ACP page as long as they can run via ACP and are configured correctly.
 
 ![config_mac](https://img.alicdn.com/imgextra/i1/O1CN01i25HXH81ytB3FPfU_!!6000000008078-2-tps-1600-1000.png)

@@ -52,6 +52,10 @@ QwenPaw 对 **ACP（Agent Client Protocol）** 提供两种互补的支持方式
 - `env` 用于传递环境变量；
 - `tool_parse_mode` 与 `stdio_buffer_limit_bytes` 用于控制 ACP 输出解析方式及 stdio 缓冲行为。通常保持默认值即可，一般不需要修改。
 
+此外，在 ACP 页面的 **模型** 字段（或配置文件 / ACP 配置 API 的 `acp.agents.<runner>.model`）下，还支持可选的 `model` 字段：
+
+- `model` 用于在新建会话后通过 `session/set_model` 选择指定模型。当 runner 声明了可用模型列表时，该值必须为 runner 声明的某个模型 ID；留空（`""`）或省略时保持使用 runner 的默认模型。
+
 对于 Linux/macOS，`command` 一般填写外部 agent 以 ACP 模式启动时使用的命令，例如 `opencode`、`qwen`，或者相应 ACP 插件的启动命令，例如 `npx`；`args` 则填写后续参数，例如 `--acp`、`-y` 等。**注意每个参数都需要单独占一行**。源码中默认内置了这些 runner 示例：`opencode`、`qwen_code`、`claude_code`、`codex`。你也可以在 ACP 页面中添加自定义 runner，只要它能够以 ACP 方式运行并被正确配置即可。
 
 ![config_mac](https://img.alicdn.com/imgextra/i4/O1CN01Sb9DZIny6qB3FPfU_!!6000000003269-2-tps-1600-1000.png)

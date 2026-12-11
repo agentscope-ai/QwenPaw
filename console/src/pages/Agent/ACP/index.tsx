@@ -436,6 +436,7 @@ function ACPPage() {
       agentKey: key,
       argsText: stringifyArgs(config?.args),
       envText: stringifyEnv(config?.env),
+      model: config?.model ?? "",
       stdio_buffer_limit_bytes:
         config?.stdio_buffer_limit_bytes ??
         ACP_DEFAULT_STDIO_BUFFER_LIMIT_BYTES,
@@ -455,6 +456,7 @@ function ACPPage() {
       command: "",
       argsText: "",
       envText: "",
+      model: "",
       trusted: true,
       tool_parse_mode: "call_title",
       stdio_buffer_limit_bytes: ACP_DEFAULT_STDIO_BUFFER_LIMIT_BYTES,
@@ -484,6 +486,7 @@ function ACPPage() {
       command: String(values.command || ""),
       args: parseArgsText(values.argsText),
       env: parseEnvText(values.envText),
+      model: String(values.model || "").trim(),
       trusted: Boolean(values.trusted),
       tool_parse_mode: (values.tool_parse_mode ||
         "call_title") as ACPAgentConfig["tool_parse_mode"],

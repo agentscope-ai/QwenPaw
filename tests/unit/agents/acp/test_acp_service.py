@@ -251,3 +251,127 @@ class TestConversationDataclass:
         )
         assert conv.chat_id == "c1"
         assert conv.prompt_task is None
+        assert conv.model_id is None
+
+
+# ---------------------------------------------------------------------------
+# _resolve_session_model & _open_conversation model selection
+# ---------------------------------------------------------------------------
+
+
+class TestResolveSessionModel:
+    @staticmethod
+    def _models(current: str, *available: str):
+        from acp.schema import ModelInfo, SessionModelState
+
+        return SessionModelState(
+            current_model_id=current,
+            available_models=[
+                ModelInfo(model_id=mid, name=mid) for mid in available
+            ],
+        )
+
+    def test_no_model_configured_uses_advertised_current_model(self):
+        models = self._models("default-m", "default-m", "pro-m")
+        result = acp_service._resolve_session_model(
+            "antigravity",
+            "",
+            models,
+        )
+        assert result == "default-m"
+
+    def test_no_model_and_no_advertised_models_returns_none(self):
+        result = acp_service._resolve_session_model(
+            "antigravity",
+            "",
+            None,
+        )
+        assert result is None
+
+    def test_requested_model_present_in_available_list_is_accepted(self):
+        models = self._models("default-m", "default-m", "pro-m")
+        result = acp_service._resolve_session_model(
+            "antigravity",
+            "pro-m",
+            models,
+        )
+        assert result == "pro-m"
+
+    def test_requested_model_absent_raises_with_available_ids(self):
+        from qwenpaw.agents.acp.core import ACPSessionError
+
+        models = self._models("default-m", "default-m", "pro-m")
+        with pytest.raises(ACPSessionError) as excinfo:
+            acp_service._resolve_session_model(
+                "antigravity",
+                "unknown-m",
+                models,
+            )
+        msg = str(excinfo.value)
+        assert "unknown-m" in msg
+        assert "default-m" in msg
+        assert "pro-m" in msg
+
+    def test_requested_model_with_no_advertised_models_is_accepted(self):
+        result = acp_service._resolve_session_model(
+            "antigravity",
+            "custom-m",
+            None,
+        )
+        assert result == "custom-m"
+
+
+class TestOpenConversationModelSelection:
+    @pytest.mark.asyncio
+    async def test_wraps_set_session_model_error_with_runner_and_model(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        from qwenpaw.agents.acp.core import ACPSessionError
+        from qwenpaw.config.config import ACPAgentConfig
+
+        monkeypatch.setattr(
+            "qwenpaw.app.mcp.feature_gate.require_mcp_ready",
+            lambda *args, **kwargs: None,
+        )
+
+        class _FakeConn:
+            async def initialize(self, **kwargs):
+                return SimpleNamespace(
+                    protocol_version=acp_service.PROTOCOL_VERSION,
+                )
+
+            async def new_session(self, **kwargs):
+                return SimpleNamespace(session_id="s-1", models=None)
+
+            async def set_session_model(self, **kwargs):
+                raise RuntimeError("unsupported model")
+
+        @asynccontextmanager
+        async def _fake_spawn(*args, **kwargs):
+            yield _FakeConn(), SimpleNamespace(pid=999, returncode=None)
+
+        monkeypatch.setattr(acp_service, "spawn_agent_process", _fake_spawn)
+        cfg = ACPAgentConfig(
+            enabled=True,
+            command="agy",
+            args=["acp"],
+            model="gemini-4-carbon-high",
+        )
+        service = acp_service.ACPService(
+            config=ACPConfig(agents={"antigravity": cfg}),
+        )
+        with pytest.raises(ACPSessionError) as excinfo:
+            await service._open_conversation(
+                chat_id="chat-1",
+                agent="antigravity",
+                cwd=str(tmp_path),
+                agent_config=cfg,
+            )
+        msg = str(excinfo.value)
+        assert "antigravity" in msg
+        assert "gemini-4-carbon-high" in msg
