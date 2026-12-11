@@ -1,0 +1,79 @@
+.root {
+  max-width: 1000px;
+
+  h2 {
+    margin: 0 0 8px;
+    font-size: 20px;
+  }
+}
+
+.hint {
+  margin: 0 0 24px;
+  color: var(--app-text-secondary);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.form {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+}
+
+.form label,
+.previewLabel {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 500;
+}
+
+.layoutFields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  legend {
+    margin-bottom: 8px;
+    font-weight: 600;
+  }
+
+  :global(.ant-select) {
+    width: 100%;
+  }
+}
+
+.backgroundColor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+
+  label {
+    margin-bottom: 0;
+  }
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.preview {
+  border: 1px solid var(--app-border-subtle);
+  border-radius: var(--app-radius-card);
+  background: var(--app-surface-subtle);
+}
+
+@media (max-width: 960px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
