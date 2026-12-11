@@ -798,7 +798,7 @@ class QwenPawAgent(Agent):
             api_key = getattr(credential, "api_key", None)
             get_secret_value = getattr(api_key, "get_secret_value", None)
             if callable(get_secret_value):
-                api_key = get_secret_value()
+                api_key = get_secret_value()  # pylint: disable=not-callable
             endpoint = getattr(credential, "base_url", None)
             organization = getattr(credential, "organization", None)
         except Exception:
