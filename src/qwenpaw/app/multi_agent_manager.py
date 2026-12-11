@@ -8,13 +8,14 @@ including lazy loading, lifecycle management, and hot reloading.
 import asyncio
 import logging
 import time
+from collections.abc import Collection
 from contextlib import (
     AsyncExitStack,
     asynccontextmanager,
     contextmanager,
     nullcontext,
 )
-from typing import Callable, Dict, Iterable, Iterator, Set
+from typing import Any, Callable, Dict, Iterable, Iterator, Set
 
 from qwenpaw.exceptions import (
     ConfigurationException,
@@ -23,11 +24,18 @@ from qwenpaw.exceptions import (
 from .agent_startup import (
     AgentStartupStatus,
 )
+from .channels.config_apply import (
+    agent_config_digest,
+    canonicalize_channels_map,
+    canonicalize_non_channel_config,
+    diff_channel_config,
+)
 from .workspace import Workspace
 from ..constant import (
     BUILTIN_QA_AGENT_ID,
     CUSTOM_AGENT_STARTUP_CONCURRENCY,
 )
+from ..config.config import load_agent_config
 from ..config.utils import load_config
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from ..utils.logging import sanitize_log_value
@@ -84,6 +92,9 @@ class MultiAgentManager:
         self._reloading_agents: Dict[str, int] = {}
         self._driver_preparations: dict[str, asyncio.Task] = {}
         self._config_generations: Dict[str, int] = {}
+        self._applied_non_channel_configs: dict[str, dict[str, Any]] = {}
+        self._config_dispatch_locks: dict[str, asyncio.Lock] = {}
+        self._inflight_reload_digests: dict[str, bytes] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
         self._channel_delivery_locks: dict[str, asyncio.Lock] = {}
         self._operations: set[asyncio.Task] = set()
@@ -159,6 +170,7 @@ class MultiAgentManager:
         """
         value = self._config_generations.get(agent_id, 0) + 1
         self._config_generations[agent_id] = value
+        self._inflight_reload_digests.pop(agent_id, None)
         return value
 
     def _create_workspace(
@@ -460,6 +472,7 @@ class MultiAgentManager:
             async with self._lock:
                 self.assert_agent_available(agent_id)
                 self.agents[agent_id] = instance
+                self._record_applied_workspace_config(agent_id, instance)
 
             await run_async_to_completion(
                 self._complete_initial_workspace_startup(instance),
@@ -955,6 +968,7 @@ class MultiAgentManager:
             target_ids = set(unique_ids)
 
         for agent_id in target_ids:
+            self._cancel_channel_config_applies_sync(agent_id)
             if preparing := self._driver_preparations.get(agent_id):
                 self.note_agent_config_changed(agent_id)
                 preparing.cancel()
@@ -997,6 +1011,7 @@ class MultiAgentManager:
         """Block new requests while plugin-owned agents are removed."""
         self._uninstalling_agents.update(agent_ids)
         for agent_id in self._uninstalling_agents:
+            self._cancel_channel_config_applies_sync(agent_id)
             self._fail_workspace_startup(self.agents.get(agent_id))
 
     def release_agent_uninstall(self, agent_ids) -> None:
@@ -1004,6 +1019,7 @@ class MultiAgentManager:
 
     async def stop_agent(self, agent_id: str) -> bool:
         instance = self.agents.get(agent_id)
+        await self._cancel_channel_config_applies(agent_id)
         if preparing := self._driver_preparations.get(agent_id):
             self.note_agent_config_changed(agent_id)
             preparing.cancel()
@@ -1185,6 +1201,266 @@ class MultiAgentManager:
                 f"{sanitize_log_value(stop_err)}.",
             )
 
+    def _record_applied_workspace_config(
+        self,
+        agent_id: str,
+        workspace: Workspace,
+    ) -> None:
+        """Snapshot the workspace's applied non-channel and channel config."""
+        cfg = getattr(workspace, "_config", None)
+        if cfg is None:
+            return
+        self._applied_non_channel_configs[
+            agent_id
+        ] = canonicalize_non_channel_config(cfg)
+        cm = getattr(workspace, "channel_manager", None)
+        seed_fn = getattr(cm, "seed_applied_channel_configs", None)
+        if callable(seed_fn):
+            seed_fn(cfg)
+
+    def _is_reload_in_progress(self, agent_id: str) -> bool:
+        """Return True if *agent_id* currently holds a reload/lifecycle op."""
+        op_lock = self._operation_locks.get(agent_id)
+        return self._reloading_agents.get(agent_id, 0) > 0 or (
+            op_lock is not None and op_lock.locked()
+        )
+
+    def _can_apply_config(self, agent_id: str) -> Workspace | None:
+        """Return active workspace if config changes may be applied now."""
+        if (
+            self._closing
+            or self.is_agent_restoring(agent_id)
+            or agent_id in self._uninstalling_agents
+        ):
+            return None
+        return self.agents.get(agent_id)
+
+    def _release_reload_reservation(self, agent_id: str) -> None:
+        """Release one reserved reload count and clear digest when idle."""
+        remaining = self._reloading_agents.get(agent_id, 0) - 1
+        if remaining > 0:
+            self._reloading_agents[agent_id] = remaining
+        else:
+            self._reloading_agents.pop(agent_id, None)
+            self._inflight_reload_digests.pop(agent_id, None)
+
+    @staticmethod
+    def _collect_changed_channel_keys(
+        cm: Any,
+        agent_config: Any,
+        target_channels: Collection[str] | None,
+    ) -> set[str]:
+        """Return channel keys that differ from applied state or are pending."""
+        applied_channels = cm.get_applied_channel_configs()
+        new_channels = canonicalize_channels_map(agent_config)
+        candidate_keys: set[str] = {
+            key
+            for key in (set(applied_channels) | set(new_channels))
+            if diff_channel_config(
+                applied_channels.get(key, {}),
+                new_channels.get(key, {}),
+            )
+        }
+        reconcile_fn = getattr(cm, "reconcile_failed_targets", None)
+        if callable(reconcile_fn):
+            candidate_keys.update(reconcile_fn(new_channels))
+        pending_targets = getattr(cm, "_config_apply_targets", {})
+        if isinstance(pending_targets, dict):
+            candidate_keys.update(pending_targets.keys())
+        if target_channels is None:
+            return candidate_keys
+        has_channel_fn = getattr(cm, "has_channel", None)
+        for key in target_channels:
+            is_running = (
+                bool(has_channel_fn(key))
+                if callable(has_channel_fn)
+                else False
+            )
+            desired_enabled = bool(
+                new_channels.get(key, {}).get("enabled", False),
+            )
+            if (
+                key in pending_targets
+                or diff_channel_config(
+                    applied_channels.get(key, {}),
+                    new_channels.get(key, {}),
+                )
+                or desired_enabled != is_running
+            ):
+                candidate_keys.add(key)
+        return candidate_keys
+
+    def _cancel_channel_config_applies_sync(self, agent_id: str) -> None:
+        """Cancel pending background single-channel apply tasks immediately."""
+        ws = self.agents.get(agent_id)
+        cm = getattr(ws, "channel_manager", None)
+        tasks = getattr(cm, "_config_apply_tasks", None)
+        targets = getattr(cm, "_config_apply_targets", None)
+        if isinstance(tasks, dict):
+            for key in list(tasks):
+                task = tasks.pop(key, None)
+                if isinstance(targets, dict):
+                    targets.pop(key, None)
+                if task is not None and not task.done():
+                    task.cancel()
+
+    async def _cancel_channel_config_applies(self, agent_id: str) -> None:
+        """Cancel and await pending single-channel apply tasks for agent."""
+        ws = self.agents.get(agent_id)
+        cm = getattr(ws, "channel_manager", None)
+        cancel_fn = getattr(cm, "cancel_pending_config_applies", None)
+        if callable(cancel_fn):
+            await cancel_fn()
+
+    def _reserve_full_reload(self, agent_id: str, digest: bytes) -> None:
+        """Mark a full reload as reserved under the dispatch lock."""
+        self.note_agent_config_changed(agent_id)
+        self._inflight_reload_digests[agent_id] = digest
+        self._reloading_agents[agent_id] = (
+            self._reloading_agents.get(agent_id, 0) + 1
+        )
+
+    async def _run_reserved_full_reload(
+        self,
+        agent_id: str,
+        on_reload_complete: Callable[[bool], None] | None = None,
+    ) -> bool:
+        """Execute a previously reserved full reload and notify completion."""
+        reloaded = False
+        try:
+            reloaded = await self.reload_agent(agent_id)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                f"Full reload failed for agent={sanitize_log_value(agent_id)}",
+            )
+            reloaded = False
+        finally:
+            self._release_reload_reservation(agent_id)
+            if on_reload_complete is not None:
+                try:
+                    on_reload_complete(reloaded)
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "Reload completion callback failed for "
+                        f"agent={sanitize_log_value(agent_id)}",
+                    )
+        return reloaded
+
+    async def _dispatch_config_locked(
+        self,
+        agent_id: str,
+        *,
+        reason: str,
+        target_channels: Collection[str] | None,
+        agent_config: Any,
+        show_tool_details: bool | None,
+    ) -> str:
+        """Serialize latest-config read, digest dedup, and target dispatch."""
+        workspace = self._can_apply_config(agent_id)
+        if workspace is None:
+            return "noop"
+
+        latest_config = (
+            await run_sync_io(load_agent_config, agent_id)
+            if agent_config is None
+            else agent_config
+        )
+        if show_tool_details is None:
+            root_cfg = await run_sync_io(load_config)
+            show_tool_details = getattr(root_cfg, "show_tool_details", None)
+
+        workspace = self._can_apply_config(agent_id)
+        if workspace is None:
+            return "noop"
+
+        digest = agent_config_digest(latest_config)
+        if self._is_reload_in_progress(agent_id):
+            if self._inflight_reload_digests.get(agent_id) == digest:
+                return "noop"
+            self._reserve_full_reload(agent_id, digest)
+            return "reload"
+
+        if agent_id not in self._applied_non_channel_configs:
+            self._record_applied_workspace_config(agent_id, workspace)
+        applied_non_channel = self._applied_non_channel_configs.get(agent_id)
+        cm = getattr(workspace, "channel_manager", None)
+        if (
+            cm is None
+            or applied_non_channel is None
+            or canonicalize_non_channel_config(latest_config)
+            != applied_non_channel
+        ):
+            logger.info(
+                f"Non-channel config changed for agent={agent_id} "
+                f"(reason={reason}); triggering full reload",
+            )
+            self._reserve_full_reload(agent_id, digest)
+            await self._cancel_channel_config_applies(agent_id)
+            return "reload"
+
+        candidate_keys = self._collect_changed_channel_keys(
+            cm,
+            latest_config,
+            target_channels,
+        )
+        applied_any = False
+        for key in sorted(candidate_keys):
+            outcome = await cm.apply_channel_config(
+                key,
+                latest_config,
+                show_tool_details=show_tool_details,
+            )
+            if outcome != "noop":
+                applied_any = True
+        return "channel_applied" if applied_any else "noop"
+
+    async def apply_agent_config_change(
+        self,
+        agent_id: str,
+        *,
+        reason: str = "api",
+        target_channels: Collection[str] | None = None,
+        agent_config: Any = None,
+        show_tool_details: bool | None = None,
+        wait_for_reload: bool = True,
+        on_reload_complete: Callable[[bool], None] | None = None,
+    ) -> str:
+        """Apply persisted agent config via single-channel or full reload.
+
+        Returns one of ``"noop"``, ``"channel_applied"``,
+        ``"reload_scheduled"``, ``"reloaded"``, or ``"failed"``.
+        """
+        dispatch_lock = self._config_dispatch_locks.setdefault(
+            agent_id,
+            asyncio.Lock(),
+        )
+        async with dispatch_lock:
+            result = await self._dispatch_config_locked(
+                agent_id,
+                reason=reason,
+                target_channels=target_channels,
+                agent_config=agent_config,
+                show_tool_details=show_tool_details,
+            )
+        if result != "reload":
+            return result
+        if not wait_for_reload:
+            task = asyncio.create_task(
+                self._run_reserved_full_reload(
+                    agent_id,
+                    on_reload_complete=on_reload_complete,
+                ),
+                name=f"agent_full_reload_{agent_id}",
+            )
+            self._operations.add(task)
+            task.add_done_callback(self._operations.discard)
+            return "reload_scheduled"
+        reloaded = await self._run_reserved_full_reload(
+            agent_id,
+            on_reload_complete=on_reload_complete,
+        )
+        return "reloaded" if reloaded else "failed"
+
     def schedule_reload(self, agent_id: str) -> None:
         """Let an in-request restart return before reload drains its writer."""
         self.assert_agent_available(agent_id)
@@ -1218,6 +1494,7 @@ class MultiAgentManager:
             self._reloading_agents[agent_id] -= 1
             if not self._reloading_agents[agent_id]:
                 self._reloading_agents.pop(agent_id)
+                self._inflight_reload_digests.pop(agent_id, None)
 
     async def _run_driver_preparation(self, agent_id, operation, *args):
         async def prepare():
@@ -1279,6 +1556,8 @@ class MultiAgentManager:
                 )
                 return False
             old_instance = self.agents[agent_id]
+
+        await self._cancel_channel_config_applies(agent_id)
 
         logger.info(
             f"Reloading agent (zero-downtime): {sanitize_log_value(agent_id)}",
@@ -1434,6 +1713,10 @@ class MultiAgentManager:
                         )
                     self._draining_instances[id(old_instance)] = old_instance
                     self.agents[agent_id] = new_instance
+                    self._record_applied_workspace_config(
+                        agent_id,
+                        new_instance,
+                    )
                     self._retired_instances[id(old_instance)] = old_instance
                     candidate_committed = True
                     if prepared_driver is not None:
@@ -1524,7 +1807,17 @@ class MultiAgentManager:
         for key in keys:
             if manager._find_channel(key) is None:
                 try:
-                    await manager.start_one(key, manager._workspace_config)
+                    restore_cfg_fn = getattr(
+                        manager,
+                        "config_for_restore",
+                        None,
+                    )
+                    restore_cfg = (
+                        restore_cfg_fn(key)
+                        if callable(restore_cfg_fn)
+                        else manager._workspace_config
+                    )
+                    await manager.start_one(key, restore_cfg)
                 except Exception:
                     logger.exception(
                         "Unable to restore channel '%s'; retaining owner",
@@ -1608,6 +1901,8 @@ class MultiAgentManager:
         from ..plugins.lifecycle import QuiescenceError
 
         self._closing = True
+        for agent_id in list(self.agents):
+            await self._cancel_channel_config_applies(agent_id)
         for workspace, _ in self._workspace_readiness.values():
             self._fail_workspace_startup(workspace)
         if self.channel_qrcode_sessions is not None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace as dataclass_replace
 import inspect
 import json
 import logging
@@ -191,6 +192,67 @@ class BaseChannel(ABC):
         self._debounce_pending: Dict[str, List[Any]] = {}
         self._debounce_timers: Dict[str, asyncio.Task[None]] = {}
         self._stream_flush_tasks: set[asyncio.Task[None]] = set()
+
+    def apply_host_config(
+        self,
+        channel_cfg: Any,
+        *,
+        show_tool_details: Optional[bool] = None,
+    ) -> None:
+        """Apply verified host-only policy and display settings in place."""
+        if hasattr(channel_cfg, "model_dump"):
+            data = channel_cfg.model_dump()
+        elif isinstance(channel_cfg, dict):
+            data = channel_cfg
+        else:
+            data = vars(channel_cfg)
+        if "access_control_dm" in data:
+            self.access_control_dm = bool(data["access_control_dm"])
+        if "access_control_group" in data:
+            self.access_control_group = bool(data["access_control_group"])
+        if "dm_policy" in data:
+            self.dm_policy = data["dm_policy"] or "open"
+        if "group_policy" in data:
+            self.group_policy = data["group_policy"] or "open"
+        if "allow_from" in data:
+            self.allow_from = set(data["allow_from"] or [])
+        if "deny_message" in data:
+            self.deny_message = data["deny_message"] or ""
+        effective_details = (
+            self._display_config.show_tool_details
+            if show_tool_details is None
+            else bool(show_tool_details)
+        )
+        display_source = {
+            "show_thinking": self._display_config.show_thinking,
+            "show_tool_calls": data.get(
+                "show_tool_calls",
+                self._display_config.show_tool_calls,
+            ),
+            "show_tool_results": data.get(
+                "show_tool_results",
+                self._display_config.show_tool_results,
+            ),
+            "tool_call_max_length": data.get(
+                "tool_call_max_length",
+                self._display_config.tool_call_max_length,
+            ),
+            "tool_result_max_length": data.get(
+                "tool_result_max_length",
+                self._display_config.tool_result_max_length,
+            ),
+        }
+        new_display = ChannelDisplayConfig.from_config(
+            display_source,
+            show_tool_details=effective_details,
+        )
+        new_style = dataclass_replace(
+            self._render_style,
+            display_config=new_display,
+        )
+        self._display_config = new_display
+        self._render_style = new_style
+        self._renderer = MessageRenderer(new_style)
 
     def _is_native_payload(self, payload: Any) -> bool:
         """True if payload is a native dict that can be time-debounced."""

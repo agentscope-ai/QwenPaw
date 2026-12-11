@@ -65,6 +65,7 @@ class LaunchSpec:
     sdk_storage_root: Path | None = None
     sdk_media_root: Path | None = None
     sdk_workspace_id: str | None = None
+    verify_source_digest: bool = True
 
     def __post_init__(self):
         validate_send_timeout(self.send_timeout)
@@ -173,7 +174,12 @@ class ChannelProcess(PluginProcess):
             raise self.error_type("MANAGEMENT_INVALID_REQUEST")
         self._management_called = False
         return await self._start(
-            replace(spec, config={}, enabled=True),
+            replace(
+                spec,
+                config={},
+                enabled=True,
+                verify_source_digest=True,
+            ),
             mode="manage",
         )
 
@@ -275,13 +281,22 @@ class ChannelProcess(PluginProcess):
         descriptor = SharedChannelDescriptor.load(spec.descriptor_path)
         root = Path(spec.code_root).resolve()
         requirements = descriptor.read_requirements(root, path)
-        if (
-            descriptor.to_mapping() != spec.descriptor.to_mapping()
-            or descriptor.channel_key != spec.channel_key
-            or requirements != spec.requirements
-            or code_root_digest(root) != spec.source_revision
-        ):
-            raise self.error_type("SOURCE_REVISION_MISMATCH")
+        if spec.verify_source_digest:
+            if (
+                descriptor.to_mapping() != spec.descriptor.to_mapping()
+                or descriptor.channel_key != spec.channel_key
+                or requirements != spec.requirements
+                or code_root_digest(root) != spec.source_revision
+            ):
+                raise self.error_type("SOURCE_REVISION_MISMATCH")
+        else:
+            if (
+                descriptor.to_mapping() != spec.descriptor.to_mapping()
+                or descriptor.channel_key != spec.channel_key
+            ):
+                raise self.error_type("DESCRIPTOR_CHANGED")
+            if requirements != spec.requirements:
+                raise self.error_type("REQUIREMENTS_CHANGED")
         return replace(
             spec,
             support_root=Path(spec.support_root).resolve(),
@@ -326,6 +341,9 @@ class ChannelProcess(PluginProcess):
             )
         packet["config"] = dict(spec.config)
         packet["private_env"] = spec.private_env
+        packet["verify_source_digest"] = bool(spec.verify_source_digest)
+        packet["expected_descriptor"] = spec.descriptor.to_mapping()
+        packet["expected_requirements"] = list(spec.requirements)
         packet.update(
             plugin_id=spec.plugin_id,
             workspace_id=spec.workspace_id,

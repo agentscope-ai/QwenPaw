@@ -1421,7 +1421,7 @@ async def update_agent(  # pylint: disable=too-many-statements
         from ..mcp.feature_gate import prepare_mcp_for_request
 
         await prepare_mcp_for_request(request, agentId)
-    schedule_agent_reload(request, agentId)
+    schedule_agent_reload(request, agentId, prefer_channel_apply=True)
 
     return updated_config
 

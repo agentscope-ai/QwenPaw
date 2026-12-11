@@ -12,7 +12,8 @@ import asyncio
 import json
 import logging
 import weakref
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import (
@@ -21,6 +22,7 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Iterator,
     Literal,
     Optional,
 )
@@ -37,6 +39,10 @@ from .replay_persistence import replay_receipt
 logger = logging.getLogger(__name__)
 
 _SENTINEL = None
+_CHANNEL_HANDOFF_SAFE: ContextVar[bool] = ContextVar(
+    "_channel_handoff_safe",
+    default=False,
+)
 _DEFAULT_SUBSCRIBER_QUEUE_MAX = 256
 _DEFAULT_RECONNECT_GRACE_SECONDS = 15.0
 _DEFAULT_COMPLETED_RUN_MAX = 16
@@ -175,6 +181,7 @@ class TaskTracker:
         self._runs: dict[str, _RunState] = {}
         self._blocked_runs: set[str] = set()
         self._session_tasks: dict[tuple[str, str, str], dict] = {}
+        self._handoff_safe_session_counts: dict[asyncio.Task, int] = {}
         self._blocked_sessions: set[tuple[str, str, str]] = set()
         self._subscriber_queue_max = subscriber_queue_max
         self._reconnect_grace_seconds = reconnect_grace_seconds
@@ -305,15 +312,38 @@ class TaskTracker:
             expire,
         )
 
+    @contextmanager
+    def channel_handoff_safe_scope(self) -> Iterator[None]:
+        """Mark session writers in this task safe to skip during handoff."""
+        token = _CHANNEL_HANDOFF_SAFE.set(True)
+        try:
+            yield
+        finally:
+            _CHANNEL_HANDOFF_SAFE.reset(token)
+
     @asynccontextmanager
-    async def session_execution(self, identity, can_start, *, owner=None):
+    async def session_execution(
+        self,
+        identity,
+        can_start,
+        *,
+        owner=None,
+        channel_handoff_safe: bool = False,
+    ):
         """Track all workspace writers, including callers outside channels."""
         identity = session_storage_identity(*identity)
         task = asyncio.current_task()
+        handoff_safe = bool(
+            channel_handoff_safe or _CHANNEL_HANDOFF_SAFE.get(),
+        )
         async with self._lock:
             if identity in self._blocked_sessions or not await can_start():
                 raise RunUnavailableError("conversation deletion is pending")
             self._session_tasks.setdefault(identity, {})[task] = owner
+            if handoff_safe and task is not None:
+                self._handoff_safe_session_counts[task] = (
+                    self._handoff_safe_session_counts.get(task, 0) + 1
+                )
         try:
             yield
         finally:
@@ -323,6 +353,14 @@ class TaskTracker:
                     tasks.pop(task, None)
                     if not tasks:
                         self._session_tasks.pop(identity, None)
+                if handoff_safe and task is not None:
+                    remaining = (
+                        self._handoff_safe_session_counts.get(task, 0) - 1
+                    )
+                    if remaining <= 0:
+                        self._handoff_safe_session_counts.pop(task, None)
+                    else:
+                        self._handoff_safe_session_counts[task] = remaining
 
     @asynccontextmanager
     async def stop_session_writers(self, identities):
@@ -455,6 +493,16 @@ class TaskTracker:
         The omission affects this drain snapshot, never tracking or stopping.
         """
         async with self._lock:
+            excluded_tasks = (
+                {
+                    state.task
+                    for state in self._runs.values()
+                    if self._is_running(state) and state.channel_handoff_safe
+                }
+                | set(self._handoff_safe_session_counts)
+                if channel_handoff
+                else set()
+            )
             tasks = {
                 run_key: state.task
                 for run_key, state in self._runs.items()
@@ -469,6 +517,7 @@ class TaskTracker:
                 for task, task_owner in writers.items():
                     if (
                         not task.done()
+                        and task not in excluded_tasks
                         and task not in tasks.values()
                         and (owner is None or task_owner is owner)
                     ):
