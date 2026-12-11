@@ -444,6 +444,7 @@ async def test_parent_stop_during_foreground_child_admission(
     workspace.agent_id = "default"
     coordinator = ToolCoordinator()
     app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
+    workspace._app_services = app.state.app_services
     receiving, release = asyncio.Event(), asyncio.Event()
     server_tasks, children = [], []
     receive = console.receive_channel

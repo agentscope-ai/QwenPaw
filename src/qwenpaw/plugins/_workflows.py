@@ -135,30 +135,18 @@ def register(plugin, spec):
                 )
                 return result
 
-        async def owned(scheduled, arguments):
+        async def execute(scheduled, arguments, result):
             try:
-                engine = await RUNTIME.get_existing_for_workspace_async(
-                    workspace,
-                )
-                if engine is not None:
-                    await engine.wait_for_query_access(cleanup_task)
-                return await invoke(scheduled, arguments)
+                await RUNTIME.wait_for_background_access(workspace)
+                result.set_result(await invoke(scheduled, arguments))
             except Exception as exc:
-                # A business failure belongs to scheduler logging, not an
-                # unbounded list of historical resource-cleanup errors.
-                return exc
-
-        async def retain_until_idle(task):
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                if not task.done():
-                    task.cancel()
+                # Business failures belong to the scheduler. Resource failures
+                # remain visible to the plugin until the invocation is drained.
+                result.set_result(exc)
             finally:
-                await run_async_to_completion(settle(task))
+                await run_async_to_completion(settle())
 
-        async def settle(task):
-            await asyncio.gather(task, return_exceptions=True)
+        async def settle():
             while True:
                 try:
                     await close_resources()
@@ -186,26 +174,32 @@ def register(plugin, spec):
                 await drain()
                 # Scheduled service work must not inherit the installing
                 # HTTP request's user, model, project or cancellation context.
-                task = None
+                outcome = asyncio.get_running_loop().create_future()
 
                 def start():
-                    nonlocal task
-                    task = Context().run(
-                        scope.task,
-                        owned(scheduled, arguments),
-                        "workflow:" + name,
-                    )
                     return Context().run(
-                        asyncio.create_task,
-                        retain_until_idle(task),
+                        scope.task,
+                        execute(scheduled, arguments, outcome),
+                        "workflow:" + name,
                     )
 
                 cleanup_task = workspace.sessions.start_background_task(
                     f"workflow:{scope.owner}:{name}",
                     start,
+                    owner=workspace,
                 )
-                assert task is not None
-                result = await task
+                try:
+                    await asyncio.wait(
+                        (outcome, cleanup_task),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                except asyncio.CancelledError:
+                    cleanup_task.cancel()
+                    raise
+                if not outcome.done():
+                    # Cancellation can precede the handler's first instruction.
+                    return cleanup_task.result()
+                result = outcome.result()
                 if isinstance(result, Exception):
                     raise result
                 return result

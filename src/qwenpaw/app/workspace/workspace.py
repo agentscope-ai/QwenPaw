@@ -28,6 +28,7 @@ from ..._session_request import is_ephemeral_request
 from ...config.timezone import normalize_tz
 from ..._session_signals import TURN_COMMIT_KEY
 from ...schemas import AgentRequest, AgentResponse, RunStatus
+from ...tool_calls import CancelReason
 from ...runtime import Runtime
 from ..chats.models import session_storage_identity
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
@@ -50,7 +51,7 @@ from .service_factories import (
 )
 from .local_workspace import QwenPawLocalWorkspace
 from ..sessions import SessionRegistry
-from ..sessions.runtime import current_run
+from ..sessions.runtime import current_run, foreground_tool_cancellation
 from ..chats.session import DatabaseSession
 from ..chats.transcript_catalog import TranscriptCatalog
 from ..chats.history_store import TranscriptHistoryStore
@@ -493,6 +494,11 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 request,
                 self._stream_as_writer,
                 self._wait_execution_ready,
+                foreground_tool_cancellation(
+                    getattr(self, "_app_services", None),
+                    self,
+                    request.session_id,
+                ),
             )
         else:
             stream = self._stream_as_writer(request)
@@ -1359,7 +1365,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
     async def cancel_active_requests(self) -> None:
         """Cancel this workspace's runs and close any queue it still owns."""
-        await self.sessions.stop_owned_runs(self, "workspace shutdown")
+        await self.sessions.stop_owned_runs(self, CancelReason.SHUTDOWN)
         manager = self._manager
         if manager is None or manager.get_loaded_agent(self.agent_id) is self:
             self.sessions.discard_paused()
@@ -1391,6 +1397,11 @@ class Workspace:  # pylint: disable=too-many-public-methods
             f"{sanitize_log_value(self.agent_id)} (final={final})",
         )
 
+        from ...agents.memory.proactive.proactive_trigger import (
+            stop_workspace_monitors,
+        )
+
+        await stop_workspace_monitors(self)
         if final:
             # Keep services available until request persistence and cleanup
             # complete. Reloads drain naturally and must not cancel requests.

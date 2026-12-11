@@ -88,14 +88,11 @@ class CheckpointService:
         self.maintenance_lock = asyncio.Lock()
         self._restores = RestoreService(self)
 
-    async def wait_for_query_access(
-        self,
-        owner: asyncio.Task | None = None,
-    ) -> None:
+    async def wait_for_query_access(self) -> None:
         """Exclude a parked writer from the restore that will reopen its gate."""
         if self.query_gate.is_set():
             return
-        task = owner or asyncio.current_task()
+        task = asyncio.current_task()
         if task is not None:
             self._query_waiters.add(task)
         try:

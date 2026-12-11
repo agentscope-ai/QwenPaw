@@ -32,6 +32,7 @@ import re
 import select as select_mod
 import threading
 import time
+from contextlib import aclosing
 from email.header import decode_header, make_header
 from email.utils import parseaddr
 from pathlib import Path
@@ -55,11 +56,10 @@ from ...config.config import (
     AgentMailPushConfig,
     AgentMailPushRule,
 )
-from ...config.context import deactivate_f1_for_session
 from ...utils.io_utils import run_sync_io, write_json_atomic
 from ..channels.schema import DEFAULT_CHANNEL
 from ..inbox_store import append_event as append_inbox_event
-from ..inbox_trace_store import read_session_messages
+from ..inbox_execution import InboxExecutionTrace, stream_inbox_query
 from .driver_config import mail_login_address
 from .mail_access_control import (
     get_mail_access_control_store,
@@ -754,21 +754,21 @@ def _tool_result_text(block: dict[str, Any]) -> str:
     ).strip()
 
 
-def _final_text_from_delta(
-    delta: list[dict[str, Any]],
+def _final_trace_text(
+    messages: list[dict[str, Any]],
 ) -> Optional[str]:
-    """Final agent output text from a session message delta.
+    """Final agent output text from the execution trace.
 
     Returns the ``text`` blocks (joined) of the **last** assistant
     message that carries at least one text block — ``thinking``
     blocks are never included, so long internal reasoning cannot
     leak into the ``auto_handled`` event body.
 
-    When the delta has no assistant text block at all, falls back
+    When the trace has no assistant text block at all, falls back
     to the text of the last ``tool_result`` block; returns ``None``
     when neither exists (caller supplies the hard-coded sentence).
     """
-    for msg in reversed(delta):
+    for msg in reversed(messages):
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
             continue
         content = msg.get("content")
@@ -784,7 +784,7 @@ def _final_text_from_delta(
         ]
         if parts:
             return "\n".join(parts)
-    for msg in reversed(delta):
+    for msg in reversed(messages):
         if not isinstance(msg, dict):
             continue
         content = msg.get("content")
@@ -804,9 +804,9 @@ def build_wake_trace(
     max_entries: int = _TRACE_MAX_ENTRIES,
 ) -> list[dict[str, Any]]:
     # pylint: disable=too-many-branches
-    """Structured execution trace from a session message delta.
+    """Build the mailbox summary from the execution trace.
 
-    Walks the delta in order and emits, per contract, entries shaped
+    Walks the messages in order and emits, per contract, entries shaped
     ``{type: "tool_call"|"text", name?: str, summary: str}``:
 
     - ``tool_use`` blocks become ``tool_call`` entries (tool name +
@@ -903,30 +903,6 @@ def build_wake_trace(
     return entries
 
 
-async def _collect_wake_delta(
-    workspace: Any,
-    agent_id: str,
-    req: dict[str, Any],
-    baseline_count: int,
-) -> list[dict[str, Any]]:
-    """Session messages appended by this wake run (best effort)."""
-    try:
-        messages = await read_session_messages(
-            runner=workspace,
-            session_id=req["session_id"],
-            user_id=req["user_id"],
-            channel=req["channel"],
-        )
-    except Exception:  # pylint: disable=broad-except
-        logger.debug(
-            "mail monitor could not read session delta (agent %s)",
-            agent_id,
-            exc_info=True,
-        )
-        return []
-    return messages[max(baseline_count, 0) :]
-
-
 async def wake_agent_for_mail(
     workspace: Any,
     agent_id: str,
@@ -969,9 +945,14 @@ async def wake_agent_for_mail(
         "request_context": {"source": "mail_monitor"},
     }
 
+    trace = InboxExecutionTrace()
+
     async def _consume() -> None:
-        async for _ in workspace.stream_query(req):
-            pass
+        async with aclosing(
+            stream_inbox_query(workspace, req, trace),
+        ) as stream:
+            async for _ in stream:
+                pass
 
     payload = {
         "uid": uid,
@@ -982,9 +963,6 @@ async def wake_agent_for_mail(
         "mode": mode,
         "param": param,
     }
-    baseline_count = len(
-        await _collect_wake_delta(workspace, agent_id, req, 0),
-    )
     try:
         await asyncio.wait_for(
             _consume(),
@@ -1049,24 +1027,13 @@ async def wake_agent_for_mail(
                 payload=payload,
             )
         return False
-    finally:
-        # Restore normal approval flow after the wake run: clear any F1
-        # exploration mode the agent may have activated for this session.
-        # (The generic MailF1CleanupHook in the FINALLY phase is the
-        # request-level safety net; this covers the monitor path too.)
-        deactivate_f1_for_session(req["session_id"])
-    delta = await _collect_wake_delta(
-        workspace,
-        agent_id,
-        req,
-        baseline_count,
-    )
+    messages = trace.messages
     body = _truncate_text(
-        _final_text_from_delta(delta)
+        _final_trace_text(messages)
         or f"Agent processed new email from {sender}.",
         _WAKE_BODY_MAX_CHARS,
     )
-    payload["trace"] = build_wake_trace(delta)
+    payload["trace"] = build_wake_trace(messages)
     await append_inbox_event(
         agent_id=agent_id,
         source_type="mail",

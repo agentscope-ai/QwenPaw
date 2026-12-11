@@ -83,7 +83,7 @@ class WorkspaceMutationGuard:
     ) -> None:
         self.workspace = workspace
         self.timeout = timeout
-        self.waiting_tasks = waiting_tasks
+        self.waiting_tasks = set() if waiting_tasks is None else waiting_tasks
 
     async def quiesce(self) -> list[Callable[[], None]]:
         """Pause cron and wait until tracked workspace tasks are idle."""
@@ -127,20 +127,21 @@ class WorkspaceMutationGuard:
     async def _wait_workspace_idle(self) -> None:
         sessions = getattr(self.workspace, "sessions", None)
         if sessions is None:
-            sessions = getattr(self.workspace, "task_tracker", None)
-        if sessions is None:
             return
+        restore_task = asyncio.current_task()
         try:
             async with asyncio.timeout(self.timeout):
-                if hasattr(sessions, "has_active_tasks_excluding"):
-                    await self._wait_for_other_tasks(
-                        sessions,
-                        asyncio.current_task(),
-                    )
-                elif hasattr(sessions, "wait_all_idle"):
-                    await sessions.wait_all_idle()
-                elif hasattr(sessions, "list_active_tasks"):
-                    await self._wait_for_no_active_tasks(sessions)
+                while True:
+                    active = await sessions.snapshot_active_tasks()
+                    # Writers parked at this gate will resume after restore.
+                    if all(
+                        task.done()
+                        or task is restore_task
+                        or task in self.waiting_tasks
+                        for task in active.values()
+                    ):
+                        return
+                    await asyncio.sleep(0.5)
         except TimeoutError as exc:
             raise CheckpointError(
                 "Checkpoint restore was cancelled because workspace "
@@ -151,41 +152,6 @@ class WorkspaceMutationGuard:
                 "Checkpoint restore was cancelled because active tasks "
                 "could not be inspected.",
             ) from exc
-
-    async def _wait_for_other_tasks(
-        self,
-        sessions,
-        restore_task: asyncio.Task | None,
-    ) -> None:
-        while True:
-            if self.waiting_tasks is not None and hasattr(
-                sessions,
-                "snapshot_active_tasks",
-            ):
-                active = await sessions.snapshot_active_tasks()
-                # Gate waiters cannot mutate state until this restore exits.
-                # Waiting for them here would make both sides wait forever.
-                busy = any(
-                    not task.done()
-                    and task is not restore_task
-                    and task not in self.waiting_tasks
-                    for task in active.values()
-                )
-            else:
-                busy = await sessions.has_active_tasks_excluding(
-                    restore_task,
-                )
-            if not busy:
-                return
-            await asyncio.sleep(0.5)
-
-    @staticmethod
-    async def _wait_for_no_active_tasks(sessions) -> None:
-        while True:
-            active = await sessions.list_active_tasks()
-            if not active:
-                return
-            await asyncio.sleep(0.5)
 
     @staticmethod
     def resume(callbacks: list[Callable[[], None]]) -> None:

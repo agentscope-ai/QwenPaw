@@ -794,17 +794,7 @@ async def test_run_heartbeat_once_uses_configured_timeout(
         "qwenpaw.config.config.load_agent_config",
         lambda _agent_id: SimpleNamespace(last_dispatch=last_dispatch),
     )
-    monkeypatch.setattr(
-        heartbeat,
-        "read_session_messages",
-        AsyncMock(return_value=[]),
-    )
     monkeypatch.setattr(heartbeat, "create_trace", AsyncMock())
-    monkeypatch.setattr(
-        heartbeat,
-        "append_trace_from_session_delta",
-        AsyncMock(return_value=[]),
-    )
     monkeypatch.setattr(heartbeat, "finalize_trace", AsyncMock())
     monkeypatch.setattr(heartbeat, "append_inbox_event", AsyncMock())
 

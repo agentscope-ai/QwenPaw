@@ -278,7 +278,7 @@ async def test_final_usage_preserves_failure_boundary(monkeypatch, failure):
     from qwenpaw.token_usage.model_wrapper import TokenRecordingModelWrapper
 
     async def stream():
-        TokenRecordingModelWrapper._usage_by_session[session_id] = {
+        TokenRecordingModelWrapper._usage_buffer()[session_id] = {
             f"total_tokens": 20,
         }
         for event in ():
