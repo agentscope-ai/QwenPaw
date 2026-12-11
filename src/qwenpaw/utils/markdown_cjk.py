@@ -83,6 +83,7 @@ def _is_cjk(character: str) -> bool:
 
 
 _OPENING_FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+_BLOCKQUOTE_MARKER_RE = re.compile(r" {0,3}>[ \t]?")
 _LEADING_SPACE_RE = re.compile(r"^ {0,3}")
 _INDENT_RE = re.compile(r"^(?: {4}|\t)")
 _BLANK_RE = re.compile(r"^[ \t]*$")
@@ -202,6 +203,7 @@ def _build_protection_masks(
     block = bytearray(length)
     paragraph_reset = bytearray(length + 1)
     fence: Optional[Tuple[str, int]] = None
+    fence_depth = 0
 
     line_start = 0
     while line_start < length:
@@ -212,16 +214,30 @@ def _build_protection_masks(
             content_end -= 1
         line = text[line_start:content_end]
 
+        # Inside a fence, any additional '>' belongs to the literal code.
+        depth = offset = 0
+        while fence is None or depth < fence_depth:
+            marker = _BLOCKQUOTE_MARKER_RE.match(line, offset)
+            if marker is None:
+                break
+            offset = marker.end()
+            depth += 1
+        fence_line = line[offset:]
+        if depth < fence_depth:
+            # Leaving the enclosing quote also ends an unclosed fence.
+            fence = None
+
         if fence is not None:
             block[line_start:line_end_with_newline] = b"\x01" * (
                 line_end_with_newline - line_start
             )
-            if _is_closing_fence(line, fence):
+            if _is_closing_fence(fence_line, fence):
                 fence = None
         else:
-            opening_fence = _get_opening_fence(line)
+            opening_fence = _get_opening_fence(fence_line)
             if opening_fence is not None:
                 fence = opening_fence
+                fence_depth = depth
                 block[line_start:line_end_with_newline] = b"\x01" * (
                     line_end_with_newline - line_start
                 )
