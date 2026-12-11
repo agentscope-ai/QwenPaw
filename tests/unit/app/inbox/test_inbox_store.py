@@ -38,6 +38,71 @@ def inbox_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.asyncio
+async def test_append_read_error_preserves_history_and_does_not_publish(
+    inbox_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    original = '[{"id":"old","read":false}]'
+    inbox_path.write_text(original, encoding="utf-8")
+    real_read = inbox_store.read_json
+    published = []
+
+    def fail_read(_path):
+        raise PermissionError("temporarily unreadable")
+
+    monkeypatch.setattr(inbox_store, "read_json", fail_read)
+    monkeypatch.setattr(inbox_store, "publish_inbox", published.append)
+    with pytest.raises(PermissionError, match="temporarily unreadable"):
+        await inbox_store.append_event(
+            agent_id="a",
+            source_type="cron",
+            source_id="1",
+            event_type="dispatch",
+            status="success",
+            title="new",
+            body="body",
+        )
+    assert inbox_path.read_text(encoding="utf-8") == original
+    assert published == []
+
+    monkeypatch.setattr(inbox_store, "read_json", real_read)
+    event = await inbox_store.append_event(
+        agent_id="a",
+        source_type="cron",
+        source_id="1",
+        event_type="dispatch",
+        status="success",
+        title="new",
+        body="body",
+    )
+    assert [
+        item["id"]
+        for item in json.loads(inbox_path.read_text(encoding="utf-8"))
+    ] == [
+        event["id"],
+        "old",
+    ]
+    assert published == [event]
+
+
+@pytest.mark.asyncio
+async def test_mark_read_propagates_read_error_without_changing_file(
+    inbox_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    original = '[{"id":"old","read":false}]'
+    inbox_path.write_text(original, encoding="utf-8")
+
+    def fail_read(_path):
+        raise OSError("temporary disk error")
+
+    monkeypatch.setattr(inbox_store, "read_json", fail_read)
+    with pytest.raises(OSError, match="temporary disk error"):
+        await inbox_store.mark_read(["old"])
+    assert inbox_path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.asyncio
 async def test_append_event_creates_file_and_returns_event(inbox_path: Path):
     event = await inbox_store.append_event(
         agent_id="agent-1",
@@ -251,9 +316,7 @@ async def test_list_events_handles_malformed_json(
     inbox_path: Path,
     caplog: pytest.LogCaptureFixture,
 ):
-    """Genuinely malformed JSON → caught by the except branch, returns [],
-    and logs a warning (so permission/disk errors aren't silently
-    swallowed). Regression for the #5809 review feedback."""
+    """Malformed JSON is treated as empty and logged (review #5809)."""
     inbox_path.write_text("{bad", encoding="utf-8")
     with caplog.at_level("WARNING"):
         events = await inbox_store.list_events()
