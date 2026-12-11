@@ -83,7 +83,9 @@ def _trim(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
     keep = running + finished[: max(_MAX_TASKS - len(running), 0)]
     return sorted(
-        keep, key=lambda item: item.get("created_at") or 0, reverse=True
+        keep,
+        key=lambda item: item.get("created_at") or 0,
+        reverse=True,
     )
 
 
@@ -201,7 +203,7 @@ async def reconcile_running(reason: str = "process restarted") -> int:
                         "status": "failed",
                         "error": {"message": reason},
                     },
-                }
+                },
             )
             changed += 1
         if changed:

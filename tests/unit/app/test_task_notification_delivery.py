@@ -10,6 +10,7 @@ persisted store, not the agent runtime.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -22,8 +23,8 @@ pytestmark = [
 ]
 
 
-def _record(task_id: str, **overrides: object) -> dict:
-    record = {
+def _record(task_id: str, **overrides: object) -> dict[str, Any]:
+    record: dict[str, Any] = {
         "task_id": task_id,
         "title": f"review {task_id}",
         "status": "finished",
@@ -192,7 +193,7 @@ async def test_delivery_wakes_idle_caller_once(pushed, claimed):
     claimed["task-a"] = _record("task-a")
     tracker = _FakeTracker()
     manager = _FakeManager(
-        _FakeWorkspace(tracker=tracker, channel=_FakeChannel())
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
     )
 
     delivered = await delivery.deliver_for_caller(
@@ -214,7 +215,7 @@ async def test_busy_caller_is_left_unclaimed(claimed):
     claimed["task-a"] = _record("task-a")
     tracker = _FakeTracker(status="running")
     manager = _FakeManager(
-        _FakeWorkspace(tracker=tracker, channel=_FakeChannel())
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
     )
 
     delivered = await delivery.deliver_for_caller(
@@ -233,7 +234,7 @@ async def test_lost_start_race_releases_the_claim(claimed):
     claimed["task-a"] = _record("task-a")
     tracker = _FakeTracker(is_new_run=False)
     manager = _FakeManager(
-        _FakeWorkspace(tracker=tracker, channel=_FakeChannel())
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
     )
 
     delivered = await delivery.deliver_for_caller(
@@ -266,7 +267,11 @@ async def test_sweep_groups_by_caller_and_skips_claimed(claimed, monkeypatch):
     calls: list[tuple[str, str, list[str]]] = []
 
     async def _deliver(
-        manager, *, caller_agent_id, caller_session_id, **kwargs
+        manager,
+        *,
+        caller_agent_id,
+        caller_session_id,
+        **kwargs,
     ):
         pending = [
             task_id

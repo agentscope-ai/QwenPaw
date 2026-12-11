@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,9 +31,9 @@ def store_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return target
 
 
-def _record(task_id: str, **overrides: object) -> dict:
+def _record(task_id: str, **overrides: object) -> dict[str, Any]:
     now = time.time()
-    record = {
+    record: dict[str, Any] = {
         "task_id": task_id,
         "status": "running",
         "result_status": None,
