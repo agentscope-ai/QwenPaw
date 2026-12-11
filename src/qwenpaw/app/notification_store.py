@@ -39,7 +39,7 @@ def publish(
 def publish_inbox(event: dict[str, Any]) -> None:
     """Forward supported inbox sources; suppress empty heartbeat results."""
     category = event[f"source_type"]
-    if category not in {f"cron", f"heartbeat", f"mail"}:
+    if category not in {f"cron", f"heartbeat", f"mail", f"agent_task"}:
         return
     body = event[f"body"].strip()
     if (

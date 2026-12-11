@@ -10,7 +10,6 @@ import math
 import re
 import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Optional, Union
 
@@ -45,9 +44,17 @@ from ..agent_context import get_agent_for_request
 from ..approvals.display import approval_display_fields
 from ..chats.models import ChatUpdate
 from ..chats.title_generator import generate_and_update_title
-from ..replay_snapshot import ReplayPrefix
-from ..task_tracker import REPLAY_END_SSE, RunUnavailableError
+from ..inbox_store import append_event
 from ..notification_store import snapshot as notification_snapshot
+from ..replay_snapshot import ReplayPrefix
+from ..task_store import (
+    create_task as create_bg_task,
+    find_by_client_request,
+    get_task as get_bg_task,
+    list_tasks as list_bg_tasks,
+    update_task as update_bg_task,
+)
+from ..task_tracker import REPLAY_END_SSE, RunUnavailableError
 from ..utils import check_upload_size
 
 logger = logging.getLogger(__name__)
@@ -55,22 +62,65 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/console", tags=["console"])
 
 
-# ── Background task store ──
+# ── Background task records live in task_store so they survive restart ──
 
 
-@dataclass
-class _BackgroundTask:
-    """In-memory state for a background chat task."""
+async def _publish_task_event(record: Dict[str, Any]) -> None:
+    """Write one inbox event so a finished task is visible in the console.
 
-    status: str = "submitted"
-    started_at: Optional[float] = None
-    finished_at: Optional[float] = None
-    result: Optional[Dict[str, Any]] = None
-    asyncio_task: Optional[asyncio.Task] = None
+    The agent-facing side is the wake turn started by
+    ``task_notification_delivery``; this event is the human-facing record.
+    """
+    result_status = record.get("result_status") or "finished"
+    result = record.get("result")
+    error = ""
+    if isinstance(result, dict):
+        err = result.get("error")
+        if isinstance(err, dict):
+            error = str(err.get("message") or "")
+    try:
+        await append_event(
+            agent_id=record.get("caller_agent_id"),
+            source_type="agent_task",
+            source_id=record.get("task_id"),
+            event_type="task_finished",
+            status="failed" if error else "success",
+            title=(
+                f'{record.get("task_id")} · '
+                f'{record.get("title") or "background task"}'
+            ),
+            body=error or f"Finished: {result_status}",
+            payload={
+                "task_id": record.get("task_id"),
+                "caller_session_id": record.get("caller_session_id"),
+                "target_session_id": record.get("target_session_id"),
+                "result_status": result_status,
+            },
+        )
+    except Exception:
+        logger.warning(
+            "Failed to publish inbox event for task %s",
+            sanitize_log_value(str(record.get("task_id"))),
+            exc_info=True,
+        )
 
 
-_bg_tasks: Dict[str, _BackgroundTask] = {}
-_bg_lock = asyncio.Lock()
+async def _finish_bg_task(
+    task_id: str,
+    *,
+    result_status: str,
+    result: Dict[str, Any],
+) -> None:
+    """Record a terminal state and publish it to the console inbox."""
+    record = await update_bg_task(
+        task_id,
+        status="finished",
+        result_status=result_status,
+        finished_at=time.time(),
+        result=result,
+    )
+    if record is not None:
+        await _publish_task_event(record)
 
 
 class MarkInboxReadRequest(BaseModel):
@@ -1168,6 +1218,37 @@ async def post_console_chat_task(
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # Caller identity is carried by inter-agent submissions: the tool sets
+    # top-level ``root_session_id`` for approval routing,
+    # ``request_context.root_agent_id`` for provenance, and
+    # ``request_context.parent_session_id`` / ``user_id`` / ``channel`` so
+    # the finished task can wake the exact chat that asked for it.
+    request_context = request_data.get("request_context")
+    context = request_context if isinstance(request_context, dict) else {}
+    # Prefer the immediate caller. ``parent_session_id`` is set by both
+    # ``submit_to_agent`` and ``spawn_subagent``; ``root_session_id`` is the
+    # last-resort fallback. Using root here would route a nested task's
+    # completion to the root agent instead of the agent that submitted it.
+    caller_session_id = str(
+        context.get("parent_session_id")
+        or request_data.get("root_session_id")
+        or "",
+    )
+    caller_agent_id = str(context.get("root_agent_id") or "")
+    caller_user_id = str(context.get("user_id") or "")
+    caller_channel = str(context.get("channel") or "")
+    client_request_id = str(request_data.get("client_request_id") or "")
+    if client_request_id:
+        existing = await find_by_client_request(
+            caller_session_id=caller_session_id or None,
+            client_request_id=client_request_id,
+        )
+        if existing is not None:
+            return {
+                "task_id": existing["task_id"],
+                "timeout": existing.get("timeout_s", effective_timeout),
+            }
+
     task_id = f"task-{uuid.uuid4().hex[:12]}"
     native_payload = _extract_session_and_payload(request_data)
     session_id = console_channel.resolve_session_id(
@@ -1203,10 +1284,6 @@ async def post_console_chat_task(
     # ContextVarsSetupHook (fork override included); the router no
     # longer pre-resolves or injects them.
 
-    bg = _BackgroundTask(
-        status="running",
-        started_at=time.time(),
-    )
     timed_out = False
     producer_error: Exception | None = None
     producer_cancelled = False
@@ -1247,6 +1324,30 @@ async def post_console_chat_task(
                 "finish or use a different session_id."
             ),
         )
+
+    # Record only after the run was accepted, so a 409 cannot leave a
+    # ``running`` row that no task owns.
+    started_at = time.time()
+    await create_bg_task(
+        {
+            "task_id": task_id,
+            "status": "running",
+            "result_status": None,
+            "caller_session_id": caller_session_id or None,
+            "caller_agent_id": caller_agent_id or None,
+            "caller_user_id": caller_user_id or None,
+            "caller_channel": caller_channel or None,
+            "target_session_id": session_id,
+            "title": name or "",
+            "created_at": started_at,
+            "started_at": started_at,
+            "finished_at": None,
+            "timeout_s": effective_timeout,
+            "client_request_id": client_request_id or None,
+            "notified_at": None,
+            "result": None,
+        },
+    )
 
     # pylint: disable-next=too-many-branches
     async def _run() -> None:
@@ -1297,14 +1398,16 @@ async def post_console_chat_task(
                     )
                     finalized = False
                 if not finalized:
-                    bg.status = "finished"
-                    bg.finished_at = time.time()
-                    bg.result = {
-                        "status": "failed",
-                        "error": {
-                            "message": "Failed to finalize fork worktree",
+                    await _finish_bg_task(
+                        task_id,
+                        result_status="failed",
+                        result={
+                            "status": "failed",
+                            "error": {
+                                "message": "Failed to finalize fork worktree",
+                            },
                         },
-                    }
+                    )
                     return
         except asyncio.CancelledError:
             if is_new_run:
@@ -1313,12 +1416,14 @@ async def post_console_chat_task(
                 timed_out=timed_out,
                 timeout_seconds=effective_timeout,
             )
-            bg.status = "finished"
-            bg.finished_at = time.time()
-            bg.result = {
-                "status": "failed",
-                "error": cancel_error,
-            }
+            await _finish_bg_task(
+                task_id,
+                result_status="timed_out" if timed_out else "cancelled",
+                result={
+                    "status": "failed",
+                    "error": cancel_error,
+                },
+            )
             # In-flight Git finalize is detached bookkeeping; do not race
             # it with mark_fork_failed or let it flip this result later.
             if not finalize_started:
@@ -1331,12 +1436,14 @@ async def post_console_chat_task(
                 )
             return
         except Exception as exc:
-            bg.status = "finished"
-            bg.finished_at = time.time()
-            bg.result = {
-                "status": "failed",
-                "error": {"message": str(exc)},
-            }
+            await _finish_bg_task(
+                task_id,
+                result_status="failed",
+                result={
+                    "status": "failed",
+                    "error": {"message": str(exc)},
+                },
+            )
             await _mark_background_fork_failed(
                 fork_project_dir,
                 fork_worktree_branch,
@@ -1346,23 +1453,25 @@ async def post_console_chat_task(
             )
             return
 
-        bg.status = "finished"
-        bg.finished_at = time.time()
         if last_response is not None:
-            bg.result = {
+            final_result = {
                 "status": "completed",
                 "session_id": session_id,
                 **last_response,
             }
         else:
-            bg.result = {
+            final_result = {
                 "status": "completed",
                 "session_id": session_id,
                 "output": [],
             }
+        await _finish_bg_task(
+            task_id,
+            result_status="completed",
+            result=final_result,
+        )
 
     atask = asyncio.create_task(_run())
-    bg.asyncio_task = atask
 
     async def _timeout_guard() -> None:
         nonlocal timed_out
@@ -1382,9 +1491,6 @@ async def post_console_chat_task(
 
     atask.add_done_callback(_stop_timeout_guard)
 
-    async with _bg_lock:
-        _bg_tasks[task_id] = bg
-
     return {"task_id": task_id, "timeout": effective_timeout}
 
 
@@ -1395,16 +1501,58 @@ async def post_console_chat_task(
 )
 async def get_console_chat_task(task_id: str) -> dict:
     """Return the current status of a background chat task."""
-    async with _bg_lock:
-        bg = _bg_tasks.get(task_id)
-    if bg is None:
+    record = await get_bg_task(task_id)
+    if record is None:
         raise HTTPException(
             status_code=404,
             detail=f"Task not found: {task_id}",
         )
-    response: Dict[str, Any] = {"status": bg.status}
-    if bg.started_at is not None:
-        response["started_at"] = bg.started_at
-    if bg.status == "finished" and bg.result is not None:
-        response["result"] = bg.result
+    response: Dict[str, Any] = {"status": record.get("status", "unknown")}
+    if record.get("started_at") is not None:
+        response["started_at"] = record["started_at"]
+    if record.get("status") == "finished" and record.get("result") is not None:
+        response["result"] = record["result"]
     return response
+
+
+@router.get(
+    "/chat/tasks",
+    status_code=200,
+    summary="List background chat tasks submitted by one session",
+)
+async def list_console_chat_tasks(
+    caller_session_id: str = Query(
+        ...,
+        min_length=1,
+        description=(
+            "Only tasks submitted by this session are returned. A global "
+            "list is deliberately not exposed."
+        ),
+    ),
+    status: Optional[str] = Query(
+        None,
+        description="Filter by task status (running or finished).",
+    ),
+    limit: int = Query(50, ge=1, le=200),
+) -> dict:
+    """List the caller's own background tasks, newest first."""
+    tasks = await list_bg_tasks(
+        caller_session_id=caller_session_id,
+        status=status,
+        limit=limit,
+    )
+    return {
+        "tasks": [
+            {
+                "task_id": item.get("task_id"),
+                "status": item.get("status"),
+                "result_status": item.get("result_status"),
+                "title": item.get("title"),
+                "target_session_id": item.get("target_session_id"),
+                "created_at": item.get("created_at"),
+                "started_at": item.get("started_at"),
+                "finished_at": item.get("finished_at"),
+            }
+            for item in tasks
+        ],
+    }

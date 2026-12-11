@@ -91,10 +91,24 @@ def test_background_cancel_error_distinguishes_timeout() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _clear_bg_tasks():
-    console_mod._bg_tasks.clear()
-    yield
-    console_mod._bg_tasks.clear()
+def _clear_bg_tasks(tmp_path, monkeypatch):
+    from qwenpaw.app import task_store
+
+    monkeypatch.setattr(
+        task_store,
+        "_TASKS_PATH",
+        tmp_path / "background_tasks.json",
+    )
+
+
+async def _wait_task_finished(task_id: str) -> dict:
+    """Poll the public task endpoint until the record reaches finished."""
+    for _ in range(200):
+        task = await console_mod.get_console_chat_task(task_id)
+        if task["status"] == "finished":
+            return task
+        await asyncio.sleep(0.05)
+    raise TimeoutError(f"background task did not finish: {task_id}")
 
 
 @pytest.fixture
@@ -342,18 +356,13 @@ async def test_chat_task_manual_cancel_is_not_timeout(
         task_id = response.json()["task_id"]
 
         await asyncio.wait_for(entered.wait(), timeout=2.0)
-        bg = console_mod._bg_tasks[task_id]
-        assert bg.asyncio_task is not None
+        # Cancel through the tracker, the same path the console stop
+        # button uses; the background consumer then reports cancellation.
+        assert await console_workspace.task_tracker.request_stop("chat-1")
+        finished = await _wait_task_finished(task_id)
 
-        # Cancel the production `_run` task (not the timeout guard).
-        bg.asyncio_task.cancel()
-        try:
-            await bg.asyncio_task
-        except asyncio.CancelledError:
-            pass
-
-        assert bg.status == "finished", (bg.status, bg.result)
-        error = (bg.result or {}).get("error") or {}
+        assert finished["status"] == "finished", finished
+        error = (finished.get("result") or {}).get("error") or {}
         assert error.get("message") == "Task cancelled"
         assert "code" not in error
 
@@ -407,12 +416,10 @@ async def test_chat_task_is_tracked_and_reconnectable(
         assert await reconnect_queue.get() == REPLAY_END_SSE
 
         release.set()
-        bg = console_mod._bg_tasks[task_id]
-        assert bg.asyncio_task is not None
-        await asyncio.wait_for(bg.asyncio_task, timeout=2.0)
+        finished = await _wait_task_finished(task_id)
 
-    assert bg.status == "finished"
-    assert (bg.result or {}).get("status") == "completed"
+    assert finished["status"] == "finished"
+    assert (finished.get("result") or {}).get("status") == "completed"
     assert await console_workspace.task_tracker.get_status("chat-1") == "idle"
     console_workspace.chat_manager.mark_chat_finished.assert_awaited_once()
 
@@ -463,11 +470,9 @@ async def test_chat_task_rejects_duplicate_active_run(
         assert len(run.queues) == 1
 
         release.set()
-        bg = console_mod._bg_tasks[first_task_id]
-        assert bg.asyncio_task is not None
-        await asyncio.wait_for(bg.asyncio_task, timeout=2.0)
+        finished = await _wait_task_finished(first_task_id)
 
-    assert (bg.result or {}).get("status") == "completed"
+    assert (finished.get("result") or {}).get("status") == "completed"
 
 
 async def test_chat_task_stop_through_tracker_reports_cancelled(
@@ -506,13 +511,11 @@ async def test_chat_task_stop_through_tracker_reports_cancelled(
         assert await console_workspace.task_tracker.request_stop("chat-1")
         await asyncio.wait_for(cancelled.wait(), timeout=2.0)
 
-        bg = console_mod._bg_tasks[task_id]
-        assert bg.asyncio_task is not None
-        await asyncio.wait_for(bg.asyncio_task, timeout=2.0)
+        finished = await _wait_task_finished(task_id)
 
-    assert bg.status == "finished"
-    assert (bg.result or {}).get("status") == "failed"
-    error = (bg.result or {}).get("error") or {}
+    assert finished["status"] == "finished"
+    assert (finished.get("result") or {}).get("status") == "failed"
+    error = (finished.get("result") or {}).get("error") or {}
     assert error == {"message": "Task cancelled"}
 
 
@@ -539,11 +542,9 @@ async def test_chat_task_preserves_tracked_producer_failure(
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
-        bg = console_mod._bg_tasks[task_id]
-        assert bg.asyncio_task is not None
-        await asyncio.wait_for(bg.asyncio_task, timeout=2.0)
+        finished = await _wait_task_finished(task_id)
 
-    assert bg.status == "finished"
-    assert (bg.result or {}).get("status") == "failed"
-    error = (bg.result or {}).get("error") or {}
+    assert finished["status"] == "finished"
+    assert (finished.get("result") or {}).get("status") == "failed"
+    error = (finished.get("result") or {}).get("error") or {}
     assert error == {"message": "subagent failed"}

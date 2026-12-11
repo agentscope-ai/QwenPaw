@@ -780,6 +780,13 @@ spawn_subagent(
             Task submitted. Poll with check_agent_task(task_id="task-cd34").
 ```
 
+When the task reaches a terminal state, the submitting chat is woken with a
+`<task-notification>` message if it is idle, so the result is reported
+without another poll. Task records are persisted
+(`WORKING_DIR/background_tasks.json`) and remain queryable with
+`check_agent_task` after a restart; tasks that were still running when the
+process stopped are reported as failed (`process restarted`).
+
 #### fork=True with git repo — Inherit History, Isolated Worktree
 
 ```

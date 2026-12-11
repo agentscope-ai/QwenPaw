@@ -779,10 +779,18 @@ async def test_console_exposes_unavailable_and_busy_failures(
     monkeypatch,
     mode,
     state,
+    tmp_path,
 ):
+    from qwenpaw.app import task_store
     from qwenpaw.app.channels.console.channel import ConsoleChannel
     from qwenpaw.app.routers import console
     from qwenpaw.runtime.runtime import Runtime
+
+    monkeypatch.setattr(
+        task_store,
+        "_TASKS_PATH",
+        tmp_path / "background_tasks.json",
+    )
 
     workspace = await host._workspace("test")
     runtime = workspace.backend_runtime
@@ -840,11 +848,14 @@ async def test_console_exposes_unavailable_and_busy_failures(
         assert response.status == 200, response.text
         if mode == "task":
             task_id = response.json()["task_id"]
-            await asyncio.wait_for(console._bg_tasks[task_id].asyncio_task, 5)
-            response = await host.request(
-                "GET",
-                f"/api/console/chat/task/{task_id}",
-            )
+            for _ in range(100):
+                response = await host.request(
+                    "GET",
+                    f"/api/console/chat/task/{task_id}",
+                )
+                if response.json()["status"] == "finished":
+                    break
+                await asyncio.sleep(0.05)
             assert response.json()["status"] == "finished"
             result = response.json()["result"]
         else:
@@ -866,7 +877,6 @@ async def test_console_exposes_unavailable_and_busy_failures(
         if active:
             plugin(host).created[0].release.set()
             await active
-        console._bg_tasks.clear()
 
 
 async def test_cancel_releases_busy_owner_and_next_turn_runs(host):

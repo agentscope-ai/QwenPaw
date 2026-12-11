@@ -26,6 +26,7 @@ from .._session_signals import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
     TURN_COMMIT_KEY,
 )
+from ..constant import EXTERNAL_USER_QUERY_MESSAGE_TAG
 from ..exceptions import ConfigurationException
 from ..utils.daily_telemetry import record_agent_activity
 from ..utils.io_utils import run_async_to_completion
@@ -672,6 +673,11 @@ class Runtime:
         session_id = request.session_id
         root_session_id = getattr(request, "root_session_id", "") or session_id
         root_agent_id = getattr(request, "root_agent_id", "") or agent_id
+        # Only in-process callers can set a trusted message tag (currently the
+        # background-task notifier). The request validator strips the private
+        # attribute from any client-supplied body, so a remote caller cannot
+        # make its own message render as a synthetic one.
+        trusted_tag = getattr(request, "_trusted_tag", None)
 
         return HookContext(
             request=request,
@@ -682,7 +688,10 @@ class Runtime:
             workspace_dir=workspace_dir,
             workspace=self.workspace,
             app_services=self.app_services,
-            input_msgs=_request_input_to_msgs(request.input),
+            input_msgs=_request_input_to_msgs(
+                request.input,
+                default_tag=(trusted_tag or EXTERNAL_USER_QUERY_MESSAGE_TAG),
+            ),
         )
 
     @staticmethod

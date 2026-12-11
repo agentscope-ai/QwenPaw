@@ -133,10 +133,14 @@ class _Workspace:
 
 
 @pytest.fixture(autouse=True)
-def _clear_background_tasks():
-    console._bg_tasks.clear()
-    yield
-    console._bg_tasks.clear()
+def _clear_background_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from qwenpaw.app import task_store
+
+    monkeypatch.setattr(
+        task_store,
+        "_TASKS_PATH",
+        tmp_path / "background_tasks.json",
+    )
 
 
 async def _submit_forked_task(
@@ -146,7 +150,7 @@ async def _submit_forked_task(
     branch: str,
     scope: str | None = None,
     timeout: float | None = None,
-) -> tuple[str, asyncio.Task]:
+) -> str:
     async def _get_workspace(_request):
         return _Workspace(Path(worktree))
 
@@ -178,10 +182,7 @@ async def _submit_forked_task(
         payload["timeout"] = timeout
 
     submitted = await console.post_console_chat_task(payload, None)
-    task_id = submitted["task_id"]
-    background_task = console._bg_tasks[task_id].asyncio_task
-    assert background_task is not None
-    return task_id, background_task
+    return submitted["task_id"]
 
 
 async def _wait_for_file(path: Path) -> None:
@@ -231,15 +232,14 @@ async def test_forked_task_reports_failed_when_worktree_cannot_be_finalized(
     """A fork without a deliverable commit must be reported as failed."""
     fork = _create_fork(tmp_path, "finalize-failure")
     _install_hook(fork, tmp_path, "exit 1\n")
-    task_id, background_task = await _submit_forked_task(
+    task_id = await _submit_forked_task(
         monkeypatch,
         worktree=fork.worktree,
         branch=fork.branch,
         scope=fork.scope,
     )
 
-    await asyncio.wait_for(background_task, timeout=10)
-    task = await console.get_console_chat_task(task_id)
+    task = await _wait_for_task_to_finish(task_id)
     registry = json.loads(
         (fork.project / REGISTRY_REL).read_text(encoding="utf-8"),
     )
@@ -276,15 +276,14 @@ async def test_forked_task_reports_failed_when_worktree_finalization_raises(
         "commit_dirty_worktree",
         _raise_git_error,
     )
-    task_id, background_task = await _submit_forked_task(
+    task_id = await _submit_forked_task(
         monkeypatch,
         worktree=fork.worktree,
         branch=fork.branch,
         scope=fork.scope,
     )
 
-    await asyncio.wait_for(background_task, timeout=10)
-    task = await console.get_console_chat_task(task_id)
+    task = await _wait_for_task_to_finish(task_id)
     registry = json.loads(
         (fork.project / REGISTRY_REL).read_text(encoding="utf-8"),
     )
@@ -313,7 +312,7 @@ async def test_forked_task_timeout_during_finalization_stays_failed(
         "touch .hook-started\n"
         "while [ ! -f .hook-release ]; do sleep 0.05; done\n",
     )
-    task_id, background_task = await _submit_forked_task(
+    task_id = await _submit_forked_task(
         monkeypatch,
         worktree=fork.worktree,
         branch=fork.branch,
@@ -329,8 +328,13 @@ async def test_forked_task_timeout_during_finalization_stays_failed(
         assert error.get("code") == "timeout"
 
         (fork.worktree / ".hook-release").touch()
-        await asyncio.wait_for(background_task, timeout=10)
-        # Detached Git may still commit; the task result must stay timeout.
+        # Wait for the detached Git worker to finish, then verify it did
+        # not rewrite the published timeout result.
+        await _wait_for_fork_status(
+            fork.project,
+            fork.branch,
+            "finalized",
+        )
         after_release = await console.get_console_chat_task(task_id)
         after_error = (after_release.get("result") or {}).get("error") or {}
         assert after_release["status"] == "finished"
@@ -338,7 +342,6 @@ async def test_forked_task_timeout_during_finalization_stays_failed(
         assert after_error.get("code") == "timeout"
     finally:
         (fork.worktree / ".hook-release").touch(exist_ok=True)
-        await asyncio.gather(background_task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -362,7 +365,7 @@ async def test_timeout_then_detached_finalize_exception_marks_registry_failed(
         "commit_dirty_worktree",
         _blocked_then_raise,
     )
-    task_id, background_task = await _submit_forked_task(
+    task_id = await _submit_forked_task(
         monkeypatch,
         worktree=fork.worktree,
         branch=fork.branch,
@@ -395,7 +398,6 @@ async def test_timeout_then_detached_finalize_exception_marks_registry_failed(
         assert after_reg["forks"][fork.branch]["status"] == "failed"
     finally:
         release.set()
-        await asyncio.gather(background_task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -411,7 +413,7 @@ async def test_forked_task_stays_running_until_worktree_is_finalized(
         "touch .hook-started\n"
         "while [ ! -f .hook-release ]; do sleep 0.05; done\n",
     )
-    task_id, background_task = await _submit_forked_task(
+    task_id = await _submit_forked_task(
         monkeypatch,
         worktree=fork.worktree,
         branch=fork.branch,
@@ -423,8 +425,7 @@ async def test_forked_task_stays_running_until_worktree_is_finalized(
         assert in_progress["status"] == "running"
 
         (fork.worktree / ".hook-release").touch()
-        await asyncio.wait_for(background_task, timeout=10)
-        completed = await console.get_console_chat_task(task_id)
+        completed = await _wait_for_task_to_finish(task_id)
         fork_head = _git(fork.worktree, "rev-parse", "HEAD").stdout.strip()
 
         assert (
@@ -434,4 +435,3 @@ async def test_forked_task_stays_running_until_worktree_is_finalized(
         ) == ("finished", "completed", True)
     finally:
         (fork.worktree / ".hook-release").touch(exist_ok=True)
-        await asyncio.gather(background_task, return_exceptions=True)

@@ -832,8 +832,10 @@ async def submit_to_agent(
 
     # Get root_session_id from current context for cross-session approval
     from ...app.agent_context import (
-        get_current_session_id,
+        get_current_channel,
         get_current_root_session_id,
+        get_current_session_id,
+        get_current_user_id,
     )
 
     caller_session_id = get_current_session_id() or ""
@@ -847,6 +849,19 @@ async def submit_to_agent(
         from_agent=None,
         root_session_id=final_root_session,
     )
+    # ``root_session_id`` is the root of the whole spawn tree. A nested
+    # submission must also name the session that actually asked, so the
+    # completion notification wakes the caller instead of the root agent.
+    # The caller's channel/user are carried too: they identify the chat to
+    # wake, and only an agent (not a raw client) can be routed this way.
+    request_context = request_payload.get("request_context")
+    if not isinstance(request_context, dict):
+        request_context = {}
+        request_payload["request_context"] = request_context
+    if caller_session_id:
+        request_context["parent_session_id"] = caller_session_id
+    request_context["user_id"] = get_current_user_id() or ""
+    request_context["channel"] = get_current_channel() or ""
 
     result = await asyncio.to_thread(
         submit_agent_chat_task,

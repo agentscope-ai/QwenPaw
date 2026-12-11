@@ -44,6 +44,22 @@ def test_only_external_user_input_gets_query_tag():
     assert QWENPAW_MESSAGE_TAG_KEY not in messages[1].metadata
 
 
+def test_default_tag_marks_trusted_synthetic_notifications():
+    request_tag = "task_notification"
+
+    messages = _request_input_to_msgs(
+        [
+            Message(
+                role=Role.USER,
+                content=[TextContent(text="<task-notification/>")],
+            ),
+        ],
+        default_tag=request_tag,
+    )
+
+    assert messages[0].metadata[QWENPAW_MESSAGE_TAG_KEY] == request_tag
+
+
 def test_user_message_client_id_survives_conversion():
     messages = _request_input_to_msgs(
         [
