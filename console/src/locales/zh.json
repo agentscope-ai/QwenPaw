@@ -109,6 +109,17 @@
     "update": "更新"
   },
   "platformAccess": {
+    "reconnect": "立即重连",
+    "connecting": "连接中",
+    "reconnecting": "正在重连",
+    "authorization_required": "需要授权",
+    "errors": {
+      "authorization": "平台拒绝了节点凭证，请在平台账号中检查此节点的绑定。",
+      "network": "连接失败，请检查网络和代理设置。",
+      "closed": "Relay 连接已关闭。",
+      "service": "平台暂时无法完成连接请求。",
+      "unknown": "Relay 连接失败。"
+    },
     "account": "Platform 账号",
     "bind": "绑定 Platform",
     "signIn": "登录 Platform",
@@ -2110,6 +2121,8 @@
     "groupPolicyTooltip": "控制谁可以在群聊中与机器人交互。开放：所有人；白名单：仅限授权用户",
     "requireMention": "需要 @提及",
     "requireMentionTooltip": "开启后，群聊中仅在被 @提及 时才会回复",
+    "ignoreMentionAll": "屏蔽 @所有人",
+    "ignoreMentionAllTooltip": "开启后，群聊中包含 @所有人 且未单独 @ 机器人的消息会被忽略。",
     "policyOpen": "开放",
     "policyAllowlist": "白名单",
     "allowFrom": "白名单用户",
@@ -3779,6 +3792,12 @@
     "memoryPoweredBy": "Powered by",
     "memoryDocumentation": "使用文档",
     "memoryOverviewTitle": "长期记忆中心",
+    "memoryModelTitle": "记忆写入模型",
+    "memoryModelDescription": "为后台记忆写入选择独立模型，或继续使用 Agent 主模型。",
+    "memoryModelLabel": "模型",
+    "memoryModelUseMain": "使用 Agent 主模型",
+    "memoryModelUnavailable": "{{provider}} / {{model}}（不可用）",
+    "memoryModelInheritedProvider": "{{model}}（使用 Agent 主模型的 Provider）",
     "memoryRuntimeStatus": "服务状态",
     "memoryStatusUnknown": "未检查",
     "memoryStatusChecking": "正在检查",
@@ -4253,6 +4272,7 @@
     "system": "跟随系统"
   },
   "chat": {
+    "recoveryExhausted": "多次重连失败，已停止自动重连。刷新页面可重试。",
     "fork": "分叉",
     "forkBoundary": "从 {{name}} 分支到这里",
     "forkParent": "原会话",
@@ -4277,6 +4297,8 @@
     },
     "historyLoadFailed": "会话加载失败，请重试。",
     "routeNotFound": "此会话不可用或已被删除。",
+    "routeNotFoundTitle": "对话不存在或已被删除",
+    "routeNotFoundDescription": "可以新建任务，或从左侧选择其他对话。",
     "routeAmbiguous": "此链接对应多个会话，请从侧边栏选择要打开的会话。",
     "switchSession": "切换会话",
     "lastActive": "上次活跃 · {{time}}",

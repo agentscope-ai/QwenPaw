@@ -2,6 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactNode } from "react";
+import ComposedProvider from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/ChatAnywhere/ComposedProvider";
+import { useChatAnywhereMessages } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereMessagesContext";
+import {
+  captureResumedTurn,
+  reconcileHistorySnapshot,
+  hasPendingLiveTurn,
+} from "./chatHistoryRefresh";
 import {
   HistoryMessageWindowCard,
   HistoryNavigationDirectory,
@@ -15,8 +22,16 @@ import sessionApi from "./sessionApi";
 
 vi.mock("@agentscope-ai/chat", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@agentscope-ai/chat")>()),
-  Bubble: ({ id, role }: { id: string; role: string }) =>
-    createElement("div", { id, "data-role": role }),
+  Bubble: ({ id, role, cards }: { id: string; role: string; cards?: any[] }) =>
+    createElement(
+      "div",
+      { id, "data-role": role },
+      cards
+        ?.flatMap((card) => card.data?.output ?? [])
+        .flatMap((output) => output.content ?? [])
+        .map((content) => content.text ?? "")
+        .join(""),
+    ),
 }));
 
 vi.mock("./HostBubbles", () => ({
@@ -25,6 +40,17 @@ vi.mock("./HostBubbles", () => ({
   HostRequestCard: () => null,
   HostResponseCard: () => null,
 }));
+
+function storedUser(id: string) {
+  return {
+    id,
+    role: "user" as const,
+    history: true,
+    cards: [
+      { code: "AgentScopeRuntimeRequestCard", data: { input: [{ id }] } },
+    ],
+  };
+}
 
 function rect(top: number, height = 40): DOMRect {
   return {
@@ -117,6 +143,57 @@ describe("history message window store", () => {
     expect(onReturnToLatest).toHaveBeenCalledOnce();
     expect(onNavigateToUserMessage).not.toHaveBeenCalled();
   });
+
+  it.each(["live", "projected", "unprojected"])(
+    "requires a stored paging identity for a %s UUID bubble",
+    (kind) => {
+      const durable = kind === "projected";
+      const id = "5e7cf0d5-9f5c-49e5-8104-28624ff79e3a";
+      const navigate = vi.fn();
+      const onReturnToLatest = vi.fn();
+      const boundary = {
+        ...storedUser(id),
+        history: kind !== "live",
+        cards: kind === "unprojected" ? [] : storedUser(id).cards,
+      };
+      historyMessageWindow.begin({
+        sessionId: "chat-1",
+        turnRows: [[boundary]],
+        canLoadOlder: false,
+        onLoadOlder: vi.fn(),
+        onFillOlder: vi.fn(),
+        onNavigateToUserMessage: navigate,
+        onReturnToLatest,
+      });
+      historyMessageWindow.setLoading("chat-1", false);
+      const { container } = render(
+        createElement(
+          "div",
+          { className: "qwenpaw-chat-anywhere-message-list" },
+          createElement(HistoryMessageWindowCard),
+        ),
+      );
+      const scroll = container.querySelector<HTMLElement>(
+        "[data-history-message-window]",
+      )!;
+      Object.defineProperties(scroll, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 3000 },
+      });
+      scroll.scrollTop = 2500;
+      fireEvent.wheel(scroll, { deltaY: 20 });
+      if (durable) {
+        expect(navigate).toHaveBeenCalledWith(
+          expect.objectContaining({ messageId: id }),
+          "append-newer",
+        );
+        expect(onReturnToLatest).not.toHaveBeenCalled();
+      } else {
+        expect(navigate).not.toHaveBeenCalled();
+        expect(onReturnToLatest).toHaveBeenCalled();
+      }
+    },
+  );
 
   it("groups accumulated history into stable virtual turn rows", () => {
     const messages = Array.from({ length: 12 }, (_, index) => [
@@ -505,7 +582,7 @@ describe("history message window store", () => {
       }));
       historyMessageWindow.begin({
         sessionId: "chat-1",
-        turnRows: [[{ id: "user-2", role: "user" }]] as never[][],
+        turnRows: [[storedUser("user-2")]],
         canLoadOlder: true,
         userMessages,
         onLoadOlder: load,
@@ -553,7 +630,7 @@ describe("history message window store", () => {
     const newer = vi.fn(() => historyMessageWindow.setLoading("chat-1", true));
     historyMessageWindow.begin({
       sessionId: "chat-1",
-      turnRows: [[{ id: "user-2", role: "user" }]] as never[][],
+      turnRows: [[storedUser("user-2")]],
       canLoadOlder: true,
       onLoadOlder: older,
       onFillOlder: older,
@@ -702,3 +779,189 @@ describe("history message window store", () => {
     expect(onCancelPending).toHaveBeenCalledTimes(2);
   });
 });
+
+it.each([
+  [false, "completed"],
+  [true, "completed"],
+  [false, "failed"],
+  [true, "canceled"],
+])(
+  "projects a resumed response in real SDK context, assistant-only=%s terminal=%s",
+  async (assistantOnly, status) => {
+    const visit = {};
+    const response = {
+      id: "sdk-response",
+      role: "assistant" as const,
+      msgStatus: "generating" as const,
+      cards: [
+        {
+          code: "AgentScopeRuntimeResponseCard",
+          data: {
+            id: "runtime-response",
+            status: "in_progress",
+            metadata: { turn_id: "turn-live" },
+            output: [],
+          },
+        },
+      ],
+    };
+    const user = storedUser("stored-user");
+    const messages = assistantOnly ? [response] : [user, response];
+    captureResumedTurn(messages, visit);
+    const stored = { ...response, id: "history-response", history: true };
+    const rows = assistantOnly ? [[stored]] : [[user, stored]];
+    historyMessageWindow.begin({
+      sessionId: "chat-live",
+      liveVisit: visit,
+      turnRows: rows,
+      canLoadOlder: false,
+      onLoadOlder: vi.fn(),
+      onFillOlder: vi.fn(),
+    } as any);
+    let sdk!: ReturnType<typeof useChatAnywhereMessages>;
+    function Probe() {
+      sdk = useChatAnywhereMessages();
+      return null;
+    }
+    const tree = (currentSessionId: string) =>
+      createElement(
+        ComposedProvider,
+        {
+          options: { session: { currentSessionId } },
+          cards: {},
+        } as any,
+        createElement(Probe),
+        createElement(
+          "div",
+          {
+            className: "qwenpaw-chat-anywhere-message-list",
+          },
+          createElement(HistoryMessageWindowCard),
+        ),
+      );
+    const view = render(tree("chat-live"));
+    await act(async () => {
+      sdk.setSessionMessages("chat-live", messages);
+    });
+    const growing = {
+      ...response,
+      cards: [
+        {
+          ...response.cards[0],
+          data: {
+            ...response.cards[0].data,
+            output: [
+              {
+                id: "step-1",
+                type: "message",
+                content: [{ type: "text", text: "live body" }],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    await act(async () => {
+      sdk.setSessionMessages(
+        "chat-live",
+        assistantOnly ? [growing] : [user, growing],
+      );
+    });
+    expect(
+      view.container.querySelector('[id="history-response"]')?.textContent,
+    ).toBe("live body");
+    expect(
+      view.container.querySelectorAll('[data-role="assistant"]'),
+    ).toHaveLength(1);
+    expect(view.container.querySelector('[id="sdk-response"]')).toBeNull();
+    expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+    const steered = {
+      ...growing,
+      cards: [
+        {
+          ...growing.cards[0],
+          data: {
+            ...growing.cards[0].data,
+            output: [
+              ...growing.cards[0].data.output,
+              {
+                id: "steer",
+                type: "message",
+                content: [{ type: "text", text: "steer body" }],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    await act(async () => {
+      sdk.setSessionMessages("chat-live", [steered]);
+    });
+    expect(
+      view.container.querySelector('[id="history-response"]')?.textContent,
+    ).toBe("live bodysteer body");
+    expect(
+      view.container.querySelectorAll('[data-role="assistant"]'),
+    ).toHaveLength(1);
+    // A foreign session update cannot overwrite the visible response.
+    await act(async () => {
+      sdk.setSessionMessages("other-session", [response]);
+    });
+    expect(
+      view.container.querySelector('[id="history-response"]')?.textContent,
+    ).toBe("live bodysteer body");
+    await act(async () => view.rerender(tree("other-session")));
+    expect(
+      view.container.querySelector('[id="history-response"]')?.textContent,
+    ).toBe("");
+    await act(async () => view.rerender(tree("chat-live")));
+    await act(async () => sdk.setSessionMessages("chat-live", [steered]));
+    expect(
+      view.container.querySelector('[id="history-response"]')?.textContent,
+    ).toBe("live bodysteer body");
+    // Ambiguous owners must not guess which response belongs in the slot.
+    await act(async () => {
+      sdk.setSessionMessages("chat-live", [
+        steered,
+        { ...steered, id: "duplicate" },
+      ]);
+    });
+    expect(
+      view.container.querySelector('[id="history-response"]')?.textContent,
+    ).toBe("");
+    const terminal = {
+      ...steered,
+      msgStatus: "finished" as const,
+      cards: [
+        { ...steered.cards[0], data: { ...steered.cards[0].data, status } },
+      ],
+    };
+    await act(async () => {
+      sdk.setSessionMessages("chat-live", [terminal]);
+    });
+    expect(
+      view.container.querySelector('[id="history-response"]')?.textContent,
+    ).toBe("live bodysteer body");
+    // Same session name, new visit: old owner cannot project into the new window.
+    act(() =>
+      historyMessageWindow.begin({
+        ...historyMessageWindow.getSnapshot()!,
+        liveVisit: {},
+      } as any),
+    );
+    expect(
+      view.container.querySelector('[id="history-response"]')?.textContent,
+    ).toBe("");
+    const persisted = JSON.parse(JSON.stringify(terminal));
+    persisted.id = "persisted-response";
+    const confirmed = reconcileHistorySnapshot([terminal], [persisted]);
+    expect(hasPendingLiveTurn(confirmed)).toBe(false);
+    await act(async () => {
+      sdk.setSessionMessages("chat-live", confirmed);
+      historyMessageWindow.setTurnRows("chat-live", [confirmed], false);
+    });
+    expect(view.container.textContent).toContain("live bodysteer body");
+    view.unmount();
+    act(() => historyMessageWindow.end());
+  },
+);

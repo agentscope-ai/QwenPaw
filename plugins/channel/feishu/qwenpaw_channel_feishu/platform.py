@@ -8,6 +8,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import Future
 from contextlib import suppress
 from email.utils import parsedate_to_datetime
 from functools import wraps
@@ -50,6 +51,7 @@ from .utils import (
     extract_post_image_keys,
     extract_post_media_file_keys,
     extract_post_text,
+    has_broadcast_mention,
     normalize_feishu_md,
     prepare_feishu_text,
 )
@@ -61,6 +63,7 @@ _WS_CONNECT_TIMEOUT = 30.0
 _WS_HEALTH_CHECK_INTERVAL = 30.0
 _OPERATION_DRAIN_TIMEOUT = 5.0
 _WS_DISCONNECT_TIMEOUT = 5.0
+_WS_CLOSE_RESULT_GRACE = 0.5
 _WS_THREAD_JOIN_TIMEOUT = 5.0
 _WS_PENDING_CANCEL_TIMEOUT = 0.5
 
@@ -174,7 +177,10 @@ class LarkOapiPlatform:
         self._ws_started = threading.Event()
         self._ws_error: BaseException | None = None
         self._ws_connect_task = None
-        self._ws_disconnect_task = None
+        self._ws_receive_enabled = asyncio.Event()
+        self._ws_stop_requested = asyncio.Event()
+        self._ws_retry_close = asyncio.Event()
+        self._ws_close_result: Future[BaseException | None] = Future()
         self._disconnected = asyncio.Event()
         self._last_ws_receive_at = 0.0
         self._closed = False
@@ -254,7 +260,7 @@ class LarkOapiPlatform:
         on_message: Callable[[object], Awaitable[None]],
         on_card: Callable[[object], Awaitable[None]],
     ) -> None:
-        """Start one SDK WebSocket connection in its dedicated thread."""
+        """Start one SDK connection and retain resources for cleanup."""
         if self._closing:
             raise RuntimeError("Feishu platform is closing")
         if self._ws_thread is not None:
@@ -274,7 +280,10 @@ class LarkOapiPlatform:
         self._disconnected = asyncio.Event()
         self._ws_error = None
         self._ws_connect_task = None
-        self._ws_disconnect_task = None
+        self._ws_receive_enabled = asyncio.Event()
+        self._ws_stop_requested = asyncio.Event()
+        self._ws_retry_close = asyncio.Event()
+        self._ws_close_result = Future()
         self._ws_started.clear()
         handler = (
             lark.EventDispatcherHandler.builder(
@@ -299,26 +308,33 @@ class LarkOapiPlatform:
             )
             .build()
         )
-        self._ws_thread = threading.Thread(
+        thread = threading.Thread(
             target=self._run_ws,
             args=(handler,),
             daemon=True,
         )
-        self._ws_thread.start()
+        thread.start()
+        self._ws_thread = thread
         started = await asyncio.to_thread(
             self._ws_started.wait,
             _WS_CONNECT_TIMEOUT,
         )
         if not started:
-            await self.disconnect()
-            raise TimeoutError("Feishu WebSocket connection timed out")
-        if self._ws_error is not None:
-            error = self._ws_error
-            await self.disconnect()
-            raise RuntimeError("Feishu WebSocket connection failed") from error
+            raise TimeoutError(f"Feishu WebSocket connection timed out")
+        if self._ws_error is not None or self._closed:
+            raise RuntimeError(
+                f"Feishu WebSocket connection failed",
+            ) from self._ws_error
+
+    def start_receiving(self) -> None:
+        """Read frames only after the driver publishes readiness."""
+        loop = self._ws_loop
+        if loop is None or self._closed:
+            raise RuntimeError(f"Feishu WebSocket connection ended")
+        loop.call_soon_threadsafe(self._ws_receive_enabled.set)
 
     async def wait_disconnected(self) -> None:
-        """Wait until the SDK connection terminates."""
+        """Wait until the connection can no longer carry traffic."""
         await self._disconnected.wait()
 
     async def health_snapshot(self) -> dict[str, Any]:
@@ -375,42 +391,32 @@ class LarkOapiPlatform:
         if not task.cancelled():
             task.exception()  # Observe failures after caller cancellation.
 
-    async def disconnect(self) -> None:
-        """Stop ingress, settle owned work and join before dropping handles."""
+    def request_disconnect(self) -> None:
+        """Fence ingress and request SDK shutdown immediately."""
         self._closed = True
         self._generation += 1
-        await self._settle_work()
         loop = self._ws_loop
-        thread = self._ws_thread
-        if loop is not None and not loop.is_closed() and loop.is_running():
-            future = asyncio.run_coroutine_threadsafe(
-                self._disconnect_ws_client(),
-                loop,
-            )
-            wrapped = asyncio.wrap_future(future)
-            wrapped.add_done_callback(
-                lambda item: None if item.cancelled() else item.exception(),
-            )
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(wrapped),
-                    timeout=_WS_DISCONNECT_TIMEOUT * 1.2,
-                )
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
-                    raise
-                # Thread finalization can cancel this proxy after closing the
-                # socket. Join and inspect the actual resources below.
-            except Exception as exc:
-                logger.warning(
-                    f"Feishu SDK disconnect failed ({type(exc).__name__})",
-                )
-                raise RuntimeError(
-                    "Feishu SDK disconnect did not finish",
-                ) from exc
+        if loop is not None:
             with suppress(RuntimeError):
-                loop.call_soon_threadsafe(loop.stop)
+                loop.call_soon_threadsafe(self._request_ws_stop)
+
+    async def disconnect(self) -> None:
+        """Stop ingress, settle owned work and join before dropping handles."""
+        # SDK socket cleanup starts while the runner drains its work.
+        close_deadline = (
+            asyncio.get_running_loop().time()
+            + 2 * _WS_DISCONNECT_TIMEOUT
+            + _WS_CLOSE_RESULT_GRACE
+        )
+        self.request_disconnect()
+        await self._settle_work()
+        thread = self._ws_thread
         if thread is not None and thread is not threading.current_thread():
+            try:
+                async with asyncio.timeout_at(close_deadline):
+                    await self._wait_ws_close()
+            except TimeoutError as exc:
+                raise RuntimeError(f"Feishu SDK disconnect timed out") from exc
             # Cancelling this await does not mean the thread has joined.
             await asyncio.shield(
                 asyncio.to_thread(
@@ -429,17 +435,35 @@ class LarkOapiPlatform:
         self._ws_thread = None
         self._ws_client = None
         self._ws_loop = None
-        self._disconnected.set()
         if thread is not None:
             logger.debug(f"Feishu WebSocket disconnected and joined")
 
-    async def _disconnect_ws_client(self) -> None:
-        """Share the actual close task across thread-finally and host stop."""
-        if self._ws_disconnect_task is None or self._ws_disconnect_task.done():
-            self._ws_disconnect_task = asyncio.create_task(
-                self._close_ws_connection(),
-            )
-        await asyncio.shield(self._ws_disconnect_task)
+    def _request_ws_stop(self) -> None:
+        """Ask the SDK loop to finish without interrupting its cleanup."""
+        connecting = self._ws_connect_task
+        if connecting is not None and not connecting.done():
+            connecting.cancel()
+        self._ws_stop_requested.set()
+
+    async def _wait_ws_close(self) -> None:
+        """Observe the current socket close and request one retry if needed."""
+        result = self._ws_close_result
+        error = await asyncio.shield(asyncio.wrap_future(result))
+        if error is None:
+            return
+        loop = self._ws_loop
+        if result is self._ws_close_result and loop is not None:
+            self._ws_close_result = Future()
+            try:
+                loop.call_soon_threadsafe(self._ws_retry_close.set)
+            except RuntimeError:
+                self._ws_close_result = result
+                raise
+        error = await asyncio.shield(
+            asyncio.wrap_future(self._ws_close_result),
+        )
+        if error is not None:
+            raise RuntimeError(f"Feishu SDK disconnect failed") from error
 
     async def _close_ws_connection(self) -> None:
         connecting = self._ws_connect_task
@@ -563,9 +587,11 @@ class LarkOapiPlatform:
     def _run_ws(self, handler: Any) -> None:
         """Run one lark-oapi connection in a private event loop."""
         runner_loop = self._runner_loop
+        disconnected = self._disconnected
         if runner_loop is None:
-            self._ws_error = RuntimeError("Runner loop is unavailable")
+            self._ws_error = RuntimeError(f"Runner loop is unavailable")
             self._ws_started.set()
+            self._ws_close_result.set_result(None)
             return
         loop = asyncio.new_event_loop()
         self._ws_loop = loop
@@ -590,19 +616,23 @@ class LarkOapiPlatform:
                 connect.__closure__,
             ).__get__(self._ws_client)
             self._ws_client._receive_message_loop = (
-                lambda: self._receive_ws_messages(loop, runner_loop)
+                lambda: self._receive_ws_messages(loop)
             )
-            self._ws_connect_task = loop.create_task(
-                self._ws_client._connect(),
-            )
-            loop.run_until_complete(self._ws_connect_task)
-            self._last_ws_receive_at = time.monotonic()
-            loop.create_task(self._ws_client._ping_loop())
-            loop.create_task(
-                self._monitor_ws_connection(loop, runner_loop),
-            )
-            self._ws_started.set()
-            loop.run_forever()
+
+            async def run_connection():
+                if self._closed:
+                    raise asyncio.CancelledError
+                self._ws_connect_task = loop.create_task(
+                    self._ws_client._connect(),
+                )
+                await self._ws_connect_task
+                self._last_ws_receive_at = time.monotonic()
+                loop.create_task(self._ws_client._ping_loop())
+                loop.create_task(self._monitor_ws_connection())
+                self._ws_started.set()
+                await self._ws_stop_requested.wait()
+
+            loop.run_until_complete(run_connection())
         except BaseException as exc:
             self._ws_error = exc
             self._ws_started.set()
@@ -615,41 +645,17 @@ class LarkOapiPlatform:
                 )
         finally:
             self._closed = True
-            while True:
+            # The Runner must be able to retry even if socket close fails.
+            with suppress(RuntimeError):
+                runner_loop.call_soon_threadsafe(disconnected.set)
+            cleanup = loop.create_task(self._finish_ws())
+            while not cleanup.done():
                 try:
-                    loop.run_until_complete(self._disconnect_ws_client())
-                    break
-                except Exception as exc:
-                    logger.warning(
-                        f"Feishu socket cleanup needs retry "
-                        f"({type(exc).__name__})",
-                    )
-                    # Retain a running loop/thread so a later stop can retry.
-                    loop.run_forever()
-            pending = [
-                task for task in asyncio.all_tasks(loop) if not task.done()
-            ]
-            for task in pending:
-                task.cancel()
-            if pending:
-                logger.debug(f"Feishu cancelling {len(pending)} SDK tasks")
-                with suppress(Exception):
-                    loop.run_until_complete(
-                        asyncio.wait(
-                            pending,
-                            timeout=_WS_PENDING_CANCEL_TIMEOUT,
-                        ),
-                    )
-            remaining = [task for task in pending if not task.done()]
-            if remaining:
-                # A cancellation-resistant SDK task still owns this loop. Keep
-                # the thread alive and observable until its cleanup completes.
-                loop.run_until_complete(
-                    asyncio.gather(
-                        *remaining,
-                        return_exceptions=True,
-                    ),
-                )
+                    loop.run_until_complete(cleanup)
+                except RuntimeError:
+                    if cleanup.done():
+                        raise
+                    # A stop interrupted the loop. Resume the same cleanup.
             try:
                 loop.close()
             except RuntimeError as exc:
@@ -658,21 +664,52 @@ class LarkOapiPlatform:
                     f"({type(exc).__name__})",
                 )
                 raise
-            with suppress(RuntimeError):
-                runner_loop.call_soon_threadsafe(self._disconnected.set)
+
+    async def _finish_ws(self) -> None:
+        """Report each socket-close result while retaining the SDK loop."""
+        while True:
+            result = self._ws_close_result
+            try:
+                await self._close_ws_connection()
+            except (asyncio.CancelledError, Exception) as exc:
+                logger.warning(
+                    f"Feishu socket cleanup needs retry "
+                    f"({type(exc).__name__})",
+                )
+                result.set_result(exc)
+                await self._ws_retry_close.wait()
+                self._ws_retry_close.clear()
+            else:
+                result.set_result(None)
+                break
+
+        current = asyncio.current_task()
+        pending = asyncio.all_tasks() - {current}
+        for task in pending:
+            task.cancel()
+        if pending:
+            logger.debug(f"Feishu cancelling {len(pending)} SDK tasks")
+            _, remaining = await asyncio.wait(
+                pending,
+                timeout=_WS_PENDING_CANCEL_TIMEOUT,
+            )
+            # A cancellation-resistant SDK task still owns this loop.
+            await asyncio.gather(*remaining, return_exceptions=True)
 
     async def _receive_ws_messages(
         self,
         loop: asyncio.AbstractEventLoop,
-        runner_loop: asyncio.AbstractEventLoop,
     ) -> None:
         """Receive SDK frames and terminate the connection on exit."""
         try:
-            while True:
+            await self._ws_receive_enabled.wait()
+            while not self._closed:
                 connection = getattr(self._ws_client, "_conn", None)
                 if connection is None:
                     return
                 message = await connection.recv()
+                if self._closed:
+                    return
                 self._last_ws_receive_at = time.monotonic()
                 loop.create_task(self._ws_client._handle_message(message))
         except Exception:
@@ -681,15 +718,10 @@ class LarkOapiPlatform:
                 exc_info=True,
             )
         finally:
-            if not self._closed:
-                await self._stop_ws_loop(loop, runner_loop)
+            self._ws_stop_requested.set()
 
-    async def _monitor_ws_connection(
-        self,
-        loop: asyncio.AbstractEventLoop,
-        runner_loop: asyncio.AbstractEventLoop,
-    ) -> None:
-        """Close a missing or silent SDK connection."""
+    async def _monitor_ws_connection(self) -> None:
+        """End a missing or silent SDK connection."""
         while not self._closed:
             await asyncio.sleep(_WS_HEALTH_CHECK_INTERVAL)
             connection = getattr(self._ws_client, "_conn", None)
@@ -704,19 +736,8 @@ class LarkOapiPlatform:
                 logger.warning("Feishu WebSocket was silent for too long")
             else:
                 logger.warning("Feishu WebSocket connection was lost")
-            await self._stop_ws_loop(loop, runner_loop)
+            self._ws_stop_requested.set()
             return
-
-    async def _stop_ws_loop(
-        self,
-        loop: asyncio.AbstractEventLoop,
-        runner_loop: asyncio.AbstractEventLoop,
-    ) -> None:
-        """Best-effort disconnect and wake the Runner connection loop."""
-        with suppress(asyncio.TimeoutError, Exception):
-            await self._disconnect_ws_client()
-        runner_loop.call_soon_threadsafe(self._disconnected.set)
-        loop.call_soon(loop.stop)
 
     async def _dispatch_native_message(
         self,
@@ -738,16 +759,42 @@ class LarkOapiPlatform:
         sender_id = str(native.get("sender_open_id") or "")
         if not sender_id or sender_id == self._bot_open_id:
             return
+        message_type = native["message_type"]
+        content = native["content"]
+        is_group = native["chat_type"] == "group"
+        ignore_broadcast = is_group and self._config.get("ignore_mention_all")
+        direct_bot_mention = native["direct_bot_mention"]
+        if (
+            ignore_broadcast
+            and not direct_bot_mention
+            and (
+                native["broadcast_mention"]
+                or has_broadcast_mention(message_type, content)
+            )
+        ):
+            logger.debug("Feishu ignored broadcast without a bot mention")
+            return
+        # Preserve the host flag's legacy substring fallback when unfiltered.
+        bot_mentioned = direct_bot_mention or (
+            not ignore_broadcast and "@_all" in content
+        )
+        if (
+            is_group
+            and self._config.get("require_mention")
+            and not bot_mentioned
+        ):
+            logger.debug("Feishu ignored group message without a bot mention")
+            return
+        native["bot_mentioned"] = bot_mentioned
         sender_name = str(native.get("sender_name") or "")
         if not sender_name:
             sender_name = await self._fetch_sender_name(sender_id)
         native["sender_name"] = sender_name
         text_parts: list[str] = []
         content_parts: list[dict[str, Any]] = []
-        message_type = str(native.get("message_type") or "text")
         main_text, hints, parts = await self._parse_message_content(
             message_type,
-            str(native.get("content") or ""),
+            content,
             message_id,
         )
         if message_type == "text" and main_text:
@@ -822,6 +869,20 @@ class LarkOapiPlatform:
                     hints.append("[media: download failed]")
         elif message_type == "interactive":
             text = extract_interactive_text(content)
+        elif message_type == "location":
+            loc_name = extract_json_key(
+                content,
+                "locationName",
+                "name",
+                "address",
+                "fullAddress",
+            )
+            lat = extract_json_key(content, "latitude")
+            lng = extract_json_key(content, "longitude")
+            bits = [str(loc_name)] if loc_name else []
+            if lat is not None and lng is not None:
+                bits.append(f"({lat},{lng})")
+            text = ("[location] " + " ".join(bits)) if bits else None
         elif message_type in {"image", "file", "media", "audio"}:
             key = extract_json_key(
                 content,
@@ -1814,15 +1875,22 @@ class LarkOapiPlatform:
         mentions = getattr(message, "mentions", None) or []
         mention_keys: list[str] = []
         content = str(getattr(message, "content", "") or "")
-        mentioned = "@_all" in content
+        chat_type = str(getattr(message, "chat_type", "p2p") or "p2p")
+        message_type = str(getattr(message, "message_type", "text") or "text")
+        direct_bot_mention = False
+        broadcast_mention = False
         for mention in mentions:
+            key = str(getattr(mention, "key", "") or "")
             mention_id = getattr(mention, "id", None)
+            open_id = getattr(mention_id, "open_id", "")
             if (
-                self._bot_open_id
-                and getattr(mention_id, "open_id", "") == self._bot_open_id
+                key == "@_all"
+                or open_id == "all"
+                or getattr(mention_id, "user_id", "") == "all"
             ):
-                mentioned = True
-                key = str(getattr(mention, "key", "") or "")
+                broadcast_mention = True
+            if self._bot_open_id and open_id == self._bot_open_id:
+                direct_bot_mention = True
                 if key:
                     mention_keys.append(key)
         header = getattr(value, "header", None)
@@ -1833,10 +1901,8 @@ class LarkOapiPlatform:
             ),
             "message_id": str(getattr(message, "message_id", "") or ""),
             "chat_id": str(getattr(message, "chat_id", "") or ""),
-            "chat_type": str(getattr(message, "chat_type", "p2p") or "p2p"),
-            "message_type": str(
-                getattr(message, "message_type", "text") or "text",
-            ),
+            "chat_type": chat_type,
+            "message_type": message_type,
             "content": content,
             "sender_open_id": str(
                 getattr(sender_id, "open_id", "") or "",
@@ -1848,7 +1914,8 @@ class LarkOapiPlatform:
             ),
             "thread_id": str(getattr(message, "thread_id", "") or ""),
             "parent_id": str(getattr(message, "parent_id", "") or ""),
-            "bot_mentioned": mentioned,
+            "direct_bot_mention": direct_bot_mention,
+            "broadcast_mention": broadcast_mention,
             "bot_mention_keys": mention_keys,
         }
 

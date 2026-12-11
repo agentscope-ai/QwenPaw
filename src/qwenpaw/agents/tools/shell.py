@@ -31,7 +31,7 @@ from ...config.context import (
 from ...runtime.tool_registry import tool_descriptor
 from ...sandbox import ExecutionResult
 from ...sandbox.config import SandboxConfig
-from ...utils.io_utils import run_sync_io
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...utils.shell_resources import (
     SHELL_GUARD,
     ShellGuard,
@@ -1293,6 +1293,7 @@ async def _execute_posix_host(
     consuming storage even after the temporary path is unlinked.
     """
     outputs: _PosixTempOutputs | None = None
+    proc: asyncio.subprocess.Process | None = None
     loop = asyncio.get_running_loop()
     local_deadline = loop.time() + max(0.0, timeout)
 
@@ -1300,7 +1301,9 @@ async def _execute_posix_host(
         """Return the direct-call budget left for the next async phase."""
         return max(0.0, local_deadline - loop.time())
 
-    try:
+    async def start() -> None:
+        """Acquire resources before allowing cancellation to propagate."""
+        nonlocal outputs, proc
         outputs = await run_sync_io(_PosixTempOutputs.create)
         if outputs.stdout_file is None or outputs.stderr_file is None:
             raise RuntimeError("Temporary output files were not created")
@@ -1318,6 +1321,9 @@ async def _execute_posix_host(
             start_new_session=True,
         )
 
+    try:
+        await run_async_to_completion(start())
+        assert proc is not None and outputs is not None
         await watch_shell_process_async(
             proc.pid,
             lambda: _check_output_disk_size(
@@ -1401,8 +1407,12 @@ async def _execute_posix_host(
                 stderr_str = stderr_suffix
         return returncode, stdout_str, stderr_str
     finally:
-        if outputs is not None:
-            await run_sync_io(outputs.cleanup)
+        try:
+            if proc is not None and proc.returncode is None:
+                await run_async_to_completion(_cleanup_proc(proc))
+        finally:
+            if outputs is not None:
+                await run_sync_io(outputs.cleanup)
 
 
 def resolve_shell_command_timeout(timeout: float = 60.0) -> float:

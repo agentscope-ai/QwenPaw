@@ -23,6 +23,7 @@ from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
 from ..providers.model_selection import (
     request_model_override,
     resolve_model_slot_override,
+    select_primary_model,
 )
 from ..services.session_thinking import apply_session_thinking
 from ..utils.io_utils import run_sync_io
@@ -63,6 +64,22 @@ def _resolve_react_iterations(
     ):
         return configured
     return max(configured, min(requested, _PORTABILITY_MAX_ITERS))
+
+
+def _resolved_model_slot(model: Any) -> Any:
+    """Extract the effective model slot from a built model wrapper."""
+    model_key = getattr(model, f"model_key", None)
+    if not isinstance(model_key, str) or f":" not in model_key:
+        return None
+    return resolve_model_slot_override(model_key)
+
+
+def _with_effective_model(agent_config: Any, slot: Any) -> Any:
+    """Return a per-request config snapshot stamped with the built model."""
+    if hasattr(agent_config, f"model_copy"):
+        return agent_config.model_copy(update={f"active_model": slot})
+    agent_config.active_model = slot
+    return agent_config
 
 
 def _descriptor_for(tool: Any) -> Any | None:
@@ -391,13 +408,14 @@ class AgentBuilder:
         model_slot_override = request_model_override(
             getattr(ctx, "request", None),
         )
-        active = (
-            resolve_model_slot_override(model_slot_override)
-            or agent_config.active_model
+        request_override = resolve_model_slot_override(model_slot_override)
+        active = select_primary_model(
+            agent_config.active_model,
+            request_model=request_override,
         )
         if not (active and active.provider_id and active.model):
             active = await run_sync_io(
-                ProviderManager.get_instance().get_active_model,
+                lambda: ProviderManager.get_instance().get_active_model(),
             )
         if active is None or not active.provider_id or not active.model:
             from ..exceptions import ConfigurationException
@@ -492,10 +510,20 @@ class AgentBuilder:
             agent_config,
             model_slot_override=model_slot_override,
         )
+        resolved_slot = _resolved_model_slot(model)
+        if resolved_slot is not None:
+            active = resolved_slot
+            agent_config = _with_effective_model(agent_config, resolved_slot)
+            ctx.agent_config = agent_config
 
         ctx.extras[f"active_model_display_name"] = getattr(
             model,
             f"display_name",
+            None,
+        )
+        ctx.extras[f"active_model_info"] = getattr(
+            model,
+            f"resolved_model_info",
             None,
         )
 
@@ -657,6 +685,7 @@ class AgentBuilder:
                 "heartbeat_enabled": heartbeat_enabled,
                 "env_context": self._build_env_context(ctx, agent_config),
                 "agent_config": agent_config,
+                "active_model_info": ctx_extras.get(f"active_model_info"),
                 "driver_prompt_hints": self._get_driver_prompt_hints(ctx),
                 "preloaded_skills": preloaded_skills,
             },

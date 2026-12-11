@@ -7,6 +7,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -48,12 +49,96 @@ from qwenpaw.token_usage.turn_usage import TURN_USAGE_META_KEY
 
 
 @pytest.mark.asyncio
-async def test_migration_identity_does_not_hide_legacy_history(tmp_path):
+async def test_history_fork_hints_do_not_replay_agent_chains(tmp_path):
+    identity = dict(session_id="s", user_id="u", channel="console")
+    store = TranscriptStore(tmp_path / "history.db")
+    chat = ChatSpec(id="chat", **identity)
+    manager = SimpleNamespace(get_chat=AsyncMock(return_value=chat))
+    workspace = SimpleNamespace(
+        config=SimpleNamespace(backend="qwenpaw"),
+        transcript_store=store,
+    )
+    statements = []
+    query_counts = []
+    original = store._read_connection
+
+    @contextmanager
+    def traced():
+        with original() as connection:
+            connection.set_trace_callback(statements.append)
+            yield connection
+
+    try:
+        store._read_connection = traced
+        for index in range(320):
+            turn_id = str(index)
+            store.start_turn(**identity, turn_id=turn_id)
+            store.write_runtime_state(
+                **identity,
+                turn_id=turn_id,
+                state={
+                    "agent": {
+                        "scroll": {
+                            "ids": [f"{n:04}" for n in range(index + 1)],
+                        },
+                    },
+                },
+            )
+            store.finish_turn(
+                session_id="s",
+                turn_id=turn_id,
+                status="completed",
+            )
+            if index not in (79, 319):
+                continue
+            messages = [
+                SimpleNamespace(
+                    metadata={
+                        "qwenpaw_transcript_position": {"turn_id": str(n)},
+                    },
+                )
+                for n in range(index - 19, index + 1)
+            ]
+            statements.clear()
+            result = await _history_fork_capabilities(
+                messages,
+                chat,
+                manager,
+                workspace,
+            )
+            assert len(result) == 20 and all(result.values())
+            assert not any("content_objects" in sql for sql in statements)
+            query_counts.append(len(statements))
+        assert query_counts[0] == query_counts[1]
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["console", ""])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "history",
+        "index",
+        "text",
+        "cancel-history",
+        "cancel-index",
+        "cancel-text",
+    ],
+)
+async def test_migration_identity_does_not_hide_legacy_history(
+    tmp_path,
+    channel,
+    entry,
+    monkeypatch,
+):
     legacy = tmp_path / "sessions"
     legacy.mkdir()
     state = AgentState(
         context=[
             Msg(
+                id="question",
                 name="user",
                 role="user",
                 content=[
@@ -70,35 +155,116 @@ async def test_migration_identity_does_not_hide_legacy_history(tmp_path):
     identity = dict(
         session_id="session-1",
         user_id="user-1",
-        channel="console",
+        channel=channel,
     )
+    session = DatabaseSession(catalog=store, legacy_save_dir=str(legacy))
+    snapshot = await session.get_legacy_snapshot(**identity)
+    message_id = snapshot.messages[0].id
     store.record_legacy_migration(**identity)
+    store.import_legacy_messages(
+        **identity,
+        messages=[
+            Message(
+                id=message_id,
+                role=Role.USER,
+                content=[TextContent(text="stale failed import")],
+            ).completed(),
+        ],
+    )
     path = (
         tmp_path / "transcripts" / (store.storage_id_for(**identity) + ".db")
     )
     # Model the proposed marker/identity transaction before importing rows.
-    with sqlite3.connect(path) as connection:
-        connection.execute(
-            "INSERT OR IGNORE INTO transcript_sessions "
-            "(session_id, storage_id, user_id, channel) VALUES (?, ?, ?, ?)",
-            ("session-1", path.stem, "user-1", "console"),
-        )
-    session = DatabaseSession(catalog=store, legacy_save_dir=str(legacy))
+    with closing(sqlite3.connect(path)) as connection:
+        with connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO transcript_sessions "
+                "(session_id, storage_id, user_id, channel) "
+                "VALUES (?, ?, ?, ?)",
+                ("session-1", path.stem, "user-1", "console"),
+            )
     workspace = _workspace(store)
     workspace.session = session
-    try:
-        history = await get_chat(
-            chat_id="chat-1",
-            background_tasks=BackgroundTasks(),
-            include_app_owned=True,
-            mgr=SimpleNamespace(get_chat=AsyncMock(return_value=_chat())),
-            session=session,
-            workspace=workspace,
+    manager = SimpleNamespace(
+        get_chat=AsyncMock(
+            return_value=_chat().model_copy(update={"channel": channel}),
+        ),
+    )
+
+    async def read(kind):
+        common = dict(chat_id="chat-1", mgr=manager, workspace=workspace)
+        if kind == "history":
+            result = await get_chat(
+                **common,
+                background_tasks=BackgroundTasks(),
+                include_app_owned=True,
+                session=session,
+            )
+            return [m.content[0].text for m in result.messages]
+        if kind == "index":
+            result = await get_chat_user_messages(
+                **common,
+                before=None,
+                limit=50,
+                include_app_owned=False,
+            )
+            return [item.preview for item in result.items]
+        result = await get_chat_user_message_text(
+            **common,
+            message_id=message_id,
         )
-        assert [m.content[0].text for m in history.messages] == [
-            "old question",
-        ]
+        return [result["text"]]
+
+    tasks = []
+    release = asyncio.Event()
+    try:
+        if entry.startswith("cancel-"):
+            joined = asyncio.Event()
+            arrivals = 0
+            migrations = 0
+            original_ensure = session.ensure_legacy_migrated
+            original_migrate = session._migrate_legacy_snapshot
+
+            async def ensure(**kwargs):
+                nonlocal arrivals
+                arrivals += 1
+                if arrivals == 3:
+                    joined.set()
+                return await original_ensure(**kwargs)
+
+            async def migrate(**kwargs):
+                nonlocal migrations
+                migrations += 1
+                await release.wait()
+                return await original_migrate(**kwargs)
+
+            monkeypatch.setattr(session, "ensure_legacy_migrated", ensure)
+            monkeypatch.setattr(session, "_migrate_legacy_snapshot", migrate)
+            tasks = [
+                asyncio.create_task(read(kind))
+                for kind in ("history", "index", "text")
+            ]
+            await asyncio.wait_for(joined.wait(), timeout=3)
+            cancelled = ("history", "index", "text").index(
+                entry.removeprefix("cancel-"),
+            )
+            tasks[cancelled].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tasks[cancelled]
+            release.set()
+            remaining = [t for i, t in enumerate(tasks) if i != cancelled]
+            assert await asyncio.gather(*remaining) == [
+                ["old question"],
+                ["old question"],
+            ]
+            assert migrations == 1
+        else:
+            assert await read(entry) == ["old question"]
+        assert session._migration_complete(**identity)
     finally:
+        release.set()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         await session.ensure_legacy_migrated(**identity)
         store.close()
 
@@ -1667,3 +1833,104 @@ async def test_user_recall_index_and_full_text(tmp_path):
         )
     assert error.value.status_code == 404
     store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rollback", [False, True])
+async def test_delete_drains_history_migration_before_staging(
+    tmp_path,
+    monkeypatch,
+    rollback,
+):
+    """History-triggered imports finish before deletion moves their DB."""
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))
+    chat = await manager.create_chat(
+        _chat().model_copy(update={"channel": ""}),
+    )
+    identity = dict(
+        session_id=chat.session_id,
+        user_id=chat.user_id,
+        channel=chat.channel,
+    )
+    legacy = tmp_path / "sessions"
+    legacy.mkdir()
+    source = legacy / session_filename(chat.session_id, chat.user_id)
+    source.write_text('{"agent": {"final": true}}')
+    store = TranscriptCatalog(tmp_path)
+    store.record_legacy_migration(**identity)
+    session = DatabaseSession(catalog=store, legacy_save_dir=str(legacy))
+    workspace = SimpleNamespace(
+        transcript_store=store,
+        session=session,
+        chat_manager=manager,
+        task_tracker=TaskTracker(),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    draining = asyncio.Event()
+    original_import = session._import_legacy_history
+    original_wait = session.wait_for_legacy_migration
+    original_stage = store.stage_session_deletion
+
+    def paused_import(**kwargs):
+        entered.set()
+        assert release.wait(5)
+        return original_import(**kwargs)
+
+    async def wait(**kwargs):
+        draining.set()
+        await original_wait(**kwargs)
+
+    def stage(*args, **kwargs):
+        assert session._migration_complete(**identity)
+        return original_stage(*args, **kwargs)
+
+    monkeypatch.setattr(session, "_import_legacy_history", paused_import)
+    monkeypatch.setattr(session, "wait_for_legacy_migration", wait)
+    monkeypatch.setattr(store, "stage_session_deletion", stage)
+    monkeypatch.setattr(
+        "qwenpaw.app.chats.api.CHECKPOINT_RUNTIME."
+        "delete_session_checkpoints",
+        AsyncMock(),
+    )
+    if rollback:
+        monkeypatch.setattr(
+            manager,
+            "delete_chats",
+            AsyncMock(side_effect=OSError("failed")),
+        )
+    migration = asyncio.create_task(session.ensure_legacy_migrated(**identity))
+    deletion = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        deletion = asyncio.create_task(
+            delete_chat(chat.id, manager, workspace),
+        )
+        await asyncio.wait_for(draining.wait(), 5)
+        assert not deletion.done()
+        release.set()
+        assert await migration
+        if rollback:
+            with pytest.raises(HTTPException, match="Delete failed"):
+                await deletion
+            assert store.read_runtime_state(**identity).state == {
+                "agent": {"final": True},
+            }
+            assert source.exists()
+        else:
+            assert await deletion == {"deleted": True}
+            assert not source.exists()
+        assert not store.pending_deletion_operations()
+        assert not list((tmp_path / "transcripts").glob(".deleting-*"))
+    finally:
+        release.set()
+        await asyncio.gather(
+            *([migration, deletion] if deletion else [migration]),
+            return_exceptions=True,
+        )
+        store.close()
+    reopened = TranscriptCatalog(tmp_path)
+    try:
+        assert reopened.has_session(**identity) == rollback
+    finally:
+        reopened.close()

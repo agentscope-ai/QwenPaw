@@ -263,8 +263,12 @@ export function ChatUserMessageNavigation({
     onCancel();
     pending.current = undefined;
     setOpen(false);
-    if (locate(item) || !item.anchor) return;
+    if (locate(item)) return;
     pending.current = item;
+    if (!item.anchor) {
+      currentWindow?.onReturnToLatest?.();
+      return;
+    }
     const scroll = getScroll();
     if (
       scroll &&
@@ -321,6 +325,7 @@ export function ChatUserMessageNavigation({
       pending.current = entry;
       setOpen(false);
       if (locate(entry)) pending.current = undefined;
+      else if (!entry.anchor) currentWindow?.onReturnToLatest?.();
       else onNavigate(entry);
     }
   };

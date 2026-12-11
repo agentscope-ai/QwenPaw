@@ -162,6 +162,8 @@ class Driver(ChannelDriver):
             }
         )
         await ch.storage.awrite_json(runs, values)
+        if event.phase == "end" and ch.config.get("signal_run_end"):
+            await ch.storage.awrite_bytes("run-events.done", b"")
 """
 
 
@@ -367,13 +369,13 @@ async def test_policy_controls_actual_runtime_delivery(
                     < sent[0].index("part-2")
                 )
             else:
-                assert outcome == "failed", session
-                assert calls == (2 if continued else 1), session
+                assert outcome == f"failed", session
+                assert calls == 2, session
                 assert sent.count(sent[0]) == 1
-                if failure == "unknown":
+                if failure == f"unknown":
                     assert len(sent) == 1
-                assert any("part-2" in text for text in sent) == (
-                    continued and failure != "unknown"
+                assert any(f"part-2" in text for text in sent) == (
+                    failure != f"unknown"
                 )
         pid = json.loads((storage / "pid.json").read_text())
         assert alive(pid)

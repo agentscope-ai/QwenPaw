@@ -12,7 +12,16 @@ export interface PlatformConnection {
   account_name: string | null;
   authorization_url: string | null;
   logged_in: boolean;
-  transport_status: string;
+  transport_status:
+    | "stopped"
+    | "connecting"
+    | "online"
+    | "reconnecting"
+    | "authorization_required";
+  transport_error: {
+    reason: "authorization" | "network" | "closed" | "service" | "unknown";
+    occurred_at: number;
+  } | null;
 }
 
 export interface MobileLogin {
@@ -37,6 +46,7 @@ export const platformAccessApi = {
       body: JSON.stringify({ name }),
     }),
   logout: () => request(`${base}/logout`, { method: "POST", body: "{}" }),
+  reconnect: () => request<void>(`${base}/reconnect`, { method: "POST" }),
   bind: () => request(`${base}/bind`, { method: "POST", body: "{}" }),
   disconnect: () =>
     request<{ remote_cleanup_confirmed: boolean }>(base, { method: "DELETE" }),

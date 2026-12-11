@@ -1,13 +1,19 @@
 # -*- coding: utf-8 -*-
 """Offline retirement preserves live state and recoverable conversations."""
 
+import json
 import sqlite3
+import sys
+import runpy
+from pathlib import Path
 from contextlib import closing
 
 import pytest
 
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.types import LogEntry
+from qwenpaw.app.chats import context_revisions
+from qwenpaw.app.chats.context_revisions import _write_object
 from qwenpaw.app.chats.legacy_cleanup import cleanup_database
 from qwenpaw.app.chats import legacy_cleanup
 from qwenpaw.app.chats import transcript as transcript_module
@@ -17,8 +23,12 @@ from qwenpaw.schemas import Message, TextContent
 IDENTITY = dict(session_id="session", user_id="user", channel="console")
 
 
+def _write_full_agent(connection, agent, **kwargs):
+    return _write_object(connection, value=agent)
+
+
 @pytest.fixture
-def migrated(tmp_path):
+def migrated(tmp_path, request, monkeypatch):
     path = tmp_path / "session.db"
     store = TranscriptStore(path)
     store.record_legacy_migration(**IDENTITY)
@@ -33,19 +43,26 @@ def migrated(tmp_path):
             for index in range(1, 4)
         ],
     )
-    for index in range(1, 3):
-        store.write_runtime_state(
-            **IDENTITY,
-            turn_id=f"legacy:{index}",
-            migration_approximate=True,
-            state={
-                "agent": {
-                    "scroll": "x" * (index * 100000),
-                    "state": {"context": ["shared", index]},
+    with monkeypatch.context() as patch:
+        if getattr(request, "param", False):
+            patch.setattr(
+                context_revisions,
+                "write_agent",
+                _write_full_agent,
+            )
+        for index in range(1, 3):
+            store.write_runtime_state(
+                **IDENTITY,
+                turn_id=f"legacy:{index}",
+                migration_approximate=True,
+                state={
+                    "agent": {
+                        "scroll": "x" * (index * 100000),
+                        "state": {"context": ["shared", index]},
+                    },
+                    "shared": {"keep": True},
                 },
-                "shared": {"keep": True},
-            },
-        )
+            )
     store.write_runtime_state(
         **IDENTITY,
         state={
@@ -89,6 +106,7 @@ def _rows(path, table):
         return connection.execute('SELECT * FROM "' + table + '"').fetchall()
 
 
+@pytest.mark.parametrize("migrated", [False, True], indirect=True)
 def test_cleanup_preserves_data_and_forks_after_rebuild(migrated, tmp_path):
     tables = (
         "sqlite_master",
@@ -103,10 +121,10 @@ def test_cleanup_preserves_data_and_forks_after_rebuild(migrated, tmp_path):
     preview = cleanup_database(migrated)
     assert preview["retired_revisions"] == 2
     assert _rows(migrated, "event_log") == before["event_log"]
-    backup = tmp_path / "backup.db"
-    result = cleanup_database(migrated, backup_path=backup)
+    files_before = set(tmp_path.iterdir())
+    result = cleanup_database(migrated, apply=True)
     assert result["bytes_after"] < result["bytes_before"]
-    assert _rows(backup, "event_log") == before["event_log"]
+    assert set(tmp_path.iterdir()) == files_before
     assert len(_rows(migrated, "context_nodes")) == 1
     for table in tables:
         actual = _rows(migrated, table)
@@ -150,39 +168,30 @@ def test_cleanup_preserves_data_and_forks_after_rebuild(migrated, tmp_path):
     finally:
         store.close()
     assert cleanup_database(migrated)["retired_revisions"] == 0
-    cleanup_database(migrated, backup_path=tmp_path / "rerun.db")
+    cleanup_database(migrated, apply=True)
     assert (
         _rows(migrated, "conversation_history")
         == before["conversation_history"]
     )
 
 
-@pytest.mark.parametrize(
-    "invalid",
-    ["incomplete", "running", "backup", "sidecar"],
-)
+@pytest.mark.parametrize("invalid", ["incomplete", "running"])
 def test_cleanup_refuses_unsafe_database(migrated, tmp_path, invalid):
-    backup = tmp_path / "backup.db"
-    if invalid == "backup":
-        backup.write_bytes(b"existing backup")
-    elif invalid == "sidecar":
-        backup = migrated.with_name(migrated.name + "-wal")
-    else:
-        with closing(sqlite3.connect(migrated)) as connection:
-            if invalid == "incomplete":
-                connection.execute(
-                    "DELETE FROM event_log WHERE event_type = ?",
-                    ("migration.completed",),
-                )
-            else:
-                connection.execute(
-                    "UPDATE transcript_turns SET status = 'running' "
-                    "WHERE turn_id = 'continued'",
-                )
-            connection.commit()
+    with closing(sqlite3.connect(migrated)) as connection:
+        if invalid == "incomplete":
+            connection.execute(
+                "DELETE FROM event_log WHERE event_type = ?",
+                ("migration.completed",),
+            )
+        else:
+            connection.execute(
+                "UPDATE transcript_turns SET status = 'running' "
+                "WHERE turn_id = 'continued'",
+            )
+        connection.commit()
     before = _rows(migrated, "revision_components")
-    with pytest.raises((ValueError, FileExistsError)):
-        cleanup_database(migrated, backup_path=backup)
+    with pytest.raises(ValueError):
+        cleanup_database(migrated, apply=True)
     assert _rows(migrated, "revision_components") == before
 
 
@@ -198,12 +207,12 @@ def test_cleanup_rolls_back_before_commit(migrated, tmp_path, monkeypatch):
     before = _rows(migrated, "revision_components")
     monkeypatch.setattr(TranscriptStore, "_append_fact", fail_retirement)
     with pytest.raises(RuntimeError, match="injected"):
-        cleanup_database(migrated, backup_path=tmp_path / "backup.db")
+        cleanup_database(migrated, apply=True)
     assert _rows(migrated, "revision_components") == before
     assert cleanup_database(migrated)["retired_revisions"] == 2
 
 
-def test_cleanup_preserves_event_references_and_wal_backup(migrated, tmp_path):
+def test_cleanup_preserves_event_references_in_wal(migrated, tmp_path):
     store = TranscriptStore(migrated)
     try:
         content_hash = store._conn.execute(
@@ -220,9 +229,8 @@ def test_cleanup_preserves_event_references_and_wal_backup(migrated, tmp_path):
                 recorded_at="2026-12-04",
             )
         before = _rows(migrated, "event_log")
-        backup = tmp_path / "wal-backup.db"
-        cleanup_database(migrated, backup_path=backup)
-        assert _rows(backup, "event_log") == before
+        cleanup_database(migrated, apply=True)
+        assert _rows(migrated, "event_log")[: len(before)] == before
         assert store._conn.execute(
             "SELECT 1 FROM content_objects WHERE content_hash = ?",
             (content_hash,),
@@ -244,11 +252,14 @@ def test_cleanup_can_retry_failed_vacuum(migrated, tmp_path, monkeypatch):
         return connect(*args, **kwargs, factory=FailVacuum)
 
     monkeypatch.setattr(legacy_cleanup.sqlite3, "connect", failing_connect)
-    with pytest.raises(sqlite3.OperationalError, match="injected vacuum"):
-        cleanup_database(migrated, backup_path=tmp_path / "backup.db")
+    with pytest.raises(
+        sqlite3.OperationalError,
+        match="cleanup committed.*injected vacuum",
+    ):
+        cleanup_database(migrated, apply=True)
     assert cleanup_database(migrated)["retired_revisions"] == 0
     monkeypatch.setattr(legacy_cleanup.sqlite3, "connect", connect)
-    result = cleanup_database(migrated, backup_path=tmp_path / "retry.db")
+    result = cleanup_database(migrated, apply=True)
     assert result["applied"]
     assert result["retired_revisions"] == 0
 
@@ -281,6 +292,50 @@ def test_cleanup_refuses_concurrent_writer(migrated, tmp_path, monkeypatch):
     with closing(sqlite3.connect(migrated)) as writer:
         writer.execute("BEGIN IMMEDIATE")
         with pytest.raises(sqlite3.OperationalError, match="locked"):
-            cleanup_database(migrated, backup_path=tmp_path / "backup.db")
+            cleanup_database(migrated, apply=True)
         writer.rollback()
     assert _rows(migrated, "revision_components") == before
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_unified_cleanup_script_database_mode(
+    migrated,
+    monkeypatch,
+    capsys,
+    apply,
+):
+    args = ["cleanup_legacy_sessions.py", str(migrated)]
+    if apply:
+        args.extend(["--apply", "--offline"])
+    monkeypatch.setattr(sys, "argv", args)
+    script = Path(__file__).parents[4] / "scripts/cleanup_legacy_sessions.py"
+    runpy.run_path(str(script), run_name="__main__")
+    result = json.loads(capsys.readouterr().out)
+    assert result["applied"] == apply
+    assert result["retired_revisions"] == 2
+    assert cleanup_database(migrated)["retired_revisions"] == (
+        0 if apply else 2
+    )
+
+
+@pytest.mark.parametrize("migrated", [True], indirect=True)
+def test_cleanup_keeps_mixed_chain_baseline(migrated):
+    with closing(TranscriptStore(migrated)) as source:
+        expected = source.read_runtime_state(**IDENTITY).state
+        roots = source._conn.execute(
+            "SELECT content_hash FROM revision_components "
+            "JOIN turn_context_revision USING(session_id, revision_id) "
+            "WHERE component_key = 'agent' AND turn_id = 'legacy:2'",
+        ).fetchone()
+        baseline = roots[0]
+    cleanup_database(migrated, apply=True)
+    with closing(TranscriptStore(migrated)) as target:
+        assert (
+            target._conn.execute(
+                "SELECT codec FROM content_objects WHERE content_hash = ?",
+                (baseline,),
+            ).fetchone()[0]
+            == "json-v1"
+        )
+        target.rebuild_projections()
+        assert target.read_runtime_state(**IDENTITY).state == expected

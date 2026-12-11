@@ -968,7 +968,10 @@ async def _ask_user_approval(
 
     summary = format_findings_summary(guard_result)
     if decision == ApprovalDecision.APPROVED:
-        if source not in {"jev", "decision_model"}:
+        if scope is not ApprovalScope.ONCE and source not in {
+            "jev",
+            "decision_model",
+        }:
             # A decision-model approval applies to this call only.
             rule_target = (
                 generalized_target
