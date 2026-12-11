@@ -13,9 +13,8 @@ import type { ToolInfo } from "../../../api/modules/tools";
  *
  * Deliberately not driven by ``tool.config_fields`` like the generic
  * ``ToolConfigModal``: web_search only ever has two fixed fields
- * (provider select + api_key password). The api_key field is optional for
- * every provider: tavily stays keyless when empty, anysearch may register
- * anonymously. Keeping this as a standalone component means the shared
+ * (provider select + api_key password). Desearch requires a key to search.
+ * Keeping this as a standalone component means the shared
  * ``ToolConfigModal`` — used by all plugin tools — is never touched by
  * web_search-specific behavior.
  *
@@ -190,9 +189,17 @@ export function WebSearchConfigModal({
               <Select.Option value="tavily">tavily</Select.Option>
               <Select.Option value="anysearch">anysearch</Select.Option>
               <Select.Option value="firecrawl">firecrawl</Select.Option>
+              <Select.Option value="desearch">Desearch</Select.Option>
             </Select>
           </Form.Item>
-          <Form.Item name="api_key" label={t("tools.webSearchApiKeyLabel")}>
+          <Form.Item
+            name="api_key"
+            label={t(
+              providerValue === "desearch"
+                ? "tools.webSearchRequiredApiKeyLabel"
+                : "tools.webSearchApiKeyLabel",
+            )}
+          >
             <Input.Password
               autoComplete="off"
               disabled={isLoading || isError}

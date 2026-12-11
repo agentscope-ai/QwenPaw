@@ -3134,6 +3134,7 @@
     "configSaveError": "Не удалось сохранить конфигурацию",
     "webSearchProviderLabel": "Провайдер",
     "webSearchApiKeyLabel": "API-ключ (необязательно)",
+    "webSearchRequiredApiKeyLabel": "API-ключ (обязательно)",
     "webSearchQuotaHintBefore": "Без регистрации: 100 вызовов/день. На ",
     "webSearchQuotaHintAfter": ": 1000/день.",
     "webSearchTavilyKeyHintBefore": "Необязательно. Если ключ не задан или аутентификация не удалась, используется бесплатный поиск. Ключ: ",
