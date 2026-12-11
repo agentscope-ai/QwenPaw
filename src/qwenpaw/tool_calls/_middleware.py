@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable
 
+from agentscope.message import ToolResultState
 from agentscope.middleware import MiddlewareBase
 
+from ._entry import ToolCallStatus
 from ..config.context import current_script_tool_call
 
 if TYPE_CHECKING:
@@ -146,14 +149,27 @@ class ToolCoordinatorMiddleware(MiddlewareBase):
         # Fallback refresh (e.g. flows that bypass on_reasoning).
         _capture_f1_reasoning(agent)
 
-        async for item in self._coordinator.execute(
-            tool_call=tool_call,
-            next_handler=next_handler,
-            session_id=session_id,
-            agent_id=agent_id,
-            root_session_id=root_session_id,
-            root_agent_id=root_agent_id,
-            background_result_processor=self._background_result_processor,
-            allow_offload=not current_script_tool_call.get(),
-        ):
-            yield item
+        try:
+            async for item in self._coordinator.execute(
+                tool_call=tool_call,
+                next_handler=next_handler,
+                session_id=session_id,
+                agent_id=agent_id,
+                root_session_id=root_session_id,
+                root_agent_id=root_agent_id,
+                background_result_processor=self._background_result_processor,
+                allow_offload=not current_script_tool_call.get(),
+            ):
+                yield item
+        except asyncio.CancelledError:
+            # AgentScope consumes concurrent-worker cancellation and relies
+            # on an INTERRUPTED result to end the reply. Without this result,
+            # the unfinished call is scheduled again after its tool is reaped.
+            entry = self._coordinator.get(tool_call.id)
+            if entry is None or entry.status != ToolCallStatus.COMPLETED:
+                raise
+            # A cancelled parent must stop even when the tool's own timeout
+            # result is ERROR (which normally permits the agent to continue).
+            yield entry.final_response.model_copy(
+                update={"state": ToolResultState.INTERRUPTED},
+            )
