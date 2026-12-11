@@ -1,0 +1,4 @@
+# Unified-diff context lines can consist of one significant space.
+*.patch -text whitespace=-blank-at-eol
+*.json text eol=lf
+measured-source/* -text
