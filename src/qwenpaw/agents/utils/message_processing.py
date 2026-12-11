@@ -170,10 +170,12 @@ def _convert_audio_to_wav(src_path: str) -> Optional[str]:
         return None  # already supported, no conversion needed
 
     import subprocess
-    import shutil
     import tempfile
 
-    if not shutil.which("ffmpeg"):
+    from ...utils.platform import find_ffmpeg
+
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
         logger.warning(
             "ffmpeg not found; cannot convert %s audio to wav. "
             "Install ffmpeg to enable audio format conversion.",
@@ -196,7 +198,7 @@ def _convert_audio_to_wav(src_path: str) -> Optional[str]:
     try:
         subprocess.run(
             [
-                "ffmpeg",
+                ffmpeg,
                 "-y",
                 "-loglevel",
                 "error",

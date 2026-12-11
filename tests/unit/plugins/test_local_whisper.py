@@ -654,3 +654,108 @@ async def test_late_upgrade_query_cannot_replace_new_confirmation(
     finally:
         release.set()
         await pending
+
+
+@pytest.mark.skipif(
+    __import__("sys").platform == "win32",
+    reason="POSIX executable",
+)
+async def test_macos_homebrew_ffmpeg_decodes_for_whisper(
+    tmp_path,
+    monkeypatch,
+    whisper_dependency_inventory,
+):
+    """Without ffmpeg on PATH, settings and recognition use Homebrew's.
+
+    Whisper decodes a path with a bare ``ffmpeg``, so the plugin must hand it
+    samples decoded by the chosen program, not the path.
+    """
+    import shutil
+    import sys
+    from unittest.mock import MagicMock
+
+    import numpy as np
+
+    homebrew = "/opt/homebrew/bin/ffmpeg"
+    calls = tmp_path / "calls.txt"
+    fake = tmp_path / "ffmpeg"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"open({str(calls)!r}, 'a').write(repr(sys.argv[1:]) + '\\n')\n"
+        "sys.stdout.buffer.write((16384).to_bytes(2, 'little', signed=True)"
+        " + (-32768).to_bytes(2, 'little', signed=True))\n",
+    )
+    fake.chmod(0o755)
+    which = shutil.which
+    monkeypatch.setattr(
+        "qwenpaw.utils.platform.sys",
+        SimpleNamespace(platform="darwin"),
+    )
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name, *a, **k: (
+            str(fake)
+            if name == homebrew
+            else None
+            if name == "ffmpeg"
+            else which(name, *a, **k)
+        ),
+    )
+    monkeypatch.setattr(local, "is_requirement_satisfied", lambda _: True)
+    assert local.dependency_status() == {
+        "available": True,
+        "whisper_installed": True,
+        "ffmpeg_installed": True,
+    }
+    monkeypatch.setattr(
+        "qwenpaw.plugins.loader.PluginLoader._ensure_dependencies_installed",
+        AsyncMock(return_value=GateDecision(False, True)),
+    )
+    model = MagicMock()
+    model.transcribe.return_value = {"text": " hello "}
+    whisper = SimpleNamespace(
+        load_model=MagicMock(return_value=model),
+        audio=SimpleNamespace(SAMPLE_RATE=16000),
+    )
+    monkeypatch.setitem(sys.modules, "whisper", whisper)
+    async with PluginTestHost(tmp_path / "host") as host:
+        await host.load(local.SOURCE)
+        # Pretend macOS in the plugin alone; host internals stay on this OS.
+        (plugin_module,) = (
+            module
+            for module in list(sys.modules.values())
+            if getattr(module, "__file__", "")
+            == str(local.SOURCE / "plugin.py")
+        )
+        monkeypatch.setattr(
+            plugin_module,
+            "sys",
+            SimpleNamespace(platform="darwin"),
+        )
+        assert (await host.transcription_status("local_whisper")).available
+        result = await host.transcribe("local_whisper", "/voice.ogg")
+    assert result.text == "hello" and not result.error
+    assert calls.read_text().splitlines() == [
+        repr(
+            [
+                "-nostdin",
+                "-threads",
+                "0",
+                "-i",
+                "/voice.ogg",
+                "-f",
+                "s16le",
+                "-ac",
+                "1",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "16000",
+                "-",
+            ],
+        ),
+    ]
+    (audio,), _ = model.transcribe.call_args
+    assert audio.dtype == np.float32
+    assert audio.tolist() == [0.5, -1.0]

@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from qwenpaw.utils import platform as platform_utils
 from qwenpaw.utils.platform import (
+    find_ffmpeg,
     is_windows_admin,
     warn_unelevated_sandbox,
 )
@@ -181,3 +184,51 @@ class TestWarnUnelevatedSandbox:
             "unelevated sandbox check failed" in record.message
             for record in caplog.records
         )
+
+
+# ---------------------------------------------------------------------------
+# find_ffmpeg
+# ---------------------------------------------------------------------------
+
+
+def _executable(path):
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX executables")
+class TestFindFfmpeg:
+    """PATH wins; only macOS falls back to the Homebrew prefix."""
+
+    @pytest.fixture()
+    def homebrew(self, tmp_path, monkeypatch):
+        brew = tmp_path / "brew"
+        brew.mkdir()
+        fallback = _executable(brew / "ffmpeg")
+        monkeypatch.setattr(platform_utils, "_MACOS_HOMEBREW_FFMPEG", fallback)
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        monkeypatch.setenv("PATH", str(empty))
+        return fallback
+
+    def test_path_wins_over_homebrew(self, tmp_path, monkeypatch, homebrew):
+        on_path = tmp_path / "bin"
+        on_path.mkdir()
+        expected = _executable(on_path / "ffmpeg")
+        monkeypatch.setenv("PATH", str(on_path))
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert find_ffmpeg() == expected != homebrew
+
+    def test_macos_uses_executable_homebrew(self, monkeypatch, homebrew):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert find_ffmpeg() == homebrew
+
+    def test_macos_skips_non_executable_homebrew(self, monkeypatch, homebrew):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        os.chmod(homebrew, 0o644)
+        assert find_ffmpeg() is None
+
+    def test_other_platforms_ignore_homebrew(self, monkeypatch, homebrew):
+        monkeypatch.setattr(sys, "platform", "linux")
+        assert find_ffmpeg() is None

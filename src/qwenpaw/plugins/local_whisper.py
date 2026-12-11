@@ -8,13 +8,13 @@ plugin directory, loader and SDK own discovery, activation and cleanup.
 
 import asyncio
 import logging
-import shutil
 import threading
 from pathlib import Path
 
 from packaging.requirements import Requirement
 
 from ..config import load_config
+from ..utils.platform import find_ffmpeg
 from ..utils.io_utils import (
     read_json_async,
     run_sync_io,
@@ -43,7 +43,7 @@ def dependency_status() -> dict:
         is_requirement_satisfied(Requirement(name))
         for name in ("openai-whisper", "torch")
     )
-    ffmpeg = shutil.which("ffmpeg") is not None
+    ffmpeg = find_ffmpeg() is not None
     return {
         "available": installed and ffmpeg,
         "whisper_installed": installed,

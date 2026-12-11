@@ -4,9 +4,22 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import sys
 
 logger = logging.getLogger(__name__)
+
+# The macOS desktop app starts without the login shell PATH, which hides the
+# default Apple Silicon Homebrew prefix.
+_MACOS_HOMEBREW_FFMPEG = "/opt/homebrew/bin/ffmpeg"
+
+
+def find_ffmpeg() -> str | None:
+    """Return the ffmpeg to run: PATH first, then Homebrew on macOS."""
+    found = shutil.which("ffmpeg")
+    if found is None and sys.platform == "darwin":
+        found = shutil.which(_MACOS_HOMEBREW_FFMPEG)
+    return found
 
 
 def is_windows_admin() -> bool:
