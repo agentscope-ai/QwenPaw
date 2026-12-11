@@ -12,15 +12,12 @@ from qwenpaw.plugins.transcription import (
     TranscriptionResult,
 )
 
-# The macOS desktop app starts without the login shell PATH. Keep this choice
-# in step with the voice settings check in qwenpaw.utils.platform.
-_MACOS_HOMEBREW_FFMPEG = "/opt/homebrew/bin/ffmpeg"
-
 
 def _find_ffmpeg():
+    # Finder-started macOS apps lack the shell PATH; matches the core check.
     found = shutil.which("ffmpeg")
     if found is None and sys.platform == "darwin":
-        found = shutil.which(_MACOS_HOMEBREW_FFMPEG)
+        found = shutil.which("/opt/homebrew/bin/ffmpeg")
     return found
 
 
@@ -28,23 +25,9 @@ def _load_audio(ffmpeg, file_path, sample_rate):
     """Decode like whisper.audio.load_audio, but with the given ffmpeg."""
     import numpy as np
 
-    command = [
-        ffmpeg,
-        "-nostdin",
-        "-threads",
-        "0",
-        "-i",
-        file_path,
-        "-f",
-        "s16le",
-        "-ac",
-        "1",
-        "-acodec",
-        "pcm_s16le",
-        "-ar",
-        str(sample_rate),
-        "-",
-    ]
+    command = [ffmpeg, "-nostdin", "-threads", "0", "-i", file_path]
+    command += ["-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le"]
+    command += ["-ar", str(sample_rate), "-"]
     try:
         out = subprocess.run(command, capture_output=True, check=True).stdout
     except subprocess.CalledProcessError as exc:
@@ -109,13 +92,9 @@ class Plugin:
             try:
                 audio = file_path
                 if shutil.which("ffmpeg") is None:
-                    # Whisper decodes paths with a bare "ffmpeg" command, so
-                    # give it samples decoded by the fallback instead.
-                    audio = _load_audio(
-                        ffmpeg,
-                        file_path,
-                        whisper.audio.SAMPLE_RATE,
-                    )
+                    # Whisper runs a bare "ffmpeg"; decode with the fallback.
+                    rate = whisper.audio.SAMPLE_RATE
+                    audio = _load_audio(ffmpeg, file_path, rate)
                 if self._model is None:
                     self._model = whisper.load_model("base")
                 text = (

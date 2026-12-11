@@ -235,8 +235,9 @@ class TestGetConfiguredTranscriptionProviderId:
 class TestCheckLocalWhisperAvailable:
     """Tests for check_local_whisper_available."""
 
-    @patch(f"{_LOCAL}.find_ffmpeg", return_value=None)
-    def test_neither_available(self, _find_ffmpeg):
+    @patch(f"{_LOCAL}.shutil")
+    def test_neither_available(self, mock_shutil):
+        mock_shutil.which.return_value = None
         with patch(
             f"{_LOCAL}.is_requirement_satisfied",
             return_value=False,
@@ -245,8 +246,9 @@ class TestCheckLocalWhisperAvailable:
             assert result["available"] is False
             assert result["ffmpeg_installed"] is False
 
-    @patch(f"{_LOCAL}.find_ffmpeg", return_value="/usr/bin/ffmpeg")
-    def test_ffmpeg_but_no_whisper(self, _find_ffmpeg):
+    @patch(f"{_LOCAL}.shutil")
+    def test_ffmpeg_but_no_whisper(self, mock_shutil):
+        mock_shutil.which.return_value = "/usr/bin/ffmpeg"
         with patch(
             f"{_LOCAL}.is_requirement_satisfied",
             return_value=False,

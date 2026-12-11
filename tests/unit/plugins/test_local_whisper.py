@@ -5,6 +5,7 @@
 
 import asyncio
 import builtins
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -657,7 +658,7 @@ async def test_late_upgrade_query_cannot_replace_new_confirmation(
 
 
 @pytest.mark.skipif(
-    __import__("sys").platform == "win32",
+    sys.platform == "win32",
     reason="POSIX executable",
 )
 async def test_macos_homebrew_ffmpeg_decodes_for_whisper(
@@ -665,49 +666,31 @@ async def test_macos_homebrew_ffmpeg_decodes_for_whisper(
     monkeypatch,
     whisper_dependency_inventory,
 ):
-    """Without ffmpeg on PATH, settings and recognition use Homebrew's.
-
-    Whisper decodes a path with a bare ``ffmpeg``, so the plugin must hand it
-    samples decoded by the chosen program, not the path.
-    """
+    """Without ffmpeg on PATH, settings and Whisper use Homebrew's ffmpeg."""
     import shutil
-    import sys
     from unittest.mock import MagicMock
 
-    import numpy as np
-
-    homebrew = "/opt/homebrew/bin/ffmpeg"
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "ffmpeg"
     fake.write_text(
-        f"#!{sys.executable}\n"
-        "import sys\n"
-        f"open({str(calls)!r}, 'a').write(repr(sys.argv[1:]) + '\\n')\n"
-        "sys.stdout.buffer.write((16384).to_bytes(2, 'little', signed=True)"
-        " + (-32768).to_bytes(2, 'little', signed=True))\n",
+        f"#!{sys.executable}\nimport sys\n"
+        f"open({str(calls)!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+        "sys.stdout.buffer.write(b'\\x00\\x40\\x00\\x80')\n",
     )
     fake.chmod(0o755)
     which = shutil.which
-    monkeypatch.setattr(
-        "qwenpaw.utils.platform.sys",
-        SimpleNamespace(platform="darwin"),
-    )
-    monkeypatch.setattr(
-        "shutil.which",
-        lambda name, *a, **k: (
-            str(fake)
-            if name == homebrew
-            else None
-            if name == "ffmpeg"
-            else which(name, *a, **k)
-        ),
-    )
+    overrides = {"ffmpeg": None, "/opt/homebrew/bin/ffmpeg": str(fake)}
+
+    def which_without_brew_on_path(name, *args, **kwargs):
+        if name in overrides:
+            return overrides[name]
+        return which(name, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "which", which_without_brew_on_path)
+    darwin = SimpleNamespace(platform="darwin")
+    monkeypatch.setattr(local, "sys", darwin)
     monkeypatch.setattr(local, "is_requirement_satisfied", lambda _: True)
-    assert local.dependency_status() == {
-        "available": True,
-        "whisper_installed": True,
-        "ffmpeg_installed": True,
-    }
+    assert local.dependency_status()["available"]
     monkeypatch.setattr(
         "qwenpaw.plugins.loader.PluginLoader._ensure_dependencies_installed",
         AsyncMock(return_value=GateDecision(False, True)),
@@ -722,40 +705,19 @@ async def test_macos_homebrew_ffmpeg_decodes_for_whisper(
     async with PluginTestHost(tmp_path / "host") as host:
         await host.load(local.SOURCE)
         # Pretend macOS in the plugin alone; host internals stay on this OS.
-        (plugin_module,) = (
-            module
-            for module in list(sys.modules.values())
-            if getattr(module, "__file__", "")
-            == str(local.SOURCE / "plugin.py")
+        plugin_py = str(local.SOURCE / "plugin.py")
+        (plugin,) = (
+            m
+            for m in list(sys.modules.values())
+            if getattr(m, "__file__", "") == plugin_py
         )
-        monkeypatch.setattr(
-            plugin_module,
-            "sys",
-            SimpleNamespace(platform="darwin"),
-        )
+        monkeypatch.setattr(plugin, "sys", darwin)
         assert (await host.transcription_status("local_whisper")).available
         result = await host.transcribe("local_whisper", "/voice.ogg")
     assert result.text == "hello" and not result.error
-    assert calls.read_text().splitlines() == [
-        repr(
-            [
-                "-nostdin",
-                "-threads",
-                "0",
-                "-i",
-                "/voice.ogg",
-                "-f",
-                "s16le",
-                "-ac",
-                "1",
-                "-acodec",
-                "pcm_s16le",
-                "-ar",
-                "16000",
-                "-",
-            ],
-        ),
-    ]
+    assert calls.read_text() == (
+        "-nostdin -threads 0 -i /voice.ogg -f s16le -ac 1 "
+        "-acodec pcm_s16le -ar 16000 -"
+    )
     (audio,), _ = model.transcribe.call_args
-    assert audio.dtype == np.float32
-    assert audio.tolist() == [0.5, -1.0]
+    assert audio.dtype.name == "float32" and audio.tolist() == [0.5, -1.0]

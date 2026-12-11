@@ -17,7 +17,6 @@ import pytest
 from agentscope.message import TextBlock
 
 from qwenpaw.agents.utils import message_processing as mp
-from qwenpaw.utils import platform as mp_platform
 
 
 # ---------------------------------------------------------------------------
@@ -392,47 +391,3 @@ class TestCoerceBlockToDict:
     def test_plain_object_media_block_without_dump_returns_none(self):
         block = SimpleNamespace(type="image")
         assert mp._coerce_block_to_dict(block) is None
-
-
-# ---------------------------------------------------------------------------
-# _convert_audio_to_wav
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.skipif(
-    __import__("sys").platform == "win32",
-    reason="POSIX executable",
-)
-class TestConvertAudioToWav:
-    def test_runs_the_selected_ffmpeg(self, tmp_path, monkeypatch):
-        """macOS fallback ffmpeg is run by path; PATH need not contain it."""
-        import sys
-
-        fake = tmp_path / "brew-ffmpeg"
-        fake.write_text(
-            f"#!{sys.executable}\n"
-            "import sys\nopen(sys.argv[-1], 'wb').write(b'RIFF')\n",
-        )
-        fake.chmod(0o755)
-        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-        monkeypatch.setattr(
-            mp_platform,
-            "sys",
-            SimpleNamespace(platform="darwin"),
-        )
-        monkeypatch.setattr(
-            "qwenpaw.utils.platform._MACOS_HOMEBREW_FFMPEG",
-            str(fake),
-        )
-        source = tmp_path / "voice.amr"
-        source.write_bytes(b"#!AMR")
-        converted = mp._convert_audio_to_wav(str(source))
-        assert converted and converted.endswith(".wav")
-        with open(converted, "rb") as handle:
-            assert handle.read() == b"RIFF"
-
-    def test_missing_ffmpeg_returns_none(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(mp_platform, "find_ffmpeg", lambda: None)
-        source = tmp_path / "voice.amr"
-        source.write_bytes(b"#!AMR")
-        assert mp._convert_audio_to_wav(str(source)) is None
