@@ -29,10 +29,13 @@ class PluginProviderRegistry:
         return provider_class(**provider_info.model_dump())
 
     def list_provider_infos(self) -> list[ProviderInfo]:
-        """Return plugin provider snapshots without materializing clients."""
+        """Return masked metadata without materializing provider clients."""
         return [
-            registration["info"]
-            for registration in self._manager.plugin_providers.values()
+            info.model_copy(update={"api_key": info.masked_api_key()})
+            for info in (
+                registration["info"]
+                for registration in self._manager.plugin_providers.values()
+            )
         ]
 
     def unregister(self, provider_id: str) -> bool:

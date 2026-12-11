@@ -28,6 +28,7 @@ from ...config.timezone import normalize_tz
 from ..._session_signals import TURN_COMMIT_KEY
 from ...schemas import AgentResponse, RunStatus
 from ...runtime import Runtime
+from ...runtime.output_redaction import OutputRedactor
 from ...runtime.steer import current_steer, SteerControl
 from ..chats.models import session_storage_identity
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
@@ -586,6 +587,12 @@ class Workspace:  # pylint: disable=too-many-public-methods
             request=request,
             legacy_messages=legacy_messages,
         )
+        channel = getattr(request, "channel_instance", None)
+        redactor = OutputRedactor(
+            retain_text_tail=bool(
+                getattr(channel, "streaming_enabled", False),
+            ),
+        )
         del legacy_messages
         control = None
         token = None
@@ -691,6 +698,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 self.steer_runs[identity_key] = control
                 token = current_steer.set(control)
             async for item in stream:
+                item = redactor.redact(item)
                 terminal = isinstance(item, AgentResponse) and item.status in (
                     RunStatus.Completed,
                     RunStatus.Cancelled,

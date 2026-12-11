@@ -1110,7 +1110,7 @@ def register(plugin, spec):
                         {"object": "response", "status": status, "output": []},
                         meta,
                         kind,
-                        text,
+                        self._finish_stream_text(meta, kind, text),
                     )
                 except Exception as exc:
                     self._handle_delivery_error(

@@ -895,6 +895,7 @@ class BaseChannel(ABC):
         ):
             return True
         streaming_buffers[stream_type] = f""
+        send_meta.get("_stream_text_tails", {}).pop(stream_type, None)
         await self._run_delivery_hook(
             request,
             send_meta,
@@ -942,9 +943,9 @@ class BaseChannel(ABC):
         content_index = getattr(event, "index", 0) or 0
         index_key = f"_stream_last_index_{stream_type}"
         last_index = send_meta.get(index_key, 0)
-        if content_index != last_index and streaming_buffers.get(
-            stream_type,
-            "",
+        tails = send_meta.setdefault("_stream_text_tails", {})
+        if content_index != last_index and (
+            streaming_buffers.get(stream_type) or stream_type in tails
         ):
             # Finalize current streaming box before starting a new one
             await self._run_delivery_hook(
@@ -953,7 +954,11 @@ class BaseChannel(ABC):
                 f"streaming_flush",
                 self._await_stream_flush(send_meta, stream_type),
             )
-            accumulated = streaming_buffers.pop(stream_type, f"")
+            accumulated = self._finish_stream_text(
+                send_meta,
+                stream_type,
+                streaming_buffers.pop(stream_type, f""),
+            )
             end_result = await self._run_delivery_hook(
                 request,
                 send_meta,
@@ -991,6 +996,11 @@ class BaseChannel(ABC):
         streaming_buffers[stream_type] = (
             streaming_buffers.get(stream_type, "") + delta_text
         )
+        tail = getattr(event, "_redacted_tail", None)
+        if tail is None:
+            tails.pop(stream_type, None)
+        else:
+            tails[stream_type] = (streaming_buffers[stream_type], tail)
 
         # --- Non-blocking flush with in-flight guard ---
         flush_meta = self._get_stream_flush_meta(send_meta, stream_type)
@@ -1082,7 +1092,15 @@ class BaseChannel(ABC):
             )
 
             buf = streaming_buffers.pop(stream_type, f"")
-            accumulated = self._extract_text_from_event(event) or buf
+            accumulated = self._extract_text_from_event(event)
+            if accumulated:
+                send_meta.get("_stream_text_tails", {}).pop(stream_type, None)
+            else:
+                accumulated = self._finish_stream_text(
+                    send_meta,
+                    stream_type,
+                    buf,
+                )
             from qwenpaw.agents.context.scroll.serialize import strip_headline
 
             accumulated = strip_headline(accumulated) or f""
@@ -1103,6 +1121,21 @@ class BaseChannel(ABC):
             if end_result is not _DELIVERY_HOOK_FAILED and accumulated.strip():
                 self._mark_hook_delivery(request, send_meta, True)
         return True
+
+    @staticmethod
+    def _finish_stream_text(
+        send_meta: Dict[str, Any],
+        stream_type: str,
+        text: str,
+    ) -> str:
+        """Include the last word after the channel's text stream closes."""
+        cached = send_meta.get("_stream_text_tails", {}).pop(stream_type, None)
+        if cached is None:
+            return text
+        visible, tail = cached
+        from qwenpaw.agents.context.scroll.serialize import strip_headline
+
+        return strip_headline(visible + tail()) or ""
 
     @staticmethod
     def _extract_text_from_event(event: Any) -> str:
