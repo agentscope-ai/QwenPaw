@@ -13,6 +13,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
+from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -371,3 +372,149 @@ def parse_tool_calls_from_text(text: str) -> TextWithToolCalls:
         has_open_tag=has_open_tag,
         partial_tool_text=partial_tool_text,
     )
+
+
+# ---------------------------------------------------------------------------
+# Streaming state machine
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class StreamingToolCallEvent:
+    """One item emitted by :class:`StreamingToolCallParser`.
+
+    ``kind == "text"`` carries confirmed reply text in *text*; an
+    ``open_tag`` event means an opening ``<tool_call>`` has been consumed
+    and the caller must stop streaming text until further notice;
+    ``kind == "tool_call"`` carries the raw body between the tags in
+    *body*, to be validated by :func:`_parse_single_tool_call`.
+    """
+
+    kind: Literal["text", "tool_call", "open_tag"]
+    text: str = ""
+    body: str = ""
+
+
+def _longest_tool_call_prefix_suffix(text: str) -> str:
+    """Longest suffix of *text* that is a proper prefix of ``<tool_call>``.
+
+    Streaming deltas can split the opening tag anywhere (down to one
+    character per delta); a suffix that starts the tag must be held back
+    from the visible reply until the next delta resolves it.
+    """
+    best = ""
+    for length in range(1, len(TOOL_CALL_START)):
+        candidate = TOOL_CALL_START[:length]
+        if text.endswith(candidate):
+            best = candidate
+    return best
+
+
+class StreamingToolCallParser:
+    """Incremental splitter for reply text interleaved with tool calls.
+
+    feed consumes one delta and may emit several events while retaining
+    incomplete tails internally: a trailing partial opening tag is held
+    until the next feed resolves it, and everything between an opening and
+    its closing tag is held until a *valid* close arrives. finalize
+    runs once at stream end and distinguishes ordinary partial text
+    (flushed as a text event, so a reply may legitimately end with <)
+    from an unterminated tool call (dropped — incomplete calls must not
+    execute).
+    """
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._in_tool = False
+        self._scan_from = 0
+
+    def feed(self, chunk: str) -> list[StreamingToolCallEvent]:
+        events: list[StreamingToolCallEvent] = []
+        self._buffer += chunk
+        while self._buffer:
+            if not self._in_tool:
+                start = self._buffer.find(TOOL_CALL_START)
+                if start == -1:
+                    held = _longest_tool_call_prefix_suffix(self._buffer)
+                    if held:
+                        if len(held) < len(self._buffer):
+                            events.append(
+                                StreamingToolCallEvent(
+                                    kind="text",
+                                    text=self._buffer[: -len(held)],
+                                ),
+                            )
+                        self._buffer = held
+                    else:
+                        events.append(
+                            StreamingToolCallEvent(
+                                kind="text",
+                                text=self._buffer,
+                            ),
+                        )
+                        self._buffer = ""
+                    break
+                if start > 0:
+                    events.append(
+                        StreamingToolCallEvent(
+                            kind="text",
+                            text=self._buffer[:start],
+                        ),
+                    )
+                self._buffer = self._buffer[start + len(TOOL_CALL_START) :]
+                self._in_tool = True
+                self._scan_from = 0
+            else:
+                end = self._buffer.find(TOOL_CALL_END, self._scan_from)
+                while end != -1:
+                    body = self._buffer[:end]
+                    # Structural validation decides whether this close tag
+                    # terminates the block: a literal "</tool_call>" inside
+                    # a JSON string fails the check and stays in the body.
+                    if _is_parseable_tool_call_body(body):
+                        events.append(
+                            StreamingToolCallEvent(
+                                kind="tool_call",
+                                body=body,
+                            ),
+                        )
+                        self._buffer = self._buffer[end + len(TOOL_CALL_END) :]
+                        self._in_tool = False
+                        self._scan_from = 0
+                        # A single delta can carry several complete calls;
+                        # keep consuming the remainder.
+                        break
+                    self._scan_from = end + len(TOOL_CALL_END)
+                    end = self._buffer.find(TOOL_CALL_END, self._scan_from)
+                else:
+                    # No candidate consumed: retain the tail (the real
+                    # close tag may not have arrived yet).
+                    break
+                continue
+        return events
+
+    def finalize(self) -> list[StreamingToolCallEvent]:
+        events: list[StreamingToolCallEvent] = []
+        if self._buffer and not self._in_tool:
+            events.append(
+                StreamingToolCallEvent(kind="text", text=self._buffer),
+            )
+        self._buffer = ""
+        self._in_tool = False
+        self._scan_from = 0
+        return events
+
+
+def _is_parseable_tool_call_body(body: str) -> bool:
+    """Whether *body* is a structurally valid tool-call body.
+
+    Used by :class:`StreamingToolCallParser` to tell a real closing tag
+    apart from a literal ``</tool_call>`` inside the body (for example a
+    shell command in the arguments): a close tag whose preceding body does
+    not validate is treated as body content. Validation errors are
+    contained here so garbage bodies can never break the stream.
+    """
+    try:
+        return _parse_single_tool_call(body) is not None
+    except Exception:  # noqa: BLE001 — garbage bodies must not break streaming
+        return False

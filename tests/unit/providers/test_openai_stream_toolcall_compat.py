@@ -429,3 +429,365 @@ async def test_multiple_tagged_tool_calls_have_unique_ids() -> None:
     ]
     assert [block.name for block in tool_blocks] == ["first", "second"]
     assert len({block.id for block in tool_blocks}) == 2
+
+
+# ---------------------------------------------------------------------------
+# Split-delta recovery (issue #9004): a <tool_call> block straddling
+# streaming deltas must be recovered, never streamed as reply text.
+# ---------------------------------------------------------------------------
+
+_SPLIT_MARKUP = (
+    '<tool_call>\n{"name": "web_search", "arguments": {"query": "x"}}\n'
+    "</tool_call>"
+)
+
+
+def _recovered_names(responses: list[Any]) -> list[str]:
+    return [
+        block.name
+        for response in responses
+        for block in response.content
+        if isinstance(block, ToolCallBlock)
+    ]
+
+
+def _leaked_texts(responses: list[Any]) -> list[str]:
+    leaked = []
+    for response in responses:
+        for block in response.content:
+            text = getattr(block, "text", None)
+            if isinstance(block, ToolCallBlock) or not text:
+                continue
+            leaked.append(text)
+    return leaked
+
+
+async def test_tool_call_only_split_across_deltas_is_recovered() -> None:
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(content=part)
+                for part in (
+                    "<tool_call>\n",
+                    '{"name": "web_search",',
+                    ' "arguments": {"query": "x"}}',
+                    "\n</tool_call>",
+                )
+            ],
+        ),
+    )
+
+    assert _recovered_names(responses) == ["web_search"]
+    for leaked in _leaked_texts(responses):
+        assert "<tool_call" not in leaked
+        assert '"name": "web_search"' not in leaked
+
+
+async def test_text_then_split_tool_call_keeps_text_and_recovers() -> None:
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(content=part)
+                for part in (
+                    "Let me check.\n<tool_call>\n",
+                    '{"name": "web_search",',
+                    ' "arguments": {"query": "x"}}',
+                    "\n</tool_call>",
+                )
+            ],
+        ),
+    )
+
+    assert _recovered_names(responses) == ["web_search"]
+    texts = [
+        text
+        for leaked in _leaked_texts(responses)
+        for text in [leaked]
+        if text.strip()
+    ]
+    # Raw delivery keeps the trailing newline before the opening tag;
+    # chunk invariance is asserted by the partition test below.
+    assert texts == ["Let me check.\n"]
+
+
+async def test_tool_call_split_single_char_deltas_never_leaks() -> None:
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream([_make_chunk(content=ch) for ch in _SPLIT_MARKUP]),
+    )
+
+    assert _recovered_names(responses) == ["web_search"]
+    assert _leaked_texts(responses) == []
+
+
+# ---------------------------------------------------------------------------
+# #9052 review follow-up: finalize semantics, literal close tags inside
+# bodies, validation isolation, ordering, post-call suppression, and
+# chunk invariance.
+# ---------------------------------------------------------------------------
+
+_ORDERED_MARKUPS = (
+    '<tool_call>\n{"name": "A", "arguments": {}}\n</tool_call>',
+    '<tool_call>\n{"name": "B", "arguments": {}}\n</tool_call>',
+    '<tool_call>\n{"name": "C", "arguments": {}}\n</tool_call>',
+)
+
+
+async def test_finalize_delivers_trailing_partial_text() -> None:
+    """A reply legitimately ending with ``<`` must not lose it."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream([_make_chunk(content="x <")]),
+    )
+
+    # Streaming delivers the finalize text as its own delta; the user
+    # sees the full "x <" across the two deltas.
+    assert "".join(_leaked_texts(responses)) == "x <"
+    assert _recovered_names(responses) == []
+
+
+async def test_thinking_whitespace_survives_delta_boundaries() -> None:
+    """Per-delta text must not be stripped at chunk edges."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(reasoning_content="I "),
+                _make_chunk(reasoning_content="think"),
+                _make_chunk(reasoning_content=" so"),
+            ],
+        ),
+    )
+
+    thinking = "".join(
+        getattr(block, "thinking", "") or ""
+        for response in responses
+        for block in response.content
+        if getattr(block, "type", None) == "thinking"
+    )
+    assert thinking == "I think so"
+
+
+async def test_literal_close_tag_inside_arguments_stays_in_body() -> None:
+    """A ``</tool_call>`` inside a JSON string is body content, not the
+    end of the block."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    command = "echo '</tool_call>'"
+    markup = (
+        '<tool_call>\n{"name": "run_cmd", "arguments": '
+        '{"command": ' + json.dumps(command) + "}}\n</tool_call>"
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream([_make_chunk(content=markup)]),
+    )
+
+    blocks = [
+        block
+        for response in responses
+        for block in response.content
+        if isinstance(block, ToolCallBlock)
+    ]
+    assert [block.name for block in blocks] == ["run_cmd"]
+    assert json.loads(blocks[0].input)["command"] == command
+    for leaked in _leaked_texts(responses):
+        assert "arguments" not in leaked
+
+
+async def test_invalid_body_dropped_without_losing_neighbors() -> None:
+    """Each candidate validates independently: one bad body must not
+    prevent a valid neighbour from being delivered."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(content=_ORDERED_MARKUPS[0]),
+                _make_chunk(
+                    content='<tool_call>\n{"name": 42, "arguments": {}}\n'
+                    "</tool_call>",
+                ),
+            ],
+        ),
+    )
+
+    assert _recovered_names(responses)[0] == "A"
+
+
+async def test_recovered_calls_keep_stream_order_and_source_prefixes() -> None:
+    """Candidates commit in stream order with per-source id prefixes."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(content=_ORDERED_MARKUPS[0]),
+                _make_chunk(reasoning_content=_ORDERED_MARKUPS[1]),
+                _make_chunk(content=_ORDERED_MARKUPS[2]),
+            ],
+        ),
+    )
+
+    blocks = [
+        block
+        for response in responses
+        for block in response.content
+        if isinstance(block, ToolCallBlock)
+    ]
+    assert [block.name for block in blocks] == ["A", "B", "C"]
+    assert [block.id for block in blocks] == [
+        "text_call_0",
+        "think_call_0",
+        "text_call_1",
+    ]
+
+
+async def test_post_tool_text_is_suppressed() -> None:
+    """Text after a recovered call stays suppressed, matching the
+    pre-existing text_after semantics."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    markup = _ORDERED_MARKUPS[0].replace('"A"', '"web_search"')
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(content="Let me check.\n"),
+                _make_chunk(content=markup),
+                _make_chunk(content="The lookup succeeded."),
+            ],
+        ),
+    )
+
+    texts = "".join(_leaked_texts(responses))
+    assert "The lookup succeeded." not in texts
+    assert "Let me check." in texts
+    assert _recovered_names(responses) == ["web_search"]
+
+
+async def _aggregate(markup_stream: str, partitions: list[list[str]]):
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    results = []
+    for parts in partitions:
+        responses = await model.parse_stream_for_test(
+            datetime.now(),
+            FakeAsyncStream([_make_chunk(content=part) for part in parts]),
+        )
+        text = "".join(_leaked_texts(responses)).strip()
+        tools = [
+            (block.name, json.loads(block.input))
+            for response in responses
+            for block in response.content
+            if isinstance(block, ToolCallBlock)
+        ]
+        results.append((text, tools))
+    return results
+
+
+async def test_delivery_is_invariant_to_chunk_boundaries() -> None:
+    """The aggregated delivery is identical for every partition of the
+    same reply (Leirunlin's chunk-invariance property, #9052 review)."""
+    tool_args = {"query": "x", "cmd": "</tool_call> echo"}
+    markup = (
+        "<tool_call>\n"
+        + json.dumps({"name": "web_search", "arguments": tool_args})
+        + "\n</tool_call>"
+    )
+    full = "Let me check.\n" + markup + "\nThe lookup succeeded."
+    parts = list(full)
+    partitions = [list(parts)]
+    partitions.extend(
+        ["".join(parts[:i]), "".join(parts[i:])] for i in range(1, len(parts))
+    )
+    partitions.append([full[:13], full[13:40], full[40:]])
+
+    results = await _aggregate(full, partitions)
+    assert all(result == results[0] for result in results), results
+    text, tools = results[0]
+    assert text == "Let me check."
+    assert tools == [("web_search", tool_args)]
