@@ -136,7 +136,11 @@ async def test_lifecycle_bidirectional_ipc_logs_and_repeated_stop(
     spec, _ = launch(tmp_path)
     source = spec.code_root / "worker.py"
     source.write_text(
-        "import os\n"
+        f"import os, sys\n"
+        f"assert sys.stderr.encoding.lower() == 'utf-8'\n"
+        f"assert sys.__stderr__.encoding.lower() == 'utf-8'\n"
+        f"assert sys.stderr.errors == 'backslashreplace'\n"
+        f"sys.stderr.write('stderr 群聊事件\\n')\n"
         "assert not {'HOME', 'QWENPAW_WORKING_DIR', 'QWENPAW_RUNTIME_ID'}"
         ".intersection(os.environ)\n" + source.read_text(encoding="utf-8"),
         encoding="utf-8",
@@ -174,7 +178,11 @@ async def test_lifecycle_bidirectional_ipc_logs_and_repeated_stop(
     assert stopped.exited and not stopped.forced and stopped.returncode == 0
     assert not alive(probe["pid"])
     assert (await process.stop()).exited
-    for marker in ("sample SDK connected", "sample SDK diagnostic"):
+    for marker in (
+        "sample SDK connected",
+        "sample SDK diagnostic",
+        f"stderr 群聊事件",
+    ):
         await eventually(lambda: marker in worker_logs.text)
         record = next(r for r in worker_logs.records if marker in r.message)
         assert record.name == "qwenpaw.plugins.worker"
@@ -273,6 +281,47 @@ for root in ("C:\\sdk", "\\\\?\\C:\\sdk", "\\\\?\\UNC\\server\\share",
         timeout=15,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(f"mode", [f"cp936", f"no_reconfigure"])
+def test_redirect_ordinary_output_configures_utf8_stderr(mode):
+    """Ensure worker stderr uses UTF-8 even under non-UTF-8 host codepages."""
+    setup = (
+        f"sys.stderr = sys.__stderr__ = open("
+        f"2, 'w', encoding='cp936', errors='strict', "
+        f"buffering=1, closefd=False)\n"
+        if mode == f"cp936"
+        else f"sys.stderr = None\n"
+    )
+    script = (
+        f"import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('boot', sys.argv[1])\n"
+        f"boot = importlib.util.module_from_spec(spec)\n"
+        f"spec.loader.exec_module(boot)\n"
+        f"{setup}"
+        f"boot._redirect_ordinary_output()\n"
+        f"assert sys.stderr.encoding.lower() == 'utf-8'\n"
+        f"assert sys.stderr.errors == 'backslashreplace'\n"
+        f"sys.stderr.write('stderr: 目前 \\U0001f600 \\ud800\\n')\n"
+        f"if sys.__stderr__ is sys.stderr:\n"
+        f"    sys.__stderr__.write('orig: 群聊事件\\n')\n"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            f"-I",
+            f"-c",
+            script,
+            str(ROOT / f"src/qwenpaw/plugins/execution/bootstrap.py"),
+        ],
+        capture_output=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr.decode(f"utf-8", f"replace")
+    decoded = result.stderr.decode(f"utf-8")
+    assert f"stderr: 目前 \U0001f600 \\ud800" in decoded
+    if mode == f"cp936":
+        assert f"orig: 群聊事件" in decoded
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows extended-length paths")
