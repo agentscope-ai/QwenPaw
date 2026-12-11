@@ -56,6 +56,7 @@ from .auth import (
     check_proxy_config_sanity,
     platform_runtime_headers,
 )
+from .console_assets import ConsoleAssetFiles
 from .exception_handlers import register_exception_handlers
 from .response_compression import ResponseCompressionMiddleware
 from .migration import (
@@ -992,11 +993,54 @@ def _resolve_console_static_dir() -> str:
 
 
 _CONSOLE_STATIC_DIR = _resolve_console_static_dir()
-_CONSOLE_INDEX = (
-    Path(_CONSOLE_STATIC_DIR) / "index.html" if _CONSOLE_STATIC_DIR else None
-)
+_console_path = Path(_CONSOLE_STATIC_DIR)
+_CONSOLE_INDEX = _console_path / "index.html" if _CONSOLE_STATIC_DIR else None
 logger.info(f"STATIC_DIR: {_CONSOLE_STATIC_DIR}")
 app.include_router(create_console_frontend_router(_CONSOLE_STATIC_DIR))
+
+
+# Match health probes and Console bundles before the general API routers.
+# FastAPI can build validation metadata when it first visits an API router.
+app.include_router(healthz_router, prefix="/api")
+_assets_dir = _console_path / "assets"
+if _assets_dir.is_dir():
+    app.mount(
+        "/assets",
+        ConsoleAssetFiles(directory=str(_assets_dir)),
+        name="assets",
+    )
+
+
+def _console_root_file(name: str):
+    """Answer one build-root file exactly as the SPA fallback below does."""
+    return _console_spa(name)
+
+
+# The boot screen loads logos and icons from the build root. The SPA fallback
+# is reached only after every API router has been visited, and the first such
+# visit holds the event loop for ~0.4 s while FastAPI prepares those routers,
+# so files present at startup get their own routes here. Later files, and
+# every file of a root that cannot be listed, still reach the fallback.
+try:
+    _console_root_entries = (
+        sorted(_console_path.iterdir()) if _console_path.is_dir() else []
+    )
+except OSError:
+    _console_root_entries = []
+for _entry in _console_root_entries:
+    if (
+        _entry.is_file()
+        and "." in _entry.name
+        and "{" not in _entry.name
+        and _entry.name != "openapi.json"
+    ):
+        app.add_api_route(
+            f"/{_entry.name}",
+            partial(_console_root_file, _entry.name),
+            methods=["GET"],
+            include_in_schema=False,
+            name=f"console_root_file:{_entry.name}",
+        )
 
 # The SPA entry (index.html) must never be cached: it references content-hashed
 # JS/CSS bundles, so a stale cached index.html would keep pointing the WebView
@@ -1079,8 +1123,6 @@ app.include_router(browser_chrome_ws_router, prefix="/api")
 app.include_router(browser_chrome_status_router, prefix="/api")
 register_builtin_control_links()
 
-app.include_router(healthz_router, prefix="/api")
-
 app.include_router(tool_calls_router, prefix="/api")
 
 # Approval router: /api/approval/approve, /api/approval/deny, etc.
@@ -1105,10 +1147,8 @@ app.include_router(voice_router, tags=["voice"])
 app.include_router(channel_callbacks_router)
 
 
-# Console static files and SPA fallback
-# Register these AFTER API routes to ensure proper routing priority
+# Keep the Console SPA fallback after the API routes.
 if os.path.isdir(_CONSOLE_STATIC_DIR):
-    _console_path = Path(_CONSOLE_STATIC_DIR)
     _console_static = StaticFiles(
         directory=str(_console_path),
         check_dir=False,
@@ -1122,14 +1162,6 @@ if os.path.isdir(_CONSOLE_STATIC_DIR):
             )
 
         raise HTTPException(status_code=404, detail="Not Found")
-
-    _assets_dir = _console_path / "assets"
-    if _assets_dir.is_dir():
-        app.mount(
-            "/assets",
-            StaticFiles(directory=str(_assets_dir)),
-            name="assets",
-        )
 
     @app.get("/console")
     @app.get("/console/")
