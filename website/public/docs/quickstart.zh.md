@@ -186,6 +186,8 @@ docker run -p 127.0.0.1:8088:8088 \
 
 然后在浏览器打开 **http://127.0.0.1:8088/** 进入控制台。配置、记忆与 Skills 保存在 `qwenpaw-data` 卷中；模型配置与 API Key 保存在 `qwenpaw-secrets` 卷中；备份归档保存在 `qwenpaw-backups` 卷中。传入 API Key 可在 `docker run` 时加 `-e DASHSCOPE_API_KEY=xxx` 或 `--env-file .env`。
 
+Docker 入口脚本默认将 `MALLOC_ARENA_MAX` 设为 `4`，以减少多线程场景下 glibc 保留的内存。如需调整，可在 `docker run` 时传入非空值，例如 `-e MALLOC_ARENA_MAX=8`。该参数限制的是内存分配区数量，而非总内存；减少内存保留可能会增加内存分配时的竞争。
+
 ---
 
 ## 方式四：AgentScope Platform（无需安装）
