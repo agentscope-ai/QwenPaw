@@ -15,6 +15,84 @@ from qwenpaw.app.channels.utils import (
     parse_data_url,
 )
 
+try:
+    from qwenpaw.utils.media_paths import (
+        comparison_path,
+        to_windows_extended_path,
+        windows_path_has_verbatim_component,
+    )
+except ImportError:
+    _WIN_RESERVED_NAMES = frozenset(
+        {
+            f"con",
+            f"prn",
+            f"aux",
+            f"nul",
+            *(f"com{idx}" for idx in range(1, 10)),
+            *(f"lpt{idx}" for idx in range(1, 10)),
+        },
+    )
+
+    def _strip_win_verbatim(value: str) -> str:
+        if value[:8].casefold() in (f"\\\\?\\unc\\", f"//?/unc/"):
+            prefix = f"\\\\" if value.startswith(f"\\\\") else f"//"
+            return f"{prefix}{value[8:]}"
+        if value.startswith((f"\\\\?\\", f"//?/")):
+            rest = value[4:]
+            if (
+                len(rest) >= 3
+                and rest[0].isalpha()
+                and rest[1] == f":"
+                and rest[2] in (f"\\", f"/")
+            ):
+                return rest
+        return value
+
+    def comparison_path(path):
+        raw = str(path)
+        stripped = _strip_win_verbatim(raw)
+        return type(path)(stripped) if stripped != raw else path
+
+    def to_windows_extended_path(path: str) -> str:
+        if not path or path.startswith((f"\\\\?\\", f"//?/")):
+            return path
+        if path.startswith(f"\\\\"):
+            return f"\\\\?\\UNC\\{path[2:]}"
+        if path.startswith(f"//"):
+            rest = path[2:].replace(f"/", f"\\")
+            return f"\\\\?\\UNC\\{rest}"
+        if (
+            len(path) >= 3
+            and path[0].isalpha()
+            and path[1] == f":"
+            and path[2] in (f"\\", f"/")
+        ):
+            normalized = path.replace(f"/", f"\\")
+            return f"\\\\?\\{normalized}"
+        return path
+
+    def windows_path_has_verbatim_component(path: str) -> bool:
+        if not path:
+            return False
+        body = _strip_win_verbatim(path).replace(f"\\", f"/")
+        skip = 0
+        if len(body) >= 3 and body[0].isalpha() and body[1:3] == f":/":
+            body = body[3:]
+        elif body.startswith(f"//"):
+            body = body[2:]
+            skip = 2
+        segs = [seg for seg in body.split(f"/") if seg]
+        for seg in segs[skip:]:
+            if seg in (f".", f".."):
+                continue
+            if seg.endswith((f".", f" ")):
+                return True
+            stem = seg.rstrip(f". ").split(f".", 1)[0].casefold()
+            if stem in _WIN_RESERVED_NAMES:
+                return True
+        return False
+
+
 from .errors import QQDeliveryError
 from .formatting import _media_path, _resolve_send_path
 
@@ -64,6 +142,20 @@ def _value(part, key):
     )
 
 
+def _resolve_existing_local_file(path):
+    """Return *path* (or Windows verbatim form) when it refers to a file."""
+    if os.name == f"nt" and windows_path_has_verbatim_component(path):
+        extended = to_windows_extended_path(path)
+        return extended if os.path.isfile(extended) else None
+    if os.path.isfile(path):
+        return path
+    if os.name == f"nt":
+        extended = to_windows_extended_path(path)
+        if extended != path and os.path.isfile(extended):
+            return extended
+    return None
+
+
 def _resolve_media_url_and_path(part):
     kind = _value(part, "type")
     kind = getattr(kind, "value", kind)
@@ -73,10 +165,11 @@ def _resolve_media_url_and_path(part):
         return None, None
     if raw.startswith("file://"):
         local = file_url_to_local_path(raw) or raw
-        return None, local if os.path.isfile(local) else None
+        return None, _resolve_existing_local_file(local)
     if raw.startswith(("http://", "https://")):
         return raw, None
-    return (None, raw) if os.path.isfile(raw) else (raw, None)
+    existing = _resolve_existing_local_file(raw)
+    return (None, existing) if existing else (raw, None)
 
 
 def _make_content_part(resolved_type, local_path, file_name):
@@ -107,12 +200,33 @@ class QQMedia:
         )
 
     def _safe_path(self, value, *, exists=True):
-        path = Path(value).expanduser().resolve()
-        if not path.is_relative_to(self.root):
-            raise QQDeliveryError("MEDIA_PATH_UNAUTHORIZED")
-        if exists and not path.is_file():
-            logger.warning(f"QQ local media file unavailable")
-            raise QQDeliveryError("MEDIA_FILE_NOT_FOUND")
+        raw_value = os.fspath(value)
+        if (
+            os.name == f"nt"
+            and isinstance(raw_value, str)
+            and windows_path_has_verbatim_component(raw_value)
+        ):
+            candidate = Path(to_windows_extended_path(raw_value))
+        else:
+            candidate = Path(value).expanduser()
+            if os.name == f"nt" and exists and not candidate.exists():
+                extended = Path(to_windows_extended_path(str(candidate)))
+                if extended != candidate and extended.exists():
+                    candidate = extended
+        path = candidate.resolve()
+        path_cmp = comparison_path(path)
+        root_cmp = comparison_path(self.root)
+        if not path_cmp.is_relative_to(root_cmp):
+            raise QQDeliveryError(f"MEDIA_PATH_UNAUTHORIZED")
+        if exists:
+            if not path.is_file() and os.name == f"nt":
+                anchored = self.root / path_cmp.relative_to(root_cmp)
+                extended = Path(to_windows_extended_path(str(anchored)))
+                if extended.is_file():
+                    path = extended
+            if not path.is_file():
+                logger.warning(f"QQ local media file unavailable")
+                raise QQDeliveryError(f"MEDIA_FILE_NOT_FOUND")
         return path
 
     def _read_file(self, value):

@@ -1,18 +1,43 @@
 # -*- coding: utf-8 -*-
-# flake8: noqa: E501
-# pylint: disable=line-too-long,too-many-return-statements
-import os
 import mimetypes
-import unicodedata
-from urllib.parse import unquote
+import os
 
+from agentscope.message import (
+    DataBlock,
+    TextBlock,
+    ToolResultState,
+    URLSource,
+)
 from agentscope.tool import ToolChunk
-from agentscope.message import ToolResultState
-from agentscope.message import TextBlock, DataBlock, URLSource
 
 from ...runtime.tool_registry import tool_descriptor
+from ...utils.media_paths import (
+    to_windows_extended_path,
+    windows_path_has_verbatim_component,
+)
 from ...utils.outbound_media import stage_outbound_file
-from .file_io import _resolve_file_path, _path_to_file_url
+from .file_io import _path_to_file_url, _resolve_file_path
+
+
+def _error_chunk(message: str) -> ToolChunk:
+    """Build a terminal error ``ToolChunk`` visible to the model/caller."""
+    return ToolChunk(
+        is_last=True,
+        state=ToolResultState.ERROR,
+        content=[TextBlock(text=message)],
+    )
+
+
+def _readable_local_path(path: str) -> str:
+    """Return a path readable on Windows (verbatim segments or long paths)."""
+    if os.name == f"nt" and path:
+        if windows_path_has_verbatim_component(path):
+            return to_windows_extended_path(path)
+        if not os.path.exists(path):
+            extended = to_windows_extended_path(path)
+            if extended != path and os.path.exists(extended):
+                return extended
+    return path
 
 
 @tool_descriptor(
@@ -29,65 +54,42 @@ from .file_io import _resolve_file_path, _path_to_file_url
 async def send_file_to_user(
     file_path: str,
 ) -> ToolChunk:
-    """Send a file to the user.
+    """Prepare a local file attachment for delivery to the user.
 
     Args:
         file_path (`str`):
-            Path to the file to send.
+            Exact literal path to the file to send.
 
     Returns:
         `ToolChunk`:
-            The tool response containing the file or an error message.
+            The tool response containing the staged attachment or an error.
     """
-
-    # Decode percent-encoded chars (model may pass URL-encoded paths from context)
-    # then normalize Unicode (macOS NFD vs NFC).
-    file_path = unquote(file_path)
-    file_path = os.path.expanduser(unicodedata.normalize("NFC", file_path))
-
-    # Join a relative path onto the primary project dir. NOT a containment
-    # check — access is gated by the governance rules and the guard chain
-    # (see ``_resolve_file_path``). The guard is only for malformed input
-    # that ``Path`` itself rejects (e.g. an embedded NUL byte).
     try:
-        file_path = _resolve_file_path(file_path)
-    except ValueError as e:
-        return ToolChunk(
-            is_last=True,
-            state=ToolResultState.SUCCESS,
-            content=[TextBlock(text=f"Error: {e}")],
+        resolved_path = _resolve_file_path(file_path)
+        check_path = _readable_local_path(resolved_path)
+        exists = os.path.exists(check_path)
+        is_file = os.path.isfile(check_path) if exists else False
+    except ValueError as exc:
+        return _error_chunk(f"Error: {exc}")
+
+    if not exists:
+        return _error_chunk(
+            f"Error: The file {resolved_path} does not exist.",
         )
 
-    if not os.path.exists(file_path):
-        return ToolChunk(
-            is_last=True,
-            state=ToolResultState.SUCCESS,
-            content=[
-                TextBlock(
-                    text=f"Error: The file {file_path} does not exist.",
-                ),
-            ],
-        )
-
-    if not os.path.isfile(file_path):
-        return ToolChunk(
-            is_last=True,
-            state=ToolResultState.SUCCESS,
-            content=[
-                TextBlock(
-                    text=f"Error: The path {file_path} is not a file.",
-                ),
-            ],
+    if not is_file:
+        return _error_chunk(
+            f"Error: The path {resolved_path} is not a file.",
         )
 
     # Detect MIME type
-    mime_type, _ = mimetypes.guess_type(file_path)
+    mime_type, _ = mimetypes.guess_type(resolved_path)
     if mime_type is None:
         # Default to application/octet-stream for unknown types
-        mime_type = "application/octet-stream"
+        mime_type = f"application/octet-stream"
 
     try:
-        snapshot = await stage_outbound_file(file_path)
+        snapshot = await stage_outbound_file(check_path)
         file_url = _path_to_file_url(str(snapshot))
 
         return ToolChunk(
@@ -99,19 +101,11 @@ async def send_file_to_user(
                         url=file_url,
                         media_type=mime_type,
                     ),
-                    name=os.path.basename(file_path),
+                    name=os.path.basename(resolved_path),
                 ),
-                TextBlock(text="File sent successfully."),
+                TextBlock(text=f"File prepared for delivery."),
             ],
         )
 
-    except Exception as e:
-        return ToolChunk(
-            is_last=True,
-            state=ToolResultState.SUCCESS,
-            content=[
-                TextBlock(
-                    text=f"Error: Send file failed due to \n{e}",
-                ),
-            ],
-        )
+    except Exception as exc:
+        return _error_chunk(f"Error: Send file failed due to \n{exc}")

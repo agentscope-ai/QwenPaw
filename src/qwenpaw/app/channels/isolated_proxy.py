@@ -70,6 +70,8 @@ from qwenpaw.utils.io_utils import (
     run_sync_io,
 )
 from qwenpaw.utils.outbound_media import update_outbound_media
+from ...constant import _normalize_resolved_path
+from ...utils.media_paths import strip_windows_verbatim_prefix
 from .base import BaseChannel
 from .process_supervisor import ChannelCallUnknown, ChannelProcess, LaunchSpec
 from .renderer import ChannelDisplayConfig
@@ -282,13 +284,25 @@ class IsolatedChannelProxy(BaseChannel):
             },
         )
         self._workspace_dir = (
-            Path(workspace_dir).expanduser().resolve()
+            _normalize_resolved_path(
+                Path(workspace_dir).expanduser().resolve(),
+            )
             if workspace_dir
             else None
         )
+        for key in (f"workspace_dir", f"media_dir"):
+            raw_dir = config.get(key)
+            if isinstance(raw_dir, str) and raw_dir:
+                config[key] = strip_windows_verbatim_prefix(
+                    raw_dir,
+                    preserve_long_paths=True,
+                )
         if self._workspace_dir:
-            config.setdefault("workspace_dir", str(self._workspace_dir))
-            config.setdefault("media_dir", str(self._workspace_dir / "media"))
+            config.setdefault(f"workspace_dir", str(self._workspace_dir))
+            config.setdefault(
+                f"media_dir",
+                str(self._workspace_dir / f"media"),
+            )
         self._launch_spec = replace(
             launch_spec,
             config=config,

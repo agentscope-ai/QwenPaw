@@ -20,7 +20,15 @@ import time
 import uuid
 
 from .io_utils import get_sync_path_lock, run_sync_io, write_json_atomic
-from .media_paths import local_media_path
+from .media_paths import (
+    comparison_path,
+    local_media_path,
+    strip_windows_verbatim_prefix,
+    to_windows_extended_path,
+    windows_path_has_verbatim_component,
+    windows_path_requires_verbatim,
+    windows_path_utf16_len,
+)
 
 OUTBOUND_MEDIA_TTL_SECONDS = 7 * 86400
 OUTBOUND_MEDIA_MAX_BYTES = 512 * 1024 * 1024
@@ -28,21 +36,62 @@ OUTBOUND_MEDIA_MAX_FILES = 256
 logger = logging.getLogger(__name__)
 
 
+def _normalize_fs_path(path: Path) -> Path:
+    """Strip short Windows verbatim prefixes while keeping required ones."""
+    if os.name != f"nt":
+        return path
+    raw = str(path)
+    normalized = strip_windows_verbatim_prefix(raw, preserve_long_paths=True)
+    return Path(normalized) if normalized != raw else path
+
+
+def _openable_path(path: Path) -> Path:
+    """Return a path usable for Windows I/O (long or verbatim names)."""
+    if os.name == f"nt":
+        raw = str(path)
+        if windows_path_has_verbatim_component(raw):
+            return Path(to_windows_extended_path(raw))
+        if not path.exists():
+            extended = Path(to_windows_extended_path(raw))
+            if extended != path and extended.exists():
+                return extended
+    return path
+
+
+def _win_io_dir_for_target(directory: Path, target: Path) -> Path:
+    """Return *directory* with Windows extended prefix if *target* needs it."""
+    if os.name == f"nt" and windows_path_requires_verbatim(str(target)):
+        return Path(to_windows_extended_path(str(directory)))
+    return directory
+
+
+def _abs_preserving_verbatim(local: str) -> Path:
+    """Build an absolute ``Path`` without stripping Windows trailing dots."""
+    candidate = Path(local)
+    if candidate.is_absolute():
+        return candidate
+    return candidate.absolute()
+
+
 def _root(workspace: Path, *, create: bool = False) -> Path:
-    workspace = workspace.resolve()
+    workspace = _normalize_fs_path(_openable_path(workspace).resolve())
     if create:
         workspace.mkdir(parents=True, exist_ok=True)
-    root = workspace / "media" / "outbound"
+    root = workspace / f"media" / f"outbound"
+    if os.name == f"nt" and windows_path_utf16_len(str(root)) >= 200:
+        # Leave room for <32-hex>/data/<filename> under Windows MAX_PATH.
+        root = Path(to_windows_extended_path(str(root)))
     for directory in (root.parent, root):
         if directory.is_symlink():
-            raise ValueError("Outbound media directory must not be a symlink")
+            raise ValueError(f"Outbound media directory must not be a symlink")
         if create:
             directory.mkdir(exist_ok=True)
     return root
 
 
 def _read_state(directory: Path) -> dict:
-    state_path = directory / ".state.json"
+    directory = _win_io_dir_for_target(directory, directory / f".state.json")
+    state_path = directory / f".state.json"
     if (
         not re.fullmatch(r"[0-9a-f]{32}", directory.name)
         or directory.is_symlink()
@@ -73,18 +122,49 @@ def _read_state(directory: Path) -> dict:
     return state
 
 
+def resolve_outbound_staging_dir(dir_path: Path | str) -> Path | None:
+    """Recover staged payload file for a legacy outbound directory path."""
+    candidate = _openable_path(Path(dir_path))
+    if candidate.is_symlink() or not candidate.is_dir():
+        return None
+    entry_dir = candidate.parent if candidate.name == f"data" else candidate
+    if (
+        entry_dir.is_symlink()
+        or not re.fullmatch(r"[0-9a-f]{32}", entry_dir.name)
+        or entry_dir.parent.name != f"outbound"
+        or entry_dir.parent.parent.name != f"media"
+    ):
+        return None
+    try:
+        state = _read_state(entry_dir)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    data_dir = entry_dir / f"data"
+    if os.name == f"nt" and windows_path_requires_verbatim(str(data_dir)):
+        data_dir = Path(to_windows_extended_path(str(data_dir)))
+    if data_dir.is_symlink():
+        return None
+    payload = data_dir / state[f"name"]
+    if os.name == f"nt" and windows_path_requires_verbatim(str(payload)):
+        payload = Path(to_windows_extended_path(str(payload)))
+    if payload.is_symlink() or not payload.is_file():
+        return None
+    return payload
+
+
 def _remove(directory: Path, name: str) -> None:
     # Remove only our known files, never recursively sweep workspace media.
-    if directory.is_symlink() or (directory / "data").is_symlink():
-        raise ValueError("Invalid outbound media directory")
+    directory = _win_io_dir_for_target(directory, directory / f"data" / name)
+    if directory.is_symlink() or (directory / f"data").is_symlink():
+        raise ValueError(f"Invalid outbound media directory")
     for path in (
-        directory / "data" / name,
-        directory / ".part",
-        directory / ".state.json",
+        directory / f"data" / name,
+        directory / f".part",
+        directory / f".state.json",
     ):
         path.unlink(missing_ok=True)
-    if (directory / "data").exists():
-        (directory / "data").rmdir()
+    if (directory / f"data").exists():
+        (directory / f"data").rmdir()
     directory.rmdir()
 
 
@@ -101,21 +181,30 @@ def _cleanup(root: Path) -> tuple[int, int]:
             continue
         try:
             state = _read_state(directory)
-            if (directory / "data").is_symlink():
-                raise ValueError("Invalid outbound media directory")
-            path = directory / "data" / state["name"]
+            entry_dir = _win_io_dir_for_target(
+                directory,
+                directory / f"data" / state[f"name"],
+            )
+            if (entry_dir / f"data").is_symlink():
+                raise ValueError(f"Invalid outbound media directory")
+            path = entry_dir / f"data" / state[f"name"]
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 continue
-            if not state["pending"] and state["expires_at"] <= time.time():
-                _remove(directory, state["name"])
+            if not state[f"pending"] and state[f"expires_at"] <= time.time():
+                _remove(entry_dir, state[f"name"])
                 continue
             total += info.st_size
             count += 1
         except (OSError, ValueError, KeyError, TypeError):
             # Corrupt state cannot establish that a pending send is settled.
             # Charge its files against admission without deleting anything.
-            for base, dirs, files in os.walk(directory, followlinks=False):
+            walk_dir = (
+                Path(to_windows_extended_path(str(directory)))
+                if os.name == f"nt"
+                else directory
+            )
+            for base, dirs, files in os.walk(walk_dir, followlinks=False):
                 dirs[:] = [
                     name
                     for name in dirs
@@ -131,7 +220,7 @@ def _cleanup(root: Path) -> tuple[int, int]:
 
 def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
     name = path.name
-    path = path.resolve(strict=True)
+    path = _openable_path(path).resolve(strict=True)
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise ValueError("Outbound media source must be a regular file")
@@ -148,8 +237,17 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
         ):
             raise ValueError("Outbound media source must be a regular file")
         resolved = path.resolve()
-        if resolved.is_relative_to(workspace.resolve()):
-            return resolved
+        workspace_resolved = _openable_path(workspace).resolve()
+        needs_verbatim_isolation = (
+            os.name == f"nt"
+            and windows_path_has_verbatim_component(str(resolved))
+        )
+        if not needs_verbatim_isolation and comparison_path(
+            resolved,
+        ).is_relative_to(
+            comparison_path(workspace_resolved),
+        ):
+            return _normalize_fs_path(resolved)
         root = _root(workspace, create=True)
         with get_sync_path_lock(root):
             total, count = _cleanup(root)
@@ -159,9 +257,13 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
             ):
                 raise ValueError("Outbound media storage quota exceeded")
             directory = root / uuid.uuid4().hex
+            directory = _win_io_dir_for_target(
+                directory,
+                directory / f"data" / name,
+            )
             directory.mkdir(mode=0o700)
             created.append(directory)
-            destination = directory / "data" / name
+            destination = directory / f"data" / name
             try:
                 (directory / "data").mkdir(mode=0o700)
                 size = 0
@@ -182,8 +284,9 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
                         "expires_at": time.time() + OUTBOUND_MEDIA_TTL_SECONDS,
                         "pending": [],
                     },
+                    retry_windows_replace=True,
                 )
-                return destination
+                return _normalize_fs_path(destination)
             except BaseException:
                 _remove(directory, name)
                 raise
@@ -218,40 +321,52 @@ def _update(
     pending: bool,
 ) -> None:
     root = _root(workspace)
+    root_cmp = comparison_path(root)
     with get_sync_path_lock(root):
         for part in parts:
-            kind = part.get("type")
-            locator = part.get("data" if kind == "audio" else f"{kind}_url")
+            kind = part.get(f"type")
+            locator = part.get(f"data" if kind == f"audio" else f"{kind}_url")
             if not isinstance(locator, str) or not (
                 local := local_media_path(locator)
             ):
                 continue
-            path = Path(local).absolute()
+            path_cmp = comparison_path(_abs_preserving_verbatim(local))
             # Merely seeing a local URL grants nothing. Only exact snapshot
             # locations with our metadata can acquire a lifecycle pin.
-            directory = path.parent.parent
+            directory_cmp = path_cmp.parent.parent
             if (
-                directory.parent != root
-                or path.parent.name != "data"
-                or path.is_symlink()
+                directory_cmp.parent != root_cmp
+                or path_cmp.parent.name != f"data"
             ):
                 continue
+            directory = root / directory_cmp.name
+            directory = _win_io_dir_for_target(
+                directory,
+                directory / f"data" / path_cmp.name,
+            )
+            path = directory / f"data" / path_cmp.name
+            if path.is_symlink():
+                continue
             if path.parent.is_symlink():
-                raise ValueError("Invalid outbound media directory")
+                raise ValueError(f"Invalid outbound media directory")
             try:
                 state = _read_state(directory)
             except FileNotFoundError:
                 continue
-            if path.name != state["name"]:
+            if path.name != state[f"name"]:
                 continue
-            pins = set(state["pending"])
+            pins = set(state[f"pending"])
             if pending:
                 pins.add(delivery_id)
             else:
                 pins.discard(delivery_id)
-                state["expires_at"] = time.time() + OUTBOUND_MEDIA_TTL_SECONDS
-            state["pending"] = sorted(pins)
-            write_json_atomic(directory / ".state.json", state)
+                state[f"expires_at"] = time.time() + OUTBOUND_MEDIA_TTL_SECONDS
+            state[f"pending"] = sorted(pins)
+            write_json_atomic(
+                directory / f".state.json",
+                state,
+                retry_windows_replace=True,
+            )
 
 
 async def update_outbound_media(
@@ -262,49 +377,50 @@ async def update_outbound_media(
     pending: bool,
 ) -> None:
     """Pin before IPC, or release after a definitive platform outcome."""
-    if workspace_dir is not None:
-        root = Path(workspace_dir).absolute() / "media" / "outbound"
-        candidates = []
-        pending_parts = list(content_parts)
-        while pending_parts:
-            part = pending_parts.pop()
-            if part.get("type") == "tool_result" and isinstance(
-                part.get("output"),
-                list,
-            ):
-                pending_parts.extend(part["output"])
-            kind = part.get("type")
-            locator = part.get("data" if kind == "audio" else f"{kind}_url")
-            if not isinstance(locator, str) or not (
-                local := local_media_path(locator)
-            ):
-                continue
-            path = Path(local).absolute()
-            if (
-                path.parent.name == "data"
-                and path.parent.parent.parent == root
-                and re.fullmatch(r"[0-9a-f]{32}", path.parent.parent.name)
-            ):
-                candidates.append(part)
-        if not candidates:
-            return
-        try:
-            await run_sync_io(
-                _update,
-                Path(workspace_dir),
-                candidates,
-                delivery_id,
-                pending,
-            )
-        except (OSError, ValueError, KeyError, TypeError):
-            if pending:
-                raise
-            # Settlement bookkeeping cannot turn an acknowledged upload into
-            # a failure (and an unsafe duplicate retry). Keep its durable pin.
-            logger.warning(
-                "Could not release outbound media delivery pin",
-                exc_info=True,
-            )
+    if workspace_dir is None:
+        return
+    candidates = []
+    pending_parts = list(content_parts)
+    while pending_parts:
+        part = pending_parts.pop()
+        if part.get(f"type") == f"tool_result" and isinstance(
+            part.get(f"output"),
+            list,
+        ):
+            pending_parts.extend(part[f"output"])
+        kind = part.get(f"type")
+        locator = part.get(f"data" if kind == f"audio" else f"{kind}_url")
+        if not isinstance(locator, str) or not (
+            local := local_media_path(locator)
+        ):
+            continue
+        path_cmp = comparison_path(_abs_preserving_verbatim(local))
+        if (
+            path_cmp.parent.name == f"data"
+            and re.fullmatch(r"[0-9a-f]{32}", path_cmp.parent.parent.name)
+            and path_cmp.parent.parent.parent.name == f"outbound"
+            and path_cmp.parent.parent.parent.parent.name == f"media"
+        ):
+            candidates.append(part)
+    if not candidates:
+        return
+    try:
+        await run_sync_io(
+            _update,
+            Path(workspace_dir),
+            candidates,
+            delivery_id,
+            pending,
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        if pending:
+            raise
+        # Settlement bookkeeping cannot turn an acknowledged upload into
+        # a failure (and an unsafe duplicate retry). Keep its durable pin.
+        logger.warning(
+            "Could not release outbound media delivery pin",
+            exc_info=True,
+        )
 
 
 async def cleanup_outbound_media(workspace_dir: Path | str) -> None:

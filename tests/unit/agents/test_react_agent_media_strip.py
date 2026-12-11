@@ -1044,7 +1044,9 @@ async def test_generic_400_with_historical_tool_video_recovers_each_turn(
         else:
             assert "Video loaded: history.mp4" in tool_results["view_video"]
         assert "attachment.zip" in tool_results["send_file_to_user"]
-        assert "File sent successfully." in tool_results["send_file_to_user"]
+        assert (
+            f"File prepared for delivery." in tool_results["send_file_to_user"]
+        )
     for key in ("rejects_video", "rejects_audio", "rejects_media"):
         assert not session.cache.get("test:video", key, False)
     assert not agent.formatter._qwenpaw_force_strip_media

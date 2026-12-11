@@ -33,6 +33,7 @@ from .registry import get_channel_registry
 from .unified_queue_manager import EnqueueResult, UnifiedQueueManager
 from .wechat_auth_custody import release_wechat_auth, reserve_wechat_auth
 from ...config import get_available_channels
+from ...constant import _normalize_resolved_path
 
 if TYPE_CHECKING:
     from ...config.config import Config
@@ -246,7 +247,9 @@ class _ChannelStartContext:
             row.description_record if row else None,
             row.runtime_settings if row else None,
             deepcopy(row.runtime_settings) if row else None,
-            Path(directory).expanduser().resolve() if directory else None,
+            _normalize_resolved_path(Path(directory).expanduser().resolve())
+            if directory
+            else None,
             constant.WORKING_DIR,
             Path.cwd(),
             dict(os.environ),
@@ -341,7 +344,10 @@ class _ChannelStartContext:
                 and manager._workspace is not self.workspace_binding[0]
             )
             or directory is None
-            or Path(directory).expanduser().resolve() != self.workspace_dir
+            or _normalize_resolved_path(
+                Path(directory).expanduser().resolve(),
+            )
+            != self.workspace_dir
             or constant.WORKING_DIR != self.state_root
             or (
                 self.prepared is not None

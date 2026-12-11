@@ -21,6 +21,13 @@ from typing import AsyncIterator, List, Optional, Tuple
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from ...utils.media_paths import (
+    normalize_windows_verbatim_file_url,
+    strip_windows_verbatim_prefix,
+    to_windows_extended_path,
+    windows_path_has_verbatim_component,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_DATA_URL_MAX_BYTES = 50 * 1024 * 1024
@@ -402,6 +409,13 @@ def split_text(text: str, max_len: int = 3000) -> List[str]:
     return buf.finalize()
 
 
+def _preserve_windows_verbatim_path(path: str) -> str:
+    """Restore ``\\\\?\\`` when a Windows path has verbatim-only segments."""
+    if os.name == f"nt" and windows_path_has_verbatim_component(path):
+        return to_windows_extended_path(path)
+    return path
+
+
 def file_url_to_local_path(url: str) -> Optional[str]:
     """Convert file:// URL or plain local path to local path string.
 
@@ -416,34 +430,44 @@ def file_url_to_local_path(url: str) -> Optional[str]:
     """
     if not url or not isinstance(url, str):
         return None
-    s = url.strip()
+    left_trimmed = url.lstrip()
+    if left_trimmed.startswith((f"\\\\?\\", f"//?/")):
+        s = left_trimmed.rstrip(f"\r\n\t")
+        s = strip_windows_verbatim_prefix(s, preserve_long_paths=True)
+    else:
+        s = url.strip()
+        s = normalize_windows_verbatim_file_url(s)
     if not s:
         return None
     parsed = urlparse(s)
     if parsed.scheme == "file":
         path = url2pathname(parsed.path)
-        if not path and parsed.netloc:
+        is_localhost = parsed.netloc.lower() == f"localhost"
+        if not path and parsed.netloc and not is_localhost:
             path = url2pathname(parsed.netloc.replace("\\", "/"))
         elif (
-            path and parsed.netloc and _is_windows_drive(netloc=parsed.netloc)
+            path
+            and parsed.netloc
+            and not is_localhost
+            and _is_windows_drive(netloc=parsed.netloc)
         ):
             # netloc may be "C:" (new format) or "C" (legacy format)
             drive = (
                 parsed.netloc if ":" in parsed.netloc else f"{parsed.netloc}:"
             )
             path = f"{drive}{path}"
-        elif path and parsed.netloc and os.name == "nt":
+        elif path and parsed.netloc and not is_localhost and os.name == "nt":
             # UNC: file://server/share/… → \\server\share\…
             path = f"\\\\{parsed.netloc}{path}"
-        return path if path else None
+        return _preserve_windows_verbatim_path(path) if path else None
     if parsed.scheme in ("http", "https"):
         return None
     if not parsed.scheme:
-        return s
+        return _preserve_windows_verbatim_path(s)
     if (
         os.name == "nt"
         and len(parsed.scheme) == 1
-        and parsed.path.startswith("\\")
+        and parsed.path.startswith((f"\\", f"/"))
     ):
-        return s
+        return _preserve_windows_verbatim_path(s)
     return None

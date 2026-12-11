@@ -30,27 +30,55 @@ from ...utils.io_utils import (
     run_sync_io,
     write_text_atomic_async,
 )
+from ...utils.media_paths import (
+    encode_local_path_for_file_url,
+    strip_windows_verbatim_prefix,
+    windows_path_has_verbatim_component,
+)
 
 _USER_FILE_MODE = 0o644
 
 
 def _path_to_file_url(path: str) -> str:
-    """Convert a local file path to a ``file://`` URL.
+    """Convert a raw local filesystem path to a ``file://`` URL.
 
-    Does NOT percent-encode non-ASCII characters because agentscope's
-    DashScope formatter extracts the local path from the URL without
-    ``unquote()``, causing ``FileNotFoundError`` for files with
-    non-ASCII names (e.g. Chinese characters).
+    Strips Windows verbatim drive/UNC prefixes and escapes URI-structural
+    characters (``%``, ``#``, ``?``, trailing spaces) while preserving exact
+    verbatim segments (such as trailing dots) without calling Win32
+    ``os.path.abspath`` on already-absolute verbatim paths. Raises
+    ``ValueError`` for non-drive/non-UNC Windows device paths that cannot be
+    represented as a standard ``file://`` URI.
     """
-    abs_path = os.path.abspath(path)
-    if os.name == "nt":
-        abs_path = abs_path.replace("\\", "/")
+    was_verbatim = path.startswith((f"\\\\?\\", f"//?/"))
+    cleaned = strip_windows_verbatim_prefix(path)
+    if cleaned.startswith((f"\\\\?\\", f"//?/", f"\\\\.\\", f"//./")):
+        raise ValueError(
+            f"Windows device path cannot be represented as a file URL: {path}",
+        )
+    if os.name == f"nt":
+        is_abs_win = (
+            len(cleaned) >= 3
+            and cleaned[0].isalpha()
+            and cleaned[1] == f":"
+            and cleaned[2] in (f"\\", f"/")
+        ) or cleaned.startswith((f"\\\\", f"//"))
+        if was_verbatim or (
+            is_abs_win and windows_path_has_verbatim_component(cleaned)
+        ):
+            abs_path = cleaned.replace(f"\\", f"/")
+        else:
+            abs_path = strip_windows_verbatim_prefix(
+                os.path.abspath(cleaned),
+            ).replace(f"\\", f"/")
+    else:
+        abs_path = strip_windows_verbatim_prefix(os.path.abspath(cleaned))
+    encoded = encode_local_path_for_file_url(abs_path)
 
-    if os.name == "nt":
-        if abs_path.startswith("//"):
-            return f"file:{abs_path}"
-        return f"file:///{abs_path}"
-    return f"file://{abs_path}"
+    if os.name == f"nt":
+        if encoded.startswith(f"//"):
+            return f"file:{encoded}"
+        return f"file:///{encoded}"
+    return f"file://{encoded}"
 
 
 def _effective_project_roots() -> list[Path]:
