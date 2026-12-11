@@ -17,7 +17,7 @@ import { useOsIcons } from "./osIconStore";
 import { useOsRoute } from "./osRouteStore";
 import { useOsDock } from "./osDockStore";
 import { appsBySource } from "./osAppRegistry";
-import { removePluginRuntime } from "../plugins/pluginRuntimeCleanup";
+import { unloadPluginRuntime } from "../plugins/usePluginLoader";
 
 /** Purge desktop state for the given app route ids (confirmed removals). */
 export function purgeAppState(routeIds: Iterable<string>): void {
@@ -41,7 +41,12 @@ export function purgePluginAppState(source: string): void {
 /** Remove a confirmed PawApp from persisted OS state and live routes. */
 export function removePluginAppState(source: string): void {
   purgePluginAppState(source);
-  removePluginRuntime(source);
+  // The desktop's own uninstall entry (App Store, App Center, desktop context
+  // menu) reaches this function directly. It has to run the loader's teardown,
+  // not just drop the registrations: a startup load may have already fetched
+  // this app's entry, and only the generation bump stops it from running after
+  // the backend confirmed the uninstall.
+  unloadPluginRuntime(source);
 }
 
 /** Purge one deleted agent's Space layout after a confirmed deletion. */
