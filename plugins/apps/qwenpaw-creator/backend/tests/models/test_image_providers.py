@@ -775,3 +775,109 @@ def test_minimax_decode_url_base64_and_base_resp(monkeypatch) -> None:
                 },
             ),
         )
+
+
+# ── AgentScope model proxy ───────────────────────────────────────────────────
+
+
+class _TimeoutCapturingClient(_CapturingClient):
+    async def post(
+        self,
+        url,
+        headers=None,
+        json=None,
+        data=None,
+        files=None,
+        **kwargs,
+    ):
+        self._captured["timeout"] = kwargs.get("timeout")
+        return await super().post(
+            url,
+            headers=headers,
+            json=json,
+            data=data,
+            files=files,
+        )
+
+
+def test_agentscope_reference_uploads_through_the_proxy(monkeypatch) -> None:
+    captured: dict = {}
+
+    async def proxy_upload(
+        content,
+        filename,
+        *,
+        api_key,
+        model_name,
+        base_url,
+        protocol="",
+        media_type="",
+    ):
+        captured.update(
+            content=content,
+            filename=filename,
+            api_key=api_key,
+            base_url=base_url,
+            protocol=protocol,
+        )
+        return "https://platform.agentscope.io/media/ref.png"
+
+    _stub_reference_reading(monkeypatch, dashscope_provider)
+    monkeypatch.setattr(
+        dashscope_provider,
+        "upload_reference_bytes_for_provider",
+        proxy_upload,
+    )
+    model = _model(
+        DashScopeImageModel,
+        "qwen-image-3.0",
+        "https://platform.agentscope.io/v1",
+    )
+
+    resolved = asyncio.run(
+        model._public_reference_url("/generated/ref.png"),
+    )
+
+    assert resolved == "https://platform.agentscope.io/media/ref.png"
+    assert captured["filename"] == "ref.png"
+    assert captured["api_key"] == "k"
+    assert captured["base_url"] == "https://platform.agentscope.io/v1"
+
+
+def test_agentscope_image_request_is_synchronous_and_skips_oss_resolve() -> (
+    None
+):
+    captured: dict = {}
+    model = _model(
+        DashScopeImageModel,
+        "qwen-image-3.0",
+        "https://platform.agentscope.io/v1",
+    )
+
+    asyncio.run(
+        model._request(_TimeoutCapturingClient(captured), "a cat", "1:1", []),
+    )
+
+    assert captured["url"] == (
+        "https://platform.agentscope.io/v1/services/aigc/"
+        "multimodal-generation/generation"
+    )
+    assert "X-DashScope-Async" not in captured["headers"]
+    assert "X-DashScope-OssResourceResolve" not in captured["headers"]
+    assert captured["timeout"] == model.timeout
+
+
+def test_bailian_image_request_keeps_async_and_resolve_headers() -> None:
+    captured: dict = {}
+    model = _model(
+        DashScopeImageModel,
+        "qwen-image-2.0-pro",
+        "https://dashscope.aliyuncs.com/api/v1",
+    )
+
+    asyncio.run(
+        model._request(_TimeoutCapturingClient(captured), "a cat", "1:1", []),
+    )
+
+    assert captured["headers"]["X-DashScope-Async"] == "enable"
+    assert captured["headers"]["X-DashScope-OssResourceResolve"] == "enable"

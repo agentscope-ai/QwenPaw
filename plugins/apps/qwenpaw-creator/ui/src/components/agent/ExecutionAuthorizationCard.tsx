@@ -62,6 +62,155 @@ export function authorizationApprovalPayload(
   };
 }
 
+/**
+ * Prompt fields the backend re-reads when an approval carries a project ETag
+ * (`saved_authorization_prompt`). Operations outside this map have no stored
+ * prompt to bind, so their approvals stay on the legacy transport.
+ */
+const SAVED_PROMPT_FIELDS: Record<
+  string,
+  "storyboard_prompt" | "video_prompt"
+> = {
+  image_generation: "storyboard_prompt",
+  r2v_generation: "video_prompt",
+};
+
+/**
+ * The stored prompt pointer the backend will resolve for this approval.
+ * `undefined` means the operation is not prompt-bound; `null` means it is
+ * prompt-bound but the card cannot name the exact field (must fail closed).
+ */
+export function authorizationSavedPromptPointer(
+  authorization: ExecutionAuthorizationView,
+  project: ProjectDocument | null | undefined,
+): string | null | undefined {
+  if (authorizationCheckpointPhase(authorization)) return undefined;
+  const operation =
+    typeof authorization.scope.operation === "string"
+      ? authorization.scope.operation.toLowerCase()
+      : "";
+  const field = SAVED_PROMPT_FIELDS[operation];
+  if (!field) return undefined;
+  const targetRef = authorization.targetRef ?? "";
+  if (targetRef.startsWith("element:")) {
+    const elementId = targetRef.slice("element:".length);
+    // Mirror the backend: the first timeline owning the element wins. A
+    // snapshot-only owner has no prompt the card could display.
+    const owner = Object.entries(project?.timelines?.items ?? {}).find(
+      ([, timeline]) => timeline?.elements_by_id?.[elementId] !== undefined,
+    )?.[0];
+    return owner && !owner.startsWith("snapshot:")
+      ? projectJsonPointer(
+          "timelines",
+          "items",
+          owner,
+          "elements_by_id",
+          elementId,
+          "creation",
+          field,
+        )
+      : null;
+  }
+  if (targetRef.startsWith("asset:") && operation === "image_generation") {
+    const entityId = targetRef.slice("asset:".length);
+    const entity = project?.visual?.entities?.items?.[entityId];
+    if (!entity) return null;
+    if (entity.variants.order.length === 0) {
+      // No persisted variants is a supported target, not a stale one: the
+      // backend _variant_for() returns None before reading any selector and
+      // generates from the request's explicit prompt, so the approval stays
+      // token-bound instead of failing closed.
+      return undefined;
+    }
+    const parameters = authorization.scope.parameters;
+    const requested =
+      parameters && typeof parameters === "object" && !Array.isArray(parameters)
+        ? (parameters as Record<string, unknown>)
+        : null;
+    const requestedVariant = requested?.variantId ?? null;
+    const requestedIndex = requested?.promptIndex ?? null;
+    // Mirror the backend _variant_for(): variantId and promptIndex are
+    // mutually exclusive, a valid index selects order[index] (ints and
+    // digit strings only; bools are rejected), and a single stored variant
+    // is picked only when the request names none. An explicit variantId
+    // wins even when stale. Ambiguous or unparseable selectors fail closed.
+    const parsedIndex =
+      typeof requestedIndex === "number" && Number.isFinite(requestedIndex)
+        ? Math.trunc(requestedIndex)
+        : typeof requestedIndex === "string" &&
+          /^[+-]?\d+$/.test(requestedIndex.trim())
+        ? Number(requestedIndex.trim())
+        : null;
+    let variantId: string | null = null;
+    if (typeof requestedVariant === "string" && requestedVariant) {
+      variantId = requestedIndex === null ? requestedVariant : null;
+    } else if (requestedIndex !== null) {
+      variantId =
+        parsedIndex !== null &&
+        parsedIndex >= 0 &&
+        parsedIndex < entity.variants.order.length
+          ? entity.variants.order[parsedIndex]
+          : null;
+    } else if (entity.variants.order.length === 1) {
+      variantId = entity.variants.order[0];
+    }
+    if (!variantId) return null;
+    if (!entity.variants.items[variantId]) return null;
+    return projectJsonPointer(
+      "visual",
+      "entities",
+      "items",
+      entityId,
+      "variants",
+      "items",
+      variantId,
+      "prompt",
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Bind an approval to the snapshot the card is currently showing. Prompt-bound
+ * and WorkGraph approvals must fail closed when that snapshot moved (or when a
+ * prompt-bound target has no resolvable pointer); callers surface the warning
+ * instead of approving stale generation input.
+ */
+export function authorizationApprovalForSnapshot(
+  authorization: ExecutionAuthorizationView,
+  project: ProjectDocument | null | undefined,
+  projectId: string | null,
+  snapshot: {
+    projectId: string | null;
+    project: ProjectDocument | null;
+    etag: string | null;
+  },
+): ExecutionAuthorizationApproval | null {
+  const payload = authorizationApprovalPayload(authorization);
+  const promptPointer = authorizationSavedPromptPointer(authorization, project);
+  if (promptPointer === null) return null;
+  const workGraph = authorization.scope.workGraph;
+  const graphBound =
+    Boolean(workGraph) &&
+    typeof workGraph === "object" &&
+    !Array.isArray(workGraph);
+  if (promptPointer !== undefined || graphBound) {
+    if (
+      !projectId ||
+      snapshot.projectId !== projectId ||
+      snapshot.project !== project ||
+      !snapshot.etag
+    ) {
+      return null;
+    }
+    payload.projectEtag = snapshot.etag;
+    // A WorkGraph approval rebinds the graph instead of the saved prompt; the
+    // backend ignores promptPointer on that branch.
+    if (promptPointer && !graphBound) payload.promptPointer = promptPointer;
+  }
+  return payload;
+}
+
 const AUTHORIZATION_OPERATIONS = new Set([
   "image_generation",
   "r2v_generation",
@@ -323,9 +472,12 @@ export function authorizationJumpTarget(
 export default function ExecutionAuthorizationCard({
   authorization,
   project,
+  locked = false,
 }: {
   authorization: ExecutionAuthorizationView;
   project?: ProjectDocument | null;
+  /** A batch owns this card's decisions; edit/approve/cancel are disabled. */
+  locked?: boolean;
 }) {
   const { t } = useTranslation();
   const approve = useExecutionAuthorizationStore((state) => state.approve);
@@ -380,11 +532,15 @@ export default function ExecutionAuthorizationCard({
   const checkpoint = authorizationCheckpointPhase(authorization);
   const jumpTarget = authorizationJumpTarget(authorization, project);
 
-  // Inline prompt editing applies only to production confirmations that target
-  // a concrete prompt field (element storyboard/video prompt or variant
-  // prompt). Checkpoints have no prompt field and keep their own upstream
-  // editing surfaces (e.g. the blueprint script panel).
-  const promptField = checkpoint ? undefined : jumpTarget?.field;
+  // Edit exactly the field the approval binds: the backend re-reads the saved
+  // prompt, so editing any other field would be silently dropped. Checkpoints
+  // have no prompt field and keep their own upstream editing surfaces (e.g.
+  // the blueprint script panel).
+  const savedPromptPointer = checkpoint
+    ? undefined
+    : authorizationSavedPromptPointer(authorization, project);
+  const promptField =
+    typeof savedPromptPointer === "string" ? savedPromptPointer : undefined;
   const promptEditable = Boolean(promptField && project);
   const promptRead =
     promptField && project ? readProjectPointer(project, promptField) : null;
@@ -399,6 +555,7 @@ export default function ExecutionAuthorizationCard({
       editBaseline?.value !== promptRead?.value);
 
   const startEditPrompt = () => {
+    if (locked) return;
     setDraft(promptText);
     setEditBaseline(promptRead);
     setEditing(true);
@@ -409,7 +566,7 @@ export default function ExecutionAuthorizationCard({
     setDraft("");
   };
   const savePrompt = async () => {
-    if (!projectId || !promptField || !editBaseline) return;
+    if (locked || !projectId || !promptField || !editBaseline) return;
     setSaving(true);
     try {
       await patchProject(projectId, [
@@ -462,28 +619,19 @@ export default function ExecutionAuthorizationCard({
   };
 
   const continueRun = async () => {
-    if (promptDirty || promptChanged || saving || patching || busy) return;
+    if (locked || promptDirty || promptChanged || saving || patching || busy)
+      return;
     setBusy(true);
     try {
-      const payload = authorizationApprovalPayload(authorization);
-      const snapshot = useProjectSnapshotStore.getState();
-      const workGraph = authorization.scope.workGraph;
-      if (
-        promptField ||
-        (workGraph &&
-          typeof workGraph === "object" &&
-          !Array.isArray(workGraph))
-      ) {
-        if (
-          snapshot.projectId !== projectId ||
-          snapshot.project !== project ||
-          !snapshot.etag
-        ) {
-          message.warning(t("executionAuth.promptChanged"));
-          return;
-        }
-        payload.projectEtag = snapshot.etag;
-        if (promptField && !workGraph) payload.promptPointer = promptField;
+      const payload = authorizationApprovalForSnapshot(
+        authorization,
+        project,
+        projectId,
+        useProjectSnapshotStore.getState(),
+      );
+      if (!payload) {
+        message.warning(t("executionAuth.approvalTargetChanged"));
+        return;
       }
       await approve(authorization.id, payload);
       message.success(
@@ -530,6 +678,7 @@ export default function ExecutionAuthorizationCard({
     }
   };
   const cancelRun = async () => {
+    if (locked) return;
     setBusy(true);
     try {
       await decline(authorization.id, authorization.authorizationToken);
@@ -550,6 +699,17 @@ export default function ExecutionAuthorizationCard({
   return (
     <article
       data-execution-authorization-card={authorization.id}
+      data-execution-authorization-ready={
+        locked ||
+        busy ||
+        saving ||
+        patching ||
+        promptDirty ||
+        promptChanged ||
+        blockedByReview
+          ? "false"
+          : "true"
+      }
       className="rounded-xl border border-[var(--color-warning)]/50 bg-[var(--color-warning-soft)]/40 p-2.5"
     >
       {!checkpoint && (
@@ -595,7 +755,7 @@ export default function ExecutionAuthorizationCard({
             {promptEditable && !editing && (
               <button
                 type="button"
-                disabled={busy || saving || patching}
+                disabled={locked || busy || saving || patching}
                 onClick={startEditPrompt}
                 aria-label={t("executionAuth.editPrompt")}
                 title={t("executionAuth.editPrompt")}
@@ -649,7 +809,7 @@ export default function ExecutionAuthorizationCard({
           <textarea
             value={draft}
             rows={4}
-            disabled={busy || saving || patching}
+            disabled={locked || busy || saving || patching}
             onChange={(event) => setDraft(event.target.value)}
             className="w-full resize-y rounded-md border border-[var(--color-border)] bg-[var(--color-bg-primary)] p-1.5 text-[11px] leading-4 text-[var(--color-text-primary)] focus:border-[var(--color-accent)] focus:outline-none"
           />
@@ -663,7 +823,7 @@ export default function ExecutionAuthorizationCard({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={!promptDirty || busy || saving || patching}
+              disabled={locked || !promptDirty || busy || saving || patching}
               onClick={() => void savePrompt()}
               className={BUTTON_PRIMARY}
             >
@@ -671,7 +831,7 @@ export default function ExecutionAuthorizationCard({
             </button>
             <button
               type="button"
-              disabled={busy || saving || patching}
+              disabled={locked || busy || saving || patching}
               onClick={cancelEditPrompt}
               className={BUTTON_GHOST}
             >
@@ -731,6 +891,7 @@ export default function ExecutionAuthorizationCard({
         <button
           type="button"
           disabled={
+            locked ||
             busy ||
             saving ||
             patching ||
@@ -751,7 +912,7 @@ export default function ExecutionAuthorizationCard({
         </button>
         <button
           type="button"
-          disabled={busy || saving || patching}
+          disabled={locked || busy || saving || patching}
           onClick={() => void cancelRun()}
           className={`flex-1 ${BUTTON_GHOST}`}
         >

@@ -16,6 +16,7 @@ import {
   ChevronRight,
   Layers,
   List,
+  PlayCircle,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -24,14 +25,20 @@ import type {
   ProjectDocument,
 } from "@/contracts/creator";
 import { useAgentDockUiStore } from "@/store/agentDockUiStore";
-import { useExecutionAuthorizationStore } from "@/store/executionAuthorizationStore";
+import {
+  authorizationDecisionInFlight,
+  useExecutionAuthorizationStore,
+} from "@/store/executionAuthorizationStore";
 import { useFileProjectReviewStore } from "@/store/fileProjectReviewStore";
 import { useProjectSnapshotStore } from "@/store/projectSnapshotStore";
 import { useDecisionFocusStore } from "@/store/decisionFocusStore";
 import { creatorTargetLabel } from "@/lib/creatorPresentation";
 import { showBackendFeedback } from "@/lib/creatorFeedback";
 import { pendingUserReviewOperations } from "@/lib/fileProjectReviewDecisions";
-import ExecutionAuthorizationCard from "./ExecutionAuthorizationCard";
+import { CreatorHttpError } from "@/api/creator/client";
+import ExecutionAuthorizationCard, {
+  authorizationApprovalForSnapshot,
+} from "./ExecutionAuthorizationCard";
 import FileProjectReviewPanel, {
   reviewPendingUnits,
   reviewTrayLabel,
@@ -121,6 +128,9 @@ function DecisionTray({ projectId }: { projectId: string }) {
     (state) => state.projectId,
   );
   const authError = useExecutionAuthorizationStore((state) => state.error);
+  const approveAuthorization = useExecutionAuthorizationStore(
+    (state) => state.approve,
+  );
   const fileReviews =
     useFileProjectReviewStore((state) =>
       state.projectId === projectId ? state.reviews : null,
@@ -227,6 +237,8 @@ function DecisionTray({ projectId }: { projectId: string }) {
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [flash, setFlash] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  // State flips one render later; double clicks must hit a synchronous guard.
+  const batchBusyRef = useRef(false);
   const previousAuthCount = useRef(0);
   const firstAuthKey = items.find((item) => item.kind === "auth")?.key ?? null;
   // One timer owns the flash state: effect cleanup must not cancel a running
@@ -392,10 +404,132 @@ function DecisionTray({ projectId }: { projectId: string }) {
       <ExecutionAuthorizationCard
         authorization={item.authorization}
         project={project}
+        locked={batchBusy}
       />
     ) : (
       <FileProjectReviewPanel projectId={projectId} review={item.review} />
     );
+
+  const approveAllAuthorizations = async () => {
+    if (batchBusyRef.current) return;
+    if (
+      authorizationDecisionInFlight() ||
+      useProjectSnapshotStore.getState().patching ||
+      sectionRef.current?.querySelector(
+        '[data-execution-authorization-ready="false"]',
+      )
+    ) {
+      message.warning(t("decisionTray.finishPendingFirst"));
+      return;
+    }
+    batchBusyRef.current = true;
+    setBatchBusy(true);
+    const batchProjectId = projectId;
+    let approved = 0;
+    let haltReason: string | null = null;
+    const failures: string[] = [];
+    try {
+      for (const authorization of pendingAuths) {
+        const snapshot = useProjectSnapshotStore.getState();
+        // The confirmation store must still own the project this batch started
+        // on; a reset (logout) or switch makes every remaining approval stale.
+        if (
+          useExecutionAuthorizationStore.getState().projectId !==
+            batchProjectId ||
+          (snapshot.projectId !== null && snapshot.projectId !== batchProjectId)
+        ) {
+          haltReason = t("decisionTray.batchProjectChanged");
+          break;
+        }
+        if (snapshot.patching) {
+          haltReason = t("decisionTray.finishPendingFirst");
+          break;
+        }
+        const payload = authorizationApprovalForSnapshot(
+          authorization,
+          project,
+          batchProjectId,
+          snapshot,
+        );
+        if (!payload) {
+          failures.push(t("decisionTray.batchSnapshotChanged"));
+          continue;
+        }
+        try {
+          await approveAuthorization(authorization.id, payload);
+          approved += 1;
+        } catch (error) {
+          if (error instanceof CreatorHttpError && error.status === 409) {
+            const details = error.details ?? {};
+            const blocker =
+              typeof details.blocker === "string" ? details.blocker : "";
+            if (blocker === "WAITING_REVIEW") {
+              // Re-check ownership after the await: a late blocker from a
+              // batch started before a project switch must not write focus
+              // state or poll the old project, or ensureProject inside
+              // pollOnce would drag the visible page back to it.
+              const latest = useProjectSnapshotStore.getState();
+              if (
+                useExecutionAuthorizationStore.getState().projectId !==
+                  batchProjectId ||
+                (latest.projectId !== null &&
+                  latest.projectId !== batchProjectId)
+              ) {
+                haltReason = t("decisionTray.batchProjectChanged");
+                break;
+              }
+              const reviewIds = Array.isArray(details.blockingReviewIds)
+                ? details.blockingReviewIds.filter(
+                    (value): value is string => typeof value === "string",
+                  )
+                : [];
+              useDecisionFocusStore.getState().noteBlockingReviews(reviewIds);
+              void useProjectSnapshotStore.getState().pollOnce(batchProjectId);
+              // Review-blocked items need the review done first; carrying on
+              // would only repeat the same 409 for the rest of the batch.
+              haltReason = error.userMessage;
+              break;
+            }
+          }
+          failures.push(
+            error instanceof Error ? error.message : t("agent.executionFailed"),
+          );
+        }
+      }
+      if (haltReason) {
+        showBackendFeedback(
+          "warning",
+          failures.length
+            ? t("decisionTray.batchHaltedWithFailures", {
+                approved,
+                failed: failures.length,
+                reason: haltReason,
+              })
+            : t("decisionTray.batchHalted", { approved, reason: haltReason }),
+          t("decisionTray.batchHaltedTitle"),
+        );
+      } else if (failures.length === 0) {
+        message.success(t("decisionTray.allProductionConfirmed"), 4);
+      } else {
+        showBackendFeedback(
+          "warning",
+          t("decisionTray.batchPartialConfirmed", {
+            approved,
+            failed: failures.length,
+            reason: failures[0],
+          }),
+          t(
+            approved === 0
+              ? "decisionTray.batchConfirmedNoneTitle"
+              : "decisionTray.batchPartialConfirmedTitle",
+          ),
+        );
+      }
+    } finally {
+      batchBusyRef.current = false;
+      setBatchBusy(false);
+    }
+  };
 
   return (
     <section
@@ -490,48 +624,67 @@ function DecisionTray({ projectId }: { projectId: string }) {
               {t("decisionTray.loadFailed")}
             </p>
           )}
-          {items.length > 1 && (
-            <div className="mb-2 flex items-center gap-1.5">
-              {(
-                [
-                  ["all", `${t("decisionTray.all")} ${items.length}`],
-                  [
-                    "auth",
-                    `${t("decisionTray.productionConfirmTab")} ${
-                      pendingAuths.length
-                    }`,
-                  ],
-                  [
-                    "review",
-                    `${t("decisionTray.reviewTab")} ${pendingReviews.length}`,
-                  ],
-                ] as const
-              )
-                .filter(
-                  ([key]) =>
-                    key === "all" ||
-                    (key === "auth"
-                      ? pendingAuths.length > 0
-                      : pendingReviews.length > 0),
-                )
-                .map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      setFilter(key);
-                      setFocusKey(null);
-                    }}
-                    className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
-                      filter === key
-                        ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
-                        : "border-[var(--color-border)] bg-[var(--color-bg-card)] text-[var(--color-text-tertiary)] hover:text-[var(--color-accent)]"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+          {(items.length > 1 || pendingAuths.length > 0) && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              {items.length > 1 && (
+                <>
+                  {(
+                    [
+                      ["all", `${t("decisionTray.all")} ${items.length}`],
+                      [
+                        "auth",
+                        `${t("decisionTray.productionConfirmTab")} ${
+                          pendingAuths.length
+                        }`,
+                      ],
+                      [
+                        "review",
+                        `${t("decisionTray.reviewTab")} ${
+                          pendingReviews.length
+                        }`,
+                      ],
+                    ] as const
+                  )
+                    .filter(
+                      ([key]) =>
+                        key === "all" ||
+                        (key === "auth"
+                          ? pendingAuths.length > 0
+                          : pendingReviews.length > 0),
+                    )
+                    .map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => {
+                          setFilter(key);
+                          setFocusKey(null);
+                        }}
+                        className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                          filter === key
+                            ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+                            : "border-[var(--color-border)] bg-[var(--color-bg-card)] text-[var(--color-text-tertiary)] hover:text-[var(--color-accent)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                </>
+              )}
               <span className="flex-1" />
+              {pendingAuths.length > 0 && (
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() => void approveAllAuthorizations()}
+                  data-decision-tray-approve-all=""
+                  title={t("decisionTray.continueAllProductionHint")}
+                  className="btn-decision flex items-center gap-1"
+                >
+                  <PlayCircle className="h-3 w-3" />
+                  {t("decisionTray.continueAllProduction")}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setListMode((mode) => !mode)}

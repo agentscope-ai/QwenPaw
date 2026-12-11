@@ -500,6 +500,16 @@ async def post_message(
             session.session_id,
             request.conversation_id,
         )
+        replica_marked = False
+        try:
+            _settings = (
+                await asyncio.to_thread(services.projects.read, project_id)
+            ).project.settings
+            replica_marked = bool(
+                _settings.replica_template_id or _settings.replica_adhoc,
+            )
+        except Exception:  # noqa: BLE001
+            replica_marked = False
         admitted = await asyncio.to_thread(
             store.admit_user_request,
             project_id,
@@ -515,6 +525,7 @@ async def post_message(
                 "context": request.context,
                 "assetVersionRefs": request.asset_version_refs,
             },
+            supersede_active=not replica_marked,
         )
         refreshed = await asyncio.to_thread(
             store.get_project_session_snapshot,
@@ -570,7 +581,8 @@ async def post_message(
     # for this very message, whose cleanup then consumes the message and
     # leaves the Session in RESUMING with no pending input to recover it.
     if (
-        admitted.review_boundary is not None
+        not replica_marked
+        and admitted.review_boundary is not None
         and admitted.review_boundary.interrupted_run_id is not None
     ):
         await interrupt_creator_agent_runtime(
@@ -580,6 +592,10 @@ async def post_message(
             expected_run_id=admitted.review_boundary.interrupted_run_id,
         )
     notify_creator_agent_runtime(project_id)
+    # Replica projects no longer auto-resume here: the message above already
+    # notified the Agent runtime, and the Agent decides via replica_orchestrate
+    # whether a message is a status question, a stop, or a (re)start. Route-level
+    # resume treated every chat message as an edit instruction and burned quota.
     response.headers["X-Idempotent-Replay"] = (
         "true" if admitted.replayed else "false"
     )

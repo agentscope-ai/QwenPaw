@@ -332,6 +332,17 @@ const MarkdownContent = memo(function MarkdownContent({
   );
 });
 
+const INTERNAL_USER_MARKERS = new Set(["[REPLICA_TASK]"]);
+
+/** Hide launch-time markers the agent needs but the user bubble should not show. */
+function stripInternalMarkers(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !INTERNAL_USER_MARKERS.has(line.trim()))
+    .join("\n")
+    .replace(/^\n+|\n+$/g, "");
+}
+
 function MessageParts({
   parts,
   richText = false,
@@ -344,11 +355,12 @@ function MessageParts({
     <>
       {parts.map((part, index) => {
         if (part.type === "text") {
+          const text = stripInternalMarkers(part.text);
           return richText ? (
-            <MarkdownContent key={index}>{part.text}</MarkdownContent>
+            <MarkdownContent key={index}>{text}</MarkdownContent>
           ) : (
             <span key={index} className="whitespace-pre-wrap">
-              {part.text}
+              {text}
             </span>
           );
         }
@@ -1274,7 +1286,15 @@ export default function AgentDock({
       ["RUNNING", "RESUMING", "INTERRUPT_REQUESTED"].includes(session.status),
   );
   const stoppable =
-    Object.values(subagentActivities).some((activity) => !activity.completed) ||
+    Object.values(subagentActivities).some((activity) => {
+      if (activity.completed) return false;
+      // Zombie guard: a crashed run never wrote its terminal subagent event,
+      // so the event replay resurrects the activity as "active" forever and
+      // the stop button never clears (project ac66 crash storm). Only trust
+      // activities whose backing specialist run is still live server-side.
+      const backing = runs.find((run) => run.id === activity.runId);
+      return backing ? ACTIVE_RUN_STATUSES.has(backing.status) : false;
+    }) ||
     runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status)) ||
     Boolean(session && STOPPABLE_SESSION_STATUSES.includes(session.status));
   const showWorkspace = tab === "activity";

@@ -129,6 +129,8 @@ export interface ProjectSummary {
   aspectRatio: string;
   resolution: string;
   contentType?: string | null;
+  /** Set when the project was launched from a replica template. */
+  replicaTemplateId?: string | null;
   createdAt: string;
   updatedAt: string;
   /** Version id of the media the backend picked as the project preview. */

@@ -293,7 +293,7 @@ def test_legacy_document_etag_survives_in_memory_schema_migration():
         # Pinned against the current schema dump: bump when Project gains
         # fields, the mechanism under test is that migration-added fields
         # stay out of the source-document hash.
-        "sha256:d867595d1540363575bb637229cc1881899de8e4856de6571514e429b37e385d"
+        "sha256:2326bd5c201b8a5032bb54738804ea1523ece956a4154e68cd3d9ee752216663"
     )
     assert project_document_etag(raw, project=migrated) != project_etag(
         migrated,

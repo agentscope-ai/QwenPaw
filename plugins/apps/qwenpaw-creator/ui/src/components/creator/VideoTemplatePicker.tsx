@@ -4,23 +4,23 @@ import { Popover } from "antd";
 import { Ban, ChevronDown, Trash2 } from "lucide-react";
 import type { VideoTemplateSummary } from "@/contracts/creator";
 import { deleteVideoTemplate, listVideoTemplates } from "@/api/creator";
+import { GENERIC_REPLICA_TEMPLATE_ID } from "./useProjectLaunch";
 import thumbVlogDaily from "@/assets/design/style-thumbs/vlog_daily.jpg";
 import thumbDramaCinematic from "@/assets/design/style-thumbs/short_drama_cinematic.jpg";
-import thumbTutorialClean from "@/assets/design/style-thumbs/tutorial_clean.jpg";
-import thumbInterviewPro from "@/assets/design/style-thumbs/interview_pro.jpg";
 import thumbGamingNeon from "@/assets/design/style-thumbs/gaming_neon.jpg";
-import thumbTravelWarm from "@/assets/design/style-thumbs/travel_warm.jpg";
 import thumbProductShowcase from "@/assets/design/style-thumbs/product_showcase.jpg";
+import thumbCatSwap from "@/assets/design/style-thumbs/cat_swap.jpg";
+import thumbLiangjian from "@/assets/design/style-thumbs/liangjian.jpg";
+import thumbReplicaGeneric from "@/assets/design/style-thumbs/replica_generic.jpg";
 import { informalLaunchPresentation } from "../../../../templates/cat-launch/presentation";
 
 const BUILTIN_THUMBS: Record<string, string> = {
   vlog_daily: thumbVlogDaily,
   short_drama_cinematic: thumbDramaCinematic,
-  tutorial_clean: thumbTutorialClean,
-  interview_pro: thumbInterviewPro,
   gaming_neon: thumbGamingNeon,
-  travel_warm: thumbTravelWarm,
   product_showcase: thumbProductShowcase,
+  "builtin:cat_swap": thumbCatSwap,
+  "builtin:liangjian_swap": thumbLiangjian,
 };
 
 interface VideoTemplatePickerProps {
@@ -53,7 +53,12 @@ export default function VideoTemplatePicker({
   const selected = templates.find(
     (tpl) => tpl.templateId === selectedTemplateId,
   );
-  const pillValue = selected ? selected.name : t("home.styleDefault");
+  const pillValue =
+    selectedTemplateId === GENERIC_REPLICA_TEMPLATE_ID
+      ? t("home.genericReplicaName")
+      : selected
+      ? selected.name
+      : t("home.styleDefault");
   const featuredTemplate = templates.find(
     (tpl) => tpl.templateId === informalLaunchPresentation.templateId,
   );
@@ -99,11 +104,17 @@ export default function VideoTemplatePicker({
         type="button"
         data-style-card={tpl.templateId}
         data-style-selected={isSelected || undefined}
+        title={tpl.replica ? t("home.replicaHint") : undefined}
         onClick={() => choose(tpl.templateId)}
         className={`group ${CARD_BASE} ${cardBorder(isSelected)} ${
           thumb ? "" : "bg-[var(--color-bg-secondary)]"
         }`}
       >
+        {tpl.replica && (
+          <span className="absolute left-1 top-1 z-10 rounded bg-[var(--color-accent)] px-1 text-[10px] font-medium leading-4 text-white">
+            {t("home.replicaBadge")}
+          </span>
+        )}
         {thumb ? (
           <>
             <img
@@ -168,6 +179,31 @@ export default function VideoTemplatePicker({
             {t("home.styleDefault")}
           </span>
         </button>
+        <button
+          type="button"
+          data-style-card={GENERIC_REPLICA_TEMPLATE_ID}
+          data-style-selected={
+            selectedTemplateId === GENERIC_REPLICA_TEMPLATE_ID || undefined
+          }
+          title={t("home.genericReplicaHint")}
+          onClick={() => choose(GENERIC_REPLICA_TEMPLATE_ID)}
+          className={`${CARD_BASE} bg-[var(--color-bg-secondary)] ${cardBorder(
+            selectedTemplateId === GENERIC_REPLICA_TEMPLATE_ID,
+          )}`}
+        >
+          <span className="absolute left-1 top-1 z-10 rounded bg-[var(--color-accent)] px-1 text-[10px] font-medium leading-4 text-white">
+            {t("home.replicaBadge")}
+          </span>
+          <img
+            src={thumbReplicaGeneric}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+          <span className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/60 to-transparent" />
+          <span className="absolute inset-x-2 bottom-2 truncate text-center text-[13px] font-medium text-white">
+            {t("home.genericReplicaName")}
+          </span>
+        </button>
         {featuredTemplate && renderTemplateCard(featuredTemplate)}
         {remainingTemplates.map(renderTemplateCard)}
       </div>
@@ -191,14 +227,16 @@ export default function VideoTemplatePicker({
       <button
         type="button"
         data-style-entry
-        className={`flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-4 py-1 text-sm font-medium leading-6 text-[#656563] transition-colors hover:bg-[rgba(43,27,0,0.08)] hover:text-[var(--color-text-primary)] dark:text-[var(--color-text-secondary)] dark:hover:bg-white/10 ${
+        className={`flex w-[176px] min-w-[128px] shrink cursor-pointer items-center gap-1 overflow-hidden rounded-full px-4 py-1 text-sm font-medium leading-6 text-[#656563] transition-colors hover:bg-[rgba(43,27,0,0.08)] hover:text-[var(--color-text-primary)] dark:text-[var(--color-text-secondary)] dark:hover:bg-white/10 ${
           open
             ? "bg-[rgba(43,27,0,0.08)] dark:bg-white/10"
             : "bg-[rgba(43,27,0,0.04)] dark:bg-white/5"
         }`}
       >
-        {t("home.stylePillLabel")}: {pillValue}
-        <ChevronDown className="h-3.5 w-3.5 text-[var(--color-text-tertiary)]" />
+        <span className="min-w-0 flex-1 truncate">
+          {t("home.stylePillLabel")}: {pillValue}
+        </span>
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" />
       </button>
     </Popover>
   );

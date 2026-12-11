@@ -13,6 +13,17 @@ export interface VideoTemplateSummary {
   density: "low" | "mid" | "high";
   decoration: "low" | "mid" | "high";
   source: "builtin" | "user";
+  /** Creator plugin version the template was saved with. */
+  version?: string;
+  /** Replica recipe echo; present only for replica templates. */
+  replica?: {
+    mode: string;
+    editModel: string;
+    subjectReferences: string[];
+    editPrompt?: string;
+    targets?: { personRef: string; subjectIndex: number }[];
+    backgroundRef?: string;
+  } | null;
 }
 
 export interface VideoTemplateListResponse {
