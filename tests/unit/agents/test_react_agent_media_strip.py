@@ -689,6 +689,11 @@ async def video_session(monkeypatch, tmp_path):
         model="test-video",
         model_key="test:video",
         formatter=OpenAIChatFormatter(),
+        credential=SimpleNamespace(
+            api_key="test-account-key",
+            base_url="https://provider.test/v1",
+            organization="test-org",
+        ),
     )
     agent.formatter = model_factory._install_model_formatter(agent.model)
     agent.state.context = [
@@ -1066,6 +1071,7 @@ async def test_video_rejection_recovers_and_next_turn_skips_video(
 
 async def test_video_account_rejection_recovers_and_next_turn_skips_video(
     video_session,
+    caplog,
 ):
     session = video_session
     agent = session.agent
@@ -1079,8 +1085,88 @@ async def test_video_account_rejection_recovers_and_next_turn_skips_video(
         "done",
         "done",
     ]
-    _assert_recovery(session, [2, 0, 0], learned=True)
+    _assert_recovery(session, [2, 0, 0], learned=False)
+    account_fingerprint = agent._video_account_scope_fingerprint(
+        "test:video",
+    )
+    assert account_fingerprint is not None
+    cached_fingerprint = session.cache.get(
+        "test:video",
+        "rejects_video_account",
+    )
+    assert cached_fingerprint == account_fingerprint
+    assert "test-account-key" not in caplog.text
     assert [msg.model_dump() for msg in agent.state.context] == before
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("api_key", "different-account-key"),
+        ("base_url", "https://other-provider.test/v1"),
+        ("organization", "other-org"),
+    ],
+)
+async def test_video_account_rejection_cache_isolated_by_credentials(
+    video_session,
+    field,
+    value,
+):
+    session = video_session
+    agent = session.agent
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in agent._reasoning()]
+    setattr(agent.model.credential, field, value)
+    _ = [event async for event in agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
+
+
+async def test_video_account_rejection_skips_cache_for_dynamic_credentials(
+    video_session,
+):
+    session = video_session
+    agent = session.agent
+    agent.model.credential.api_key = "oauth-per-request"
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in agent._reasoning()]
+    _ = [event async for event in agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
+
+
+async def test_video_account_rejection_cache_expires(
+    video_session,
+    monkeypatch,
+):
+    session = video_session
+    now = [100.0]
+    monkeypatch.setattr(
+        model_capability_cache.time,
+        "monotonic",
+        lambda: now[0],
+    )
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in session.agent._reasoning()]
+    now[0] += 300
+    _ = [event async for event in session.agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
 
 
 @pytest.mark.parametrize("other_type", ["image", "audio"])
@@ -1228,7 +1314,7 @@ async def test_video_cache_expires_and_is_scoped_to_model(
         ("unknown variant `input_video`", True, True),
         ("This model does not support video input", True, True),
         ("video input is not supported", True, True),
-        (_VIDEO_ACCOUNT_REJECTION, True, True),
+        (_VIDEO_ACCOUNT_REJECTION, True, False),
         ("At most 2 videos may be provided in one prompt", True, False),
         ("unknown variant `input_audio`, expected `video_url`", False, False),
         ("unknown variant `image_url`", False, False),
@@ -1260,7 +1346,19 @@ def test_video_classifier_uses_structured_account_rejection_code():
     )
 
     assert QwenPawAgent._is_video_fallback_error(error) is True
-    assert QwenPawAgent._is_video_capability_error(error) is True
+    assert QwenPawAgent._is_video_account_rejection_error(error) is True
+    assert QwenPawAgent._is_video_capability_error(error) is False
+
+
+def test_account_video_cache_skips_models_with_fallbacks():
+    agent = _reasoning_agent()
+    agent.model = SimpleNamespace(
+        model_key="test:video",
+        credential=SimpleNamespace(api_key="test-account-key"),
+        _models=[object(), object()],
+    )
+
+    assert agent._video_account_scope_fingerprint("test:video") is None
 
 
 # ---------------------------------------------------------------------------
