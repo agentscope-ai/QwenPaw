@@ -670,6 +670,10 @@ async def chat_with_agent(
     consultation where the caller expects an immediate reply rather than a
     background task handle.
 
+    For independent requests to different agents, emit one call per target
+    in the same model response. Wait for those results before writing a
+    reply. If one request needs another's result, issue it in a later turn.
+
     Cancellation semantics: when this call is cancelled (timeout, user stop,
     or shutdown), the target agent's session is explicitly stopped as well,
     cascading to the target's own in-flight sub-calls (its
