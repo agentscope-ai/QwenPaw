@@ -597,15 +597,50 @@ async def _process_batch(ch: BaseChannel, batch: List[Any]) -> None:
         if merged is not None:
             await ch._consume_one_request(merged)
         else:
-            await ch.consume_one(batch[0])
+            for item in batch:
+                await _run_isolated_delivery(ch.consume_one(item))
     elif ch._is_native_payload(batch[0]):
         await ch._consume_one_request(batch[0])
     else:
         await ch.consume_one(batch[0])
 
 
-async def _process_owned_batch(default_channel, batch):
-    """Keep queued process messages on their original owner and generation."""
+async def _run_isolated_delivery(coro) -> bool:
+    """Execute one independent delivery group without letting its failure or
+    request-scoped cancellation abort subsequent dequeued groups, while still
+    propagating cancellation of the queue consumer itself.
+    """
+    execution = asyncio.create_task(coro)
+    try:
+        await asyncio.shield(execution)
+        return True
+    except asyncio.CancelledError:
+        if not asyncio.current_task().cancelling():
+            logger.debug("Channel delivery group cancelled independently")
+            return False
+        if not execution.done() and not execution.cancelling():
+            execution.cancel()
+        from ...utils.io_utils import run_async_to_completion
+
+        await run_async_to_completion(
+            asyncio.gather(execution, return_exceptions=True),
+        )
+        raise
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.error(
+            "Channel delivery group failed (%s): %s",
+            type(exc).__name__,
+            exc,
+        )
+        return False
+
+
+async def _process_owned_batch(default_channel, batch) -> int:
+    """Keep queued process messages on their original owner and generation.
+
+    Returns the number of payloads whose delivery group completed without
+    independent cancellation or unhandled error.
+    """
 
     def owner(item):
         return (
@@ -614,6 +649,7 @@ async def _process_owned_batch(default_channel, batch):
             else (default_channel, None, None)
         )
 
+    processed = 0
     for (bound_channel, instance_id, generation), items in groupby(
         batch,
         key=owner,
@@ -631,30 +667,18 @@ async def _process_owned_batch(default_channel, batch):
                 continue
             values = [item.payload for item in values]
         for group in _split_batch_by_acl_identity(values):
-            await _process_batch(bound_channel, group)
+            if await _run_isolated_delivery(
+                _process_batch(bound_channel, group),
+            ):
+                processed += len(group)
+    return processed
 
 
-async def _complete_queue_batch(channel, batch):
-    # Plugin invocation ownership belongs to this request, never to the
-    # long-lived queue consumer. Its cancellation must leave that consumer
-    # available for the next batch.
-    execution = asyncio.create_task(_process_owned_batch(channel, batch))
-    try:
-        await asyncio.shield(execution)
-        return True
-    except asyncio.CancelledError:
-        if not asyncio.current_task().cancelling():
-            return False
-        # Cancelling the consumer still owns cancellation and cleanup of its
-        # request. Repeated cancellation must not interrupt that cleanup.
-        if not execution.done() and not execution.cancelling():
-            execution.cancel()
-        from ...utils.io_utils import run_async_to_completion
-
-        await run_async_to_completion(
-            asyncio.gather(execution, return_exceptions=True),
-        )
-        raise
+async def _complete_queue_batch(channel, batch) -> int:
+    # Each independent delivery group in the drained batch is isolated by
+    # _run_isolated_delivery so one group's failure or request cancellation
+    # never drops later groups already dequeued for the same session.
+    return await _process_owned_batch(channel, batch)
 
 
 class ChannelManager:  # pylint: disable=too-many-public-methods
@@ -1256,10 +1280,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 # Process batch (with merge logic). A shared-session
                 # group chat can put several senders in one queue key, so
                 # never merge across ACL identities.
-                if not await _complete_queue_batch(ch, batch):
+                processed_count = await _complete_queue_batch(ch, batch)
+                if not processed_count:
                     logger.debug(
-                        f"Cancelled queue batch: channel={channel_id} "
-                        f"priority={priority_level} batch_size={len(batch)}",
+                        f"No group completed in queue batch: "
+                        f"channel={channel_id} priority={priority_level} "
+                        f"batch_size={len(batch)}",
                     )
                     continue
 
@@ -1269,7 +1295,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                         channel_id,
                         session_id,
                         priority_level,
-                        count=len(batch),
+                        count=processed_count,
                     )
 
                 logger.debug(
