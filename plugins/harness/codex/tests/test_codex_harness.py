@@ -8,12 +8,13 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from qwenpaw.app.chats.api import (
     ChatForkRequest,
+    check_harness_admission,
     fork_chat_at_turn,
     get_fork_capability,
 )
@@ -556,6 +557,108 @@ async def test_old_chat_requires_matching_mapping_workspace_and_native_tip(runti
             await backend.verify_thread(wrong_call, binding=wrong_binding)
         methods = [method for method, _ in runtime.processes[-1].requests]
         assert "thread/start" not in methods and "turn/start" not in methods
+
+
+async def test_account_change_blocks_chat_admission_before_dispatch(
+    tmp_path, monkeypatch
+):
+    from plugins.harness.codex import adapter as adapter_module
+    from qwenpaw.runtime.backends import execution as execution_module
+
+    context = SimpleNamespace(
+        cwd=tmp_path, session_id="chat", user_id="alice", channel="console"
+    )
+    backend = CodexBackend(
+        SimpleNamespace(state_dir=tmp_path),
+        client=SimpleNamespace(set_server_request_handler=Mock()),
+    )
+    native_id = "bound-thread"
+    account = {"type": "chatgpt", "email": "a@example.test"}
+    namespace = backend._account_namespace(account, {})
+
+    async def rpc(method, params):
+        if method == "account/read":
+            return {"account": account}
+        if method == "config/read":
+            return {"config": {}}
+        if method == "thread/read":
+            assert params == {"threadId": native_id, "includeTurns": True}
+            return {
+                "thread": {
+                    "id": native_id,
+                    "cwd": str(context.cwd),
+                    "turns": [{"id": "last-turn", "status": "completed"}],
+                },
+            }
+        pytest.fail(f"Unexpected Codex method {method}")
+
+    client = SimpleNamespace(
+        start=AsyncMock(), stop=AsyncMock(), request=AsyncMock(side_effect=rpc)
+    )
+    monkeypatch.setattr(
+        adapter_module, "CodexAppServerClient", lambda **kwargs: client
+    )
+    state = {
+        "binding": {
+            "external_session_id": native_id,
+            "namespace": namespace,
+            "cwd": str(context.cwd),
+        },
+        "receipt": "last-turn",
+        "diverged": False,
+        "revision": "test-revision",
+    }
+    descriptor = SimpleNamespace(
+        status="available",
+        capabilities=SimpleNamespace(session_handoff=True, verified_resume=True),
+    )
+    sent = AsyncMock()
+    workspace = SimpleNamespace(
+        config=object(),
+        chat_harness=AsyncMock(return_value="codex"),
+        harness_project=AsyncMock(return_value=context.cwd),
+        transcript_store=SimpleNamespace(
+            harness_resume_state=lambda **kwargs: state, record_delivery=sent
+        ),
+    )
+    execution = execution_module.BackendExecution(
+        context.cwd,
+        workspace=workspace,
+        registry=SimpleNamespace(describe=lambda _: descriptor),
+    )
+
+    async def verify(harness, operation, *, cwd, binding, **identity):
+        assert (harness, operation) == ("codex", "verify_thread")
+        assert identity["session_id"] == context.session_id
+        assert cwd == context.cwd
+        await backend.verify_thread(context, binding=binding)
+
+    async def read_test_state(operation, **kwargs):
+        return operation(**kwargs)
+
+    monkeypatch.setattr(execution_module, "run_sync_io", read_test_state)
+    monkeypatch.setattr(execution, "call", verify)
+    workspace.backend_runtime = execution
+    chat = SimpleNamespace(
+        session_id=context.session_id,
+        user_id=context.user_id,
+        channel=context.channel,
+    )
+    assert (await check_harness_admission(workspace, chat))["issue"] is None
+
+    client.request.reset_mock()
+    account = {"type": "chatgpt", "email": "b@example.test"}
+    result = await check_harness_admission(workspace, chat)
+    assert result["issue"]["code"] == "harness_resume_unverified"
+    assert result["issue"]["replacement"] == {
+        "revision": "test-revision",
+        "project": str(context.cwd),
+    }
+    assert [call.args[0] for call in client.request.call_args_list] == [
+        "account/read",
+        "config/read",
+    ]
+    sent.assert_not_called()
 
 
 async def test_unsent_upstream_fork_verifies_parent_before_saving_child(runtime):
