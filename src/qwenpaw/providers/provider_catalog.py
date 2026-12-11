@@ -7,6 +7,7 @@ from .anthropic_provider import AnthropicProvider
 from .chatgpt_provider import ChatGPTProvider
 from .dashscope_provider import DashScopeProvider
 from .gemini_provider import GeminiProvider
+from .iteracompute_provider import IteraComputeProvider
 from .lmstudio_provider import LMStudioProvider
 from .mimo_provider import MiMoProvider
 from .modelscope_provider import ModelScopeProvider
@@ -50,6 +51,7 @@ ALIYUN_TOKENPLAN_MODELS = _models("aliyun-tokenplan")
 ALIYUN_CODINGPLAN_MODELS = _models("aliyun-codingplan")
 ZHIPU_MODELS = _models("zhipu-cn")
 OPENAI_MODELS = _models("openai")
+ITERACOMPUTE_MODELS = _models("iteracompute")
 KILO_MODELS = _models("kilo")
 OPENCODE_MODELS = _models("opencode")
 AZURE_OPENAI_MODELS = _models("azure-openai")
@@ -288,6 +290,17 @@ PROVIDER_OPENCODE = OpenCodeProvider(
         ],
     },
     freeze_url=False,
+)
+
+PROVIDER_ITERACOMPUTE = IteraComputeProvider(
+    id="iteracompute",
+    name="IteraCompute",
+    base_url="https://api.iteracompute.com/v1",
+    api_key_prefix="sk-",
+    models=_models("iteracompute"),
+    support_model_discovery=True,
+    freeze_url=True,
+    meta={"api_key_url": "https://iteracompute.com/api-keys"},
 )
 
 PROVIDER_KILO = KiloProvider(
@@ -548,6 +561,7 @@ BUILTIN_PROVIDERS: tuple[Provider, ...] = (
     PROVIDER_ALIYUN_TOKENPLAN,
     PROVIDER_ALIYUN_TOKENPLAN_INTL,
     PROVIDER_OPENCODE,
+    PROVIDER_ITERACOMPUTE,
     PROVIDER_KILO,
     PROVIDER_OPENAI,
     PROVIDER_OPENAI_RESPONSE,
@@ -595,6 +609,7 @@ __all__ = [
     "DASHSCOPE_MODELS",
     "DEEPSEEK_MODELS",
     "GEMINI_MODELS",
+    "ITERACOMPUTE_MODELS",
     "KILO_MODELS",
     "KIMI_CODINGPLAN_MODELS",
     "KIMI_MODELS",
@@ -613,6 +628,7 @@ __all__ = [
     "PROVIDER_DASHSCOPE",
     "PROVIDER_DEEPSEEK",
     "PROVIDER_GEMINI",
+    "PROVIDER_ITERACOMPUTE",
     "PROVIDER_KILO",
     "PROVIDER_KIMI_CN",
     "PROVIDER_KIMI_CODINGPLAN",

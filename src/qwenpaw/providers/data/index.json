@@ -9653,6 +9653,389 @@
         ]
       },
       "free_model_ids": []
+    },
+    "iteracompute": {
+      "path": "providers/iteracompute.json",
+      "sha256": "8d953a37c787e8ca7c116edd41e1f8e74feda01ce4c43cbb47e5a6154ab726b6",
+      "api_urls": [
+        "https://api.iteracompute.com/v1"
+      ],
+      "templates": [],
+      "defaults": {
+        "api_urls": [
+          "https://api.iteracompute.com/v1"
+        ],
+        "remote_id": "iteracompute",
+        "template_owner": false,
+        "default_model_ids": [
+          "Auto",
+          "deepseek/deepseek-v4.1-flash",
+          "deepseek/deepseek-v4-pro-0813",
+          "anthropic/claude-opus-5-5",
+          "anthropic/claude-sonnet-5-5",
+          "openai/gpt-6.2-sol",
+          "gemini/gemini-4-argon",
+          "z-ai/glm-5.3",
+          "moonshotai/kimi-k3.1-pro",
+          "minimax/minimax-m4"
+        ],
+        "models": [
+          {
+            "id": "Auto",
+            "name": "Auto",
+            "supports_image": true,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1000000,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.0000001",
+              "completion": "0.0000005",
+              "input_cache_read": "0.00000001"
+            }
+          },
+          {
+            "id": "deepseek/deepseek-v4.1-flash",
+            "name": "deepseek/deepseek-v4.1-flash",
+            "supports_image": false,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1048576,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 390000,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.00000014",
+              "completion": "0.00000055",
+              "input_cache_read": "0.000000006"
+            }
+          },
+          {
+            "id": "deepseek/deepseek-v4-pro-0813",
+            "name": "deepseek/deepseek-v4-pro-0813",
+            "supports_image": false,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1048576,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 390000,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.0000006",
+              "completion": "0.00000179",
+              "input_cache_read": "0.000000044"
+            }
+          },
+          {
+            "id": "anthropic/claude-opus-5-5",
+            "name": "anthropic/claude-opus-5-5",
+            "supports_image": true,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1000000,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.000004",
+              "completion": "0.00002",
+              "input_cache_read": "0.0000002",
+              "input_cache_write": "0.000005"
+            }
+          },
+          {
+            "id": "anthropic/claude-sonnet-5-5",
+            "name": "anthropic/claude-sonnet-5-5",
+            "supports_image": true,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1000000,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.000002",
+              "completion": "0.00001",
+              "input_cache_read": "0.0000001",
+              "input_cache_write": "0.0000025"
+            }
+          },
+          {
+            "id": "openai/gpt-6.2-sol",
+            "name": "openai/gpt-6.2-sol",
+            "supports_image": true,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 922000,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.000002",
+              "completion": "0.00001",
+              "input_cache_read": "0.0000001"
+            }
+          },
+          {
+            "id": "gemini/gemini-4-argon",
+            "name": "gemini/gemini-4-argon",
+            "supports_image": true,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1048576,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 65536,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.000004",
+              "completion": "0.00002",
+              "input_cache_read": "0.0000002"
+            }
+          },
+          {
+            "id": "z-ai/glm-5.3",
+            "name": "z-ai/glm-5.3",
+            "supports_image": false,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1048576,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.00000082",
+              "completion": "0.00000288",
+              "input_cache_read": "0.0000002"
+            }
+          },
+          {
+            "id": "moonshotai/kimi-k3.1-pro",
+            "name": "moonshotai/kimi-k3.1-pro",
+            "supports_image": true,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 917504,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 131072,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.0000016",
+              "completion": "0.000008",
+              "input_cache_read": "0.00000016",
+              "input_cache_write": "0.0000016"
+            }
+          },
+          {
+            "id": "minimax/minimax-m4",
+            "name": "minimax/minimax-m4",
+            "supports_image": true,
+            "supports_video": false,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 1000000,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "billing": {
+                "source": "documentation",
+                "reference": "https://api.iteracompute.com/v1/models",
+                "updated_at": "2026-12-09",
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            },
+            "max_output_length": 262144,
+            "max_output_length_source": "catalog",
+            "pricing": {
+              "prompt": "0.0000008",
+              "completion": "0.0000031",
+              "input_cache_read": "0.00000005"
+            }
+          }
+        ]
+      },
+      "free_model_ids": []
     }
   }
 }
