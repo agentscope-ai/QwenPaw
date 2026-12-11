@@ -1,6 +1,11 @@
 // Exercise the retained queue implementation explicitly; production freezes it.
 const queueFeature = vi.hoisted(() => ({ MESSAGE_QUEUE_ENABLED: true }));
-vi.mock("./chatFeatures", () => queueFeature);
+vi.mock("./chatFeatures", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./chatFeatures")>()),
+  get MESSAGE_QUEUE_ENABLED() {
+    return queueFeature.MESSAGE_QUEUE_ENABLED;
+  },
+}));
 /**
  * ChatPage coverage tests
  *
@@ -189,7 +194,7 @@ vi.mock("@agentscope-ai/chat", () => ({
   useChatAnywhereSessions: vi.fn(() => ({ createSession: vi.fn() })),
   useChatAnywhereInput: vi.fn((select: any) =>
     select({
-      loading: false,
+      loading: mockGetLoading(),
       setLoading: vi.fn(),
       getLoading: mockGetLoading,
       setSessionLoading: vi.fn(),
@@ -4463,6 +4468,47 @@ describe("ChatPage coverage", () => {
 
     expect(true).toBe(true);
   });
+
+  it.each([
+    { legacyQueue: true, busy: false, mentionOpen: false, reachesInput: true },
+    { legacyQueue: true, busy: true, mentionOpen: false, reachesInput: true },
+    { legacyQueue: false, busy: false, mentionOpen: false, reachesInput: true },
+    { legacyQueue: false, busy: true, mentionOpen: false, reachesInput: false },
+    { legacyQueue: false, busy: true, mentionOpen: true, reachesInput: true },
+  ])(
+    "routes Android Enter for legacyQueue=$legacyQueue, busy=$busy, mentionOpen=$mentionOpen",
+    async ({ legacyQueue, busy, mentionOpen, reachesInput }) => {
+      queueFeature.MESSAGE_QUEUE_ENABLED = legacyQueue;
+      mockGetLoading.mockReturnValue(busy);
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      const root = await screen.findByTestId("chat-ui");
+      const input = document.createElement("textarea");
+      input.setAttribute("enterkeyhint", "enter");
+      input.setAttribute("data-quote-composer", "");
+      const wrapper = document.createElement("div");
+      wrapper.append(input);
+      root.append(wrapper);
+      if (mentionOpen) {
+        const popup = document.createElement("div");
+        popup.id = "composer-mentions-test";
+        popup.innerHTML = '<div role="listbox"></div>';
+        root.append(popup);
+        wrapper.setAttribute("aria-describedby", popup.id);
+      }
+      const sdkEnter = vi.fn();
+      input.addEventListener("keydown", sdkEnter);
+      const key = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(key);
+      expect(key.defaultPrevented).toBe(false);
+      expect(sdkEnter).toHaveBeenCalledTimes(reachesInput ? 1 : 0);
+    },
+  );
 
   it("preserves IME keys without querying input history", async () => {
     renderWithProviders(<ChatPage />, {
