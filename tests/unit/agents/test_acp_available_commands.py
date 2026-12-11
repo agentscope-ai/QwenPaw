@@ -15,7 +15,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from acp.schema import AllowedOutcome, RequestPermissionResponse
+from acp.schema import (
+    AllowedOutcome,
+    Implementation,
+    RequestPermissionResponse,
+)
 
 from qwenpaw.agents.acp.meta import ACP_APPROVAL_EXPIRES_AT_META_KEY
 from qwenpaw.agents.acp.server import (
@@ -263,6 +267,141 @@ async def test_prompt_passes_resolved_agent_id_to_runtime(monkeypatch):
     assert getattr(workspace.request, "agent_id", None) == "my-agent"
 
 
+async def test_prompt_returns_usage_for_all_model_calls_in_each_turn(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from qwenpaw.app.agent_context import scoped_session_id
+    from qwenpaw.token_usage import model_wrapper
+
+    model = type(
+        "FakeModel",
+        (),
+        {"__module__": "agentscope.model._openai_chat._model"},
+    )()
+    wrapper = model_wrapper.TokenRecordingModelWrapper("openai", model)
+    monkeypatch.setattr(
+        model_wrapper,
+        "get_token_usage_manager",
+        lambda: SimpleNamespace(enqueue=lambda _: None),
+    )
+
+    class _FakeWorkspace:
+        async def stream_query(self, request):
+            with scoped_session_id(request.session_id):
+                for input_tokens, output_tokens in ((100, 20), (200, 40)):
+                    wrapper._record_usage(
+                        SimpleNamespace(
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            cache_input_tokens=10,
+                        ),
+                    )
+                    # Usage flushes must not consume the ACP turn total.
+                    wrapper.pop_usage_for_session(request.session_id)
+                    yield SimpleNamespace(object="content", text="chunk")
+
+    agent = QwenPawACPAgent(agent_id="default")
+    agent.on_connect(_FakeConn())
+    monkeypatch.setattr(agent, "_require_mcp", AsyncMock())
+    monkeypatch.setattr(
+        agent,
+        "_ensure_workspace",
+        AsyncMock(return_value=_FakeWorkspace()),
+    )
+
+    for _ in range(2):
+        response = await agent.prompt(
+            [{"type": "text", "text": "hello"}],
+            session_id="sess-turn-usage",
+        )
+        assert response.usage is not None
+        assert response.usage.input_tokens == 280
+        assert response.usage.output_tokens == 60
+        assert response.usage.cached_read_tokens == 20
+        assert response.usage.total_tokens == 360
+
+
+async def test_background_memory_usage_stays_out_of_other_acp_turn(
+    monkeypatch,
+    tmp_path,
+):
+    from types import SimpleNamespace
+
+    from qwenpaw.agents.memory.dummy import NoopMemoryManager
+    from qwenpaw.app.agent_context import scoped_session_id
+    from qwenpaw.token_usage import model_wrapper
+
+    memory = NoopMemoryManager(working_dir=str(tmp_path), agent_id="default")
+    wrapper = model_wrapper.TokenRecordingModelWrapper(
+        "test",
+        SimpleNamespace(model="stub"),
+    )
+    events = []
+    monkeypatch.setattr(
+        model_wrapper,
+        "get_token_usage_manager",
+        lambda: SimpleNamespace(enqueue=events.append),
+    )
+    worker_submitted = asyncio.Event()
+    background_done = asyncio.Event()
+    session_a, session_b = "memory-usage-a", "memory-usage-b"
+
+    def record(session_id, input_tokens, output_tokens):
+        with scoped_session_id(session_id):
+            wrapper._record_usage(
+                SimpleNamespace(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                ),
+            )
+
+    async def auto_memory(messages, *, session_id):
+        if session_id == session_b:
+            record(session_b, 70, 20)
+            background_done.set()
+        return ""
+
+    class _FakeWorkspace:
+        async def stream_query(self, request):
+            if request.session_id == session_a:
+                record(session_a, 7, 3)
+                memory.submit_auto_memory([], session_id=session_a)
+                worker_submitted.set()
+            else:
+                await worker_submitted.wait()
+                memory.submit_auto_memory([], session_id=session_b)
+            await background_done.wait()
+            yield SimpleNamespace(object="content", text="done")
+
+    monkeypatch.setattr(memory, "auto_memory", auto_memory)
+    agent = QwenPawACPAgent(agent_id="default")
+    agent.on_connect(_FakeConn())
+    monkeypatch.setattr(agent, "_require_mcp", AsyncMock())
+    monkeypatch.setattr(
+        agent,
+        "_ensure_workspace",
+        AsyncMock(return_value=_FakeWorkspace()),
+    )
+    prompt = [{"type": "text", "text": "hello"}]
+    try:
+        response_a, response_b = await asyncio.wait_for(
+            asyncio.gather(
+                agent.prompt(prompt, session_id=session_a),
+                agent.prompt(prompt, session_id=session_b),
+            ),
+            timeout=5,
+        )
+    finally:
+        await memory.close()
+
+    assert response_a.usage is not None
+    assert response_a.usage.total_tokens == 10
+    assert response_b.usage is None
+    assert sum(e.prompt_tokens + e.completion_tokens for e in events) == 100
+
+
 async def test_report_prompt_error_is_sent_to_client():
     from qwenpaw.exceptions import AppBaseException
 
@@ -320,7 +459,8 @@ async def test_report_prompt_error_shows_details_for_local_diagnostics():
     assert update.field_meta == {ACP_ERROR_META_KEY: True}
 
 
-async def test_approval_bridge_resolves_pending_approval(monkeypatch):
+@pytest.mark.parametrize("hermesh", [False, True])
+async def test_approval_bridge_resolves_pending_approval(monkeypatch, hermesh):
     from qwenpaw.app.approvals.service import ApprovalService
     from qwenpaw.security.tool_guard.approval import (
         ApprovalDecision,
@@ -340,8 +480,14 @@ async def test_approval_bridge_resolves_pending_approval(monkeypatch):
     )
 
     agent = QwenPawACPAgent(agent_id="default")
-    conn = _ApprovalConn()
+    option = "allow_this_call" if hermesh else "allow_once"
+    conn = _ApprovalConn(option)
     agent.on_connect(conn)
+    if hermesh:
+        await agent.initialize(
+            1,
+            client_info=Implementation(name="hermesh", version="2.0.0"),
+        )
 
     result = ToolGuardResult(
         tool_name="execute_shell_command",
@@ -402,13 +548,13 @@ async def test_approval_bridge_resolves_pending_approval(monkeypatch):
             pending.created_at + pending.timeout_seconds
         ),
     }
-    assert {option.option_id for option in request["options"]} == {
-        "allow_once",
-        "deny",
+    assert {o.option_id: o.name for o in request["options"]} == {
+        option: "Allow Once" if hermesh else "Allow Exact This Session",
+        "deny": "Deny",
     }
-    names = {option.option_id: option.name for option in request["options"]}
-    assert names["allow_once"] == "Allow Exact This Session"
-    assert pending.scope is ApprovalScope.EXACT
+    assert pending.scope is (
+        ApprovalScope.ONCE if hermesh else ApprovalScope.EXACT
+    )
 
 
 async def test_approval_bridge_resolves_pattern_scope(monkeypatch):
