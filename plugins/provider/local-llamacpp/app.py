@@ -15,17 +15,22 @@ from .model_types import DownloadSource
 
 class StartServerRequest(BaseModel):
     model_id: str
+    engine: str | None = None
 
 
 class StartModelDownloadRequest(BaseModel):
     model_name: str
     source: DownloadSource = DownloadSource.AUTO
+    engine: str | None = None
 
 
 class ConfigRequest(BaseModel):
     max_context_length: int | None = Field(default=None, ge=32768)
     port: int | None = Field(default=None, ge=1, le=65535)
     generate_kwargs: dict | None = None
+    gpu_acceleration: bool | None = None
+    auto_update: bool | None = None
+    engine: str | None = None
 
 
 class DownloadProgress(BaseModel):
@@ -55,6 +60,16 @@ def create_app(provider):
     @app.route("/diagnostics")
     async def diagnostics(_context, _request):
         return HttpResponse(provider.runtime_status())
+
+    @app.route("/engines")
+    async def engines(_context, _request):
+        manager = await provider.manager()
+        return HttpResponse(
+            [
+                await manager.get_engine_status(engine)
+                for engine in manager.list_engines()
+            ],
+        )
 
     def route(path, methods=("GET",), *, body=None):
         def decorate(handler):
@@ -89,6 +104,8 @@ def create_app(provider):
                     )
                 except PluginBusyError as exc:
                     return HttpResponse({"detail": exc.detail}, status=409)
+                except ValueError as exc:
+                    return HttpResponse({"detail": str(exc)}, status=400)
                 except ApiError as exc:
                     return HttpResponse(
                         {"detail": exc.detail},
@@ -101,97 +118,98 @@ def create_app(provider):
         return decorate
 
     @route("/server")
-    async def server_status(_request, manager):
-        installable, install_message = await run_sync(
-            manager.check_installability,
-        )
-        result = {
-            "available": False,
-            "installable": installable,
-            "installed": False,
-            "port": None,
-            "model_name": None,
-            "message": None,
-        }
-        if not installable:
-            result["message"] = (
-                install_message
-                or "Current environment does not support llama.cpp"
+    async def server_status(request, manager):
+        engine = request.query.get("engine")
+        describe = getattr(manager, "get_engine_status", None)
+        if callable(describe):
+            status = await describe(engine)
+        else:
+            installable, install_message = await run_sync(
+                manager.check_installability,
             )
-            return result
-        installed, message = await run_sync(manager.check_installation)
-        result["installed"] = installed
-        if not installed:
-            result["message"] = message or install_message
-            return result
-        state = await run_sync(manager.get_server_status)
+            installed, install_state_message = await run_sync(
+                manager.check_installation,
+            )
+            state = await run_sync(manager.get_server_status)
+            accelerator = await manager.get_accelerator()
+            version = await manager.get_version()
+            status = {
+                "id": engine or "llamacpp",
+                "name": "llama.cpp",
+                "installable": installable,
+                "installed": installed,
+                "running": bool(state["running"]),
+                "available": False,
+                "port": state["port"],
+                "model_name": state["model_name"],
+                "message": (
+                    install_message
+                    if not installable
+                    else install_state_message or None
+                ),
+                "accelerator": accelerator["accelerator"],
+                "device_name": accelerator["device_name"],
+                "version": version,
+            }
+        if not status["installable"]:
+            return {
+                **status,
+                "available": False,
+                "message": status["message"]
+                or "Current environment does not support this engine",
+            }
+        if not status["installed"]:
+            return {**status, "available": False}
         ready = False
-        if state["running"] and await run_sync(
-            manager.is_server_transitioning,
-        ):
-            message = "llama.cpp server is starting"
-        elif state["running"]:
+        message = status["message"]
+        transitioning = getattr(manager, "is_engine_transitioning", None)
+        is_transitioning = (
+            await run_sync(transitioning, engine)
+            if callable(transitioning)
+            else await run_sync(manager.is_server_transitioning)
+        )
+        if status["running"] and is_transitioning:
+            message = "Local server is starting"
+        elif status["running"]:
             try:
-                ready = await manager.server_ready(timeout=3.0)
+                check_ready = getattr(
+                    manager,
+                    "check_server_ready",
+                    None,
+                )
+                if callable(check_ready):
+                    ready = await check_ready(engine, timeout=3.0)
+                else:
+                    ready = await manager.server_ready(timeout=3.0)
             except RuntimeError as exc:
                 message = str(exc)
             except ValueError:
-                message = "llama.cpp server status is temporarily unavailable"
+                message = "Local server status is temporarily unavailable"
         else:
-            message = (
-                "llama.cpp server is not running, "
-                "please start the server first"
-            )
-        if state["running"] and not ready and not message:
-            message = "llama.cpp server is not responding"
-        result.update(
-            available=installed and ready,
-            port=state["port"],
-            model_name=state["model_name"],
-            message=message,
-        )
-        return result
-
-    @route("/server/update")
-    async def has_update(_request, manager):
-        installable, _ = await run_sync(manager.check_installability)
-        if not installable:
-            return {"has_update": False}
-        installed, _ = await run_sync(manager.check_installation)
-        return {"has_update": installed and await manager.has_update()}
-
-    @route("/server/download", ("POST",))
-    async def install(_request, _manager):
-        try:
-            await provider.start_runtime_download()
-        except (RuntimeError, ValueError) as exc:
-            raise ApiError(409, str(exc)) from exc
-        return {"status": "accepted", "message": "llama.cpp download started"}
-
-    @route("/server/download")
-    async def installation_progress(_request, manager):
-        return DownloadProgress.model_validate(
-            await run_sync(manager.get_runtime_download_progress),
-        ).model_dump(mode="json")
-
-    @route("/server/download", ("DELETE",))
-    async def cancel_installation(_request, _manager):
-        await provider.cancel_runtime_download()
+            message = "Local server is not running, please start it first"
         return {
-            "status": "ok",
-            "message": "llama.cpp download cancellation requested",
+            **status,
+            "available": status["installed"] and ready,
+            "message": message,
         }
 
     @route("/server", ("POST",), body=StartServerRequest)
     async def start(payload, _manager):
         try:
-            result = await provider.start_server(payload.model_id)
+            if payload.engine:
+                result = await provider.start_server(
+                    payload.model_id,
+                    engine=payload.engine,
+                )
+            else:
+                result = await provider.start_server(payload.model_id)
         except PluginBusyError:
             raise
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
             raise ApiError(400, str(exc)) from exc
         return {
             "port": result.port,
+            "engine": getattr(result, "engine", payload.engine or "llamacpp"),
             "model_info": {
                 "source": "builtin",
                 **{
@@ -203,27 +221,96 @@ def create_app(provider):
         }
 
     @route("/server", ("DELETE",))
-    async def stop(_request, _manager):
-        await provider.stop_server()
-        return {"status": "ok", "message": "llama.cpp server stopped"}
+    async def stop(request, _manager):
+        engine = request.query.get("engine")
+        if engine:
+            await provider.stop_server(engine=engine)
+        else:
+            await provider.stop_server()
+        return {"status": "ok", "message": "Local server stopped"}
+
+    @route("/server/update")
+    async def has_update(request, manager):
+        engine = request.query.get("engine")
+        installed, _ = await run_sync(
+            manager.check_engine_installation,
+            engine,
+        )
+        return {
+            "has_update": installed
+            and await manager.has_engine_update(engine),
+        }
+
+    @route("/server/download", ("POST",))
+    async def install(request, _manager):
+        try:
+            engine = request.query.get("engine")
+            if engine:
+                await provider.start_runtime_download(engine=engine)
+            else:
+                await provider.start_runtime_download()
+        except (RuntimeError, ValueError) as exc:
+            raise ApiError(409, str(exc)) from exc
+        return {
+            "status": "accepted",
+            "message": "Local runtime download started",
+        }
+
+    @route("/server/download")
+    async def installation_progress(request, manager):
+        return DownloadProgress.model_validate(
+            await run_sync(
+                manager.get_engine_download_progress,
+                request.query.get("engine"),
+            ),
+        ).model_dump(mode="json")
+
+    @route("/server/download", ("DELETE",))
+    async def cancel_installation(request, _manager):
+        engine = request.query.get("engine")
+        if engine:
+            await provider.cancel_runtime_download(engine=engine)
+        else:
+            await provider.cancel_runtime_download()
+        return {
+            "status": "ok",
+            "message": "Local runtime download cancellation requested",
+        }
 
     @route("/models")
-    async def models(_request, manager):
-        listed = {
-            model.id: model
-            for model in await run_sync(manager.get_recommended_models)
-        }
-        for model in await run_sync(manager.list_downloaded_models):
+    async def models(request, manager):
+        engine = request.query.get("engine")
+        if engine:
+            recommended = await run_sync(
+                manager.get_recommended_models,
+                engine,
+            )
+            downloaded = await run_sync(
+                manager.list_downloaded_models,
+                engine,
+            )
+        else:
+            recommended = await run_sync(manager.get_recommended_models)
+            downloaded = await run_sync(manager.list_downloaded_models)
+        listed = {model.id: model for model in recommended}
+        for model in downloaded:
             listed.setdefault(model.id, model)
         return [asdict(model) for model in listed.values()]
 
     @route("/models/download", ("POST",), body=StartModelDownloadRequest)
     async def download(payload, _manager):
         try:
-            await provider.start_model_download(
-                payload.model_name,
-                source=payload.source,
-            )
+            if payload.engine:
+                await provider.start_model_download(
+                    payload.model_name,
+                    source=payload.source,
+                    engine=payload.engine,
+                )
+            else:
+                await provider.start_model_download(
+                    payload.model_name,
+                    source=payload.source,
+                )
         except RuntimeError as exc:
             raise ApiError(409, str(exc)) from exc
         except ValueError as exc:
@@ -234,8 +321,15 @@ def create_app(provider):
         }
 
     @route("/models/download")
-    async def download_progress(_request, manager):
-        progress = await run_sync(manager.get_model_download_progress)
+    async def download_progress(request, manager):
+        engine = request.query.get("engine")
+        if engine:
+            progress = await run_sync(
+                manager.get_model_download_progress,
+                engine,
+            )
+        else:
+            progress = await run_sync(manager.get_model_download_progress)
         return DownloadProgress.model_validate(progress).model_dump(
             mode="json",
         )
@@ -257,7 +351,14 @@ def create_app(provider):
         if not model_id:
             raise ApiError(400, "A model ID is required")
         try:
-            await provider.remove_downloaded_model(model_id)
+            engine = request.query.get("engine")
+            if engine:
+                await provider.remove_downloaded_model(
+                    model_id,
+                    engine=engine,
+                )
+            else:
+                await provider.remove_downloaded_model(model_id)
         except SDKError as exc:
             raise ApiError(409, str(exc)) from exc
         except ValueError as exc:
@@ -270,6 +371,12 @@ def create_app(provider):
             await manager.set_max_context_length(payload.max_context_length)
         if "port" in payload.model_fields_set:
             await manager.set_port(payload.port)
+        if payload.gpu_acceleration is not None:
+            await manager.set_gpu_acceleration(payload.gpu_acceleration)
+        if payload.auto_update is not None:
+            await manager.set_auto_update(payload.auto_update)
+        if payload.engine is not None:
+            await manager.set_engine(payload.engine)
         if payload.generate_kwargs is not None:
             await provider.handle.update(
                 generate_kwargs=payload.generate_kwargs,

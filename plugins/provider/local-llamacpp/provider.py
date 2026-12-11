@@ -2,12 +2,15 @@
 """Local inference endpoint and management operations owned by one plugin."""
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from qwenpaw.plugins import PluginBusyError, SDKError
 from qwenpaw.plugins.providers import ModelInfo
 from .io_helpers import PROVIDER_CLOSE_SECONDS, finish, run_io
+
+logger = logging.getLogger(__name__)
 
 
 class LocalProvider:
@@ -21,6 +24,7 @@ class LocalProvider:
         self._failed = False
         self._started = False
         self._manually_stopped = False
+        self._auto_update_task: asyncio.Task[None] | None = None
         self.closed = False
 
     def activate(self, context):
@@ -31,6 +35,39 @@ class LocalProvider:
             "local-model-provider",
             PROVIDER_CLOSE_SECONDS,
         )
+        self._auto_update_task = asyncio.create_task(
+            self._auto_update_loop(),
+            name="qwenpaw-local-runtime-auto-update",
+        )
+
+    async def _auto_update_loop(self) -> None:
+        """Install newer local engine runtimes while nothing is running.
+
+        The manager is initialised on the first check rather than at
+        activation, so loading the plugin stays cheap and a user who never
+        opens the local-model page still gets runtime updates.
+        """
+        from .manager import (
+            AUTO_UPDATE_INITIAL_DELAY_SECONDS,
+            AUTO_UPDATE_INTERVAL_SECONDS,
+        )
+
+        await asyncio.sleep(AUTO_UPDATE_INITIAL_DELAY_SECONDS)
+        while True:
+            try:
+                manager = await self.manager()
+                await manager.run_auto_update_once()
+            except asyncio.CancelledError:
+                raise
+            except SDKError:
+                # The plugin is closing or failed to load; stop checking.
+                return
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.warning(
+                    "Local runtime auto-update check failed: %s",
+                    exc,
+                )
+            await asyncio.sleep(AUTO_UPDATE_INTERVAL_SECONDS)
 
     def _guard(self):
         if self.closed or self._failed:
@@ -52,12 +89,21 @@ class LocalProvider:
         saved = await self.context.storage.aread_json("data-root.json", {})
         return self._resolve_data_directory(saved)
 
-    def runtime_status(self):
+    def runtime_status(self, engine=None):
         """Describe this owner's server without starting or probing it."""
         self._guard()
         if not self._started:
             return {"running": False, "initialized": False}
-        return {"initialized": True, **self._manager.get_server_status()}
+        describe = getattr(self._manager, "get_engine_server_status", None)
+        # The engine-aware status method is optional so a manager built by an
+        # older plugin copy still reports through the engine-agnostic call.
+        # pylint: disable=not-callable
+        status = (
+            describe(engine)
+            if callable(describe)
+            else (self._manager.get_server_status())
+        )
+        return {"initialized": True, **status}
 
     async def _start(self):
         if self._manager is not None:
@@ -124,12 +170,19 @@ class LocalProvider:
         await self.handle.clear_selection()
         await self.handle.clear_selection(model_type="decision")
 
-    async def start_server(self, model_id):
+    async def start_server(self, model_id, engine=None):
         async with self._operation() as manager:
-            result = await manager.ensure_server(
-                model_id,
-                before_restart=self._check_restart,
-            )
+            if engine is None:
+                result = await manager.ensure_server(
+                    model_id,
+                    before_restart=self._check_restart,
+                )
+            else:
+                result = await manager.setup_server(
+                    model_id,
+                    engine=engine,
+                    before_restart=self._check_restart,
+                )
             model = result.model_info
             info = ModelInfo(
                 id=model.id,
@@ -144,41 +197,73 @@ class LocalProvider:
             )
             return await self._publish(result, info)
 
-    async def stop_server(self):
+    async def stop_server(self, engine=None):
         async with self._operation() as manager:
 
             async def stop():
-                await manager.stop_server()
+                if engine:
+                    await manager.stop_engine_server(engine)
+                else:
+                    await manager.stop_server()
                 await self._stopped()
 
             await finish(stop())
 
-    async def start_runtime_download(self):
+    async def start_runtime_download(self, engine=None):
         async with self._operation() as manager:
 
             async def start():
-                if await manager.start_runtime_download():
+                started = (
+                    await manager.start_engine_download(engine)
+                    if engine
+                    else await manager.start_runtime_download()
+                )
+                if started:
                     await self._stopped()
 
             # Finish applying the stopped state before releasing the lock
             # if the request is cancelled during runtime download setup.
             await finish(start())
 
-    async def cancel_runtime_download(self):
+    async def cancel_runtime_download(self, engine=None):
         async with self._operation() as manager:
-            await run_io(manager.cancel_runtime_download)
+            if engine:
+                await run_io(manager.cancel_engine_download, engine)
+            else:
+                await run_io(manager.cancel_runtime_download)
 
-    async def start_model_download(self, model_id, *, source=None):
+    async def start_model_download(
+        self,
+        model_id,
+        *,
+        source=None,
+        engine=None,
+    ):
         async with self._operation() as manager:
-            await run_io(manager.start_model_download, model_id, source=source)
+            if engine is None:
+                await run_io(
+                    manager.start_model_download,
+                    model_id,
+                    source=source,
+                )
+            else:
+                await run_io(
+                    manager.start_model_download,
+                    model_id,
+                    source=source,
+                    engine=engine,
+                )
 
     async def cancel_model_download(self):
         async with self._operation() as manager:
             await run_io(manager.cancel_model_download)
 
-    async def remove_downloaded_model(self, model_id):
+    async def remove_downloaded_model(self, model_id, engine=None):
         async with self._operation() as manager:
-            await run_io(manager.remove_downloaded_model, model_id)
+            if engine is None:
+                await run_io(manager.remove_downloaded_model, model_id)
+            else:
+                await run_io(manager.remove_downloaded_model, model_id, engine)
 
     def _check_restart(self, pid):
         active = sum(current == pid for current in self._users.values())
@@ -247,7 +332,17 @@ class LocalProvider:
         finally:
             self._users.pop(key, None)
 
+    async def _stop_auto_update(self) -> None:
+        """Cancel the background loop and wait for it to finish."""
+        task = self._auto_update_task
+        self._auto_update_task = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
     async def close(self):
+        await self._stop_auto_update()
         async with self._lock:
             if self.closed:
                 return
