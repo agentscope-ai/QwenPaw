@@ -135,6 +135,7 @@ fi
 
 # Install project dependencies (ensures ALL runtime deps are importable)
 echo "== Preparing desktop dependency wheels =="
+bash scripts/pack/build_harness_frontends.sh codex
 DESKTOP_WHEELS="${DIST}/desktop-wheels"
 rm -rf "$DESKTOP_WHEELS"
 mkdir -p "$DESKTOP_WHEELS"

@@ -21,7 +21,7 @@ from contextlib import (
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 from packaging.requirements import Requirement
 
@@ -3985,8 +3985,9 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         install_origin: Optional[Dict] = None,
         user_requested: bool = True,
         installation_source: str = "",
+        replace_if: Callable[[Path], bool] | None = None,
     ) -> PluginRecord:
-        """Install offline; preparation tools may require check-only deps."""
+        """Install offline, optionally validating the replaced source under lock."""
         async with self._dependency_install_scope(Path(source_path)):
             from ..utils.io_utils import run_sync_io
 
@@ -4016,6 +4017,15 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         "Use --force to reinstall.",
                     )
                 await self._recover_or_refuse_prepared_update(manifest.id)
+                if replace_if is not None and (
+                    not force
+                    or not await run_sync_io(
+                        replace_if, Path(self.plugin_dirs[0]) / manifest.id
+                    )
+                ):
+                    raise ValueError(
+                        "The installed plugin changed before replacement."
+                    )
                 binding = await run_sync_io(
                     self.backend_resolver.resolve,
                     source_path,

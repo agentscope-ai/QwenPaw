@@ -11,6 +11,10 @@ WORKDIR /app
 COPY console /app/console
 COPY src/qwenpaw/plugins/frontend /app/src/qwenpaw/plugins/frontend
 RUN cd /app/console && npm ci --include=dev && NODE_OPTIONS=--max-old-space-size=6144 npm run build
+COPY plugins/harness/codex/frontend /app/plugins/harness/codex/frontend
+COPY plugins/harness/_shared /app/plugins/harness/_shared
+RUN npm --prefix /app/plugins/harness/codex/frontend install --include=dev --no-save --package-lock=false /app/src/qwenpaw/plugins/frontend \
+ && npm --prefix /app/plugins/harness/codex/frontend run build
 
 # Alias for uv binary so COPY --from can reference a build-arg image.
 FROM ${UV_IMAGE} AS uv-src
@@ -124,6 +128,8 @@ COPY scripts/pack ./scripts/pack
 COPY plugins/channel ./plugins/channel
 COPY src ./src
 COPY plugins/hub ./plugins/hub
+COPY plugins/harness/codex ./plugins/harness/codex
+COPY --from=console-builder /app/plugins/harness/codex/frontend/dist/ ./plugins/harness/codex/frontend/dist/
 COPY plugins/protocol/mcp ./plugins/protocol/mcp
 COPY plugins/provider ./plugins/provider
 COPY plugins/transcription ./plugins/transcription

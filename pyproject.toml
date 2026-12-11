@@ -79,12 +79,14 @@ include-package-data = true
 "qwenpaw" = "src/qwenpaw"
 "qwenpawmail_mcp" = "packages/qwenpawmail-mcp/src/qwenpawmail_mcp"
 "qwenpaw.plugins.bundled.hub" = "plugins/hub"
+"qwenpaw.plugins.bundled.optional.codex" = "plugins/harness/codex"
 "qwenpaw.plugins.bundled.optional.mcp" = "plugins/protocol/mcp"
 "qwenpaw.plugins.bundled.provider" = "plugins/provider"
 "qwenpaw.plugins.bundled.transcription" = "plugins/transcription"
 
 [tool.setuptools.package-data]
 "qwenpaw.plugins.bundled.hub" = ["*/plugin.json"]
+"qwenpaw.plugins.bundled.optional.codex" = ["*.py", "README.md", "plugin.json", "requirements.txt", "frontend/dist/index.js"]
 "qwenpaw.plugins.bundled.optional.mcp" = ["*.py", "*.md", "plugin.json", "requirements.txt", "frontend/*.tsx", "frontend/*.mjs", "frontend/dist/*.js"]
 "qwenpaw.plugins.bundled.provider" = ["*/plugin.json", "*/requirements.txt", "*/*.py", "*/runtime-release.json"]
 "qwenpaw.plugins.bundled.transcription" = ["*/plugin.json", "*/README.md"]

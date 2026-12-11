@@ -1,23 +1,112 @@
 # -*- coding: utf-8 -*-
-"""Explicit offline preparation for saved, formerly built-in backends."""
+"""Offline preparation for saved Harness plugins and their bundled upgrades."""
 
 from __future__ import annotations
 
+import hashlib
 import json
-from contextlib import ExitStack
+import shutil
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 import tempfile
 import zipfile
 
+from packaging.version import Version
+
 from ..constant import CONFIG_FILE, PLUGINS_DIR, WORKING_DIR
+from ..installation_origin import read_plugin_origin
 from ..utils.io_utils import run_sync_io
 from .dependency_gate import SharedDependencyError
 from .loader import PluginLoader
+from .settings import is_plugin_enabled, read_plugin_intent
 
 _LEGACY_PLUGINS = {
     "codex": "qwenpaw-harness-codex",
     "qoder": "qwenpaw-harness-qoder",
 }
+_CODEX_ID = _LEGACY_PLUGINS["codex"]
+_CODEX_RELEASE_FILES = (
+    "__init__.py",
+    "adapter.py",
+    "app_server.py",
+    "discovery.py",
+    "io_helpers.py",
+    "main.py",
+    "plugin.json",
+    "projection.py",
+    "requirements.txt",
+)
+# Official Codex 1.0.1 backend, as shipped by upstream c12cda143.
+_CODEX_1_0_1_HASH = (
+    "181b797f738d1b78d1083bae9c781349e6c1377270d2c68193a26946db4ff268"
+)
+_CODEX_FRONTEND = "frontend/dist/index.js"
+
+
+def _matches_old_codex(installed: Path) -> bool:
+    """Recognize the supported release without trusting manifest branding."""
+    if installed.is_symlink() or read_plugin_intent(
+        _CODEX_ID, plugins_dir=installed.parent
+    ):
+        return False
+    digest = hashlib.sha256()
+    for name in _CODEX_RELEASE_FILES:
+        path = installed / name
+        if path.is_symlink() or not path.is_file():
+            return False
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+    return digest.hexdigest() == _CODEX_1_0_1_HASH
+
+
+@asynccontextmanager
+async def _bundled_codex_source():
+    package = Path(__file__).resolve().parent / "bundled/optional/codex"
+    if package.is_dir():
+        yield package
+        return
+
+    # Source installs use the same explicit payload as the release wheel.
+    plugin = Path(__file__).resolve().parents[3] / "plugins/harness/codex"
+
+    def stage_files(destination):
+        for name in (*_CODEX_RELEASE_FILES, _CODEX_FRONTEND, "README.md"):
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(plugin / name, target)
+
+    with tempfile.TemporaryDirectory(prefix="qwenpaw-codex-upgrade-") as stage:
+        await run_sync_io(stage_files, Path(stage))
+        yield Path(stage)
+
+
+async def upgrade_installed_codex(loader, settings) -> bool:
+    """Replace the official old plugin offline before general plugin loading."""
+    if not is_plugin_enabled(settings):
+        return False
+    async with loader.plugin_lifecycle(_CODEX_ID):
+        await loader._retry_plugin_recovery_unlocked(_CODEX_ID, require_clean=True)
+    installed = await run_sync_io(loader.find_installed_plugin_dir, _CODEX_ID)
+    if installed is None or not await run_sync_io(_matches_old_codex, installed):
+        return False
+    async with _bundled_codex_source() as source:
+        _, manifest = await run_sync_io(loader.read_source_manifest, source)
+        if (
+            manifest.id != _CODEX_ID
+            or Version(manifest.version) < Version("1.1.1")
+            or not await run_sync_io((source / _CODEX_FRONTEND).is_file)
+        ):
+            raise ValueError("Invalid bundled Codex upgrade package.")
+        origin = await run_sync_io(read_plugin_origin, installed.parent, _CODEX_ID)
+        await loader.install_plugin_files(
+            source,
+            force=True,
+            allow_install=False,
+            user_requested=False,
+            installation_source=(origin or {}).get("source_url", ""),
+            replace_if=_matches_old_codex,
+        )
+    return True
 
 
 def _read_json(path: Path) -> dict:
