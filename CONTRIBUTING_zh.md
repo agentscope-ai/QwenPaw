@@ -84,6 +84,35 @@ docs(skills): document Skills Hub import
   ```
 - **文档：** 当你添加或更改面向用户的行为时，更新文档和 README。文档位于 `website/public/docs/` 下。
 
+#### 在本地复现 CI 的 pre-commit 环境
+
+上面的 `.[dev,test,full]` 用于本地开发和运行 `pytest`。
+[Pre-commit 工作流](.github/workflows/pre-commit.yml)使用 Ubuntu、Python 3.11 和 `.[dev]` 运行检查。
+要复现该任务，请在 Ubuntu 上创建独立的虚拟环境（Windows 上可使用 WSL），
+并在安装项目之前，按工作流中的命令配置 pip、证书和构建工具。
+
+```bash
+python3.11 -m venv .venv-precommit
+source .venv-precommit/bin/activate
+# 在这里执行工作流中配置 pip、证书和构建工具的命令。
+python -m pip install -e ".[dev]"
+pre-commit run --all-files
+```
+
+如果检查在与本次改动无关的文件上失败，请在干净的工作树中对照你分支的上游基线。
+先将项目的主仓库配置为 `upstream` 远程仓库，然后在你的贡献分支上执行：
+
+```bash
+git fetch upstream
+base=$(git merge-base HEAD upstream/main)
+git worktree add --detach ../qwenpaw-precommit-baseline "$base"
+```
+
+在基线工作树中创建新的虚拟环境，使用与失败时相同的操作系统、Python 版本和依赖配置，
+再运行 `pre-commit run --all-files`。如果两个工作树都出现相同的诊断，请记录基线提交、
+运行环境和检查输出，然后在上面说明的 CI 环境中重新检查你的分支。
+如果在 CI 环境中仍出现相同的问题，请在向维护者求助时一并提供基线结果。
+
 ---
 
 ## 贡献类型
