@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from .extensions import ExtensionPoint
 
 if TYPE_CHECKING:
+    from .._session_request import session_storage_identity
     from ..schemas import Message as TranscriptMessage
     from ..app.chats.models import ChatSpec
     from ..app.chats.storage_contracts import (
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 SESSION_STORAGE_API_VERSION = 1
 
 __all__ = [
+    "session_storage_identity",
     "DeletionTarget",
     "PendingDeletion",
     "PendingFork",
@@ -58,6 +60,10 @@ __all__ = [
 
 def __getattr__(name: str):
     """Expose contract types without importing chat services during discovery."""
+    if name == "session_storage_identity":
+        from .._session_request import session_storage_identity
+
+        return session_storage_identity
     if name == "TranscriptMessage":
         from ..schemas import Message
 

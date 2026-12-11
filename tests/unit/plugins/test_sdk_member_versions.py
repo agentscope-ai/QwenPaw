@@ -108,7 +108,8 @@ def test_harness_interfaces_keep_sdk_11_minimum(tmp_path, source):
         (
             "from qwenpaw.plugins.session_storage import SessionStorage, "
             "SessionStorageSpec, RuntimeSnapshot, TranscriptPage, "
-            "TranscriptUserMessage, TranscriptMessage, ChatSpec\n"
+            "TranscriptUserMessage, TranscriptMessage, ChatSpec, "
+            "session_storage_identity\n"
         ),
         "from qwenpaw.plugins.shell import ShellBackendSpec, ShellRequest, ShellResult\n",
         (

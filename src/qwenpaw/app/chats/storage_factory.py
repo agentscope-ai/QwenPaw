@@ -145,21 +145,27 @@ def create_transcript_catalog(
             ),
         )
         required = {
-            name
+            name: method
             for contract in SessionStorage.__mro__
             for name, method in vars(contract).items()
             if not name.startswith("_") and callable(method)
         }
-        if any(
-            not callable(getattr(backend, name, None))
-            or inspect.iscoroutinefunction(getattr(backend, name))
-            for name in required
-        ):
+        missing = []
+        for name, stub in required.items():
+            method = getattr(backend, name, None)
+            if (
+                not callable(method)
+                or inspect.iscoroutinefunction(method)
+                or getattr(method, "__func__", method) is stub
+            ):
+                missing.append(name)
+        if missing:
             close = getattr(backend, "close", None)
             if callable(close) and not inspect.iscoroutinefunction(close):
                 close()
             raise ConfigurationException(
-                f"Session storage '{selected.backend}' has an incomplete API",
+                f"Session storage '{selected.backend}' has an incomplete API: "
+                + ", ".join(sorted(missing)),
             )
         registry = PluginRegistry()
         managed = PluginSessionStorage(
