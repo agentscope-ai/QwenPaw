@@ -131,6 +131,7 @@ def _apply_to_environ(
         if not overwrite and key in os.environ:
             continue
         os.environ[key] = value
+    _refresh_runtime_constants()
 
 
 def _remove_from_environ(key: str) -> None:
@@ -143,6 +144,17 @@ def _remove_from_environ(key: str) -> None:
         os.environ.pop(key, None)
     else:
         os.environ[key] = inherited
+    _refresh_runtime_constants()
+
+
+def _refresh_runtime_constants() -> None:
+    """Keep env-backed runtime constants in sync after env store updates."""
+    from .. import constant as _constant_module
+
+    _constant_module.CORS_ORIGINS = os.environ.get(
+        "QWENPAW_CORS_ORIGINS",
+        "",
+    ).strip()
 
 
 def _sync_environ(
