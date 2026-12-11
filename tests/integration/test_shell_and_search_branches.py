@@ -34,6 +34,13 @@ from helpers import (
     unregister_mock_provider,
 )
 
+# Pick a known shell for the Windows command fixtures, regardless of SHELL
+# inherited from the contributor or CI runner.
+APP_SERVER_EXTRA_ENV = (
+    {"SHELL": "powershell.exe"} if sys.platform == "win32" else {}
+)
+
+
 _HTTP_TIMEOUT = default_http_timeout(60.0)
 
 
@@ -230,7 +237,10 @@ def test_shell_success_with_stderr_merges_both(
         "execute_shell_command",
         {
             "command": (
-                "printf 'ok-line\\n'; printf 'warn-line\\n' >&2; exit 0"
+                "[Console]::Out.WriteLine('ok-line'); "
+                "[Console]::Error.WriteLine('warn-line'); exit 0"
+                if sys.platform == "win32"
+                else "printf 'ok-line\\n'; printf 'warn-line\\n' >&2; exit 0"
             ),
         },
     )
@@ -264,7 +274,8 @@ def test_shell_no_output_command_reports_success(
         which is only reachable when stdout and stderr are both empty.
     """
     srv, mock_url = mock_llm
-    _force(srv, "execute_shell_command", {"command": "true"})
+    command = "exit 0" if sys.platform == "win32" else "true"
+    _force(srv, "execute_shell_command", {"command": command})
     unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
     provider_id = register_mock_provider(app_server, mock_url)
     try:
