@@ -162,6 +162,8 @@ class Driver(ChannelDriver):
             }
         )
         await ch.storage.awrite_json(runs, values)
+        if event.phase == "end" and ch.config.get("signal_run_end"):
+            await ch.storage.awrite_bytes("run-events.done", b"")
 """
 
 
