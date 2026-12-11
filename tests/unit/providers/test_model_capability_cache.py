@@ -99,6 +99,28 @@ def test_expired_entry_returns_default(
         assert cache.get("p:m", "rejects_media", False) is False
 
 
+def test_entry_ttl_overrides_global_ttl(cache: ModelCapabilityCache) -> None:
+    with mock.patch(
+        "qwenpaw.providers.model_capability_cache.time.monotonic",
+        side_effect=[100.0, 104.0, 105.0],
+    ):
+        cache.learn("p:m", "account_video", True, ttl_seconds=5.0)
+        assert cache.get("p:m", "account_video", False) is True
+        assert cache.get("p:m", "account_video", False) is False
+
+
+def test_entry_ttl_refreshes_when_relearned(
+    cache: ModelCapabilityCache,
+) -> None:
+    with mock.patch(
+        "qwenpaw.providers.model_capability_cache.time.monotonic",
+        side_effect=[100.0, 103.0, 108.0],
+    ):
+        cache.learn("p:m", "account_video", True, ttl_seconds=5.0)
+        cache.learn("p:m", "account_video", True, ttl_seconds=10.0)
+        assert cache.get("p:m", "account_video", False) is True
+
+
 def test_expired_entry_is_evicted_from_bucket(
     cache: ModelCapabilityCache,
 ) -> None:

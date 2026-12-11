@@ -12,9 +12,12 @@ as constructor parameters and does not build them internally.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import re
+import secrets
 import uuid
 from collections.abc import Awaitable, Callable
 from inspect import isasyncgen
@@ -105,6 +108,13 @@ _VIDEO_PART_REJECTION_RE = re.compile(
     r"\b(?:unknown|unexpected)\s+(?:variant|field|part|content(?: type)?)"
     r"\s*[:=]?\s*[`'\"]?(?:video_url|input_video)\b",
 )
+_VIDEO_ACCOUNT_REJECTION_RE = re.compile(
+    r"\bvideo\s+inputs?\s+(?:isn't|is\s+not|aren't|are\s+not)\s+"
+    r"(?:available|enabled|allowed)\b",
+    re.IGNORECASE,
+)
+_VIDEO_ACCOUNT_REJECTION_TTL_SECONDS = 300.0
+_VIDEO_ACCOUNT_SCOPE_HMAC_KEY = secrets.token_bytes(32)
 
 
 _GLOBAL_MEDIA_CAPABILITY_PATTERNS = (
@@ -775,6 +785,59 @@ class QwenPawAgent(Agent):
             return False
         return get_capability_cache().get(key, "rejects_video", False)
 
+    def _video_account_scope_fingerprint(
+        self,
+        model_key: str,
+    ) -> str | None:
+        """Return a process-only fingerprint for stable credentials."""
+        model = getattr(self, "model", None)
+        try:
+            fallback_models = getattr(model, "_models", None)
+            if isinstance(fallback_models, list) and len(fallback_models) > 1:
+                return None
+            credential = getattr(model, "credential", None)
+            api_key = getattr(credential, "api_key", None)
+            get_secret_value = getattr(api_key, "get_secret_value", None)
+            if callable(get_secret_value):
+                api_key = get_secret_value()  # pylint: disable=not-callable
+            endpoint = getattr(credential, "base_url", None)
+            organization = getattr(credential, "organization", None)
+        except Exception:
+            return None
+        if not isinstance(api_key, str) or not api_key.strip():
+            return None
+        if api_key.strip().lower() == "oauth-per-request":
+            return None
+
+        identity = "\0".join(
+            (
+                model_key,
+                type(credential).__qualname__,
+                str(endpoint or ""),
+                str(organization or ""),
+                api_key,
+            ),
+        )
+        return hmac.new(
+            _VIDEO_ACCOUNT_SCOPE_HMAC_KEY,
+            identity.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
+    def _model_account_rejects_video(self) -> bool:
+        """Check for a short-lived rejection scoped to this account."""
+        model_key = self._get_model_key()
+        if model_key is None:
+            return False
+        fingerprint = self._video_account_scope_fingerprint(model_key)
+        if fingerprint is None:
+            return False
+        cached_fingerprint = get_capability_cache().get(
+            model_key,
+            "rejects_video_account",
+        )
+        return cached_fingerprint == fingerprint
+
     def _proactive_strip_media_blocks(self) -> int:
         """Proactively strip media blocks from memory before model call.
 
@@ -1283,6 +1346,8 @@ class QwenPawAgent(Agent):
         if QwenPawAgent._is_content_safety_error(exc):
             return False
         error_str = " ".join(str(exc).lower().split())
+        if QwenPawAgent._is_video_account_rejection_error(exc):
+            return True
         # Schema errors can list image/audio parts as accepted alternatives.
         if _VIDEO_PART_REJECTION_RE.search(error_str):
             return True
@@ -1305,9 +1370,31 @@ class QwenPawAgent(Agent):
         )
 
     @staticmethod
+    def _is_video_account_rejection_error(exc: Exception) -> bool:
+        """Identify account-level video permission rejections."""
+        if QwenPawAgent._is_content_safety_error(exc):
+            return False
+        if _VIDEO_ACCOUNT_REJECTION_RE.search(str(exc)):
+            return True
+
+        body = getattr(exc, "body", None)
+        error_codes = [getattr(exc, "code", None)]
+        if isinstance(body, dict):
+            error_codes.append(body.get("code"))
+            nested_error = body.get("error")
+            if isinstance(nested_error, dict):
+                error_codes.append(nested_error.get("code"))
+        return any(
+            isinstance(code, str) and code.lower() == "video_not_available"
+            for code in error_codes
+        )
+
+    @staticmethod
     def _is_video_capability_error(exc: Exception) -> bool:
         """Allow learning only for rejected video types or zero budgets."""
-        if not QwenPawAgent._is_video_fallback_error(exc):
+        account_rejection = QwenPawAgent._is_video_account_rejection_error(exc)
+        video_fallback = QwenPawAgent._is_video_fallback_error(exc)
+        if account_rejection or not video_fallback:
             return False
         limit = _VIDEO_COUNT_LIMIT_RE.search(str(exc).lower())
         return limit is None or int(limit.group(1)) == 0
@@ -1810,8 +1897,8 @@ class QwenPawAgent(Agent):
         should_strip_audio = (
             not should_strip_media and self._model_rejects_audio()
         )
-        should_strip_video = (
-            not should_strip_media and self._model_rejects_video()
+        should_strip_video = not should_strip_media and (
+            self._model_rejects_video() or self._model_account_rejects_video()
         )
         if should_strip_media:
             if self._uses_request_time_media_normalization():
@@ -2061,6 +2148,24 @@ class QwenPawAgent(Agent):
                         self._attach_media_omission_notice(evt)
                         yield evt
                 if (
+                    model_key
+                    and video_fallback_retry
+                    and self._is_video_account_rejection_error(e)
+                ):
+                    account_fingerprint = (
+                        self._video_account_scope_fingerprint(
+                            model_key,
+                        )
+                    )
+                    if account_fingerprint:
+                        get_capability_cache().learn(
+                            model_key,
+                            "rejects_video_account",
+                            account_fingerprint,
+                            ttl_seconds=(_VIDEO_ACCOUNT_REJECTION_TTL_SECONDS),
+                            log=False,
+                        )
+                elif (
                     model_key
                     and video_fallback_retry
                     and self._is_video_capability_error(e)
