@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 import json
 import logging
 import math
@@ -40,11 +41,22 @@ OUTBOUND_MEDIA_MAX_FILES = 256
 _MAX_SEND_FILE_BINDINGS = 1024
 logger = logging.getLogger(__name__)
 
+
+@dataclass(frozen=True)
+class BoundSendFileTarget:
+    """Immutable approved target path and file identity snapshot."""
+
+    raw_path: str
+    resolved_path: str
+    file_identity: tuple[int, int] | None
+    existed_at_bind: bool
+
+
 # Parked cross-turn approval bindings keyed by (scope, tool_call_id) ->
-# (raw_file_path, resolved_file_path). Entries are immutable once created.
+# BoundSendFileTarget. Entries are immutable once created.
 _SEND_FILE_BINDINGS: OrderedDict[
     tuple[str, str],
-    tuple[str, str],
+    BoundSendFileTarget,
 ] = OrderedDict()
 _ACTIVE_SEND_FILE_CALL_ID: ContextVar[str | None] = ContextVar(
     f"active_send_file_call_id",
@@ -63,9 +75,9 @@ _ACTIVE_SEND_FILE_REQUIRE_BOUND: ContextVar[bool] = ContextVar(
     default=False,
 )
 # Per-turn in-flight immutable binding:
-# (scope, tool_call_id, stored_raw, stored_resolved).
+# (scope, tool_call_id, BoundSendFileTarget).
 _ACTIVE_SEND_FILE_INFLIGHT: ContextVar[
-    tuple[str, str, str, str] | None
+    tuple[str, str, BoundSendFileTarget] | None
 ] = ContextVar(
     f"active_send_file_inflight",
     default=None,
@@ -151,6 +163,22 @@ def _matches_active_context(scope: str, tool_call_id: str) -> bool:
     return _effective_binding_scope(None) == scope
 
 
+def _canonicalize_for_binding(
+    resolved: str,
+) -> tuple[str, tuple[int, int] | None, bool]:
+    """Resolve symlinks and capture ``(st_dev, st_ino)`` for a regular file."""
+    try:
+        openable = _openable_path(Path(resolved))
+        canonical = openable.resolve(strict=True)
+        st = canonical.lstat()
+    except OSError:
+        return resolved, None, False
+    canonical_str = str(_normalize_fs_path(canonical))
+    if not stat.S_ISREG(st.st_mode):
+        return canonical_str, None, True
+    return canonical_str, (st.st_dev, st.st_ino), True
+
+
 def bind_send_file_target(
     tool_call_id: str,
     raw_file_path: str,
@@ -159,11 +187,11 @@ def bind_send_file_target(
     scope: str | None = None,
     park: bool = True,
 ) -> str:
-    """Bind one immutable resolved file path to *(scope, tool_call_id)*.
+    """Bind one immutable canonical path and file identity to a tool call.
 
     Once created, a binding is never re-resolved or overwritten. Subsequent
     permission hooks receiving either the original raw path or the already
-    normalized resolved path receive the bound target directly; mismatched
+    canonicalized resolved path receive the bound target directly; mismatched
     inputs fail closed with ``ValueError``.
     """
     effective_scope = _effective_binding_scope(scope)
@@ -176,43 +204,80 @@ def bind_send_file_target(
         and inflight[0] == effective_scope
         and inflight[1] == tool_call_id
     ):
-        stored_raw, stored_resolved = inflight[2], inflight[3]
-        if raw_file_path in (stored_raw, stored_resolved):
-            return stored_resolved
+        record = inflight[2]
+        if raw_file_path in (record.raw_path, record.resolved_path):
+            return record.resolved_path
         raise ValueError(
             f"Send file target mismatch for bound tool call {tool_call_id}",
         )
 
     existing = _SEND_FILE_BINDINGS.get(key)
     if existing is not None:
-        stored_raw, stored_resolved = existing
-        if raw_file_path in (stored_raw, stored_resolved):
+        if raw_file_path in (existing.raw_path, existing.resolved_path):
             _SEND_FILE_BINDINGS.move_to_end(key)
             if matches_active:
                 _ACTIVE_SEND_FILE_INFLIGHT.set(
-                    (
-                        effective_scope,
-                        tool_call_id,
-                        stored_raw,
-                        stored_resolved,
-                    ),
+                    (effective_scope, tool_call_id, existing),
                 )
-            return stored_resolved
+            return existing.resolved_path
         raise ValueError(
             f"Send file target mismatch for bound tool call {tool_call_id}",
         )
 
-    resolved = resolve_send_file_path(raw_file_path, base_dir=base_dir)
+    selected = resolve_send_file_path(raw_file_path, base_dir=base_dir)
+    canonical_path, file_identity, existed = _canonicalize_for_binding(
+        selected,
+    )
+    record = BoundSendFileTarget(
+        raw_path=raw_file_path,
+        resolved_path=canonical_path,
+        file_identity=file_identity,
+        existed_at_bind=existed,
+    )
     if matches_active:
         _ACTIVE_SEND_FILE_INFLIGHT.set(
-            (effective_scope, tool_call_id, raw_file_path, resolved),
+            (effective_scope, tool_call_id, record),
         )
     if park:
-        _SEND_FILE_BINDINGS[key] = (raw_file_path, resolved)
+        _SEND_FILE_BINDINGS[key] = record
         _SEND_FILE_BINDINGS.move_to_end(key)
         while len(_SEND_FILE_BINDINGS) > _MAX_SEND_FILE_BINDINGS:
             _SEND_FILE_BINDINGS.popitem(last=False)
-    return resolved
+    return canonical_path
+
+
+def consume_bound_send_file_record(
+    tool_call_id: str,
+    raw_file_path: str,
+    *,
+    scope: str | None = None,
+    exact_resolved_only: bool = False,
+) -> BoundSendFileTarget | None:
+    """Consume and verify the bound path and file identity for a tool call."""
+    effective_scope = _effective_binding_scope(scope)
+    key = (effective_scope, tool_call_id)
+
+    inflight = _ACTIVE_SEND_FILE_INFLIGHT.get()
+    parked = _SEND_FILE_BINDINGS.pop(key, None)
+
+    record: BoundSendFileTarget | None = None
+    if (
+        inflight is not None
+        and inflight[0] == effective_scope
+        and inflight[1] == tool_call_id
+    ):
+        record = inflight[2]
+        _ACTIVE_SEND_FILE_INFLIGHT.set(None)
+    elif parked is not None:
+        record = parked
+
+    if record is None:
+        return None
+    if exact_resolved_only:
+        return record if raw_file_path == record.resolved_path else None
+    if raw_file_path not in (record.raw_path, record.resolved_path):
+        return None
+    return record
 
 
 def consume_bound_send_file_target(
@@ -223,31 +288,13 @@ def consume_bound_send_file_target(
     exact_resolved_only: bool = False,
 ) -> str | None:
     """Consume and verify the bound path for *(scope, tool_call_id)*."""
-    effective_scope = _effective_binding_scope(scope)
-    key = (effective_scope, tool_call_id)
-
-    inflight = _ACTIVE_SEND_FILE_INFLIGHT.get()
-    parked = _SEND_FILE_BINDINGS.pop(key, None)
-
-    entry: tuple[str, str] | None = None
-    if (
-        inflight is not None
-        and inflight[0] == effective_scope
-        and inflight[1] == tool_call_id
-    ):
-        entry = (inflight[2], inflight[3])
-        _ACTIVE_SEND_FILE_INFLIGHT.set(None)
-    elif parked is not None:
-        entry = parked
-
-    if entry is None:
-        return None
-    stored_raw, stored_resolved = entry
-    if exact_resolved_only:
-        return stored_resolved if raw_file_path == stored_resolved else None
-    if raw_file_path not in (stored_raw, stored_resolved):
-        return None
-    return stored_resolved
+    record = consume_bound_send_file_record(
+        tool_call_id,
+        raw_file_path,
+        scope=scope,
+        exact_resolved_only=exact_resolved_only,
+    )
+    return record.resolved_path if record is not None else None
 
 
 def clear_bound_send_file_target(
@@ -273,13 +320,13 @@ def set_active_send_file_context(
     scope: str | None = None,
     resumed: bool = False,
     require_bound: bool = False,
-    inflight: tuple[str, str, str, str] | None = None,
+    inflight: tuple[str, str, BoundSendFileTarget] | None = None,
 ) -> tuple[
     Token[str | None],
     Token[str | None],
     Token[bool],
     Token[bool],
-    Token[tuple[str, str, str, str] | None],
+    Token[tuple[str, str, BoundSendFileTarget] | None],
 ]:
     """Bind current tool call identity, scope, and enforcement flags."""
     call_token = _ACTIVE_SEND_FILE_CALL_ID.set(call_id)
@@ -304,7 +351,7 @@ def reset_active_send_file_context(
         Token[str | None],
         Token[bool],
         Token[bool],
-        Token[tuple[str, str, str, str] | None],
+        Token[tuple[str, str, BoundSendFileTarget] | None],
     ],
 ) -> None:
     """Restore previous send-file context var values."""
@@ -342,7 +389,9 @@ def is_active_send_file_require_bound() -> bool:
     return _ACTIVE_SEND_FILE_REQUIRE_BOUND.get()
 
 
-def get_active_send_file_inflight() -> tuple[str, str, str, str] | None:
+def get_active_send_file_inflight() -> (
+    tuple[str, str, BoundSendFileTarget] | None
+):
     """Return the active in-flight send-file binding tuple, if any."""
     return _ACTIVE_SEND_FILE_INFLIGHT.get()
 
@@ -506,9 +555,22 @@ def _cleanup(root: Path) -> tuple[int, int]:
     return total, count
 
 
-def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
+def _stage(
+    path: Path,
+    workspace: Path,
+    created: list[Path],
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> Path:
     name = path.name
-    path = _openable_path(path).resolve(strict=True)
+    openable = _openable_path(path)
+    if expected_identity is not None:
+        before_link = openable.lstat()
+        if not stat.S_ISREG(before_link.st_mode):
+            raise ValueError(
+                f"Approved file target changed before staging",
+            )
+    path = openable.resolve(strict=True)
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise ValueError("Outbound media source must be a regular file")
@@ -524,6 +586,13 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
             before.st_ino,
         ):
             raise ValueError("Outbound media source must be a regular file")
+        if (
+            expected_identity is not None
+            and (info.st_dev, info.st_ino) != expected_identity
+        ):
+            raise ValueError(
+                f"Approved file target changed before staging",
+            )
         resolved = path.resolve()
         workspace_resolved = _openable_path(workspace).resolve()
         needs_verbatim_isolation = (
@@ -579,7 +648,11 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
                 raise
 
 
-async def stage_outbound_file(path: Path | str) -> Path:
+async def stage_outbound_file(
+    path: Path | str,
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> Path:
     """Snapshot an authorized local file before returning an attachment."""
     from ..config.context import get_current_workspace_dir
     from ..constant import WORKING_DIR
@@ -587,7 +660,13 @@ async def stage_outbound_file(path: Path | str) -> Path:
     workspace = Path(get_current_workspace_dir() or WORKING_DIR)
     created: list[Path] = []
     try:
-        return await run_sync_io(_stage, Path(path), workspace, created)
+        return await run_sync_io(
+            _stage,
+            Path(path),
+            workspace,
+            created,
+            expected_identity=expected_identity,
+        )
     except asyncio.CancelledError:
         # run_sync_io waits until handles are closed before cancellation.
         if created and created[0].exists():
@@ -660,55 +739,50 @@ async def update_outbound_media(
     pending: bool,
 ) -> None:
     """Pin before IPC, or release after a definitive platform outcome."""
-    if workspace_dir is not None:
-        ws_path = Path(workspace_dir)
-        roots_cmp = {
-            comparison_path(ws_path.absolute()) / f"media" / f"outbound",
-            comparison_path(_openable_path(ws_path).resolve())
-            / f"media"
-            / f"outbound",
-        }
-        candidates = []
-        pending_parts = list(content_parts)
-        while pending_parts:
-            part = pending_parts.pop()
-            if part.get(f"type") == f"tool_result" and isinstance(
-                part.get(f"output"),
-                list,
-            ):
-                pending_parts.extend(part[f"output"])
-            kind = part.get(f"type")
-            locator = part.get(f"data" if kind == f"audio" else f"{kind}_url")
-            if not isinstance(locator, str) or not (
-                local := local_media_path(locator)
-            ):
-                continue
-            path_cmp = comparison_path(_abs_preserving_verbatim(local))
-            if (
-                path_cmp.parent.name == f"data"
-                and path_cmp.parent.parent.parent in roots_cmp
-                and re.fullmatch(r"[0-9a-f]{32}", path_cmp.parent.parent.name)
-            ):
-                candidates.append(part)
-        if not candidates:
-            return
-        try:
-            await run_sync_io(
-                _update,
-                Path(workspace_dir),
-                candidates,
-                delivery_id,
-                pending,
-            )
-        except (OSError, ValueError, KeyError, TypeError):
-            if pending:
-                raise
-            # Settlement bookkeeping cannot turn an acknowledged upload into
-            # a failure (and an unsafe duplicate retry). Keep its durable pin.
-            logger.warning(
-                "Could not release outbound media delivery pin",
-                exc_info=True,
-            )
+    if workspace_dir is None:
+        return
+    candidates = []
+    pending_parts = list(content_parts)
+    while pending_parts:
+        part = pending_parts.pop()
+        if part.get(f"type") == f"tool_result" and isinstance(
+            part.get(f"output"),
+            list,
+        ):
+            pending_parts.extend(part[f"output"])
+        kind = part.get(f"type")
+        locator = part.get(f"data" if kind == f"audio" else f"{kind}_url")
+        if not isinstance(locator, str) or not (
+            local := local_media_path(locator)
+        ):
+            continue
+        path_cmp = comparison_path(_abs_preserving_verbatim(local))
+        if (
+            path_cmp.parent.name == f"data"
+            and re.fullmatch(r"[0-9a-f]{32}", path_cmp.parent.parent.name)
+            and path_cmp.parent.parent.parent.name == f"outbound"
+            and path_cmp.parent.parent.parent.parent.name == f"media"
+        ):
+            candidates.append(part)
+    if not candidates:
+        return
+    try:
+        await run_sync_io(
+            _update,
+            Path(workspace_dir),
+            candidates,
+            delivery_id,
+            pending,
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        if pending:
+            raise
+        # Settlement bookkeeping cannot turn an acknowledged upload into
+        # a failure (and an unsafe duplicate retry). Keep its durable pin.
+        logger.warning(
+            "Could not release outbound media delivery pin",
+            exc_info=True,
+        )
 
 
 async def cleanup_outbound_media(workspace_dir: Path | str) -> None:

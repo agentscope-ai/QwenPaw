@@ -57,6 +57,7 @@ from ..token_usage.model_wrapper import set_conversation_context_tokens
 from ..providers.completion_reason import COMPLETION_METADATA_KEY
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from ..utils.outbound_media import (
+    BoundSendFileTarget,
     bind_send_file_target,
     clear_bound_send_file_target,
     get_active_send_file_inflight,
@@ -1819,7 +1820,7 @@ class QwenPawAgent(Agent):
         call_id = str(getattr(tool_call, f"id", f"") or f"")
         resumed = getattr(tool_call, f"state", None) == ToolCallState.ALLOWED
         scope = self._send_file_binding_scope()
-        inflight: tuple[str, str, str, str] | None = None
+        inflight: tuple[str, str, BoundSendFileTarget] | None = None
         awaiting_confirm = False
         inner = super()._execute_tool_call(tool_call, kept_rules)
         try:

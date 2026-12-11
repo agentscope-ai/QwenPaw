@@ -44,9 +44,33 @@ from qwenpaw.app.channels.utils import (
     MediaDataError,
     data_url_filename,
     file_url_to_local_path,
-    is_path_within_roots,
     parse_data_url_async,
 )
+
+try:
+    from qwenpaw.app.channels.utils import is_path_within_roots
+except ImportError:
+
+    def _strip_win_verbatim(value: str) -> str:
+        if value[:8].casefold() in (f"\\\\?\\unc\\", f"//?/unc/"):
+            prefix = f"\\\\" if value.startswith(f"\\\\") else f"//"
+            return f"{prefix}{value[8:]}"
+        if value.startswith((f"\\\\?\\", f"//?/")):
+            rest = value[4:]
+            if len(rest) >= 3 and rest[0].isalpha() and rest[1] == f":":
+                return rest
+        return value
+
+    def is_path_within_roots(path, roots):
+        resolved = Path(_strip_win_verbatim(str(Path(path).resolve())))
+        return any(
+            resolved.is_relative_to(
+                Path(_strip_win_verbatim(str(Path(root).resolve()))),
+            )
+            for root in roots
+        )
+
+
 from qwenpaw.channel_protocol.models import ContentSource
 from .format_html import markdown_to_telegram_html
 from .errors import TelegramDeliveryError

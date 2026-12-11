@@ -748,6 +748,7 @@ async def _call_tool(
             require_bound=True,
         )
 
+    response: ToolChunk | None = None
     tool_stream = None
     try:
         if tool_name == f"send_file_to_user":
@@ -766,7 +767,6 @@ async def _call_tool(
                     name=tool_name,
                     input=json.dumps(bound_args, ensure_ascii=False),
                 )
-        response: ToolChunk | None = None
         tool_stream = toolkit.call_tool(tool_call, agent_state)
         async for chunk in tool_stream:
             # Preserve interruption while draining the toolkit's final

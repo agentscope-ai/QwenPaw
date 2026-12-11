@@ -17,7 +17,7 @@ from ...utils.media_paths import (
     windows_path_has_verbatim_component,
 )
 from ...utils.outbound_media import (
-    consume_bound_send_file_target,
+    consume_bound_send_file_record,
     get_active_send_file_call_id,
     get_active_send_file_scope,
     is_active_send_file_require_bound,
@@ -84,8 +84,8 @@ async def send_file_to_user(
 
     resumed = is_active_send_file_resumed()
     require_bound = is_active_send_file_require_bound()
-    bound = (
-        consume_bound_send_file_target(
+    bound_record = (
+        consume_bound_send_file_record(
             call_id,
             file_path,
             scope=scope,
@@ -94,8 +94,8 @@ async def send_file_to_user(
         if call_id
         else None
     )
-    if bound is not None:
-        resolved_path = bound
+    if bound_record is not None:
+        resolved_path = bound_record.resolved_path
     elif require_bound or resumed:
         label = call_id or f"unknown"
         return _error_chunk(
@@ -115,6 +115,26 @@ async def send_file_to_user(
     except ValueError as exc:
         return _error_chunk(f"Error: {exc}")
 
+    if bound_record is not None:
+        if not bound_record.existed_at_bind:
+            if not exists:
+                return _error_chunk(
+                    f"Error: The file {resolved_path} does not exist.",
+                )
+            return _error_chunk(
+                f"Error: Approved file target {resolved_path} changed "
+                f"before execution.",
+            )
+        if bound_record.file_identity is None:
+            if not is_file:
+                return _error_chunk(
+                    f"Error: The path {resolved_path} is not a file.",
+                )
+            return _error_chunk(
+                f"Error: Approved file target {resolved_path} changed "
+                f"before execution.",
+            )
+
     if not exists:
         return _error_chunk(
             f"Error: The file {resolved_path} does not exist.",
@@ -132,7 +152,16 @@ async def send_file_to_user(
         mime_type = f"application/octet-stream"
 
     try:
-        snapshot = await stage_outbound_file(check_path)
+        expected_identity = (
+            bound_record.file_identity if bound_record is not None else None
+        )
+        if expected_identity is not None:
+            snapshot = await stage_outbound_file(
+                check_path,
+                expected_identity=expected_identity,
+            )
+        else:
+            snapshot = await stage_outbound_file(check_path)
         file_url = _path_to_file_url(str(snapshot))
 
         return ToolChunk(

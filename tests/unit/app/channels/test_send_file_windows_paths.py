@@ -23,12 +23,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import gc
+import importlib.util
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import sys
+import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+
+from PIL import Image
 
 from agentscope.agent import Agent
 from agentscope.event import ConfirmResult, UserConfirmResultEvent
@@ -52,7 +57,7 @@ from agentscope.permission import (
     PermissionRule,
 )
 from agentscope.state import AgentState
-from agentscope.tool import FunctionTool, Toolkit
+from agentscope.tool import FunctionTool, ToolChunk, Toolkit
 import pytest
 
 from qwenpaw._compat.message import _ensure_url_scheme, msg_from_dict
@@ -62,9 +67,11 @@ from qwenpaw.agents.tools import send_file
 from qwenpaw.agents.tools.file_io import _path_to_file_url
 from qwenpaw.agents.tools.run_tool_batch import (
     _call_tool as run_batch_call_tool,
+    run_tool_batch,
 )
 from qwenpaw.agents.tools.send_file import send_file_to_user
 from qwenpaw.agents.utils import message_processing as mp
+from qwenpaw.agents.utils.image_freezing import freeze_local_images_async
 from qwenpaw.app.channels import manager as channel_manager_mod
 from qwenpaw.app.channels import registry as channel_registry_mod
 from qwenpaw.app.channels.isolated_proxy import (
@@ -113,6 +120,7 @@ from qwenpaw.plugins import registry as plugin_registry_mod
 from qwenpaw.security.tool_guard.guardians.file_guardian import (
     FilePathToolGuardian,
 )
+from qwenpaw.utils import outbound_media as outbound_media_mod
 from qwenpaw.utils.media_paths import (
     to_windows_extended_path,
     windows_path_utf16_len,
@@ -127,6 +135,7 @@ from qwenpaw.utils.outbound_media import (
     is_active_send_file_require_bound,
     reset_active_send_file_context,
     set_active_send_file_context,
+    update_outbound_media,
 )
 
 _CHANNEL_PLUGINS_ROOT = (
@@ -2877,3 +2886,431 @@ async def test_discord_telegram_authorize_verbatim_and_reject_outside(
         current_workspace_dir.reset(ws_tok)
         dotted.unlink(missing_ok=True)
         outside_dotted.unlink(missing_ok=True)
+
+
+def _solid_png_bytes(rgb: tuple[int, int, int]) -> bytes:
+    """Create a small deterministic PNG in memory."""
+    buf = BytesIO()
+    Image.new(f"RGB", (12, 12), rgb).save(buf, format=f"PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_image_freezing_coexisting_percent20_and_space_exact_png(
+    tmp_path,
+):
+    """freeze_local_images_async must not double-decode report%2520.png."""
+    ws = tmp_path / f"ws_freeze"
+    ws.mkdir()
+    red_bytes = _solid_png_bytes((220, 20, 20))
+    blue_bytes = _solid_png_bytes((20, 40, 220))
+    pct_img = ws / f"report%20.png"
+    space_img = ws / f"report .png"
+    pct_img.write_bytes(red_bytes)
+    space_img.write_bytes(blue_bytes)
+
+    ws_tok = current_workspace_dir.set(ws)
+    proj_tok = current_project_dir.set(None)
+    projs_tok = current_project_dirs.set(None)
+    try:
+        red_chunk = await send_file_to_user(str(pct_img))
+        blue_chunk = await send_file_to_user(str(space_img))
+        assert red_chunk.state == ToolResultState.SUCCESS
+        assert blue_chunk.state == ToolResultState.SUCCESS
+        assert f"%2520" in str(red_chunk.content[0].source.url)
+
+        msg_red = Msg(
+            name=f"assistant",
+            role=f"assistant",
+            content=[
+                ToolResultBlock(
+                    id=f"freeze-red",
+                    name=f"send_file_to_user",
+                    output=red_chunk.content,
+                ),
+            ],
+        )
+        msg_blue = Msg(
+            name=f"assistant",
+            role=f"assistant",
+            content=[
+                ToolResultBlock(
+                    id=f"freeze-blue",
+                    name=f"send_file_to_user",
+                    output=blue_chunk.content,
+                ),
+            ],
+        )
+
+        frozen_count = await freeze_local_images_async([msg_red, msg_blue])
+        assert frozen_count == 2
+        red_frozen = base64.b64decode(msg_red.content[0].output[0].source.data)
+        blue_frozen = base64.b64decode(
+            msg_blue.content[0].output[0].source.data,
+        )
+        assert red_frozen == red_bytes
+        assert blue_frozen == blue_bytes
+        assert red_frozen != blue_frozen
+    finally:
+        current_project_dirs.reset(projs_tok)
+        current_project_dir.reset(proj_tok)
+        current_workspace_dir.reset(ws_tok)
+
+
+@pytest.mark.asyncio
+async def test_approval_binding_rejects_file_swap_before_execution(tmp_path):
+    """Replacing a bound file before confirmation resume must return ERROR."""
+    ws = tmp_path / f"ws_swap"
+    ws.mkdir()
+    approved = ws / f"report.txt"
+    replacement = ws / f"other.txt"
+    approved.write_bytes(b"approved-v1")
+    replacement.write_bytes(b"replaced-v2")
+
+    toolkit = Toolkit()
+    await toolkit.add_tool(FunctionTool(send_file_to_user))
+    agent = _make_lightweight_agent(
+        toolkit,
+        session_id=f"sess-swap",
+        reply_id=f"reply-swap",
+    )
+    call_swap = ToolCallBlock(
+        id=f"call-swap-1",
+        name=f"send_file_to_user",
+        input=json.dumps({f"file_path": f"report.txt"}),
+        state=ToolCallState.PENDING,
+    )
+    agent.state.context.append(
+        Msg(
+            name=f"test-agent",
+            role=f"assistant",
+            content=[call_swap],
+        ),
+    )
+
+    ws_tok = current_workspace_dir.set(ws)
+    proj_tok = current_project_dir.set(None)
+    projs_tok = current_project_dirs.set(None)
+    try:
+        # 1) Trigger ASK; binding records canonical path + (st_dev, st_ino).
+        ask_evts = []
+        async for evt in agent._execute_sequential_tool_calls([call_swap]):
+            ask_evts.append(evt)
+        confirm = next(
+            e
+            for e in ask_evts
+            if type(e).__name__ == f"RequireUserConfirmEvent"
+        )
+        shown_call = confirm.tool_calls[0]
+        assert Path(json.loads(shown_call.input)[f"file_path"]) == (
+            approved.resolve()
+        )
+
+        # Swap target file while waiting for confirmation (new inode!).
+        replacement.replace(approved)
+
+        # Resume approval via real UserConfirmResultEvent -> must fail closed!
+        confirm_res = UserConfirmResultEvent(
+            reply_id=f"reply-swap",
+            confirm_results=[
+                ConfirmResult(confirmed=True, tool_call=shown_call),
+            ],
+        )
+        _ = [evt async for evt in agent._handle_incoming_event(confirm_res)]
+        assert call_swap.state == ToolCallState.ALLOWED
+
+        resumed_evts = [
+            evt async for evt in agent._execute_tool_call(call_swap, [])
+        ]
+        end_evts = [
+            e
+            for e in resumed_evts
+            if type(e).__name__ == f"ToolResultEndEvent"
+        ]
+        assert end_evts and end_evts[-1].state == ToolResultState.ERROR
+        saved_err = agent.state.context[-1].content[-1]
+        assert f"changed before staging" in saved_err.output[0].text
+
+        # 2) Unmodified file still succeeds on approval resume.
+        clean = ws / f"clean.txt"
+        clean.write_bytes(b"clean-v1")
+        call_clean = ToolCallBlock(
+            id=f"call-swap-2",
+            name=f"send_file_to_user",
+            input=json.dumps({f"file_path": f"clean.txt"}),
+            state=ToolCallState.PENDING,
+        )
+        agent.state.context.append(
+            Msg(
+                name=f"test-agent",
+                role=f"assistant",
+                content=[call_clean],
+            ),
+        )
+        ask_evts2 = []
+        async for evt in agent._execute_sequential_tool_calls([call_clean]):
+            ask_evts2.append(evt)
+        shown_clean = next(
+            e
+            for e in ask_evts2
+            if type(e).__name__ == f"RequireUserConfirmEvent"
+        ).tool_calls[0]
+        confirm_clean = UserConfirmResultEvent(
+            reply_id=f"reply-swap",
+            confirm_results=[
+                ConfirmResult(confirmed=True, tool_call=shown_clean),
+            ],
+        )
+        _ = [evt async for evt in agent._handle_incoming_event(confirm_clean)]
+        assert call_clean.state == ToolCallState.ALLOWED
+        clean_evts = [
+            evt async for evt in agent._execute_tool_call(call_clean, [])
+        ]
+        clean_end = [
+            e for e in clean_evts if type(e).__name__ == f"ToolResultEndEvent"
+        ]
+        assert clean_end and clean_end[-1].state == ToolResultState.SUCCESS
+        saved_ok = agent.state.context[-1].content[-1]
+        assert (
+            Path(
+                file_url_to_local_path(str(saved_ok.output[0].source.url)),
+            ).read_bytes()
+            == b"clean-v1"
+        )
+
+        # 3) File missing at bind time, then created before execution -> ERROR.
+        late = ws / f"late.txt"
+        toks = set_active_send_file_context(
+            f"call-late",
+            scope=f"scope-late",
+            require_bound=True,
+        )
+        try:
+            bound_late = bind_send_file_target(
+                f"call-late",
+                str(late),
+                scope=f"scope-late",
+                park=False,
+            )
+            late.write_bytes(b"created-late")
+            late_chunk = await send_file_to_user(bound_late)
+            assert late_chunk.state == ToolResultState.ERROR
+            assert f"changed before execution" in late_chunk.content[0].text
+        finally:
+            reset_active_send_file_context(toks)
+    finally:
+        current_project_dirs.reset(projs_tok)
+        current_project_dir.reset(proj_tok)
+        current_workspace_dir.reset(ws_tok)
+
+
+def test_channel_plugins_version_bumped_and_old_host_compatible(
+    tmp_path,
+    monkeypatch,
+):
+    """Modified channel plugins bumped plugin.json and tolerate old hosts."""
+    expected_versions = {
+        f"qq": f"0.1.4",
+        f"discord": f"0.1.4",
+        f"telegram": f"0.1.4",
+        f"wechat": f"0.1.3",
+        f"wecom": f"0.1.3",
+        f"mattermost": f"0.1.3",
+        f"onebot": f"0.1.3",
+        f"imessage": f"0.1.3",
+        f"yuanbao": f"0.1.3",
+    }
+    for name, expected in expected_versions.items():
+        manifest = json.loads(
+            (_CHANNEL_PLUGINS_ROOT / name / f"plugin.json").read_text(
+                encoding=f"utf-8",
+            ),
+        )
+        assert manifest[f"version"] == expected
+
+    # Simulate an older 2.3.1 host missing newly added helper exports.
+    old_utils = types.ModuleType(f"qwenpaw.app.channels.utils")
+    old_utils.file_url_to_local_path = file_url_to_local_path
+    old_utils.materialize_data_url = MagicMock()
+    old_utils.parse_data_url = MagicMock()
+    old_media_paths = types.ModuleType(f"qwenpaw.utils.media_paths")
+
+    monkeypatch.setitem(sys.modules, f"qwenpaw.app.channels.utils", old_utils)
+    monkeypatch.setitem(
+        sys.modules,
+        f"qwenpaw.utils.media_paths",
+        old_media_paths,
+    )
+
+    def _load_fresh(module_name: str, file_path: Path):
+        spec = importlib.util.spec_from_file_location(module_name, file_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    discord_mod = _load_fresh(
+        f"qwenpaw_channel_discord._compat_test_platform",
+        _CHANNEL_PLUGINS_ROOT
+        / f"discord"
+        / f"qwenpaw_channel_discord"
+        / f"platform.py",
+    )
+    qq_mod = _load_fresh(
+        f"qwenpaw_channel_qq._compat_test_media",
+        _CHANNEL_PLUGINS_ROOT / f"qq" / f"qwenpaw_channel_qq" / f"media.py",
+    )
+
+    ws = tmp_path / f"ws_old_host"
+    outside = tmp_path / f"outside_old_host"
+    ws.mkdir()
+    outside.mkdir()
+    inside = ws / f"ok.txt"
+    inside.write_bytes(b"ok")
+    out_file = outside / f"nope.txt"
+    out_file.write_bytes(b"nope")
+
+    if sys.platform == f"win32":
+        inside_verbatim = Path(to_windows_extended_path(str(inside)))
+    else:
+        inside_verbatim = inside
+
+    dp = discord_mod.DiscordPlatform({f"workspace_dir": str(ws)}, None, None)
+    dp._authorize_path(inside_verbatim)
+    with pytest.raises(discord_mod.DiscordDeliveryError):
+        dp._authorize_path(out_file)
+
+    qq = qq_mod.QQMedia(MagicMock(), {f"workspace_dir": str(ws)})
+    assert qq._safe_path(inside_verbatim).read_bytes() == b"ok"
+    with pytest.raises(qq_mod.QQDeliveryError):
+        qq._safe_path(out_file)
+
+
+@pytest.mark.asyncio
+async def test_run_tool_batch_permission_error_preserves_error_and_continues(
+    tmp_path,
+):
+    """Permission check exception must not raise UnboundLocalError in batch."""
+    ws = tmp_path / f"ws_batch_err"
+    ws.mkdir()
+    target = ws / f"note.txt"
+    target.write_bytes(b"hi")
+
+    async def echo_ok(msg: str) -> ToolChunk:
+        return ToolChunk(
+            is_last=True,
+            state=ToolResultState.SUCCESS,
+            content=[TextBlock(text=f"ECHO:{msg}")],
+        )
+
+    toolkit = Toolkit()
+    await toolkit.add_tool(FunctionTool(send_file_to_user))
+    await toolkit.add_tool(FunctionTool(echo_ok))
+
+    orig_get_tool = toolkit.get_tool
+
+    def _boom_get_tool(name: str):
+        if name == f"send_file_to_user":
+            raise RuntimeError(f"boom-get-tool")
+        return orig_get_tool(name)
+
+    toolkit.get_tool = _boom_get_tool  # type: ignore[method-assign]
+    state = AgentState(
+        permission_context=PermissionContext(mode=PermissionMode.BYPASS),
+    )
+
+    ws_tok = current_workspace_dir.set(ws)
+    proj_tok = current_project_dir.set(None)
+    projs_tok = current_project_dirs.set(None)
+    tk_tok = current_toolkit.set(toolkit)
+    st_tok = current_agent_state.set(state)
+    try:
+        res = await run_tool_batch(
+            actions=[
+                {
+                    f"tool_name": f"send_file_to_user",
+                    f"arguments": {f"file_path": str(target)},
+                },
+                {
+                    f"tool_name": f"echo_ok",
+                    f"arguments": {f"msg": f"step2-ran"},
+                },
+            ],
+            stop_on_error=False,
+        )
+        payload = json.loads(res.content[0].text)
+        steps = payload[f"results"]
+        assert len(steps) == 2
+        assert steps[0][f"ok"] is False
+        assert f"RuntimeError: boom-get-tool" in steps[0][f"error"]
+        assert f"UnboundLocalError" not in steps[0][f"error"]
+        assert steps[1][f"ok"] is True
+        assert f"ECHO:step2-ran" in str(steps[1])
+    finally:
+        current_agent_state.reset(st_tok)
+        current_toolkit.reset(tk_tok)
+        current_project_dirs.reset(projs_tok)
+        current_project_dir.reset(proj_tok)
+        current_workspace_dir.reset(ws_tok)
+
+
+@pytest.mark.asyncio
+async def test_update_outbound_media_text_only_skips_event_loop_fs_io(
+    tmp_path,
+    monkeypatch,
+):
+    """Text-only and non-outbound deliveries do zero FS I/O on event loop."""
+    ws = tmp_path / f"ws_text_io"
+    ws.mkdir()
+
+    def _forbid_sync_openable(*_args, **_kwargs):
+        raise AssertionError(f"_openable_path must not run for text messages")
+
+    async def _forbid_run_sync_io(*_args, **_kwargs):
+        raise AssertionError(f"run_sync_io must not run for text messages")
+
+    monkeypatch.setattr(
+        outbound_media_mod,
+        f"_openable_path",
+        _forbid_sync_openable,
+    )
+    monkeypatch.setattr(
+        outbound_media_mod,
+        f"run_sync_io",
+        _forbid_run_sync_io,
+    )
+
+    text_parts = [{f"type": f"text", f"text": f"plain message"}]
+    await update_outbound_media(ws, text_parts, f"d-text", pending=True)
+    await update_outbound_media(ws, text_parts, f"d-text", pending=False)
+
+    non_outbound_parts = [
+        {f"type": f"file", f"file_url": _path_to_file_url(str(ws / f"a.txt"))},
+    ]
+    await update_outbound_media(
+        ws,
+        non_outbound_parts,
+        f"d-plain",
+        pending=True,
+    )
+
+    # Staged outbound candidate DOES offload _update through run_sync_io.
+    offloaded: list[tuple] = []
+
+    async def _record_run_sync_io(fn, *args, **kwargs):
+        offloaded.append((fn, args, kwargs))
+
+    monkeypatch.setattr(
+        outbound_media_mod,
+        f"run_sync_io",
+        _record_run_sync_io,
+    )
+    staged_fake = (
+        ws / f"media" / f"outbound" / (f"a" * 32) / f"data" / f"report.txt"
+    )
+    staged_parts = [
+        {f"type": f"file", f"file_url": _path_to_file_url(str(staged_fake))},
+    ]
+    await update_outbound_media(ws, staged_parts, f"d-staged", pending=True)
+    assert len(offloaded) == 1
+    assert offloaded[0][0] is outbound_media_mod._update

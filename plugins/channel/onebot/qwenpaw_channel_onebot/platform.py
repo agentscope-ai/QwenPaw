@@ -18,11 +18,7 @@ import uuid
 import aiohttp
 from aiohttp import web
 
-from qwenpaw.app.channels.utils import (
-    file_url_to_local_path,
-    is_path_within_roots,
-    split_text,
-)
+from qwenpaw.app.channels.utils import file_url_to_local_path, split_text
 
 from .codec import (
     _clean_onebot_plain_text,
@@ -30,7 +26,7 @@ from .codec import (
     _run_in_thread,
     session_id,
 )
-from .media import OneBotInboundMedia
+from .media import OneBotInboundMedia, is_path_within_roots
 
 logger = logging.getLogger(__name__)
 
