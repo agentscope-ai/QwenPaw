@@ -6,10 +6,13 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
+import logging
 import time
 from typing import Any
 
 from .models import ResponseOutcome, validate_response_handle
+
+logger = logging.getLogger(__name__)
 
 RESPONSE_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000
 
@@ -639,6 +642,30 @@ class ResponseRouteAggregate:
         return snapshot
 
     def _ensure_capacity(self) -> None:
+        """Guarantee room for one more route, reclaiming leaked ones first.
+
+        Active routes are only released by an explicit finish. When a reply
+        fails before finishing, the route never becomes terminal and never
+        expires (``_is_expired`` only matches cleanup-complete receipts), so a
+        long-lived worker eventually fills the table and rejects every new
+        inbound message forever. Reclaim the oldest active routes before
+        reporting backpressure.
+        """
+        if len(self._entries) < self.max_entries:
+            return
+        evict_budget = max(1, self.max_entries // 8)
+        evicted = 0
+        for handle, snapshot in tuple(self._entries.items()):
+            if snapshot.kind is not ResponseRouteKind.ACTIVE:
+                continue
+            del self._entries[handle]
+            evicted += 1
+            logger.warning(
+                "response route evicted to reclaim capacity: %s",
+                handle,
+            )
+            if evicted >= evict_budget:
+                break
         if len(self._entries) >= self.max_entries:
             raise ResponseStateError(
                 "RESPONSE_SCOPE_LIMIT",
