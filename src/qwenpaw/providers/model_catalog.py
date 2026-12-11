@@ -537,6 +537,9 @@ METADATA_REFRESH_INTERVAL = 24 * 60 * 60
 _RESERVED_METADATA_FIELDS = frozenset(
     {f"id", f"name", f"capability_provenance"},
 )
+_KNOWN_INPUT_MODALITIES = frozenset(
+    {f"text", f"image", f"audio", f"video", f"pdf"},
+)
 _COPYABLE_METADATA_FIELDS = (
     frozenset(ModelInfo.model_fields) - _RESERVED_METADATA_FIELDS
 )
@@ -608,7 +611,12 @@ def update_model_metadata(timeout: float = 10) -> None:
                 if isinstance(modalities, dict)
                 else None
             )
-            if isinstance(modalities, list):
+            if (
+                isinstance(modalities, list)
+                and modalities
+                and all(isinstance(item, str) for item in modalities)
+                and any(item in _KNOWN_INPUT_MODALITIES for item in modalities)
+            ):
                 for kind in (f"image", f"audio", f"video"):
                     fields[f"supports_{kind}"] = kind in modalities
             for source, target, minimum in (

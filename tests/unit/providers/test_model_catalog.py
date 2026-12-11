@@ -746,6 +746,7 @@ def test_update_model_metadata_ignores_non_field_documentation_provenance(
                     },
                     f"glm-5.9-preview": {
                         f"limit": {f"context": 1_500_000, f"output": 131_072},
+                        f"modalities": {f"input": [f"text", f"image"]},
                     },
                 },
             },
@@ -774,6 +775,10 @@ def test_update_model_metadata_ignores_non_field_documentation_provenance(
     }
     flashx = zhipu_models[f"glm-5.3-flashx"]
     assert f"model_card" in flashx.capability_provenance
+    preview = zhipu_models[f"glm-5.9-preview"]
+    assert preview.supports_image is True
+    assert preview.supports_audio is False
+    assert preview.supports_video is False
 
     codingplan = ProviderManager().get_provider(f"zhipu-cn-codingplan")
     assert codingplan is not None
@@ -862,6 +867,7 @@ def test_update_model_metadata_preserves_cache_when_all_remote_fields_invalid(
                 f"models": {
                     f"glm-5.9-preview": {
                         f"limit": {f"context": 1_500_000, f"output": 131_072},
+                        f"modalities": {f"input": [f"text", f"image"]},
                     },
                 },
             },
@@ -883,8 +889,8 @@ def test_update_model_metadata_preserves_cache_when_all_remote_fields_invalid(
     expired = time.time() - (model_catalog.METADATA_REFRESH_INTERVAL + 60)
     os.utime(cache_path, (expired, expired))
 
-    # Every remote field is invalid, while the IDs match packaged cards
-    # that carry documentation-backed fields such as thinking_control.
+    # Every remote field is invalid (including empty/unknown modality lists),
+    # while the IDs match packaged cards carrying documentation-backed fields.
     bad_payload = json.dumps(
         {
             f"anthropic": {
@@ -892,7 +898,7 @@ def test_update_model_metadata_preserves_cache_when_all_remote_fields_invalid(
                     f"claude-opus-5-5": {
                         f"limit": {f"context": f"bad", f"output": 0},
                         f"tool_call": f"yes",
-                        f"modalities": f"text",
+                        f"modalities": {f"input": []},
                         f"release_date": f"not-a-date",
                     },
                 },
@@ -901,6 +907,11 @@ def test_update_model_metadata_preserves_cache_when_all_remote_fields_invalid(
                 f"models": {
                     f"glm-5.3": {
                         f"limit": {f"context": 500, f"output": -1},
+                        f"modalities": {f"input": [f"unknown", 123]},
+                    },
+                    f"glm-5.4": {
+                        f"limit": {},
+                        f"modalities": {f"input": [f"bogus"]},
                     },
                 },
             },
