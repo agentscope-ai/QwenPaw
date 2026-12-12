@@ -54,6 +54,8 @@ def resolve_agent_api_base_url(base_url: Optional[str] = None) -> str:
     last_api = read_runtime_api() or read_last_api()
     if last_api:
         host, port = last_api
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
         return f"http://{host}:{port}"
 
     return DEFAULT_AGENT_API_BASE_URL

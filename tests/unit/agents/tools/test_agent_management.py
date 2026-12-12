@@ -195,6 +195,46 @@ def test_resolve_agent_api_base_url_falls_back_to_default(monkeypatch):
     assert result == agent_management.DEFAULT_AGENT_API_BASE_URL
 
 
+@pytest.mark.parametrize(
+    ("host", "port", "expected"),
+    [
+        ("127.0.0.1", 18765, "http://127.0.0.1:18765"),
+        ("localhost", 18765, "http://localhost:18765"),
+        ("::1", 18765, "http://[::1]:18765"),
+        ("[::1]", 18765, "http://[::1]:18765"),
+        ("2001:db8::5", 18765, "http://[2001:db8::5]:18765"),
+    ],
+)
+def test_resolve_agent_api_base_url_brackets_ipv6_host(
+    monkeypatch,
+    host,
+    port,
+    expected,
+):
+    monkeypatch.setattr(agent_management, "read_runtime_api", lambda: None)
+    monkeypatch.setattr(
+        agent_management,
+        "read_last_api",
+        lambda: (host, port),
+    )
+
+    result = agent_management.resolve_agent_api_base_url()
+
+    assert result == expected
+
+
+def test_create_agent_api_client_accepts_recorded_ipv6_host(monkeypatch):
+    monkeypatch.setattr(agent_management, "read_runtime_api", lambda: None)
+    monkeypatch.setattr(
+        agent_management,
+        "read_last_api",
+        lambda: ("::1", 18765),
+    )
+
+    with agent_management.create_agent_api_client(None) as client:
+        assert str(client.base_url) == "http://[::1]:18765/api/"
+
+
 def test_collect_final_agent_chat_response_keeps_last_sse_payload(monkeypatch):
     fake_lines = [
         'data: {"output": [{"content": [{"type": "text", "text": "first"}]}]}',
