@@ -336,6 +336,59 @@ def test_production_app_serves_api_console_and_assets_below_base_path(
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("mount", ["", "/工作 台/api"])
+def test_fresh_clients_use_the_published_mount_after_env_save(tmp_path, mount):
+    env = {
+        **os.environ,
+        "QWENPAW_WORKING_DIR": str(tmp_path / "work"),
+        "QWENPAW_SECRET_DIR": str(tmp_path / "secrets"),
+        "QWENPAW_TELEMETRY_DISABLED": "1",
+        "QWENPAW_RUNNING_IN_CONTAINER": "true",
+    }
+    for key in (
+        "QWENPAW_RUNTIME_ID",
+        "QWENPAW_INTERNAL_HOST_API_HOST",
+        "QWENPAW_INTERNAL_HOST_API_PORT",
+        "QWENPAW_INTERNAL_HOST_API_BASE_PATH",
+    ):
+        env.pop(key, None)
+    publish = """
+        import sys
+        from qwenpaw.config.utils import write_last_api
+        from qwenpaw.envs.store import set_env_var
+
+        write_last_api('127.0.0.1', 18999, sys.argv[1])
+        set_env_var('QWENPAW_BASE_PATH', '/next')
+    """
+    discover = """
+        import os
+        import sys
+        from urllib.parse import quote
+        import httpx
+        from plugins.bundle.chrome.extension_setup import require_bridge_endpoint
+        from qwenpaw.agents.tools.agent_management import resolve_agent_api_endpoint
+        from qwenpaw.browser.control_link.chrome.ws_handler import resolve_default_ws_url
+
+        assert os.environ['QWENPAW_BASE_PATH'] == '/next'
+        path = quote(sys.argv[1], safe='/')
+        ws = f'ws://127.0.0.1:18999{path}/api/ws/chrome'
+        assert require_bridge_endpoint() == ws
+        assert resolve_default_ws_url() == ws
+        url = httpx.URL(resolve_agent_api_endpoint())
+        assert str(url) == f'http://127.0.0.1:18999{path}/api'
+    """
+    for script in (publish, discover):
+        result = subprocess.run(
+            [sys.executable, "-c", textwrap.dedent(script), mount],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_saved_base_path_keeps_agent_calls_aligned_until_restart(tmp_path):
     env = {
         **os.environ,

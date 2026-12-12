@@ -20,6 +20,7 @@ def record_file(monkeypatch, tmp_path):
     monkeypatch.setattr(utils, "_config_mtime", None)
     monkeypatch.setattr(utils, "_runtime_last_api", None)
     monkeypatch.setattr(base_path, "_server_base_path", None)
+    monkeypatch.setenv("QWENPAW_INTERNAL_HOST_API_BASE_PATH", "/old")
     return path
 
 
@@ -43,6 +44,17 @@ async def test_publish_mount_from_successful_startup(
     async def start(server, sockets):
         assert not record_file.exists()
         assert utils.read_last_api() == ("127.0.0.1", bound_port)
+        # A child inherits the endpoint but has no in-process server cache.
+        with monkeypatch.context() as child:
+            child.setattr(utils, "_runtime_last_api", None)
+            child.setattr(base_path, "_server_base_path", None)
+            child.setenv("QWENPAW_INTERNAL_HOST_API_HOST", "127.0.0.1")
+            child.setenv("QWENPAW_INTERNAL_HOST_API_PORT", str(bound_port))
+            assert utils.read_last_api_record() == utils.LastApiEndpoint(
+                "127.0.0.1",
+                bound_port,
+                mount.rstrip("/"),
+            )
         server.started = True
 
     monkeypatch.setattr(uvicorn.Server, "startup", start)

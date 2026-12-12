@@ -11,6 +11,7 @@ from starlette.testclient import WebSocketDenialResponse
 from qwenpaw.app.base_path import BasePathMiddleware
 from qwenpaw.browser.control_link.chrome import ws_handler
 from qwenpaw.browser.control_link.chrome.bridge import NMBridge
+from qwenpaw.config.utils import LastApiEndpoint
 
 
 @pytest.mark.p1
@@ -25,8 +26,8 @@ def test_standalone_ws_url_uses_configured_base_path(
 ) -> None:
     monkeypatch.setattr("qwenpaw.app.base_path._server_base_path", None)
     monkeypatch.setattr(
-        "qwenpaw.config.utils.read_last_api",
-        lambda: ("127.0.0.1", 8088),
+        "qwenpaw.config.utils.read_last_api_record",
+        lambda: LastApiEndpoint("127.0.0.1", 8088),
     )
     monkeypatch.setenv("QWENPAW_BASE_PATH", base_path)
 
@@ -77,8 +78,8 @@ def test_nm_bridge_accepts_correct_token_below_base_path(
     app.include_router(ws_handler.ws_router, prefix="/api")
     monkeypatch.setattr("qwenpaw.app.base_path._server_base_path", base_path)
     monkeypatch.setattr(
-        "qwenpaw.config.utils.read_last_api",
-        lambda: ("127.0.0.1", 8088),
+        "qwenpaw.config.utils.read_last_api_record",
+        lambda: LastApiEndpoint("127.0.0.1", 8088),
     )
     monkeypatch.setattr(
         ws_handler,

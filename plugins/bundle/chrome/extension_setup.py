@@ -16,7 +16,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import quote
 
-from qwenpaw.config.utils import read_last_api
+from qwenpaw.config import utils as config_utils
 from qwenpaw.utils.io_utils import write_json_atomic
 
 try:
@@ -334,9 +334,11 @@ class InstallModeError(ValueError):
     """Raised when the requested extension install mode cannot be used."""
 
 
-def _bridge_base_path() -> str:
-    """Use the core's prefix validation only when a prefix is configured."""
-    base_path = os.environ.get("QWENPAW_BASE_PATH", "").strip()
+def _bridge_base_path(recorded: str | None) -> str:
+    """Only older cores or records need the environment as a fallback."""
+    base_path = recorded
+    if base_path is None:
+        base_path = os.environ.get("QWENPAW_BASE_PATH", "").strip()
     if base_path in {"", "/"}:
         return ""
     try:
@@ -353,11 +355,17 @@ def _bridge_base_path() -> str:
 
 def require_bridge_endpoint() -> str:
     """Derive a loopback-only bridge endpoint from the running server bind."""
-    base_path = _bridge_base_path()
+    # This plugin also runs on cores that only publish a (host, port) pair.
+    read_endpoint = getattr(
+        config_utils,
+        "read_last_api_record",
+        config_utils.read_last_api,
+    )
     try:
-        api_info = read_last_api()
+        api_info = read_endpoint()
     except Exception:
         api_info = None
+    base_path = _bridge_base_path(getattr(api_info, "base_path", None))
 
     if not api_info:
         return (
@@ -365,7 +373,7 @@ def require_bridge_endpoint() -> str:
             f"{base_path}/api/ws/chrome"
         )
 
-    host, port = api_info
+    host, port = api_info[:2]
     host = "127.0.0.1" if host in {"", "0.0.0.0"} else str(host)
     raw_host = (
         host[1:-1] if host.startswith("[") and host.endswith("]") else host

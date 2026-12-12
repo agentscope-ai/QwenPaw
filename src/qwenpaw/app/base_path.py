@@ -63,10 +63,12 @@ def initialize_server_base_path() -> str:
     return _server_base_path
 
 
-def get_runtime_base_path() -> str:
-    """Use the active server mount, or the environment in standalone callers."""
+def get_runtime_base_path(recorded: str | None = None) -> str:
+    """Prefer the serving process, then its published mount, even at root."""
     if _server_base_path is not None:
         return _server_base_path
+    if recorded is not None:
+        return normalize_base_path(recorded)
     return normalize_base_path(os.environ.get(_BASE_PATH_ENV))
 
 

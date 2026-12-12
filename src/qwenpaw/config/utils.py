@@ -994,11 +994,12 @@ def read_last_api_record() -> LastApiEndpoint | None:
     if host and 1 <= port <= 65535:
         from ..app.base_path import normalize_base_path
 
-        return LastApiEndpoint(
-            host,
-            port,
-            normalize_base_path(os.environ.get("QWENPAW_BASE_PATH")),
+        # A child may already have loaded a prefix saved for the next restart.
+        mount = os.getenv(
+            "QWENPAW_INTERNAL_HOST_API_BASE_PATH",
+            os.getenv("QWENPAW_BASE_PATH"),
         )
+        return LastApiEndpoint(host, port, normalize_base_path(mount))
 
     last_api = load_config().last_api
     if not last_api.host or last_api.port is None:

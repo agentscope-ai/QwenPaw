@@ -1511,6 +1511,10 @@ class TestLastDispatchLegacyPaths:
     ):
         monkeypatch.setenv("QWENPAW_INTERNAL_HOST_API_HOST", "127.0.0.1")
         monkeypatch.setenv("QWENPAW_INTERNAL_HOST_API_PORT", "8003")
+        monkeypatch.delenv(
+            "QWENPAW_INTERNAL_HOST_API_BASE_PATH",
+            raising=False,
+        )
         monkeypatch.setenv("QWENPAW_BASE_PATH", "/review-mount")
         monkeypatch.setattr(cu, "_runtime_last_api", None)
 

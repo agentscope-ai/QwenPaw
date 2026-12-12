@@ -16,7 +16,7 @@ from agentscope.message import ToolResultState
 
 from ...app.base_path import get_runtime_base_path
 from ...config.config import load_agent_config
-from ...config.utils import read_last_api
+from ...config.utils import read_last_api_record
 from ...constant import (
     DEFAULT_SPAWN_FOREGROUND_TIMEOUT_SECONDS,
     DEFAULT_STREAM_TASK_TIMEOUT_SECONDS,
@@ -48,19 +48,22 @@ def resolve_agent_api_base_url(base_url: Optional[str] = None) -> str:
     Priority:
     1. Explicit ``base_url`` argument
     2. Hub-managed runtime endpoint
-    3. Last recorded API host/port from config
+    3. Last recorded API host, port and mount from config
     4. Built-in localhost fallback
     """
     if base_url:
         return base_url.rstrip("/")
 
-    last_api = read_runtime_api() or read_last_api()
-    base_path = get_runtime_base_path()
-    if last_api:
-        host, port = last_api
-        return f"http://{host}:{port}{base_path}"
+    runtime = read_runtime_api()
+    if runtime:
+        host, port = runtime
+        return f"http://{host}:{port}{get_runtime_base_path()}"
 
-    return f"{DEFAULT_AGENT_API_BASE_URL}{base_path}"
+    record = read_last_api_record()
+    if record is None:
+        return f"{DEFAULT_AGENT_API_BASE_URL}{get_runtime_base_path()}"
+    base_path = get_runtime_base_path(record.base_path)
+    return f"http://{record.host}:{record.port}{base_path}"
 
 
 def resolve_agent_api_endpoint(base_url: Optional[str] = None) -> str:

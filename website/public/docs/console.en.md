@@ -67,13 +67,14 @@ example.com {
 Open `https://example.com/qwenpaw/`. QwenPaw redirects the prefix without a
 trailing slash to this URL. Requests outside the configured prefix return 404.
 
-Local CLI commands such as `qwenpaw chats list` use the mount recorded by the
-standalone server for its host and port. Saving a new prefix does not redirect
-these commands until the server restarts. When targeting another address, or
-when connecting to an older server that did not record its mount, set
-`QWENPAW_BASE_PATH` to that server's prefix. An explicit `--base-url` takes
-precedence, for example `http://127.0.0.1:8088/qwenpaw`. When setting up Chrome
-Bridge separately, use the same `QWENPAW_BASE_PATH` as the server.
+Local CLI commands such as `qwenpaw chats list`, Agent tools, and Chrome Bridge
+setup use the mount recorded by the standalone server for its host and port.
+After you save a new prefix, even newly launched clients keep using the current
+mount (including `/`) until the server restarts.
+
+When targeting another address or connecting to an older server that did not
+record its mount, set `QWENPAW_BASE_PATH` to that server's prefix. An explicit
+CLI `--base-url` takes precedence, for example `http://127.0.0.1:8088/qwenpaw`.
 
 Before switching an existing deployment to a non-root prefix, update installed
 plugins while the server is still at `/`: Chrome requires `0.1.2` or later and

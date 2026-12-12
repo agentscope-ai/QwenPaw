@@ -14,6 +14,7 @@ from agentscope.tool import FunctionTool
 from agentscope.tool import Toolkit
 
 from qwenpaw.agents.tools import agent_management
+from qwenpaw.config.utils import LastApiEndpoint
 
 
 class _FakeResponse:
@@ -178,8 +179,8 @@ def test_extract_agent_ids_normalizes_values():
 def test_resolve_agent_api_base_url_uses_last_api(monkeypatch):
     monkeypatch.setattr(
         agent_management,
-        "read_last_api",
-        lambda: ("192.168.1.8", 18088),
+        "read_last_api_record",
+        lambda: LastApiEndpoint("192.168.1.8", 18088),
     )
 
     result = agent_management.resolve_agent_api_base_url()
@@ -193,8 +194,8 @@ def test_standalone_agent_api_base_url_uses_configured_base_path(monkeypatch):
     monkeypatch.setattr(agent_management, "read_runtime_api", lambda: None)
     monkeypatch.setattr(
         agent_management,
-        "read_last_api",
-        lambda: ("127.0.0.1", 18088),
+        "read_last_api_record",
+        lambda: LastApiEndpoint("127.0.0.1", 18088),
     )
 
     assert agent_management.resolve_agent_api_base_url() == (
@@ -203,7 +204,7 @@ def test_standalone_agent_api_base_url_uses_configured_base_path(monkeypatch):
 
 
 def test_resolve_agent_api_base_url_falls_back_to_default(monkeypatch):
-    monkeypatch.setattr(agent_management, "read_last_api", lambda: None)
+    monkeypatch.setattr(agent_management, "read_last_api_record", lambda: None)
 
     result = agent_management.resolve_agent_api_base_url()
 

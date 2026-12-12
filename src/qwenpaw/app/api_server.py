@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Publish the HTTP endpoint from the process that actually serves it."""
 
+import os
+
 import uvicorn
 
 from ..config.utils import cache_last_api, write_last_api
@@ -13,6 +15,8 @@ class ApiServer(uvicorn.Server):
         # Uvicorn has already imported the app, which fixes the mount after
         # loading persisted env vars. A lifespan hook alone runs before bind.
         base_path = get_runtime_base_path()
+        # Children reload saved settings. Pass the active mount, including root.
+        os.environ["QWENPAW_INTERNAL_HOST_API_BASE_PATH"] = base_path or "/"
         host = probe_host_for_bind_host(self.config.host)
         port = sockets[0].getsockname()[1] if sockets else self.config.port
         if port:

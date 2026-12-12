@@ -153,6 +153,14 @@ def test_cli_chats_list(app_server) -> None:
 @pytest.mark.integration
 @pytest.mark.p1
 def test_fresh_cli_uses_running_mount_after_env_save(app_server, monkeypatch):
+    # A standalone CLI discovers the running endpoint from disk.
+    for key in (
+        "QWENPAW_RUNTIME_ID",
+        "QWENPAW_INTERNAL_HOST_API_HOST",
+        "QWENPAW_INTERNAL_HOST_API_PORT",
+        "QWENPAW_INTERNAL_HOST_API_BASE_PATH",
+    ):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("QWENPAW_WORKING_DIR", str(app_server.working_dir))
     monkeypatch.setenv(
         "QWENPAW_SECRET_DIR",

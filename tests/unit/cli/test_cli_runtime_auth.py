@@ -40,8 +40,8 @@ def managed_runtime(monkeypatch):
     )
     monkeypatch.setattr(
         agent_management,
-        "read_last_api",
-        lambda: ("127.0.0.1", 9002),
+        "read_last_api_record",
+        lambda: LastApiEndpoint("127.0.0.1", 9002),
     )
 
 

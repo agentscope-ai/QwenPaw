@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from plugins.bundle.chrome import extension_setup
+from qwenpaw.config import utils as config_utils
 
 # test_chrome_host_launcher.py
 
@@ -28,9 +29,9 @@ def test_bridge_endpoint_includes_runtime_base_path(
     expected_path: str,
 ) -> None:
     monkeypatch.setattr(
-        extension_setup,
-        "read_last_api",
-        lambda: ("127.0.0.1", 8088),
+        config_utils,
+        "read_last_api_record",
+        lambda: config_utils.LastApiEndpoint("127.0.0.1", 8088),
     )
     monkeypatch.setenv("QWENPAW_BASE_PATH", base_path)
 
@@ -43,6 +44,12 @@ def test_bridge_endpoint_includes_runtime_base_path(
 def legacy_extension_setup(monkeypatch: pytest.MonkeyPatch):
     """Load the real installer with the post1 core's missing prefix module."""
     monkeypatch.setitem(sys.modules, "qwenpaw.app.base_path", None)
+    monkeypatch.delattr(config_utils, "read_last_api_record")
+    monkeypatch.setattr(
+        config_utils,
+        "read_last_api",
+        lambda: ("127.0.0.1", 8765),
+    )
     spec = importlib.util.spec_from_file_location(
         "plugins.bundle.chrome._legacy_extension_setup",
         extension_setup.__file__,
@@ -64,7 +71,10 @@ def test_legacy_core_keeps_root_bridge_endpoint(
         monkeypatch.delenv("QWENPAW_BASE_PATH", raising=False)
     else:
         monkeypatch.setenv("QWENPAW_BASE_PATH", base_path)
-    monkeypatch.setattr(legacy_extension_setup, "read_last_api", lambda: None)
+    assert legacy_extension_setup.require_bridge_endpoint() == (
+        "ws://127.0.0.1:8765/api/ws/chrome"
+    )
+    monkeypatch.setattr(config_utils, "read_last_api", lambda: None)
     assert legacy_extension_setup.require_bridge_endpoint() == (
         "ws://127.0.0.1:8088/api/ws/chrome"
     )
@@ -89,6 +99,7 @@ def test_legacy_core_rejects_prefix_before_installing(
 def test_prefix_capable_core_rejects_invalid_bridge_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(config_utils, "read_last_api_record", lambda: None)
     monkeypatch.setenv("QWENPAW_BASE_PATH", "/console?query")
     with pytest.raises(ValueError, match="without query or fragment"):
         extension_setup.require_bridge_endpoint()

@@ -33,19 +33,22 @@ logger = logging.getLogger(__name__)
 
 def resolve_default_ws_url() -> str:
     """Resolve the WebSocket endpoint of the current core API instance."""
-    base_path = quote(get_runtime_base_path(), safe="/")
     try:
-        from qwenpaw.config.utils import read_last_api
+        from qwenpaw.config.utils import read_last_api_record
 
-        api_info = read_last_api()
+        record = read_last_api_record()
     except Exception:
-        api_info = None
-    if not api_info:
+        record = None
+    base_path = quote(
+        get_runtime_base_path(record.base_path if record else None),
+        safe="/",
+    )
+    if not record:
         return (
             f"{DEFAULT_WS_URL.removesuffix('/api/ws/chrome')}"
             f"{base_path}/api/ws/chrome"
         )
-    host, port = api_info
+    host, port = record.host, record.port
     host = "127.0.0.1" if host in {"", "0.0.0.0"} else str(host)
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"

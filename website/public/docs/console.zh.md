@@ -64,11 +64,13 @@ example.com {
 随后访问 `https://example.com/qwenpaw/`。QwenPaw 会把不带末尾斜杠的前缀
 重定向到此地址；配置前缀之外的请求返回 404。
 
-`qwenpaw chats list` 等本机 CLI 命令会使用独立服务为当前主机和端口记录的挂载路径。
-保存新前缀后，即使新开 CLI 也仍连接旧路径，直到服务重启。如果连接其他地址，或者
-旧版服务没有记录挂载路径，请将 `QWENPAW_BASE_PATH` 设为目标服务的前缀。显式传入的
-`--base-url` 优先，例如 `http://127.0.0.1:8088/qwenpaw`。单独设置 Chrome Bridge 时，
-仍需使用与服务相同的 `QWENPAW_BASE_PATH`。
+本机 CLI 命令（如 `qwenpaw chats list`）、Agent 工具和 Chrome Bridge 设置程序
+会使用独立服务为当前主机和端口记录的挂载路径。保存新前缀后，即使新开进程，
+它们仍会连接当前路径（包括根路径 `/`），直到服务重启。
+
+如果连接其他地址，或者旧版服务没有记录挂载路径，请将 `QWENPAW_BASE_PATH`
+设为目标服务的前缀。CLI 显式传入的 `--base-url` 优先，例如
+`http://127.0.0.1:8088/qwenpaw`。
 
 已有部署切换到非根路径前，请在服务仍位于 `/` 时更新已安装的插件：Chrome 至少需要
 `0.1.2`，Voice 至少需要 `0.1.3`。随后设置前缀并重启 QwenPaw。如果使用 Chrome Bridge，
