@@ -27,6 +27,15 @@ function pathnameOnly(path: string): string {
 }
 
 export function getRouterBasename(pathname: string): string | undefined {
+  const base = matchConsoleBase(pathname);
+  if (!runtimeBase || !base) return base;
+
+  // The server also serves the SPA at /console under the runtime mount.
+  const alias = `${base}/console`;
+  return pathname === alias || pathname.startsWith(`${alias}/`) ? alias : base;
+}
+
+function matchConsoleBase(pathname: string): string | undefined {
   if (
     CONSOLE_BASENAME &&
     (pathname === CONSOLE_BASENAME ||

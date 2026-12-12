@@ -49,6 +49,8 @@ def test_normalize_base_path(value, expected):
         " /demo /// ",
         "/demo\u00a0/",
         "/app//qwenpaw",
+        "/app/./qwenpaw",
+        r"/app\qwenpaw",
         "/app/../admin",
         "/app/%2e%2e/admin",
         "/app%2fadmin",
@@ -137,6 +139,27 @@ def test_prefixed_http_and_websocket_routes_share_the_same_mount():
 
         with client.websocket_connect("/app/qwenpaw/web/api/events") as socket:
             assert socket.receive_json() == {"root_path": "/app/qwenpaw/web"}
+
+
+@pytest.mark.parametrize("mount", ["", "/tenant/api"])
+def test_agent_in_route_takes_precedence_over_header(mount):
+    from qwenpaw.app.agent_context import get_current_agent_id
+    from qwenpaw.app.routers.agent_scoped import AgentContextMiddleware
+
+    app = FastAPI()
+    app.add_middleware(AgentContextMiddleware)
+    if mount:
+        app.add_middleware(BasePathMiddleware, base_path=mount)
+
+    @app.get("/api/agents/{agent_id}/chats")
+    @app.get("/api/chats")
+    def current_agent():
+        return get_current_agent_id()
+
+    with TestClient(app, headers={"X-Agent-Id": "support"}) as client:
+        scoped = client.get(f"{mount}/api/agents/research/chats")
+        assert scoped.json() == "research"
+        assert client.get(f"{mount}/api/chats").json() == "support"
 
 
 def test_mount_root_redirects_to_slash_without_losing_the_query():
@@ -310,7 +333,9 @@ def test_production_app_serves_api_console_and_assets_below_base_path(
                 redirect = client.get("/app/qwenpaw/web?from=fnos")
                 assert redirect.status_code == 307
                 assert redirect.headers["location"] == "/app/qwenpaw/web/?from=fnos"
-                for route in ("", "index.html", "chat", "chat/"):
+                for route in (
+                    "", "index.html", "chat", "chat/", "console", "console/chat",
+                ):
                     path = "/app/qwenpaw/web/" + route
                     page = client.get(path)
                     assert page.status_code == 200, path

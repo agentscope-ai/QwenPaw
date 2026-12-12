@@ -206,6 +206,30 @@ describe("configured console basename", () => {
     expect(navigation.getRouterBasename(`${spelling}%/chat`)).toBeUndefined();
   });
 
+  it.each([
+    ["/tenant/api", "/tenant/api"],
+    ["/工作 台/api", "/%E5%B7%A5%E4%BD%9C%20%E5%8F%B0/api"],
+    ["/apps/team+one", "/apps/team%2Bone"],
+    ["/console", "/console"],
+  ])(
+    "keeps the Console alias under the runtime mount %s",
+    async (base, url) => {
+      setDocumentBase(base);
+      const nav = await loadNavigation(undefined);
+      const alias = `${url}/console`;
+      expect(nav.stripRouterBasename(alias)).toBe("/");
+      expect(nav.stripRouterBasename(`${alias}/chat/42`)).toBe("/chat/42");
+      expect(nav.getLoginHref({ pathname: `${alias}/settings/models` })).toBe(
+        `${alias}/login?redirect=%2Fsettings%2Fmodels`,
+      );
+      expect(nav.getConsoleRootHref(`${alias}/os`)).toBe(`${alias}/chat`);
+      expect(nav.stripRouterBasename(`${url}/console-other`)).toBe(
+        "/console-other",
+      );
+      expect(nav.stripRouterBasename(`${url}/chat`)).toBe("/chat");
+    },
+  );
+
   it("prefers the server-injected runtime base path", async () => {
     setDocumentBase("/app/qwenpaw/web");
     const navigation = await loadNavigation(undefined);

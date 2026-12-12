@@ -1,19 +1,32 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getHostProviders } from "../models";
+import { getHostProviders, getModelConfig } from "../models";
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("host provider catalog", () => {
-  it("uses the host base path and keeps the returned providers", async () => {
-    const providers = [{ id: "local", name: "Local" }];
-    const fetch = vi.fn().mockResolvedValue(Response.json(providers));
-    vi.stubGlobal("fetch", fetch);
-    vi.stubGlobal("QwenPaw", {
-      host: { getApiUrl: (p: string) => `/app/api${p}` },
-    });
-    await expect(getHostProviders()).resolves.toEqual(providers);
-    expect(fetch.mock.calls[0][0]).toBe("/app/api/models");
-  });
+describe("Creator model settings", () => {
+  it.each(["", "/tenant/api"])(
+    "loads the host catalog and Creator config under '%s'",
+    async (mount) => {
+      const providers = [{ id: "local", name: "Local" }];
+      const config = { video: { provider: "local", model: "demo" } };
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(providers))
+        .mockResolvedValueOnce(Response.json(config));
+      vi.stubGlobal("fetch", fetch);
+      if (mount) {
+        vi.stubGlobal("QwenPaw", {
+          host: { getApiUrl: (p: string) => `${mount}/api${p}` },
+        });
+      }
+      await expect(getHostProviders()).resolves.toEqual(providers);
+      await expect(getModelConfig()).resolves.toEqual(config);
+      expect(fetch.mock.calls[0][0]).toBe(`${mount}/api/models`);
+      expect(fetch.mock.calls[1][0]).toBe(
+        `${mount}/api/qwenpaw-creator/models/config`,
+      );
+    },
+  );
 
   it("distinguishes a failed lookup from a successful empty catalog on retry", async () => {
     const fetch = vi

@@ -62,7 +62,8 @@ example.com {
 ```
 
 随后访问 `https://example.com/qwenpaw/`。QwenPaw 会把不带末尾斜杠的前缀
-重定向到此地址；配置前缀之外的请求返回 404。
+重定向到此地址。也可以通过 `/qwenpaw/console/` 打开控制台，或通过
+`/qwenpaw/console/chat` 直接进入聊天页。配置前缀之外的请求返回 404。
 
 本机 CLI 命令（如 `qwenpaw chats list`）、Agent 工具和 Chrome Bridge 设置程序
 会使用独立服务为当前主机和端口记录的挂载路径。保存新前缀后，即使新开进程，

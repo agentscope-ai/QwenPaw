@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import uvicorn
+from fastapi import FastAPI
 
 from qwenpaw.app import base_path
 from qwenpaw.app.api_server import ApiServer
@@ -70,6 +71,37 @@ async def test_publish_mount_from_successful_startup(
         "port": bound_port,
         "base_path": mount.rstrip("/"),
     }
+
+
+@pytest.mark.asyncio
+async def test_publish_actual_listener_when_port_is_automatic(
+    monkeypatch,
+    record_file,
+):
+    monkeypatch.setenv("QWENPAW_BASE_PATH", "/tenant/api")
+    base_path.initialize_server_base_path()
+    config = uvicorn.Config(
+        FastAPI(),
+        host="127.0.0.1",
+        port=0,
+        lifespan="off",
+        log_config=None,
+    )
+    config.load()
+    server = ApiServer(config)
+    server.lifespan = config.lifespan_class(config)
+    try:
+        await server.startup()
+        host, port = server.servers[0].sockets[0].getsockname()
+        assert port > 0
+        record = json.loads(record_file.read_text(encoding="utf-8"))
+        assert record["last_api"] == {
+            "host": host,
+            "port": port,
+            "base_path": "/tenant/api",
+        }
+    finally:
+        await server.shutdown()
 
 
 @pytest.mark.asyncio

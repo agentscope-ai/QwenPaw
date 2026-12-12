@@ -65,7 +65,9 @@ example.com {
 ```
 
 Open `https://example.com/qwenpaw/`. QwenPaw redirects the prefix without a
-trailing slash to this URL. Requests outside the configured prefix return 404.
+trailing slash to this URL. You can also open the Console at `/qwenpaw/console/`
+or go directly to chat at `/qwenpaw/console/chat`. Requests outside the
+configured prefix return 404.
 
 Local CLI commands such as `qwenpaw chats list`, Agent tools, and Chrome Bridge
 setup use the mount recorded by the standalone server for its host and port.
