@@ -117,7 +117,6 @@ function MCPPage({
     agentId,
     clients,
     providerServers,
-    loading,
     error,
     ready,
     toggleEnabled,
@@ -511,8 +510,7 @@ function MCPPage({
               }
             />
           )}
-          {loading ? null : clients.length === 0 &&
-            providerServers.length === 0 ? (
+          {clients.length === 0 && providerServers.length === 0 ? (
             <div className={styles.emptyState}>
               <Empty description={t("mcp.emptyState")} />
             </div>

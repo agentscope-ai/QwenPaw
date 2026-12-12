@@ -1,5 +1,6 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MCPClientInfo } from "../../../api/types";
 
@@ -127,20 +128,29 @@ vi.mock("@/components/interaction/SharedModal", () => ({
     ) : null,
 }));
 vi.mock("./components", () => ({
-  MCPClientCard: ({
+  MCPClientCard: function MockMCPClientCard({
     client,
     onToggle,
   }: {
     client: MCPClientInfo;
     onToggle: (client: MCPClientInfo) => void;
-  }) => (
-    <article>
-      <span>{client.name}</span>
-      <button type="button" onClick={() => onToggle(client)}>
-        toggle {client.name}
-      </button>
-    </article>
-  ),
+  }) {
+    const [toolsOpen, setToolsOpen] = useState(false);
+    return (
+      <article>
+        <span>{client.name}</span>
+        <button type="button" onClick={() => onToggle(client)}>
+          toggle {client.name}
+        </button>
+        <button type="button" onClick={() => setToolsOpen(true)}>
+          mcp.tools
+        </button>
+        {toolsOpen && (
+          <section role="dialog" aria-label={`${client.name} - mcp.tools`} />
+        )}
+      </article>
+    );
+  },
 }));
 
 import MCPPageBase from ".";
@@ -242,6 +252,48 @@ describe("MCPPage load recovery", () => {
 
     await user.click(screen.getByRole("button", { name: "toggle Client One" }));
     expect(mocks.toggleEnabled).toHaveBeenCalledWith(client);
+  });
+
+  it("keeps the open tools dialog mounted during a same-agent refresh", async () => {
+    mocks.useMCP.mockReturnValue(state({ clients: [client] }));
+    const user = userEvent.setup();
+    const view = render(<MCPPage />);
+
+    await user.click(screen.getByRole("button", { name: "mcp.tools" }));
+    const dialog = screen.getByRole("dialog", {
+      name: "Client One - mcp.tools",
+    });
+
+    mocks.useMCP.mockReturnValue(state({ clients: [client], loading: true }));
+    view.rerender(<MCPPage />);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+
+    mocks.useMCP.mockReturnValue(state({ clients: [{ ...client }] }));
+    view.rerender(<MCPPage />);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+  });
+
+  it("starts with a closed tools dialog when another agent has the same client key", async () => {
+    mocks.useMCP.mockReturnValue(state({ clients: [client] }));
+    const user = userEvent.setup();
+    const view = render(<MCPPage />);
+
+    await user.click(screen.getByRole("button", { name: "mcp.tools" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+
+    mocks.useMCP.mockReturnValue(
+      state({
+        agentId: "agent-b",
+        clients: [{ ...client, name: "Agent B Client" }],
+      }),
+    );
+    view.rerender(<MCPPage />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "mcp.tools" }));
+    expect(
+      screen.getByRole("dialog", { name: "Agent B Client - mcp.tools" }),
+    ).toBeVisible();
   });
 
   it("clears agent A's create draft before agent B becomes ready", async () => {
