@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """CLI tests for the QwenPaw Hub command."""
 
+import json
+import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -8,12 +10,54 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+import qwenpaw.config.utils as config_utils
+from qwenpaw.app.server_context import HOST_PORT_ENV
 from qwenpaw.cli.app_cmd import app_cmd
 from qwenpaw.cli.hub_cmd import hub_cmd
 from qwenpaw.cli.main import cli
+from qwenpaw.constant import LOG_LEVEL_ENV
+
+# Process state published by the CLI server startup for the process it
+# launches. Tests that run the startup in-process must restore all of it.
+_CLI_STARTUP_ENV = (
+    HOST_PORT_ENV,
+    "QWENPAW_INTERNAL_HOST_API_HOST",
+    "QWENPAW_RUNTIME_MODE",
+    LOG_LEVEL_ENV,
+)
 
 
-def test_hub_dispatches_to_control_plane() -> None:
+def _isolate_hub_cli_startup(
+    monkeypatch: pytest.MonkeyPatch,
+    workspace: Path,
+) -> None:
+    """Keep the startup's process-wide state inside the test workspace.
+
+    ``configure_server_process`` publishes environment variables, the last
+    API cache and a workspace config for the server process it is about to
+    launch. Recording them on ``monkeypatch`` hands the caller its own state
+    back when the test ends.
+    """
+    monkeypatch.setattr(config_utils, "WORKING_DIR", workspace)
+    monkeypatch.setattr(config_utils, "_runtime_last_api", None)
+    # save_config() publishes the fake address to the in-process config cache.
+    monkeypatch.setattr(
+        config_utils, "_config_cache", config_utils._config_cache
+    )
+    monkeypatch.setattr(
+        config_utils, "_config_mtime", config_utils._config_mtime
+    )
+    for env_name in _CLI_STARTUP_ENV:
+        # setenv records the caller's state even when the key is absent,
+        # which delenv does not, so a later write cannot leak out.
+        monkeypatch.setenv(env_name, "")
+
+
+def test_hub_dispatches_to_control_plane(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolate_hub_cli_startup(monkeypatch, tmp_path)
     with patch("qwenpaw.hub.control_app.run_hub_app") as run_hub:
         result = CliRunner().invoke(
             hub_cmd,
@@ -30,7 +74,11 @@ def test_hub_dispatches_to_control_plane() -> None:
     )
 
 
-def test_hub_passes_config_path(tmp_path) -> None:
+def test_hub_passes_config_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolate_hub_cli_startup(monkeypatch, tmp_path)
     config_path = tmp_path / "hub.yaml"
     config_path.write_text("version: 1", encoding="utf-8")
     with patch("qwenpaw.hub.control_app.run_hub_app") as run_hub:
@@ -51,7 +99,11 @@ def test_hub_requires_force_public_for_non_loopback(host: str) -> None:
     assert "Use --force-public" in result.output
 
 
-def test_hub_forwards_force_public() -> None:
+def test_hub_forwards_force_public(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolate_hub_cli_startup(monkeypatch, tmp_path)
     with patch("qwenpaw.hub.control_app.run_hub_app") as run_hub:
         result = CliRunner().invoke(
             hub_cmd,
@@ -170,6 +222,7 @@ def test_hub_starts_local_without_docker_dependency(
         monkeypatch.delitem(sys.modules, module_name, raising=False)
     monkeypatch.setitem(sys.modules, "docker", None)
     monkeypatch.setenv("QWENPAW_HUB_DIR", str(tmp_path))
+    _isolate_hub_cli_startup(monkeypatch, tmp_path)
 
     with patch("qwenpaw.hub.control_app.uvicorn.run") as uvicorn_run:
         result = CliRunner().invoke(hub_cmd, [])
@@ -180,3 +233,62 @@ def test_hub_starts_local_without_docker_dependency(
     docker_status = app.state.runtime_service.provisioner_statuses()["docker"]
     assert docker_status["available"] is False
     assert "qwenpaw[hub]" in str(docker_status["reason"])
+
+
+def test_hub_cli_startup_tests_do_not_leak_process_state(
+    tmp_path: Path,
+) -> None:
+    """Every Hub CLI startup test hands the caller's process state back.
+
+    Those tests drive the real startup path, which publishes environment
+    variables, the in-process last API cache and a workspace config for the
+    server it would launch. Running them with pytest fixtures must leave a
+    caller that shares the process unchanged.
+    """
+    caller_dir = tmp_path / "caller"
+    caller_dir.mkdir()
+    caller_config = {
+        "agents": {"profiles": {}},
+        "last_api": {"host": "192.0.2.10", "port": 2468},
+    }
+    config_path = caller_dir / "config.json"
+    config_path.write_text(json.dumps(caller_config), encoding="utf-8")
+    config_before = config_path.read_bytes()
+    startup_tests = (
+        test_hub_starts_local_without_docker_dependency,
+        test_hub_dispatches_to_control_plane,
+        test_hub_passes_config_path,
+        test_hub_forwards_force_public,
+    )
+
+    with pytest.MonkeyPatch.context() as caller_state:
+        caller_state.setattr(config_utils, "WORKING_DIR", caller_dir)
+        caller_state.setattr(config_utils, "_runtime_last_api", None)
+        for env_name in _CLI_STARTUP_ENV:
+            caller_state.setenv(env_name, "")
+        config_cache_before = config_utils._config_cache
+        config_mtime_before = config_utils._config_mtime
+
+        for startup_test in startup_tests:
+            workspace = tmp_path / startup_test.__name__
+            workspace.mkdir()
+            with pytest.MonkeyPatch.context() as test_state:
+                startup_test(monkeypatch=test_state, tmp_path=workspace)
+
+            assert (
+                config_path.read_bytes() == config_before
+            ), startup_test.__name__
+            assert (
+                config_utils._runtime_last_api is None
+            ), startup_test.__name__
+            assert (
+                config_utils._config_cache is config_cache_before
+            ), startup_test.__name__
+            assert (
+                config_utils._config_mtime == config_mtime_before
+            ), startup_test.__name__
+            for env_name in _CLI_STARTUP_ENV:
+                assert os.environ[env_name] == "", (
+                    startup_test.__name__,
+                    env_name,
+                )
