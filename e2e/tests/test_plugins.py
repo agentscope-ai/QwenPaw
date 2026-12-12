@@ -14,7 +14,6 @@ Cases:
 - DATA-BASE-PATH-003 P1  test_data_bridges_replay_request_bodies
 - DATA-BASE-PATH-004 P1  test_data_context_bridge_aborts_pending_body
 """
-
 from __future__ import annotations
 
 import logging
@@ -29,6 +28,7 @@ from playwright.sync_api import Page, expect
 from pages.plugin_page import PluginPage
 from mocks import plugin_market
 from utils.helpers import log_test_step, log_test_result
+
 
 logger = logging.getLogger(__name__)
 
@@ -412,7 +412,6 @@ def test_data_context_bridge_aborts_pending_body(page: Page):
 # PLUGIN-001 P0 — Plugin Manager page loads
 # ============================================================================
 
-
 @pytest.mark.integration
 @pytest.mark.p0
 @pytest.mark.plugins
@@ -455,7 +454,6 @@ class TestPluginManagerPageLoads:
 # with page.route mocks; all UI interactions and assertions stay real.
 # ============================================================================
 
-
 @pytest.mark.integration
 @pytest.mark.p1
 @pytest.mark.plugins
@@ -494,40 +492,30 @@ class TestPluginCompatibility:
         test_name = request.node.name
         page = plugin_page.page
 
-        log_test_step(
-            "1. Open Market tab with mocked catalog (1 compat + 1 legacy)"
-        )
+        log_test_step("1. Open Market tab with mocked catalog (1 compat + 1 legacy)")
         self._open_market_tab(plugin_page)
 
-        log_test_step(
-            "2. Compatible plugin row shows a green 'QwenPaw 2.x' tag"
-        )
-        compat_row = (
-            page.locator(plugin_page.MARKET_ROW)
-            .filter(has_text=plugin_market.COMPATIBLE_PLUGIN_NAME)
-            .first
-        )
+        log_test_step("2. Compatible plugin row shows a green 'QwenPaw 2.x' tag")
+        compat_row = page.locator(plugin_page.MARKET_ROW).filter(
+            has_text=plugin_market.COMPATIBLE_PLUGIN_NAME
+        ).first
         expect(compat_row).to_be_visible(timeout=plugin_page.timeout)
         green_tag = compat_row.locator(plugin_page.COMPAT_TAG_GREEN).first
         expect(green_tag).to_be_visible(timeout=plugin_page.timeout)
-        assert "2.x" in (
-            green_tag.inner_text() or ""
-        ), f"green tag text unexpected: {green_tag.inner_text()!r}"
+        assert "2.x" in (green_tag.inner_text() or ""), (
+            f"green tag text unexpected: {green_tag.inner_text()!r}"
+        )
 
-        log_test_step(
-            "3. Incompatible plugin row shows an orange 'QwenPaw 1.x' tag"
-        )
-        legacy_row = (
-            page.locator(plugin_page.MARKET_ROW)
-            .filter(has_text=plugin_market.INCOMPATIBLE_PLUGIN_NAME)
-            .first
-        )
+        log_test_step("3. Incompatible plugin row shows an orange 'QwenPaw 1.x' tag")
+        legacy_row = page.locator(plugin_page.MARKET_ROW).filter(
+            has_text=plugin_market.INCOMPATIBLE_PLUGIN_NAME
+        ).first
         expect(legacy_row).to_be_visible(timeout=plugin_page.timeout)
         orange_tag = legacy_row.locator(plugin_page.COMPAT_TAG_ORANGE).first
         expect(orange_tag).to_be_visible(timeout=plugin_page.timeout)
-        assert "1.x" in (
-            orange_tag.inner_text() or ""
-        ), f"orange tag text unexpected: {orange_tag.inner_text()!r}"
+        assert "1.x" in (orange_tag.inner_text() or ""), (
+            f"orange tag text unexpected: {orange_tag.inner_text()!r}"
+        )
 
         log_test_result(test_name, True, 0)
         logger.info(f"Test {test_name} passed")
@@ -545,11 +533,9 @@ class TestPluginCompatibility:
         self._open_market_tab(plugin_page)
 
         log_test_step("2. Click Install on the incompatible plugin")
-        legacy_row = (
-            page.locator(plugin_page.MARKET_ROW)
-            .filter(has_text=plugin_market.INCOMPATIBLE_PLUGIN_NAME)
-            .first
-        )
+        legacy_row = page.locator(plugin_page.MARKET_ROW).filter(
+            has_text=plugin_market.INCOMPATIBLE_PLUGIN_NAME
+        ).first
         expect(legacy_row).to_be_visible(timeout=plugin_page.timeout)
         # Card view reveals the install action only on hover.
         legacy_row.hover()
@@ -563,9 +549,7 @@ class TestPluginCompatibility:
             page.locator(plugin_page.COMPAT_MODAL_TITLE).first
         ).to_be_visible(timeout=plugin_page.timeout)
 
-        log_test_step(
-            "4. Confirm 'Install anyway' — modal closes (install mocked)"
-        )
+        log_test_step("4. Confirm 'Install anyway' — modal closes (install mocked)")
         page.locator(plugin_page.COMPAT_MODAL_OK).first.click()
         expect(modal).not_to_be_visible(timeout=plugin_page.timeout)
 

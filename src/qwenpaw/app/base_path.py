@@ -9,7 +9,6 @@ import os
 from html import escape
 from pathlib import Path
 from unicodedata import category
-from urllib.parse import unquote
 
 from fastapi import Response
 from fastapi.responses import FileResponse, RedirectResponse
@@ -47,11 +46,7 @@ def normalize_base_path(value: str | None) -> str:
         raise ValueError(
             "QWENPAW_BASE_PATH must not end with whitespace after removing trailing slashes",
         )
-    segments = [unquote(segment) for segment in path.split("/")[1:]]
-    if any(
-        segment in ("", ".", "..") or "/" in segment or "\\" in segment
-        for segment in segments
-    ):
+    if any(segment in ("", ".", "..") for segment in path.split("/")[1:]):
         raise ValueError("QWENPAW_BASE_PATH contains an invalid path segment")
     return path
 
