@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import uuid
 
+from qwenpaw.channel_protocol.errors import ProtocolValidationError
 from qwenpaw.channel_protocol.models import InboundEvent
 from qwenpaw.channel_protocol.response_policy import (
     ResponsePolicy,
@@ -95,7 +96,10 @@ class SlackDriver(SharedResponseDriver):
         self._require_connected()
         route = self._target(params["to_handle"], params.get("meta") or {})
         if not route["channel_id"]:
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise ProtocolValidationError(
+                "OUTBOUND_TARGET_UNKNOWN",
+                reason_code="OUTBOUND_TARGET_UNKNOWN",
+            )
         handle = "slack:reply:" + uuid.uuid4().hex
         await self._persist_route(handle, route)
         return {"response_handle": handle}

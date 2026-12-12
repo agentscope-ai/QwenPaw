@@ -7,6 +7,7 @@ import hashlib
 import logging
 import uuid
 
+from qwenpaw.channel_protocol.errors import ProtocolValidationError
 from qwenpaw.channel_protocol.models import InboundEvent
 from qwenpaw.channel_protocol.response_policy import (
     ResponsePolicy,
@@ -106,7 +107,10 @@ class WeChatDriver(SharedResponseDriver):
             )
         )
         if not str(sender).strip():
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise ProtocolValidationError(
+                "OUTBOUND_TARGET_UNKNOWN",
+                reason_code="OUTBOUND_TARGET_UNKNOWN",
+            )
         return {
             "wechat_from_user_id": str(sender),
             "wechat_context_token": str(

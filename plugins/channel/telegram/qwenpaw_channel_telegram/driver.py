@@ -7,6 +7,7 @@ import hashlib
 import logging
 import uuid
 
+from qwenpaw.channel_protocol.errors import ProtocolValidationError
 from qwenpaw.channel_protocol.models import InboundEvent
 from qwenpaw.channel_protocol.response_policy import (
     ResponsePolicy,
@@ -92,13 +93,19 @@ class TelegramDriver(SharedResponseDriver):
         if separator:
             thread = thread.lstrip("0")
             if not (thread.isascii() and thread.isdecimal()):
-                raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+                raise ProtocolValidationError(
+                    "OUTBOUND_TARGET_UNKNOWN",
+                    reason_code="OUTBOUND_TARGET_UNKNOWN",
+                )
             if thread == "1":
                 thread = ""
         chat = meta.get("chat_id") or chat
         if not str(chat).strip():
             logger.warning(f"Telegram outbound chat is missing")
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise ProtocolValidationError(
+                "OUTBOUND_TARGET_UNKNOWN",
+                reason_code="OUTBOUND_TARGET_UNKNOWN",
+            )
         return {
             "chat_id": str(chat),
             "message_thread_id": str(
