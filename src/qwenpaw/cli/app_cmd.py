@@ -4,9 +4,12 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from contextlib import suppress
+from typing import Any
 
 import click
 import uvicorn
+from uvicorn.main import STARTUP_FAILURE
 
 from ..app.auth import is_auth_enabled
 from ..browser.control_link.chrome.protocol import NM_MAX_INBOUND_BYTES
@@ -174,15 +177,16 @@ def app_cmd(
 
         ensure_local_runtime_initialized()
 
-    configure_server_process(
-        host,
-        port,
-        log_level,
-        hide_access_paths,
-        reload=reload,
-    )
-    _warn_if_auth_off_non_loopback_bind(host, port)
-    install_shutdown_handlers()
+    def prepare_server(bound_port: int) -> None:
+        configure_server_process(
+            host,
+            bound_port,
+            log_level,
+            hide_access_paths,
+            reload=reload,
+        )
+        _warn_if_auth_off_non_loopback_bind(host, bound_port)
+        install_shutdown_handlers()
 
     # This is launcher-owned state, not request-supplied restart arguments.
     # Supervisor supplies native process metadata and owns its child's restart.
@@ -201,8 +205,8 @@ def app_cmd(
             },
         )
 
-    uvicorn.run(
-        "qwenpaw.app._app:app",
+    app = "qwenpaw.app._app:app"
+    options: dict[str, Any] = dict(
         host=host,
         port=port,
         reload=reload,
@@ -215,3 +219,19 @@ def app_cmd(
         # protocol fact rather than a user-configurable WebSocket capacity.
         ws_max_size=NM_MAX_INBOUND_BYTES,
     )
+    if port != 0 or reload:
+        prepare_server(port)
+        uvicorn.run(app, **options)
+        return
+
+    # Relay and channel ingress read the port during lifespan startup,
+    # before Uvicorn normally binds. Keep the same socket through startup.
+    config = uvicorn.Config(app, **options)
+    with config.bind_socket() as sock:
+        config.port = sock.getsockname()[1]
+        prepare_server(config.port)
+        server = uvicorn.Server(config)
+        with suppress(KeyboardInterrupt):
+            server.run(sockets=[sock])
+        if not server.started:
+            raise SystemExit(STARTUP_FAILURE)
