@@ -89,6 +89,9 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
     status = extract_status_code(exc)
     message = str(exc).lower()
     provider_codes = _provider_error_codes(exc)
+    memory_guard_rejection = (
+        "memory guard" in message and "rejected" in message
+    )
     if status in {401, 403}:
         kind: ModelErrorKind = "authentication"
     elif status == 404 or "model not found" in message:
@@ -109,12 +112,11 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
     elif any(
         marker in message
         for marker in (
-            "context length",
             "context_length",
             "maximum context",
             "too many tokens",
         )
-    ):
+    ) or ("context length" in message and not memory_guard_rejection):
         kind = "context_overflow"
     elif any(
         marker in message
@@ -172,6 +174,13 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
         and "exceeds the context" in message
     ):
         kind = "context_overflow"
+    elif memory_guard_rejection:
+        # Local servers such as oMLX reject a prompt during a momentary
+        # memory dip and append remediation advice mentioning context
+        # length. The rejection is resource pressure, not a token limit.
+        # This sits below all specific classifiers so a rejection that
+        # also names a concrete cause keeps that classification.
+        kind = "transient"
     elif status is not None and 400 <= status < 500:
         kind = "bad_request"
     else:

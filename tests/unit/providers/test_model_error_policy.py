@@ -41,6 +41,107 @@ class CodeStatusError(Exception):
         self.code = code
 
 
+_OMLX_MEMORY_GUARD_MESSAGE = (
+    "oMLX prefill memory guard rejected this prompt: Prefill would require "
+    "~7.74 GB peak (current 5.80 GB + KV+SDPA 1.94 GB) but the prefill limit "
+    "is 7.33 GB. Close other apps to free RAM, raise memory_guard_tier "
+    "(safe → balanced → aggressive), or reduce context length."
+)
+
+
+def test_stream_memory_guard_rejection_is_transient() -> None:
+    request = httpx.Request(
+        "POST",
+        "http://127.0.0.1:8000/v1/chat/completions",
+    )
+    error = openai.APIError(_OMLX_MEMORY_GUARD_MESSAGE, request, body=None)
+
+    assert asdict(classify_model_error(error)) == {
+        "kind": "transient",
+        "status_code": None,
+        "retryable": True,
+        "fallback_eligible": True,
+    }
+
+
+def test_http_400_memory_guard_rejection_is_transient() -> None:
+    decision = classify_model_error(HttpError(400, _OMLX_MEMORY_GUARD_MESSAGE))
+
+    assert asdict(decision) == {
+        "kind": "transient",
+        "status_code": 400,
+        "retryable": True,
+        "fallback_eligible": True,
+    }
+
+
+def test_genuine_context_length_error_stays_non_retryable() -> None:
+    decision = classify_model_error(
+        HttpError(400, "maximum context length exceeded"),
+    )
+
+    assert asdict(decision) == {
+        "kind": "context_overflow",
+        "status_code": 400,
+        "retryable": False,
+        "fallback_eligible": False,
+    }
+
+
+def test_memory_guard_settings_without_rejection() -> None:
+    decision = classify_model_error(
+        HttpError(
+            400,
+            "memory guard tier settings: balanced; maximum context length "
+            "exceeded",
+        ),
+    )
+
+    assert decision.kind == "context_overflow"
+    assert decision.retryable is False
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_kind"),
+    [
+        (
+            "oMLX prefill memory guard rejected this prompt; quota exceeded",
+            "quota_exceeded",
+        ),
+        (
+            "oMLX prefill memory guard rejected this prompt; "
+            "content policy violation",
+            "content_safety",
+        ),
+        (
+            "memory guard rejected this prompt: too many input tokens",
+            "context_overflow",
+        ),
+        (
+            "memory guard rejected: prompt (9000 tokens) + max tokens "
+            "(8000) exceeds the context (8192)",
+            "context_overflow",
+        ),
+        (
+            "memory guard rejected: maximum context length exceeded",
+            "context_overflow",
+        ),
+        (
+            "memory guard rejected: too many tokens for this model",
+            "context_overflow",
+        ),
+    ],
+)
+def test_memory_guard_does_not_override_specific_errors(
+    message: str,
+    expected_kind: str,
+) -> None:
+    decision = classify_model_error(HttpError(400, message))
+
+    assert decision.kind == expected_kind
+    assert decision.retryable is False
+
+
 @pytest.mark.parametrize("status", [429, 500, 502, 503, 504, 529])
 def test_transient_http_errors_allow_retry_and_fallback(status: int) -> None:
     decision = classify_model_error(HttpError(status))
