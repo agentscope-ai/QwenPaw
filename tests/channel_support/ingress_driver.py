@@ -14,6 +14,8 @@ from qwenpaw.plugins import SDKAccessError, StaleContextError
 from qwenpaw.plugins.channel_ingress import ChannelIngressSpec
 from qwenpaw.plugins.channel_workers import ChannelDriver, ChannelSendResult
 
+UPGRADE_PROTOCOL = "ingress-contract.v1"
+
 
 class Driver(ChannelDriver):
     async def start(self, ch):
@@ -99,7 +101,8 @@ class Driver(ChannelDriver):
 
     async def websocket(self, request):
         await self.authorize(request)
-        ws = web.WebSocketResponse()
+        ws = web.WebSocketResponse(protocols=(UPGRADE_PROTOCOL,))
+        ws.headers["X-Ingress-Worker"] = self.ch.workspace_id
         await ws.prepare(request)
         self.sockets.add(ws)
         try:

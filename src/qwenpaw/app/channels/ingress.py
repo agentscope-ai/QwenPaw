@@ -43,6 +43,11 @@ _WS_HEADERS = {
     b"sec-websocket-protocol",
     b"sec-websocket-extensions",
 }
+# Response headers the host ASGI server generates for the responses it sends.
+# Replaying the worker's copies makes the WebSocket upgrade carry a second
+# Date, which websockets rejects with MultipleValuesError and uvicorn reports
+# as HTTP 500 on the legacy protocol implementation.
+_HOST_HEADERS = {b"date", b"server"}
 
 
 @dataclass(frozen=True)
@@ -105,16 +110,18 @@ class _Forward:
     close_reason: str = "Channel ingress closed"
 
 
-def _headers(raw, *, websocket=False):
+def _headers(raw, *, websocket=False, response=False):
     nominated = {
         token.strip().lower()
         for key, value in raw
         if key.lower() == b"connection"
         for token in value.split(b",")
     }
-    excluded = (
-        _HOP | _INTERNAL | nominated | (_WS_HEADERS if websocket else set())
-    )
+    excluded = _HOP | _INTERNAL | nominated
+    if websocket:
+        excluded |= _WS_HEADERS
+    if response:
+        excluded |= _HOST_HEADERS
     return [(key, value) for key, value in raw if key.lower() not in excluded]
 
 
@@ -747,7 +754,11 @@ class ChannelIngressService:
             if not self._current(forward.binding, forward.reference):
                 raise _Unavailable()
             forward.websocket = websocket
-            headers = _headers(upstream._response.raw_headers, websocket=True)
+            headers = _headers(
+                upstream._response.raw_headers,
+                websocket=True,
+                response=True,
+            )
             await websocket.accept(
                 subprotocol=upstream.protocol,
                 headers=headers,

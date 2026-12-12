@@ -21,6 +21,7 @@ from qwenpaw.plugins.channel_ingress import ChannelIngressRoute
 from qwenpaw.plugins.channel_workers import ChannelDefinition
 from qwenpaw.plugins.compliance import check_plugin
 from qwenpaw.plugins.testing import PluginTestHost
+from tests.channel_support.ingress_driver import UPGRADE_PROTOCOL
 from tests.channel_support.sdk import make_channel, workspace_store
 from tests.channel_support.process import alive, eventually
 
@@ -345,6 +346,72 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
             server.should_exit = True
             await asyncio.wait_for(serving, 5)
             listener.close()
+
+
+@pytest.mark.asyncio
+async def test_real_ingress_websocket_upgrade_keeps_host_response_headers(
+    tmp_path,
+    ingress_plugin,
+):
+    """The host writes its own Date/Server; the worker's copies must not leak
+    into the upgrade response, where a duplicated Date fails the handshake."""
+    assert check_plugin(ingress_plugin).ok
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    root = tmp_path / "host"
+    app = FastAPI()
+    app.include_router(channel_callbacks_router)
+    server = uvicorn.Server(
+        uvicorn.Config(app, log_level="error", lifespan="off"),
+    )
+    serving = asyncio.create_task(server.serve(sockets=[listener]))
+    await eventually(lambda: server.started, timeout=5)
+    try:
+        async with PluginTestHost(root, process_channels=(KEY,)) as host:
+            ingress = ChannelIngressService(
+                host._loader.registry,
+                host_port=port,
+                limits=IngressLimits(owner_concurrency=2),
+            )
+            app.state.channel_ingress = ingress
+            try:
+                assert (await host.install(ingress_plugin)).ok
+                await host.start_channel(
+                    KEY,
+                    {"public_origin": origin, "secret": "key-one"},
+                    workspace_id="one",
+                )
+                ws_url = json.loads(
+                    (
+                        workspace_store(root, KEY, "one") / "binding.json"
+                    ).read_text(),
+                )["urls"]["ws"]
+                async with aiohttp.ClientSession() as client:
+                    ws = await client.ws_connect(
+                        ws_url,
+                        headers=signed(ws_url, "key-one"),
+                        protocols=(UPGRADE_PROTOCOL,),
+                    )
+                    try:
+                        # aiohttp exposes the upgrade response headers only
+                        # through the private response object.
+                        headers = ws._response.headers
+                        assert len(headers.getall("date")) == 1
+                        assert len(headers.getall("server")) == 1
+                        assert headers["x-ingress-worker"] == "one"
+                        assert ws.protocol == UPGRADE_PROTOCOL
+                        await ws.send_str("ping")
+                        assert (await ws.receive(timeout=3)).data == "one:ping"
+                    finally:
+                        await ws.close()
+            finally:
+                await ingress.aclose()
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(serving, 5)
+        listener.close()
 
 
 @pytest.mark.asyncio
