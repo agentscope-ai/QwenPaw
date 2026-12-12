@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,7 @@ from qwenpaw.app.chats.repo.json_repo import (
     JsonChatRepository,
     migrate_legacy_weixin_chats_file,
 )
+from qwenpaw.app.chats.transcript import TranscriptStore
 
 
 @pytest.fixture
@@ -97,6 +100,76 @@ async def test_load_persists_storage_id_for_existing_chat(
     repo.path.write_text(json.dumps(persisted), encoding="utf-8")
     reloaded = await repo.load()
     assert reloaded.chats[0].storage_id == loaded.chats[0].storage_id
+
+
+# ---------------------------------------------------------------------------
+# catalog binding recovery
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_load_skips_binding_when_catalog_database_is_missing(
+    repo: JsonChatRepository,
+    tmp_path: Path,
+):
+    missing_storage = "11111111-1111-4111-8111-111111111111"
+    healthy_storage = "22222222-2222-4222-8222-222222222222"
+    store = TranscriptStore(
+        tmp_path / "transcripts" / f"{healthy_storage}.db",
+        storage_id=healthy_storage,
+    )
+    store.ensure_session_identity(
+        session_id="feishu:healthy",
+        user_id="u-healthy",
+        channel="feishu",
+    )
+    store.close()
+    with closing(sqlite3.connect(tmp_path / "transcript_catalog.db")) as conn:
+        conn.execute(
+            "CREATE TABLE transcript_files ("
+            "storage_id TEXT PRIMARY KEY, "
+            "session_id TEXT NOT NULL, "
+            "user_id TEXT NOT NULL, "
+            "channel TEXT NOT NULL, "
+            "UNIQUE(channel, user_id, session_id))",
+        )
+        conn.executemany(
+            "INSERT INTO transcript_files(storage_id, session_id, user_id, channel) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                (missing_storage, "feishu:missing", "u-missing", "feishu"),
+                (healthy_storage, "feishu:healthy", "u-healthy", "feishu"),
+            ],
+        )
+        conn.commit()
+    repo.path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "chats": [
+                    {
+                        "id": "chat-missing",
+                        "session_id": "feishu:missing",
+                        "user_id": "u-missing",
+                        "channel": "feishu",
+                    },
+                    {
+                        "id": "chat-healthy",
+                        "session_id": "feishu:healthy",
+                        "user_id": "u-healthy",
+                        "channel": "feishu",
+                    },
+                ],
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = await repo.load()
+
+    by_id = {chat.id: chat for chat in loaded.chats}
+    assert by_id["chat-healthy"].storage_id == healthy_storage
+    assert by_id["chat-missing"].storage_id == "chat-missing"
 
 
 # ---------------------------------------------------------------------------

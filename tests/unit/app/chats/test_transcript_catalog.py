@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import logging
+import os
 import sqlite3
 import threading
 from contextlib import closing
@@ -14,8 +16,9 @@ import pytest
 
 from qwenpaw.app.chats import transcript_schema
 from qwenpaw.app.chats.provider_migration import _record_matches, _signature
+from qwenpaw.app.chats.repo.json_repo import JsonChatRepository
 from qwenpaw.app.chats.transcript import TranscriptStore
-from qwenpaw.app.chats.models import ChatSpec
+from qwenpaw.app.chats.models import ChatSpec, ChatsFile
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.types import LogEntry
@@ -420,6 +423,222 @@ def test_catalog_rebuilds_direct_path_and_allows_shared_session_id(
         )
     finally:
         reopened.close()
+
+
+def test_startup_prunes_missing_database_and_keeps_healthy_binding(
+    tmp_path: Path,
+) -> None:
+    missing_storage = "11111111-1111-4111-8111-111111111111"
+    healthy_storage = "22222222-2222-4222-8222-222222222222"
+    missing = ChatSpec(
+        id="chat-missing",
+        storage_id=missing_storage,
+        session_id="console:missing",
+        user_id="user-1",
+        channel="console",
+    )
+    healthy = ChatSpec(
+        id="chat-healthy",
+        storage_id=healthy_storage,
+        session_id="console:healthy",
+        user_id="user-1",
+        channel="console",
+    )
+    (tmp_path / "chats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "chats": [
+                    missing.model_dump(mode="json"),
+                    healthy.model_dump(mode="json"),
+                ],
+            },
+        ),
+        encoding="utf-8",
+    )
+    catalog = TranscriptCatalog(tmp_path)
+    _start(catalog, "console:healthy")
+    _finish(catalog, "console:healthy")
+    catalog.close()
+    with closing(sqlite3.connect(tmp_path / "transcript_catalog.db")) as conn:
+        conn.execute(
+            "INSERT INTO transcript_files(storage_id, session_id, user_id, channel) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                missing_storage,
+                "console:missing",
+                "user-1",
+                "console",
+            ),
+        )
+        conn.commit()
+    assert not (tmp_path / "transcripts" / f"{missing_storage}.db").exists()
+
+    raw = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))
+    for chat in raw["chats"]:
+        chat.pop("storage_id")
+    (tmp_path / "chats.json").write_text(json.dumps(raw), encoding="utf-8")
+
+    reopened = TranscriptCatalog(tmp_path)
+    try:
+        assert reopened.has_session(
+            session_id="console:healthy",
+            user_id="user-1",
+            channel="console",
+        )
+        _start(reopened, "console:missing")
+        _finish(reopened, "console:missing")
+        assert reopened.has_session(
+            session_id="console:missing",
+            user_id="user-1",
+            channel="console",
+        )
+        with closing(
+            sqlite3.connect(tmp_path / "transcript_catalog.db")
+        ) as conn:
+            rows = dict(
+                conn.execute(
+                    "SELECT storage_id, session_id FROM transcript_files",
+                ).fetchall(),
+            )
+    finally:
+        reopened.close()
+
+    assert rows == {
+        healthy_storage: "console:healthy",
+        "chat-missing": "console:missing",
+    }
+    assert (tmp_path / "transcripts" / f"{healthy_storage}.db").is_file()
+    assert (tmp_path / "transcripts" / "chat-missing.db").is_file()
+    restored = {
+        chat["id"]: chat["storage_id"]
+        for chat in json.loads((tmp_path / "chats.json").read_text())["chats"]
+    }
+    assert restored["chat-healthy"] == healthy_storage
+    assert restored["chat-missing"] == "chat-missing"
+
+
+def test_startup_keeps_catalog_rows_when_transcript_store_is_empty(
+    tmp_path: Path,
+) -> None:
+    stale_storage = "11111111-1111-4111-8111-111111111111"
+    (tmp_path / "chats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "chats": [
+                    {
+                        "id": "chat-legacy",
+                        "session_id": "console:legacy",
+                        "user_id": "user-1",
+                        "channel": "console",
+                    },
+                ],
+            },
+        ),
+        encoding="utf-8",
+    )
+    catalog = TranscriptCatalog(tmp_path, recover_on_open=False)
+    try:
+        with closing(
+            sqlite3.connect(tmp_path / "transcript_catalog.db")
+        ) as conn:
+            conn.execute(
+                "INSERT INTO transcript_files(storage_id, session_id, user_id, channel) "
+                "VALUES (?, ?, ?, ?)",
+                (stale_storage, "console:legacy", "user-1", "console"),
+            )
+            conn.commit()
+        assert not list((tmp_path / "transcripts").glob("*.db"))
+        catalog.recover_startup_state()
+        with closing(
+            sqlite3.connect(tmp_path / "transcript_catalog.db")
+        ) as conn:
+            rows = conn.execute(
+                "SELECT storage_id FROM transcript_files",
+            ).fetchall()
+    finally:
+        catalog.close()
+
+    assert rows == [(stale_storage,)]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX symlinks")
+def test_startup_keeps_catalog_row_when_database_probe_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stale_storage = "11111111-1111-4111-8111-111111111111"
+    chat = ChatSpec(
+        id="chat-moved",
+        storage_id="chat-moved",
+        session_id="console:moved",
+        user_id="user-1",
+        channel="console",
+    )
+    transcript_dir = tmp_path / "transcripts"
+    transcript_dir.mkdir()
+    (transcript_dir / f"{stale_storage}.db").symlink_to(
+        transcript_dir / f"{stale_storage}.db",
+    )
+    catalog = TranscriptCatalog(tmp_path, recover_on_open=False)
+    try:
+        with closing(
+            sqlite3.connect(tmp_path / "transcript_catalog.db")
+        ) as conn:
+            conn.execute(
+                "INSERT INTO transcript_files(storage_id, session_id, user_id, channel) "
+                "VALUES (?, ?, ?, ?)",
+                (stale_storage, "console:moved", "user-1", "console"),
+            )
+            conn.commit()
+
+        def load_without_recovery(_self, *, verify_bindings=False):
+            del verify_bindings
+            return ChatsFile(chats=[chat])
+
+        monkeypatch.setattr(
+            JsonChatRepository,
+            "_load_sync",
+            load_without_recovery,
+        )
+        with pytest.raises(OSError):
+            catalog.recover_startup_state()
+        with closing(
+            sqlite3.connect(tmp_path / "transcript_catalog.db")
+        ) as conn:
+            rows = conn.execute(
+                "SELECT storage_id FROM transcript_files",
+            ).fetchall()
+    finally:
+        catalog.close()
+
+    assert rows == [(stale_storage,)]
+
+
+def test_startup_logs_catalog_rebuild_skip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    catalog = TranscriptCatalog(tmp_path, recover_on_open=False)
+
+    def unreadable_chats(_self, *, verify_bindings=False):
+        del verify_bindings
+        raise PermissionError("chats.json is unreadable")
+
+    monkeypatch.setattr(
+        JsonChatRepository,
+        "_load_sync",
+        unreadable_chats,
+    )
+    try:
+        with caplog.at_level(logging.WARNING):
+            catalog.recover_startup_state()
+    finally:
+        catalog.close()
+
+    assert "Transcript catalog rebuild skipped" in caplog.text
 
 
 def test_different_sessions_do_not_share_a_writer_lock(tmp_path: Path) -> None:

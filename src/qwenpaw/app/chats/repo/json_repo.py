@@ -130,6 +130,14 @@ class JsonChatRepository(BaseChatRepository):
                     "conflicting chat databases; recovery refused",
                 )
             path = directory / (storage_id + ".db")
+            try:
+                path.stat()
+            except FileNotFoundError:
+                logger.warning(
+                    "Skipping chat binding; transcript database is missing: %s",
+                    path.name,
+                )
+                continue
             with closing(
                 sqlite3.connect(
                     sqlite_uri(path.resolve(), "ro"),

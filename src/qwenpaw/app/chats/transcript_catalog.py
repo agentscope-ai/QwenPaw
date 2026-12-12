@@ -240,6 +240,20 @@ class TranscriptCatalog:
                     (storage_id,),
                 )
 
+    def _drop_stale_catalog_row(self, storage_id: str) -> None:
+        """Delete one catalog row that no chat can bind to.
+
+        The caller owns the surrounding transaction.
+        """
+        logger.warning(
+            "Dropping stale transcript catalog row with missing database: %s",
+            storage_id,
+        )
+        self._conn.execute(
+            "DELETE FROM transcript_files WHERE storage_id = ?",
+            (storage_id,),
+        )
+
     def _rebuild_from_chats(self) -> None:
         """Rebuild missing catalog rows from chats.json and DB identity."""
         path = self._workspace_dir / "chats.json"
@@ -251,7 +265,23 @@ class TranscriptCatalog:
                 )
                 .chats
             )
-        except (FileNotFoundError, OSError, json.JSONDecodeError):
+        except FileNotFoundError:
+            return
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning(
+                "Transcript catalog rebuild skipped: %s",
+                exc,
+                exc_info=True,
+            )
+            return
+        if not any(self._transcript_dir.glob("*.db")):
+            # An unpopulated store cannot verify bindings; never prune from it.
+            if self._conn.execute(
+                "SELECT 1 FROM transcript_files LIMIT 1",
+            ).fetchone():
+                logger.warning(
+                    "Transcript store is empty; keeping catalog rows",
+                )
             return
         for spec in chats:
             chat = spec.model_dump(mode="json")
@@ -274,11 +304,22 @@ class TranscriptCatalog:
                 user_id=user_id,
                 channel=channel,
             )
+            stale_storage = None
             if registered is not None:
                 if registered["storage_id"] != storage_id:
-                    raise ValueError("chat catalog identity mismatch")
-                continue
+                    stale_storage = str(registered["storage_id"])
+                    try:
+                        self._store_path(stale_storage).stat()
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise ValueError("chat catalog identity mismatch")
+                else:
+                    continue
             if not db_path.is_file():
+                if stale_storage is not None:
+                    with self._conn:
+                        self._drop_stale_catalog_row(stale_storage)
                 continue
             store = TranscriptStore(
                 db_path,
@@ -298,6 +339,8 @@ class TranscriptCatalog:
             finally:
                 store.close()
             with self._conn:
+                if stale_storage is not None:
+                    self._drop_stale_catalog_row(stale_storage)
                 self._conn.execute(
                     "INSERT INTO transcript_files("
                     "storage_id, session_id, user_id, channel) "
