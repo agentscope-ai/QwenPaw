@@ -250,7 +250,14 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
                 ws = await client.ws_connect(
                     ws_url,
                     headers=signed(ws_url, "key-one"),
+                    protocols=("unsupported", "ingress-v1"),
                 )
+                headers = ws._response.headers
+                assert len(headers.getall("Date")) == 1
+                assert headers["Date"] != "Fri, 01 Jan 1999 00:00:00 GMT"
+                assert headers.getall("Server") == ["uvicorn"]
+                assert headers["X-Worker-Workspace"] == "one"
+                assert ws.protocol == "ingress-v1"
                 await ws.send_str("ping")
                 assert (await ws.receive(timeout=3)).data == "one:ping"
                 hold_url = old["one"]["urls"]["hold"]
@@ -294,8 +301,11 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
                     ws_url,
                     headers=signed(ws_url, "key-one"),
                 )
-                await control("close")
-                await assert_ws_closed(closing_ws)
+                # Read the close frame while the host waits for the peer.
+                await asyncio.gather(
+                    control("close"),
+                    assert_ws_closed(closing_ws),
+                )
                 assert alive(
                     old["one"]["pid"],
                 ), "Route withdrawal alone is not listener cleanup"
