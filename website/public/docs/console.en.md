@@ -43,11 +43,14 @@ The prefix must be an absolute URL path without a query, fragment, or control
 characters. Nested prefixes such as `/apps/qwenpaw` are supported. Use decoded
 path segments, not percent-encoded values such as `/apps/%71wenpaw`. Spaces
 inside a name are allowed (`/my console/`), but a space immediately before
-the trailing slash (`/demo /`) prevents startup. Leave the prefix unset or set
-it to `/` for the existing root and `/console` behavior. The same
-runtime setting covers SPA routes, static assets, API requests, and WebSockets;
-no frontend rebuild is required. Changes saved in the Console's environment
-settings take effect after restarting QwenPaw.
+the trailing slash (`/demo /`) is invalid. Leave the prefix unset or set it to
+`/` for the existing root and `/console` behavior. The same runtime setting
+covers SPA routes, static assets, API requests, and WebSockets; no frontend
+rebuild is required.
+
+The Console and `qwenpaw env set` reject invalid prefixes before saving.
+Saved changes take effect after restarting QwenPaw. An invalid prefix supplied
+directly in the process environment prevents startup.
 
 Configure the proxy to preserve the prefix when forwarding requests. Do not use
 a path-stripping proxy directive. For example, with Caddy:
@@ -72,10 +75,10 @@ when connecting to an older server that did not record its mount, set
 precedence, for example `http://127.0.0.1:8088/qwenpaw`. When setting up Chrome
 Bridge separately, use the same `QWENPAW_BASE_PATH` as the server.
 
-Before switching an existing deployment to a non-root prefix, update any
-installed Chrome and Voice plugins to `0.1.2` or later while the server is still
-at `/`. Set the prefix, restart QwenPaw, and rerun Chrome Bridge setup if you
-use it, so the native host records the new WebSocket URL.
+Before switching an existing deployment to a non-root prefix, update installed
+plugins while the server is still at `/`: Chrome requires `0.1.2` or later and
+Voice requires `0.1.3` or later. Set the prefix, restart QwenPaw, and rerun
+Chrome Bridge setup if you use it, so the native host records the new WebSocket URL.
 
 If the deployment prefix itself ends in `/api`, keep it unchanged in
 `QWENPAW_BASE_PATH`. When specifying an explicit API base for a command such as

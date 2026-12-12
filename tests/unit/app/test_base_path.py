@@ -364,6 +364,13 @@ def test_saved_base_path_keeps_agent_calls_aligned_until_restart(tmp_path):
             )
             assert response.status_code == 200, response.text
             assert {'key': 'QWENPAW_BASE_PATH', 'value': '/next'} in response.json()
+            for method in ('PATCH', 'PUT'):
+                response = client.request(
+                    method, '/current/api/envs',
+                    json={'QWENPAW_BASE_PATH': '/my%20app'},
+                )
+                assert response.status_code == 400, response.text
+                assert 'QWENPAW_BASE_PATH' in response.json()['detail']
 
         assert os.environ['QWENPAW_BASE_PATH'] == active
         agent_api = urlsplit(resolve_agent_api_endpoint()).path

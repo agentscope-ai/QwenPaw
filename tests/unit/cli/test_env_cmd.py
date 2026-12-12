@@ -75,6 +75,17 @@ class TestSetCmd:
         assert result.exit_code == 0
         assert env_mod.load_envs()["MY_KEY"] == "new"
 
+    def test_rejects_invalid_base_path_before_saving(self, env_file):
+        _seed(env_file, {"QWENPAW_BASE_PATH": "/previous"})
+        result = CliRunner().invoke(
+            env_mod.env_group,
+            ["set", "QWENPAW_BASE_PATH", "/bad%20path"],
+        )
+
+        assert result.exit_code != 0
+        assert "QWENPAW_BASE_PATH" in result.output
+        assert env_mod.load_envs()["QWENPAW_BASE_PATH"] == "/previous"
+
     def test_rejects_malformed_key_with_click_exception(self, env_file):
         result = CliRunner().invoke(
             env_mod.env_group,

@@ -1088,9 +1088,9 @@ def test_config_key_reads_and_writes_the_explicit_target(
 
     monkeypatch.setattr(
         http,
-        "client",
+        "api_client",
         lambda url: httpx.Client(
-            base_url=url + "/api/",
+            base_url=url,
             transport=httpx.MockTransport(respond),
         ),
     )
@@ -1150,9 +1150,9 @@ def test_models_cli_preserves_local_access_under_web_auth(
     )
     monkeypatch.setattr(
         http,
-        "client",
+        "api_client",
         lambda url: httpx.Client(
-            base_url=url + "/api/",
+            base_url=url,
             transport=httpx.MockTransport(respond),
         ),
     )
@@ -1220,9 +1220,9 @@ def test_config_wizard_uses_selected_app_through_activation(
 
     monkeypatch.setattr(
         http,
-        "client",
+        "api_client",
         lambda url: httpx.Client(
-            base_url=url + "/api/",
+            base_url=url,
             transport=httpx.MockTransport(respond),
         ),
     )
@@ -1284,9 +1284,9 @@ def test_custom_provider_lifecycle_uses_the_selected_app(monkeypatch):
 
     monkeypatch.setattr(
         http,
-        "client",
+        "api_client",
         lambda url: httpx.Client(
-            base_url=url + "/api/",
+            base_url=url,
             transport=httpx.MockTransport(respond),
         ),
     )
@@ -1335,9 +1335,9 @@ def test_config_key_with_an_app_that_only_lists_providers(monkeypatch):
     )
     monkeypatch.setattr(
         http,
-        "client",
+        "api_client",
         lambda url: httpx.Client(
-            base_url=url + "/api/",
+            base_url=url,
             transport=httpx.MockTransport(respond),
         ),
     )
@@ -1421,7 +1421,7 @@ def test_unavailable_plugin_provider_connection_change_invalidates_snapshot(
 
         app = FastAPI()
         app.state.provider_manager = manager
-        app.include_router(router)
+        app.include_router(router, prefix="/api")
 
         class Client(TestClient):
             def get(self, url, **kwargs):
@@ -1442,7 +1442,7 @@ def test_unavailable_plugin_provider_connection_change_invalidates_snapshot(
         monkeypatch.setattr(http, "local_runtime_url", lambda: "http://app")
         monkeypatch.setattr(
             http,
-            "client",
+            "api_client",
             lambda url: Client(app, base_url=url),
         )
     result = CliRunner().invoke(
@@ -1573,8 +1573,8 @@ def test_selected_app_lists_and_activates_stored_models(monkeypatch):
     app.state.provider_manager = remote
     monkeypatch.setattr(
         http,
-        "client",
-        lambda url: TestClient(app, base_url=url + "/api/"),
+        "api_client",
+        lambda url: TestClient(app, base_url=url),
     )
 
     with TestClient(app) as client:
@@ -1655,9 +1655,9 @@ def test_add_model_wizard_only_retries_model_conflicts(
 
     monkeypatch.setattr(
         http,
-        "client",
+        "api_client",
         lambda url: httpx.Client(
-            base_url=url + "/api/",
+            base_url=url,
             transport=httpx.MockTransport(respond),
         ),
     )
@@ -1683,6 +1683,7 @@ def test_add_model_wizard_only_retries_model_conflicts(
     "server,target",
     [
         ("same", "app"),
+        ("mounted", "app"),
         ("other-working", "disk"),
         ("other-secrets", "disk"),
         ("old", "disk"),
@@ -1708,10 +1709,11 @@ def test_implicit_provider_write_verifies_the_recorded_app(
     from qwenpaw.utils.runtime_api import PROFILE_PROBE_HEADER
 
     monkeypatch.delenv("QWENPAW_RUNTIME_ID", raising=False)
+    mount = "/tenant/api" if server == "mounted" else ""
     monkeypatch.setattr(
         utils,
         "read_last_api_record",
-        lambda: utils.LastApiEndpoint("127.0.0.1", 8123),
+        lambda: utils.LastApiEndpoint("127.0.0.1", 8123, mount),
     )
     monkeypatch.setattr(constant, "WORKING_DIR", tmp_path / "working")
     monkeypatch.setattr(constant, "SECRET_DIR", tmp_path / "secret")
@@ -1721,7 +1723,7 @@ def test_implicit_provider_write_verifies_the_recorded_app(
 
     def respond(request):
         requests.append((request.method, request.url.path))
-        if request.url.path == "/api/version":
+        if request.url.path == f"{mount}/api/version":
             if server == "offline":
                 raise httpx.ConnectError("not listening", request=request)
             if server == "old":
@@ -1751,7 +1753,7 @@ def test_implicit_provider_write_verifies_the_recorded_app(
                 )
         if request.method == "GET":
             return httpx.Response(401 if server == "sign-in" else 200)
-        assert server == "same"
+        assert target == "app"
         return httpx.Response(201, json={"id": "new", "name": "New"})
 
     monkeypatch.setattr(
@@ -1768,9 +1770,9 @@ def test_implicit_provider_write_verifies_the_recorded_app(
     )
     assert result.exit_code == 0, result.output
     assert ("new" in manager._providers) == (target == "disk")
-    expected = [("GET", "/api/version")]
-    if server in {"same", "sign-in"}:
-        expected.append(("GET", "/api/models"))
+    expected = [("GET", f"{mount}/api/version")]
+    if target == "app" or server == "sign-in":
+        expected.append(("GET", f"{mount}/api/models"))
     if target == "app":
-        expected.append(("POST", "/api/models/custom-providers"))
+        expected.append(("POST", f"{mount}/api/models/custom-providers"))
     assert requests == expected

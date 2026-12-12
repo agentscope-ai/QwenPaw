@@ -28,6 +28,10 @@ const cpMocks = vi.hoisted(() => ({
   reset: vi.fn(),
 }));
 
+vi.mock("@/utils/runtimeBasePath", () => ({
+  getRuntimeBasePath: () => "/app/qwenpaw/web",
+}));
+
 vi.mock("@/api/modules/checkpoints", () => ({
   checkpointsApi: cpMocks,
 }));
@@ -518,7 +522,17 @@ describe("CheckpointsPage", () => {
     );
     expect(screen.getByTestId("restore-modal")).toBeInTheDocument();
 
-    await user.click(screen.getByTestId("restore-modal"));
+    const assign = vi.fn();
+    vi.stubGlobal("location", {
+      pathname: "/app/qwenpaw/web/checkpoints",
+      assign,
+    });
+    try {
+      await user.click(screen.getByTestId("restore-modal"));
+      expect(assign).toHaveBeenCalledWith("/app/qwenpaw/web/chat/chat-1");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("disables restore for nodes without a session", async () => {

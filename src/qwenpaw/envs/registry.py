@@ -225,6 +225,11 @@ def validate_env_value(key: str, value: str) -> None:
     """Validate the value of a known editable setting."""
     if not isinstance(value, str):
         raise ValueError(f"Environment variable value must be text: {key}")
+    if key == "QWENPAW_BASE_PATH":
+        from ..app.base_path import normalize_base_path
+
+        normalize_base_path(value)
+        return
     spec = ENV_VAR_SPECS_BY_KEY.get(key)
     if spec is None:
         return

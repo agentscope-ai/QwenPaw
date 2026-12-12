@@ -42,9 +42,12 @@ QWENPAW_BASE_PATH=/qwenpaw qwenpaw app
 该值必须是以 `/` 开头的 URL 路径，不能包含查询参数、片段或控制字符，也支持
 `/apps/qwenpaw` 等多级路径。请填写解码后的路径段，不接受 `/apps/%71wenpaw`
 等百分号编码形式。名称中间可以有空格（如 `/my console/`），但末尾斜杠前有空格
-（如 `/demo /`）会导致启动失败。未设置或设为 `/` 时，保留现有根路径和
+（如 `/demo /`）属于无效路径。未设置或设为 `/` 时，保留现有根路径和
 `/console` 行为。同一运行时配置覆盖 SPA 路由、静态资源、API 和 WebSocket，
-无需重新构建前端。在控制台的环境变量设置中保存新值后，需重启 QwenPaw 才会生效。
+无需重新构建前端。
+
+控制台和 `qwenpaw env set` 会在保存前拒绝无效前缀。保存的新值在重启 QwenPaw 后生效。
+如果直接在进程环境变量中设置无效前缀，QwenPaw 将无法启动。
 
 代理转发请求时必须保留此前缀，不要使用会去除路径前缀的代理指令。例如
 Caddy 配置：
@@ -67,8 +70,8 @@ example.com {
 `--base-url` 优先，例如 `http://127.0.0.1:8088/qwenpaw`。单独设置 Chrome Bridge 时，
 仍需使用与服务相同的 `QWENPAW_BASE_PATH`。
 
-已有部署切换到非根路径前，请在服务仍位于 `/` 时将已安装的 Chrome 和 Voice
-插件更新到 `0.1.2` 或更高版本，再设置前缀并重启 QwenPaw。如果使用 Chrome Bridge，
+已有部署切换到非根路径前，请在服务仍位于 `/` 时更新已安装的插件：Chrome 至少需要
+`0.1.2`，Voice 至少需要 `0.1.3`。随后设置前缀并重启 QwenPaw。如果使用 Chrome Bridge，
 请重新运行其设置，让本机桥接程序记录新的 WebSocket 地址。
 
 如果部署前缀本身以 `/api` 结尾，`QWENPAW_BASE_PATH` 仍填写原前缀。

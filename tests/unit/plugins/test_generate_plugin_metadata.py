@@ -80,13 +80,14 @@ def test_official_channel_publication_matches_bundled_content(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("kind", "plugin_id"),
-    [("bundle", "chrome"), ("channel", "voice")],
+    ("kind", "plugin_id", "minimum_version"),
+    [("bundle", "chrome", "0.1.2"), ("channel", "voice", "0.1.3")],
 )
 def test_prefix_compatible_plugins_do_not_reuse_published_version(
     tmp_path: Path,
     kind: str,
     plugin_id: str,
+    minimum_version: str,
 ) -> None:
     index, failed = discover_and_pack(
         REPO_ROOT / "plugins",
@@ -97,7 +98,7 @@ def test_prefix_compatible_plugins_do_not_reuse_published_version(
     assert not failed
     (entry,) = index["files"].values()
     version = entry["version"]
-    assert Version(version) > Version("0.1.1")
+    assert Version(version) >= Version(minimum_version)
     filename = f"{plugin_id}-{version}.zip"
     assert entry["url"] == f"/files/plugins/{kind}/{plugin_id}/{filename}"
     with zipfile.ZipFile(tmp_path / kind / plugin_id / filename) as archive:
