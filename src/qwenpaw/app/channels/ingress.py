@@ -750,7 +750,13 @@ class ChannelIngressService:
             headers = _headers(upstream._response.raw_headers, websocket=True)
             await websocket.accept(
                 subprotocol=upstream.protocol,
-                headers=headers,
+                # Uvicorn supplies these on the client-facing handshake.
+                # A second Date makes websockets reject the upgrade.
+                headers=[
+                    (key, value)
+                    for key, value in headers
+                    if key.lower() not in {b"date", b"server"}
+                ],
             )
             forward.pumps = (
                 asyncio.create_task(self._to_child(forward)),
