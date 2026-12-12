@@ -7,6 +7,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from unittest.mock import patch
 
 import pytest
 
@@ -39,18 +40,19 @@ def test_server_setup_keeps_runtime_mode_and_channel_host_port(
     addresses = []
     monkeypatch.setattr(
         app_cmd,
-        "write_last_api",
+        "cache_last_api",
         lambda *address: addresses.append(address),
     )
     monkeypatch.setattr(app_cmd, "setup_logger", lambda *_: None)
     monkeypatch.setattr(app_cmd, "warn_unelevated_sandbox", lambda: None)
+    monkeypatch.setenv("QWENPAW_BASE_PATH", "/review-mount")
 
     app_cmd.configure_server_process("0.0.0.0", 8765, "info", ())
 
     assert os.environ["QWENPAW_RUNTIME_MODE"] == expected_mode
     assert os.environ[HOST_PORT_ENV] == "8765"
     assert os.environ["QWENPAW_INTERNAL_HOST_API_HOST"] == "127.0.0.1"
-    assert addresses == [("127.0.0.1", 8765)]
+    assert addresses == [("127.0.0.1", 8765, "/review-mount")]
 
 
 def test_install_windows_sigbreak_handler(monkeypatch) -> None:
@@ -264,6 +266,7 @@ def test_app_launch_publishes_only_owned_restart_plan(monkeypatch, mode):
     from click.testing import CliRunner
     from qwenpaw.cli import app_cmd
     from qwenpaw.app import server_context
+    from qwenpaw.app.api_server import ApiServer
 
     monkeypatch.delenv("QWENPAW_RUNTIME_PROVISIONER", raising=False)
     for key in (
@@ -282,16 +285,28 @@ def test_app_launch_publishes_only_owned_restart_plan(monkeypatch, mode):
     )
     monkeypatch.setattr(app_cmd, "install_shutdown_handlers", lambda: None)
     plans = []
-    monkeypatch.setattr(
-        app_cmd.uvicorn,
-        "run",
-        lambda *a, **kw: plans.append(server_context.dependency_restart()),
-    )
-    result = CliRunner().invoke(
-        app_cmd.app_cmd,
-        ["--reload"] if mode == "reload" else [],
-    )
+
+    def start(server=None):
+        plans.append(server_context.dependency_restart())
+        if server is not None:
+            server.started = True
+
+    monkeypatch.setattr(ApiServer, "run", start)
+    with patch.object(app_cmd.uvicorn.Config, "bind_socket") as bind, patch(
+        "uvicorn.supervisors.ChangeReload",
+    ) as supervisor:
+        supervisor.return_value.run.side_effect = start
+        result = CliRunner().invoke(
+            app_cmd.app_cmd,
+            ["--reload"] if mode == "reload" else [],
+        )
     assert result.exit_code == 0, result.output
+    if mode == "reload":
+        bind.assert_called_once_with()
+        supervisor.return_value.run.assert_called_once_with()
+    else:
+        bind.assert_not_called()
+        supervisor.assert_not_called()
     if mode == "standalone":
         assert plans[0]["command"] == [sys.executable, *sys.orig_argv[1:]]
         assert plans[0]["cwd"] == os.getcwd()

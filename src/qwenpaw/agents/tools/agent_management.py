@@ -14,8 +14,9 @@ from agentscope.message import TextBlock
 from agentscope.tool import ToolChunk
 from agentscope.message import ToolResultState
 
+from ...app.base_path import get_runtime_base_path
 from ...config.config import load_agent_config
-from ...config.utils import read_last_api
+from ...config.utils import read_last_api_record
 from ...constant import (
     DEFAULT_SPAWN_FOREGROUND_TIMEOUT_SECONDS,
     DEFAULT_STREAM_TASK_TIMEOUT_SECONDS,
@@ -23,6 +24,8 @@ from ...constant import (
 from ...runtime.tool_registry import tool_descriptor
 from ...utils.runtime_api import (
     api_client,
+    api_url_from_deployment,
+    api_url_from_override,
     async_api_client,
     read_runtime_api,
 )
@@ -40,30 +43,34 @@ MAX_SPAWN_BATCH_CONCURRENCY = 3
 
 
 def resolve_agent_api_base_url(base_url: Optional[str] = None) -> str:
-    """Resolve the agent API base URL.
+    """Discover the deployment root or return a trimmed explicit override.
 
     Priority:
     1. Explicit ``base_url`` argument
     2. Hub-managed runtime endpoint
-    3. Last recorded API host/port from config
+    3. Last recorded API host, port and mount from config
     4. Built-in localhost fallback
     """
     if base_url:
         return base_url.rstrip("/")
 
-    last_api = read_runtime_api() or read_last_api()
-    if last_api:
-        host, port = last_api
-        return f"http://{host}:{port}"
+    runtime = read_runtime_api()
+    if runtime:
+        host, port = runtime
+        return f"http://{host}:{port}{get_runtime_base_path()}"
 
-    return DEFAULT_AGENT_API_BASE_URL
+    record = read_last_api_record()
+    if record is None:
+        return f"{DEFAULT_AGENT_API_BASE_URL}{get_runtime_base_path()}"
+    base_path = get_runtime_base_path(record.base_path)
+    return f"http://{record.host}:{record.port}{base_path}"
 
 
-def _normalize_api_base_url(base_url: Optional[str]) -> str:
-    base = resolve_agent_api_base_url(base_url).rstrip("/")
-    if not base.endswith("/api"):
-        base = f"{base}/api"
-    return base
+def resolve_agent_api_endpoint(base_url: Optional[str] = None) -> str:
+    """Resolve the API endpoint, not the root of the deployment."""
+    if base_url:
+        return api_url_from_override(base_url)
+    return api_url_from_deployment(resolve_agent_api_base_url())
 
 
 def _tool_text_response(text: str) -> ToolChunk:
@@ -133,7 +140,7 @@ def create_agent_api_client(
     default_timeout: float = DEFAULT_AGENT_API_TIMEOUT,
 ) -> httpx.Client:
     """Create an HTTP client targeting the local agent API."""
-    normalized = _normalize_api_base_url(base_url)
+    normalized = resolve_agent_api_endpoint(base_url)
     return api_client(
         base_url=normalized,
         timeout=default_timeout,
@@ -385,7 +392,7 @@ async def collect_final_agent_chat_response_async(
     Unlike the sync ``to_thread`` path, cancelling this coroutine exits
     ``AsyncClient`` context managers and aborts the in-flight request.
     """
-    normalized = _normalize_api_base_url(base_url)
+    normalized = resolve_agent_api_endpoint(base_url)
     response_data: Optional[Dict[str, Any]] = None
     async with async_api_client(
         base_url=normalized,
@@ -423,7 +430,7 @@ async def stop_agent_chat_async(
     ``initiator`` carries the caller session that gave up so the target's
     logs can attribute the stop (GH-8252).
     """
-    normalized = _normalize_api_base_url(base_url)
+    normalized = resolve_agent_api_endpoint(base_url)
     async with async_api_client(
         base_url=normalized,
         timeout=httpx.Timeout(timeout),
@@ -1576,10 +1583,7 @@ async def _call_fork_api(
     base_url: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Call POST /api/fork/agent to prepare fork session + worktree."""
-    url = (
-        _normalize_api_base_url(base_url).removesuffix("/api")
-        + "/api/fork/agent"
-    )
+    url = f"{resolve_agent_api_endpoint(base_url)}/fork/agent"
     payload = {
         "agent_id": agent_id,
         "parent_session_id": parent_session_id,

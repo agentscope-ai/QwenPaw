@@ -197,7 +197,8 @@ def _configure_runtime_provider(api, provider_id, prompt):
 @contextmanager
 def _model_setup_api():
     from .http import (
-        client,
+        api_client,
+        api_url_from_deployment,
         explicit_runtime_url,
         local_runtime_url,
     )
@@ -221,7 +222,7 @@ def _model_setup_api():
     import httpx
 
     try:
-        with client(target) as api:
+        with api_client(api_url_from_deployment(target)) as api:
             # Standalone commands also have permission to edit their profile
             # on disk. Choose that path before prompts or any API writes.
             if (

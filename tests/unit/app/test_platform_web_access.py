@@ -19,7 +19,8 @@ from fastapi import FastAPI
 from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidProxyStatus
 
-from qwenpaw.app import auth
+from qwenpaw.app import auth, base_path
+from qwenpaw.app.routers import remote_access
 from qwenpaw.app.routers.console_frontend import (
     create_console_frontend_router,
 )
@@ -361,6 +362,76 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
         assert (await client.get(api)).json()["status"] == "not_connected"
         retry = await client.post(api + "/login", json={"name": "Office"})
         assert retry.json()["status"] == "authorization_pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mount", ["", "/review-mount"])
+async def test_platform_login_callback_under_mount(tmp_path, mount):
+    origin = "https://console.test:8443"
+    app = FastAPI()
+    connection = PlatformRuntimeConnection(tmp_path, "http://127.0.0.1")
+    app.state.platform_connection = connection
+    app.include_router(platform_router, prefix="/api")
+    app.add_middleware(base_path.BasePathMiddleware, base_path=mount)
+    login_path = f"{mount}/api/remote-access/platform/login"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=origin,
+    ) as client:
+        denied = await client.post(
+            login_path,
+            json={"name": "Office"},
+            headers={"origin": "https://other.test"},
+        )
+        assert denied.status_code == 403
+        login = await client.post(
+            login_path,
+            json={"name": "Office"},
+            headers={"origin": origin},
+        )
+    assert login.status_code == 200, login.text
+    query = parse_qs(urlsplit(login.json()["authorization_url"]).query)
+    (redirect_uri,) = query["redirect_uri"]
+    nonce = urlsplit(redirect_uri).path.split("/")[-1]
+    assert connection.account.accepts_callback(nonce)
+    assert redirect_uri == f"{origin}{mount}/callback/{nonce}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mount", ["", "/review-mount"])
+async def test_relay_version_under_active_runtime_mount(
+    tmp_path,
+    monkeypatch,
+    mount,
+):
+    monkeypatch.setattr(base_path, "_server_base_path", mount)
+    monkeypatch.setenv("QWENPAW_BASE_PATH", "/next-startup")
+    monkeypatch.setattr(remote_access, "SECRET_DIR", tmp_path)
+    app = FastAPI()
+    app.state.relay_runs = None
+    app.include_router(platform_router, prefix="/api")
+    app.add_middleware(base_path.BasePathMiddleware, base_path=mount)
+
+    @app.get("/api/version")
+    async def version():
+        return {"version": "test"}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://127.0.0.1",
+    ) as client:
+        status = await client.get(f"{mount}/api/remote-access/platform")
+        assert status.status_code == 200
+        relay = app.state.platform_connection._local_api
+        monkeypatch.setattr(relay, "_client", client)
+        response = await relay.dispatcher().dispatch(
+            RelayOperation.CONSOLE_REQUEST,
+            b'{"method":"GET","path":"/version"}',
+        )
+        async with response as result:
+            assert result.status == 200
+            body = b"".join([chunk async for chunk in result.body])
+            assert json.loads(body) == {"version": "test"}
 
 
 @pytest.mark.asyncio
