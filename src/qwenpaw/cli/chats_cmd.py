@@ -191,8 +191,9 @@ def create_chat(
             raise click.UsageError(
                 "--user-id is required for inline creation",
             )
+        # Leave "id" out: the server assigns one, and ChatSpec rejects ""
+        # because storage_id is derived from it.
         payload = {
-            "id": "",
             "name": name,
             "session_id": session_id,
             "user_id": user_id,
