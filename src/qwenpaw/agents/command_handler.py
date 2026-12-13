@@ -710,6 +710,7 @@ class CommandHandler(ConversationCommandHandlerMixin):
                 session_id = (
                     f"{session_id}\x1fcontext:{self._context_generation}"
                 )
+            sc = lcc.scroll_config
             return ScrollContextManager(
                 history=history,
                 session_id=session_id,
@@ -717,7 +718,11 @@ class CommandHandler(ConversationCommandHandlerMixin):
                 # Already gated: the adapter only supplies an offloader when
                 # ``offload_dialog`` is on, so this archives iff configured.
                 offloader=self._offloader,
-                summary_timeout_seconds=lcc.scroll_config.summary_timeout_seconds,
+                summary_model=sc.summary_model,
+                summary_fallback_to_conversation=(
+                    sc.summary_fallback_to_conversation
+                ),
+                summary_timeout_seconds=sc.summary_timeout_seconds,
             )
         except Exception:
             logger.exception("Failed to build scroll manager for /compact")
