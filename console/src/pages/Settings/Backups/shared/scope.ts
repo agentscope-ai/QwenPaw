@@ -15,6 +15,7 @@ export function defaultCreateScope(agentIds: string[]): {
   globalConfig: boolean;
   includeSkillPool: boolean;
   includeSecrets: boolean;
+  includeSessionHistory: boolean;
 } {
   return {
     backupMode: "full",
@@ -22,6 +23,7 @@ export function defaultCreateScope(agentIds: string[]): {
     globalConfig: true,
     includeSkillPool: true,
     includeSecrets: false,
+    includeSessionHistory: true,
   };
 }
 
@@ -59,7 +61,7 @@ export function buildPreRestoreScope(allAgentIds: string[]): {
 /**
  * Converts the flat ScopeFormValue (from BackupScopeForm) into the
  * BackupScope + agents pair expected by the API. Full-mode overrides individual
- * toggles so everything is always included.
+ * configuration toggles. Conversation history remains optional in both modes.
  *
  * Returns `{ scope, agents }` where `agents` is the explicit ID list to send
  * as the top-level `agents` field in CreateBackupRequest.
@@ -70,6 +72,7 @@ export function buildScope(
   globalConfig: boolean,
   includeSkillPool: boolean,
   includeSecrets: boolean,
+  includeSessionHistory: boolean,
 ): { scope: BackupScope; agents: string[] } {
   const includeAgents = backupMode === "full" || selectedAgents.length > 0;
   return {
@@ -78,6 +81,8 @@ export function buildScope(
       include_global_config: backupMode === "full" ? true : globalConfig,
       include_secrets: backupMode === "full" ? true : includeSecrets,
       include_skill_pool: backupMode === "full" ? true : includeSkillPool,
+      include_session_history:
+        selectedAgents.length > 0 && includeSessionHistory,
     },
     agents: includeAgents ? selectedAgents : [],
   };

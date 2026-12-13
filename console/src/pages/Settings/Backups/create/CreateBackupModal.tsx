@@ -67,6 +67,7 @@ export default function CreateBackupModal({
       scope.globalConfig,
       scope.includeSkillPool,
       scope.includeSecrets,
+      scope.includeSessionHistory,
     );
     runner.start({
       name: trimmed,
