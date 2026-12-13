@@ -1,0 +1,35 @@
+{
+  "id": "image-edit",
+  "name": "Image Edit",
+  "version": "1.0.0",
+  "type": "tool",
+  "description": "Edit workspace images offline: resize, crop, rotate, convert formats and compress to a byte budget.",
+  "description_i18n": {
+    "zh-CN": "离线编辑工作区图片：缩放、裁剪、旋转、格式转换，以及压缩到指定字节预算。",
+    "en-US": "Edit workspace images offline: resize, crop, rotate, convert formats and compress to a byte budget."
+  },
+  "author": "rezian33",
+  "entry": {
+    "backend": "main.py"
+  },
+  "dependencies": [],
+  "qwenpaw_version": {
+    "min": "2.3.0"
+  },
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": [
+      "tools"
+    ]
+  },
+  "meta": {
+    "tools": [
+      {
+        "name": "edit_image",
+        "description": "Resize, crop, rotate, convert or compress a workspace image and return it as an attachment.",
+        "icon": "🖼",
+        "requires_config": false
+      }
+    ]
+  }
+}
