@@ -12,9 +12,19 @@ function loadSdkSubmitGuard(id: string) {
   const keyDown = "  var handleKeyDownCapture = useCallback(";
   const revision = "  var contentRevisionRef = useRef(0);";
   const change = "    contentRevisionRef.current += 1;";
+  // Suggestions change the sender value without a DOM input event.
+  const onChange = "onChange: longTextUploadController.handleContentChange,";
   const snapshot = "          snapshot = {";
   const clear = "    if (cleanup.clearContent) {";
-  const anchors = [submit, keyDown, revision, change, snapshot, clear];
+  const anchors = [
+    submit,
+    keyDown,
+    revision,
+    change,
+    onChange,
+    snapshot,
+    clear,
+  ];
   if (anchors.some((anchor) => source.split(anchor).length !== 2)) {
     throw new Error(
       "Recheck the QwenPaw composer submit guard against the SDK.",
@@ -35,6 +45,13 @@ function loadSdkSubmitGuard(id: string) {
       `${change}
     if (nextContent === '') draftRef.current.epoch += 1;
     draftRef.current.text = nextContent;`,
+    )
+    .replace(
+      onChange,
+      `onChange: function (value, event) {
+          longTextUploadController.handleContentChange(value, event);
+          if (!event) senderOptions?.onDraftChange?.(value);
+        },`,
     )
     .replace(
       snapshot,
@@ -79,7 +96,7 @@ ${keyDown}`,
 
 export const chatSubmitGuardPlugin: Plugin = {
   // Vite uses the plugin name in its dependency optimizer cache key.
-  name: "qwenpaw-chat-submit-guard-v3",
+  name: "qwenpaw-chat-submit-guard-v4",
   enforce: "pre",
   load: loadSdkSubmitGuard,
 };

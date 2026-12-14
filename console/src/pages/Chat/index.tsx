@@ -2722,12 +2722,16 @@ export default function ChatPage() {
     location.pathname === CHAT_BASE_PATH
       ? new URLSearchParams(location.search).get("q")
       : null;
-  const { getSubmitScope, handoverComposerDraft, onDraftConsumed } =
-    useChatInputDraft(
-      isChatActivePage && linkedDraft === null,
-      selectedAgent,
-      routeChatId,
-    );
+  const {
+    getSubmitScope,
+    handoverComposerDraft,
+    onDraftChange,
+    onDraftConsumed,
+  } = useChatInputDraft(
+    isChatActivePage && linkedDraft === null,
+    selectedAgent,
+    routeChatId,
+  );
   const importedDraftLocation = useRef<string>();
   useEffect(() => {
     if (
@@ -5552,6 +5556,7 @@ export default function ChatPage() {
         components: { input: LongTextPasteInput },
         beforeSubmit: handleBeforeSubmit,
         getSubmitScope,
+        onDraftChange,
         onDraftConsumed,
         queue:
           usesQwenPawBackend && !MESSAGE_QUEUE_ENABLED && Boolean(chatLoading)
@@ -6157,6 +6162,7 @@ export default function ChatPage() {
     submitSteer,
     hasPendingSteer,
     getSubmitScope,
+    onDraftChange,
     onDraftConsumed,
     chatLoading,
     handleFileUpload,

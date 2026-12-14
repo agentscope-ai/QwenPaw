@@ -256,7 +256,10 @@ function mountHost(
   observeIdle = false,
   withRetryTransition = false,
   borrowQueueEntry = false,
-  composer?: { beforeSubmit?: (sessionId?: string) => Promise<boolean> },
+  composer?: {
+    beforeSubmit?: (sessionId?: string) => Promise<boolean>;
+    suggestions?: { value: string; label: string }[];
+  },
   diagnosticContent?: ReactNode,
   diagnosticParser?: NonNullable<
     IAgentScopeRuntimeWebUIOptions["api"]
@@ -375,8 +378,12 @@ function mountHost(
     const navigate = useNavigate();
     const [refreshKey, setRefreshKey] = useState(0);
     const currentSessionId = pathname.split("/")[2] || undefined;
-    const { getSubmitScope, handoverComposerDraft, onDraftConsumed } =
-      useChatInputDraft(Boolean(composer), AGENT, currentSessionId);
+    const {
+      getSubmitScope,
+      handoverComposerDraft,
+      onDraftChange,
+      onDraftConsumed,
+    } = useChatInputDraft(Boolean(composer), AGENT, currentSessionId);
     const beforeSubmit = composer?.beforeSubmit;
     useLayoutEffect(() => {
       sessionApi.invalidateSessionCreation();
@@ -403,11 +410,13 @@ function mountHost(
           onCurrentSessionChange: (id) => sessionApi.activateCreatedSession(id),
         },
         sender: {
+          suggestions: composer?.suggestions,
           queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false,
           beforeSubmit: beforeSubmit
             ? () => beforeSubmit(currentSessionId)
             : undefined,
           getSubmitScope,
+          onDraftChange,
           onDraftConsumed,
         },
         api: {
@@ -423,7 +432,13 @@ function mountHost(
           reconnect: (data) => fixture.transport({ ...data, input: [] }),
         },
       }),
-      [beforeSubmit, currentSessionId, getSubmitScope, onDraftConsumed],
+      [
+        beforeSubmit,
+        currentSessionId,
+        getSubmitScope,
+        onDraftChange,
+        onDraftConsumed,
+      ],
     );
     return (
       <ComposedProvider options={options} cards={{}}>
@@ -1681,6 +1696,44 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
 });
 
 describe("composer cleanup on SDK acceptance", () => {
+  it.each([false, true])(
+    "clears a selected slash command and its prefix (first send=%s)",
+    async (firstSend) => {
+      const host = mountHost(fixture, undefined, true, false, firstSend, {
+        suggestions: [{ value: "compact", label: "/compact" }],
+      });
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      if (firstSend) await act(() => host.current().newChat());
+      else fixture.records.push(record(B));
+
+      const input = screen.getByRole("textbox");
+      fireEvent.input(input, { target: { value: "/co" } });
+      fireEvent.click(await screen.findByText("/compact"));
+      expect(input).toHaveValue("/compact ");
+      const draftKey = getDraftStorageKey(AGENT, firstSend ? undefined : A);
+      expect(localStorage.getItem(draftKey)).toContain("/compact ");
+      fireEvent.click(
+        document.querySelector('button[class*="-sender-actions-btn"]')!,
+      );
+      await waitFor(() => expect(fixture.streams).toHaveLength(1));
+      expect(JSON.stringify(fixture.streams[0].data.input)).toContain(
+        "/compact",
+      );
+      expect(input).toHaveValue("");
+      const sentId = firstSend ? B : A;
+      expect(
+        localStorage.getItem(getDraftStorageKey(AGENT, sentId)),
+      ).toBeNull();
+
+      const otherId = firstSend ? A : B;
+      await act(() => host.current().navigate(`/chat/${otherId}`));
+      await waitFor(() => expect(host.adapter.isReady(otherId)).toBe(true));
+      await act(() => host.current().navigate(`/chat/${sentId}`));
+      await waitFor(() => expect(host.adapter.isReady(sentId)).toBe(true));
+      expect(screen.getByRole("textbox")).toHaveValue("");
+    },
+  );
+
   it.each([
     { edits: ["你好 ", "你好"], expected: "" },
     { edits: ["你好 "], expected: "你好 " },

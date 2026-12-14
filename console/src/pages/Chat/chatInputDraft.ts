@@ -250,6 +250,26 @@ export function useChatInputDraft(
     };
   }, [storageKey]);
   const getSubmitScope = useCallback(() => submitScope.current.visit, []);
+  const onDraftChange = useCallback(
+    (
+      value: string,
+      selectionStart = value.length,
+      selectionEnd = selectionStart,
+    ) => {
+      if (!active) return;
+      const scope = submitScope.current;
+      const key = scope.handoffKey ?? scope.storageKey;
+      const serialized = serializeDraft({
+        value,
+        selectionStart,
+        selectionEnd,
+      });
+      scope.lastSaved = serialized;
+      if (serialized) localStorage.setItem(key, serialized);
+      else localStorage.removeItem(key);
+    },
+    [active],
+  );
   const onDraftConsumed = useCallback((originalContent: string) => {
     // Only remove this composer's last write. Another tab may have saved
     // a newer draft, and a first send may already have acquired a real id.
@@ -301,30 +321,17 @@ export function useChatInputDraft(
       return sender?.querySelector("textarea") as HTMLTextAreaElement | null;
     };
 
-    const saveDraft = (textarea: HTMLTextAreaElement) => {
-      const draft: DraftState = {
-        value: textarea.value,
-        selectionStart: textarea.selectionStart,
-        selectionEnd: textarea.selectionEnd,
-      };
-      const serialized = serializeDraft(draft);
-      submitScope.current.lastSaved = serialized;
-      if (serialized) {
-        localStorage.setItem(storageKey, serialized);
-      } else {
-        localStorage.removeItem(storageKey);
-      }
-    };
-
     const handleInput = (e: Event) => {
       const target = e.target as HTMLElement;
       if (target?.tagName !== "TEXTAREA") return;
       if (!target?.closest('[class*="sender"]')) return;
 
-      saveDraft(target as HTMLTextAreaElement);
+      const { value, selectionStart, selectionEnd } =
+        target as HTMLTextAreaElement;
+      onDraftChange(value, selectionStart, selectionEnd);
 
       // Minimal loop mode detection: sync indicator with availableModes
-      const val = (target as HTMLTextAreaElement).value.trimStart();
+      const val = value.trimStart();
       const modes = useLoopStore.getState().availableModes;
       const match = modes.find((m) => {
         if (!m.slash_command) return false;
@@ -390,7 +397,12 @@ export function useChatInputDraft(
       // Input events already saved the draft. Cleanup must not overwrite it
       // with a cleared/remounted composer (including another browser tab).
     };
-  }, [active, agentId, storageKey]);
+  }, [active, agentId, storageKey, onDraftChange]);
 
-  return { getSubmitScope, handoverComposerDraft, onDraftConsumed };
+  return {
+    getSubmitScope,
+    handoverComposerDraft,
+    onDraftChange,
+    onDraftConsumed,
+  };
 }
