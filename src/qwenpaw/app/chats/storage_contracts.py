@@ -436,6 +436,24 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
         (no runtime existed at migration start). Retries preserve that decision.
         """
 
+    def reset_incomplete_migration(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        provider_binding: dict | None = None,
+    ) -> bool:
+        """Reset a failed legacy import after the host validates its sources.
+
+        Return False for absent or complete/native sessions. Otherwise replace
+        only disposable import state, retaining the storage ID and original
+        identity, and persist a migration-start marker before returning True.
+        Reject conflicting provider bindings, active turns and pending deletion;
+        drain readers before replacement. An interrupted reset must be retryable
+        without deleting native data or publishing an initialized empty session.
+        """
+
     def has_incomplete_legacy_migration(
         self,
         *,

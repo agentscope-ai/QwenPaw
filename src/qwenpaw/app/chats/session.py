@@ -581,7 +581,7 @@ class DatabaseSession:
         self._deleted_sessions: set[tuple[str, str, str]] = set()
 
     @property
-    def _catalog(self) -> "TranscriptCatalog":
+    def _catalog(self) -> "SessionStorage":
         """Require storage for operations beyond source-only preview."""
         if self._optional_catalog is None:
             raise RuntimeError("source-only session has no transcript catalog")
