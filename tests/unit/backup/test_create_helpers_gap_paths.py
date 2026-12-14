@@ -12,8 +12,10 @@ import os
 import threading
 import time
 import zipfile
+import json
 from pathlib import Path
 from types import SimpleNamespace
+import pytest
 
 
 from qwenpaw.backup._ops import create_helpers as ch
@@ -49,16 +51,23 @@ def _meta(**overrides) -> SimpleNamespace:
 
 
 class TestAddAgentWorkspaces:
-    def test_broken_agent_config_preserves_local_backup(
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            b'{"session_storage":',
+            b'{"session_storage":{"backend":"my/plugin","options":[]}}',
+        ],
+    )
+    def test_ambiguous_agent_config_rejects_backup(
         self,
         tmp_path,
-        caplog,
+        broken,
     ):
+        from qwenpaw.exceptions import ConfigurationException
         from qwenpaw.agents.context.scroll.history import HistoryStore
 
         ws = tmp_path / "agent-ws"
         ws.mkdir()
-        broken = b'{"session_storage":'
         (ws / "agent.json").write_bytes(broken)
         history = HistoryStore(ws / "history.db")
         history.close()
@@ -67,25 +76,84 @@ class TestAddAgentWorkspaces:
         (other / "note.txt").write_text("other workspace", encoding="utf-8")
 
         with _zip(tmp_path) as zf:
-            assert ch.add_agent_workspaces(
-                zf,
-                [
-                    ("agent-1", SimpleNamespace(workspace_dir=ws)),
-                    ("agent-2", SimpleNamespace(workspace_dir=other)),
-                ],
-            )
-            assert zf.read(f"{PREFIX_WORKSPACES}agent-1/agent.json") == broken
-            assert zf.read(
-                f"{PREFIX_WORKSPACES}agent-1/history.db",
-            ).startswith(
-                b"SQLite format 3",
-            )
-            assert (
-                zf.read(f"{PREFIX_WORKSPACES}agent-2/note.txt")
-                == b"other workspace"
-            )
+            with pytest.raises(ConfigurationException):
+                ch.add_agent_workspaces(
+                    zf,
+                    [
+                        ("agent-1", SimpleNamespace(workspace_dir=ws)),
+                        ("agent-2", SimpleNamespace(workspace_dir=other)),
+                    ],
+                )
+            assert zf.namelist() == []
         assert (ws / "agent.json").read_bytes() == broken
-        assert "backing up local SQLite files only" in caplog.text
+
+    def test_live_selection_mismatch_rejects_backup(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        from qwenpaw.config.config import SessionStorageConfig
+        from qwenpaw.exceptions import ConfigurationException
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "agent.json").write_text(
+            json.dumps(
+                {
+                    "session_storage": {
+                        "backend": "my/plugin",
+                        "options": {"password": "dummy-secret"},
+                    },
+                },
+            ),
+        )
+        monkeypatch.setattr(
+            "qwenpaw.app.chats.storage_factory.live_session_storage",
+            lambda _: SimpleNamespace(selection=SessionStorageConfig()),
+        )
+        with _zip(tmp_path) as zf:
+            with pytest.raises(ConfigurationException, match="differs"):
+                ch.add_agent_workspaces(
+                    zf,
+                    [("a", SimpleNamespace(workspace_dir=ws))],
+                )
+            assert zf.namelist() == []
+
+    def test_archive_removes_storage_credentials(self, tmp_path, monkeypatch):
+        from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+        from qwenpaw.config.config import SessionStorageConfig
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        selection = SessionStorageConfig(
+            backend="my/plugin",
+            options={"password": "dummy-secret"},
+        )
+        (ws / "agent.json").write_text(
+            json.dumps({"session_storage": selection.model_dump()}),
+        )
+        catalog = TranscriptCatalog(tmp_path / "external")
+        monkeypatch.setattr(
+            "qwenpaw.app.chats.storage_factory.live_session_storage",
+            lambda _: SimpleNamespace(
+                selection=selection,
+                export_workspace_snapshot=catalog.export_workspace_snapshot,
+            ),
+        )
+        try:
+            with _zip(tmp_path) as zf:
+                ch.add_agent_workspaces(
+                    zf,
+                    [("a", SimpleNamespace(workspace_dir=ws))],
+                )
+                content = zf.read(f"{PREFIX_WORKSPACES}a/agent.json")
+                assert b"dummy-secret" not in content
+                assert json.loads(content)["session_storage"] == {
+                    "backend": "sqlite",
+                    "options": {},
+                }
+        finally:
+            catalog.close()
 
     def test_adds_workspace_files(self, tmp_path):
         ws = tmp_path / "agent-ws"

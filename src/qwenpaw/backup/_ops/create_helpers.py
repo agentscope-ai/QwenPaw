@@ -148,22 +148,19 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
     # Validate all selected providers before writing any workspace. A complete
     # backup must not silently omit an explicitly selected stopped workspace.
     plugin_stores = {}
+    selections = {}
     for aid, ref in valid_agents:
         if stop_event and stop_event.is_set():
             return False
         ws = Path(ref.workspace_dir).expanduser().resolve()
         store = live_session_storage(ws)
-        try:
-            backend = (
-                store.selection if store is not None else storage_config(ws)
-            ).backend
-        except ConfigurationException:
-            logger.warning(
-                "Could not read session storage configuration for workspace %s; "
-                "backing up local SQLite files only",
-                ws,
+        selection = storage_config(ws)
+        if store is not None and store.selection != selection:
+            raise ConfigurationException(
+                f"Workspace '{aid}' storage configuration differs from its live storage",
             )
-            backend = "sqlite"
+        selections[aid] = selection
+        backend = selection.backend
         if backend != "sqlite":
             if store is None:
                 raise ConfigurationException(
@@ -279,17 +276,38 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                     rel = entry.relative_to(ws).as_posix()
                     arcname = f"{PREFIX_WORKSPACES}{aid}/{rel}"
                     if rel == "agent.json":
+                        if storage_config(ws) != selections[aid]:
+                            raise ConfigurationException(
+                                "Session storage configuration changed; retry backup",
+                            )
                         content = history_agent_config_bytes(
                             Path(source).read_bytes(),
                             history_filename,
                         )
-                        if store is not None:
-                            config = json.loads(content)
-                            config["session_storage"] = {
-                                "backend": "sqlite",
-                                "options": {},
-                            }
-                            content = json.dumps(config).encode("utf-8")
+                        config = json.loads(content)
+                        from ...config.config import SessionStorageConfig
+
+                        try:
+                            archived_selection = (
+                                SessionStorageConfig.model_validate(
+                                    config.get("session_storage", {}),
+                                )
+                            )
+                        except (ValueError, TypeError):
+                            raise ConfigurationException(
+                                "Invalid archived session storage configuration",
+                            ) from None
+                        if archived_selection != selections[aid]:
+                            raise ConfigurationException(
+                                "Archived session storage configuration changed; retry backup",
+                            )
+                        # Portable restores use local SQLite. Arbitrary provider
+                        # options may contain credentials, including nested DSNs.
+                        config["session_storage"] = {
+                            "backend": "sqlite",
+                            "options": {},
+                        }
+                        content = json.dumps(config).encode("utf-8")
                         zf.writestr(
                             arcname,
                             content,
