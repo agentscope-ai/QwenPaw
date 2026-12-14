@@ -21,10 +21,15 @@ function loadDeploymentConfig(basename: string | undefined) {
          command: "build", mode: "production",
        });
        const document = config.plugins.find(p => p.name === "console-host-document");
+       const { manualChunks } = config.build.rollupOptions.output;
        process.stdout.write(JSON.stringify({
          base: config.base ?? "/",
          html: document.transformIndexHtml("<head></head>"),
          apiBase: config.define.VITE_API_BASE_URL,
+         chatChunks: [
+           "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereMessagesContext.js",
+           "use-context-selector",
+         ].map(id => manualChunks(import.meta.resolve(id))),
        }));`,
     ],
     {
@@ -32,10 +37,20 @@ function loadDeploymentConfig(basename: string | undefined) {
       encoding: "utf8",
     },
   );
-  return JSON.parse(output) as { base: string; html: string; apiBase: string };
+  return JSON.parse(output) as {
+    base: string;
+    html: string;
+    apiBase: string;
+    chatChunks: string[];
+  };
 }
 
 describe("console deployment configuration", () => {
+  it("bundles the chat message context and its selector together", () => {
+    const { chatChunks } = loadDeploymentConfig(undefined);
+    expect(chatChunks).toEqual(["chat-vendor", "chat-vendor"]);
+  });
+
   it.each([undefined, "", " "])(
     "keeps assets at the root when the basename is %j",
     (basename) => {

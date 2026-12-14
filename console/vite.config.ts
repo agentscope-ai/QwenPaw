@@ -271,8 +271,13 @@ export default defineConfig(({ command, mode }) => {
             ) {
               return "editor-vendor";
             }
+            // The selector reads the SDK's context via a module-private Symbol.
+            // Keep both in one chunk even when a host rewrites import URLs.
+            if (id.includes("node_modules/use-context-selector/")) {
+              return "chat-vendor";
+            }
             // Keep the chat package's internally circular modules together,
-            // but leave its third-party dependencies in the lazy import graph.
+            // but leave its other dependencies in the lazy import graph.
             const chatPackageRoot = "node_modules/@agentscope-ai/chat/";
             const chatPackageIndex = id.indexOf(chatPackageRoot);
             if (chatPackageIndex >= 0) {
