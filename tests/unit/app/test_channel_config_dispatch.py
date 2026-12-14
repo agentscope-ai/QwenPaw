@@ -919,3 +919,112 @@ async def test_failed_full_reload_restores_pending_channel_apply_with_deadline(
     finally:
         qq_release.set()
         await env.cm.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_fail_then_channel_hot_apply_and_replace_work(
+    tmp_path,
+    monkeypatch,
+):
+    """Reverse order: heartbeat reload fails first, then channel edits apply."""
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.manager._CHANNEL_DRAIN_TIMEOUT",
+        0.15,
+    )
+    qq_started = asyncio.Event()
+    qq_release = asyncio.Event()
+
+    async def on_consume(ch: _ControllableChannel, _payload: Any) -> None:
+        if ch.generation == 1:
+            qq_started.set()
+            await qq_release.wait()
+
+    env = _setup_dispatch_env(
+        tmp_path,
+        monkeypatch,
+        _agent_profile(
+            qq_app_id="v1",
+            qq_acl_group=True,
+            heartbeat_enabled=False,
+        ),
+        on_consume=on_consume,
+    )
+    await env.cm.start_all()
+    await eventually(lambda: env.qq.started)
+    try:
+        await env.cm._queue_manager.enqueue(
+            "qq",
+            "qq:dm1",
+            20,
+            {"session_id": "qq:dm1", "text": "long-dm"},
+        )
+        await qq_started.wait()
+        assert env.qq.access_control_group is True
+
+        # Step 1: User edits heartbeat first -> full reload fails 5s drain.
+        hb_profile = _agent_profile(
+            qq_app_id="v1",
+            qq_acl_group=True,
+            heartbeat_enabled=True,
+        )
+        env.disk_state["profile"] = hb_profile
+        env.mgr._create_workspace = lambda **_kwargs: _mock_workspace(
+            env.disk_state["profile"],
+            None,
+            workspace_dir=str(tmp_path),
+        )
+        assert (
+            await env.mgr.apply_agent_config_change("agent", reason="api")
+            == "failed"
+        )
+        assert env.mgr.agents["agent"] is env.ws
+
+        # Step 2: User turns off group ACL while DM is still running -> full
+        # reload fails again, yet Layer A hot-apply lands immediately in place.
+        env.disk_state["profile"] = _agent_profile(
+            qq_app_id="v1",
+            qq_acl_group=False,
+            heartbeat_enabled=True,
+        )
+        assert (
+            await env.mgr.apply_agent_config_change(
+                "agent",
+                reason="api",
+                target_channels={"qq"},
+            )
+            == "failed"
+        )
+        assert env.qq.access_control_group is False
+        status = env.cm.get_config_apply_status("qq")
+        assert status["state"] == "applied"
+        assert status["mode"] == "hot_apply"
+
+        # Step 3: User changes connection app_id -> schedules Layer B wait
+        # after reload fails, and applies cleanly once the DM reply finishes.
+        env.disk_state["profile"] = _agent_profile(
+            qq_app_id="v2",
+            qq_acl_group=False,
+            heartbeat_enabled=True,
+        )
+        assert (
+            await env.mgr.apply_agent_config_change(
+                "agent",
+                reason="api",
+                target_channels={"qq"},
+            )
+            == "failed"
+        )
+        assert env.cm.has_pending_config_applies()
+
+        qq_release.set()
+        await eventually(
+            lambda: env.cm.get_config_apply_status("qq")["state"] == "applied",
+            timeout=5.0,
+        )
+        qq_final = await env.cm.get_channel("qq")
+        assert qq_final is not None
+        assert qq_final.config["app_id"] == "v2"
+        assert qq_final.access_control_group is False
+    finally:
+        qq_release.set()
+        await env.cm.stop_all()

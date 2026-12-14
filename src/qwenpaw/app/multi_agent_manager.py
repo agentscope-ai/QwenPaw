@@ -1341,20 +1341,19 @@ class MultiAgentManager:
         old_instance: Any,
         generation: int,
     ) -> None:
-        """Restore suspended channel applies on old_instance after reload fail."""
-        if agent_id not in self._preserved_channel_deadlines:
-            return
+        """Reconcile channel applies on old_instance after a failed reload."""
         if self._can_apply_config(agent_id) is not old_instance:
             self._preserved_channel_deadlines.pop(agent_id, None)
             return
         if self._config_generations.get(agent_id, 0) != generation:
             # A newer full reload is already queued; hand off deadlines to it.
             return
-        deadlines = self._preserved_channel_deadlines.pop(agent_id, None)
-        if not deadlines:
-            return
+        deadlines = self._preserved_channel_deadlines.pop(agent_id, None) or {}
         old_manager = getattr(old_instance, "channel_manager", None)
-        if old_manager is None:
+        if old_manager is None or not isinstance(
+            getattr(old_manager, "_applied_channel_configs", None),
+            dict,
+        ):
             return
         try:
             latest_config = await run_sync_io(load_agent_config, agent_id)
@@ -1675,9 +1674,7 @@ class MultiAgentManager:
         candidate_committed = False
         old_channels_stopped = False
         old_manager = getattr(old_instance, "channel_manager", None)
-        old_keys = (
-            [ch.channel for ch in old_manager.channels] if old_manager else []
-        )
+        old_keys: list[str] = []
         handoff = AsyncExitStack()
         prepared_driver = None
         try:
