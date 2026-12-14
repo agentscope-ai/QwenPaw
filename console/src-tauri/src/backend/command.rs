@@ -176,20 +176,12 @@ fn path_with_backend_dir(backend_dir: &Path) -> Result<String, String> {
         paths.extend(std::env::split_paths(&existing));
     }
 
+    // Finder can omit Homebrew directories. Keep inherited tools ahead of these fallbacks.
     #[cfg(target_os = "macos")]
-    {
-        // Finder can omit Homebrew from PATH. Keep existing tools ahead of the ffmpeg formula.
-        let bin = Path::new("/opt/homebrew/opt/ffmpeg/bin");
-        let has_ffmpeg = |dir: &Path| {
-            let file = backend_dir.join(dir).join("ffmpeg");
-            let Ok(path) = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()) else {
-                return false;
-            };
-            // SAFETY: the CString stays alive for the duration of access().
-            file.is_file() && unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
-        };
-        if has_ffmpeg(bin) && !paths.iter().any(|dir| has_ffmpeg(dir)) {
-            paths.push(bin.to_path_buf());
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let path = PathBuf::from(dir);
+        if !paths.contains(&path) && path.is_dir() {
+            paths.push(path);
         }
     }
 
