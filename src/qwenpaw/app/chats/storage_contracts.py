@@ -497,20 +497,6 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
         best-effort reconstructed revision rather than an exact turn context.
         """
 
-    def read_turn_context(
-        self,
-        *,
-        session_id: str,
-        user_id: str,
-        channel: str,
-        turn_id: str,
-    ) -> RuntimeSnapshot | None:
-        """Return the exact committed turn context, or None if unavailable.
-
-        A legacy display turn without a context revision is not an exact
-        snapshot and must not be reconstructed as one by this operation.
-        """
-
     def turn_context_exists(
         self,
         *,
@@ -533,22 +519,6 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
         delete: bool = False,
     ) -> None:
         """Update one nested runtime value under the session lock."""
-
-    def replace_runtime_state(
-        self,
-        *,
-        session_id: str,
-        user_id: str,
-        channel: str,
-        state: dict[str, Any],
-        context_generation: int,
-        current_usage: dict[str, Any] | None,
-    ) -> None:
-        """Replace state, generation and usage exactly, creating the session if needed.
-
-        Unlike write_runtime_state, do not infer a generation increment or
-        preserve prior usage when current_usage is None.
-        """
 
     def set_current_usage(
         self,
@@ -633,25 +603,6 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
         the visible user-message JSON to applied receipts when available.
         No matching receipts gives []; an absent session raises ValueError.
         Never create storage during reads.
-        """
-
-    def finish_turn(
-        self,
-        *,
-        session_id: str,
-        user_id: str,
-        channel: str,
-        turn_id: str,
-        status: TurnStatus,
-        error: dict[str, Any] | None = None,
-        finished_at: str | None = None,
-    ) -> None:
-        """Record terminal status, error and finish time for an existing turn.
-
-        Successful replacements supersede their replaced turn's projection;
-        failed replacements preserve it. An omitted finished_at uses UTC now.
-        This operation does not write runtime or messages; use commit_turn to
-        atomically persist those together with terminal status.
         """
 
     def read_replay_page(

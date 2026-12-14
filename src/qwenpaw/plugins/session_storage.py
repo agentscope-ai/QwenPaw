@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from contextlib import contextmanager
+from collections.abc import Iterator
 from inspect import iscoroutinefunction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
 SESSION_STORAGE_API_VERSION = 1
 
 __all__ = [
+    "open_sqlite_snapshot",
     "session_storage_identity",
     "DeletionTarget",
     "PendingDeletion",
@@ -96,6 +99,30 @@ def __getattr__(name: str):
 
         return getattr(transcript_models, name)
     raise AttributeError(name)
+
+
+@contextmanager
+def open_sqlite_snapshot(directory: Path) -> Iterator[SessionStorage]:
+    """Encode/decode portable snapshots using the host's SQLite schema.
+
+    Use only an isolated staging directory, never a live workspace or provider
+    database. Populate it through the public storage operations and close this
+    context before publishing files. Existing snapshots can be inspected through
+    the same read contract. Opening never recovers another writer's turns.
+    This adapter owns schema details and connections, not provider transactions
+    or the mapping from a provider's durable records to snapshot operations.
+    """
+    from ..app.chats.transcript_catalog import TranscriptCatalog
+
+    catalog = TranscriptCatalog(
+        directory,
+        recover_on_open=False,
+        recover_orphaned_turns=False,
+    )
+    try:
+        yield catalog
+    finally:
+        catalog.close()
 
 
 class SessionStorageInUseError(RuntimeError):

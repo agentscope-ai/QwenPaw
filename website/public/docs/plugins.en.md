@@ -92,10 +92,16 @@ synchronous and return an independently owned, thread-safe instance.
 Import `SessionStorage`, its reader/writer protocols, `SessionStorageError` and
 snapshot/page types from `qwenpaw.plugins.session_storage`. The contract covers
 turn atomicity, identity isolation, runtime revisions, steering, forks,
-deletion recovery, Recall and snapshots. API version 1 fixes these operations;
+deletion recovery, Recall and snapshots. On release, API version 1 fixes these operations;
 incompatible changes require another contract version, not silently adding
 required methods to version 1. Unknown versions are rejected before factory
 execution. The host-owned selection is not a provider-supplied attribute.
+
+Use the public `session_storage_identity` helper for identity keys.
+`open_sqlite_snapshot(directory)` provides a context-managed SQLite snapshot
+adapter for isolated staging directories, so providers do not need private
+imports or copied schemas for portable encoding/decoding. It does not replace
+the provider's own transactions or snapshot consistency guarantees.
 
 Only workspace startup constructs a plugin backend. Secondary consumers borrow
 it without closing it; offline access does not open another plugin writer.

@@ -77,9 +77,14 @@ def register(ctx):
 
 可从 `qwenpaw.plugins.session_storage` 导入 `SessionStorage`、读写协议、
 `SessionStorageError` 和快照/分页类型。契约覆盖 turn 原子提交、身份隔离、
-运行状态版本、steer、fork、删除恢复、Recall 和快照。API version 1 固定这些
+运行状态版本、steer、fork、删除恢复、Recall 和快照。正式发布后，API version 1 固定这些
 操作，不兼容修改须使用新版本，不能直接向 version 1 添加必需方法。
 不支持的版本在工厂执行前报错。selection 由宿主管理，不由提供者填写。
+
+身份键请使用公共函数 `session_storage_identity` 归一化。
+`open_sqlite_snapshot(directory)` 提供用于独立暂存目录的 SQLite 快照适配器，
+通过上下文管理器管理连接，方便编码和读取便携格式，无需导入内部模块或复制表结构。
+提供者仍须保证自身事务和源数据快照的一致性。
 
 只有工作区启动会构造插件后端。旁路消费者借用运行中的实例，不负责关闭，
 离线访问不会打开第二个写入实例。热重载复用实例，成功关闭前禁止替换或卸载

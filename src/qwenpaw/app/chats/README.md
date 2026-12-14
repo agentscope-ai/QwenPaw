@@ -49,21 +49,11 @@ Use the existing SDK `extensions` capability. For example, `plugin.json`:
 }
 ```
 
-This minimal, runnable `main.py` selects the built-in implementation through
-the plugin boundary. Replace `open_storage` with your backend factory:
+Register your implementation from the plugin's own `storage.py` module:
 
 ```python
 from qwenpaw.plugins.session_storage import SESSION_STORAGE, SessionStorageSpec
-
-
-def open_storage(context):
-    from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
-
-    return TranscriptCatalog(
-        context.workspace_dir,
-        recover_orphaned_turns=context.recover_orphaned_turns,
-        recover_on_open=context.recover_on_open,
-    )
+from .storage import open_storage
 
 
 class Plugin:
@@ -85,8 +75,21 @@ runs. Contract and result types can be imported from
 `qwenpaw.plugins.session_storage`; provider authors need not import chat
 implementation modules. `TranscriptMessage` is the persisted message model
 used by this contract, distinct from the lightweight SDK messaging values.
-The example above deliberately selects the reference
-implementation, rather than demonstrating an independent database backend.
+The [JSON author fixture](../../../../tests/unit/plugins/fixtures/json_session_storage.py)
+uses only public SDK imports and stores live state independently of SQLite.
+Its integration test covers host registration, two committed turns, reopening,
+reading, portable export and restoration into SQLite. It deliberately rejects
+features outside that test (including Recall, fork and checkpoint import), so
+it is not a production provider or full contract-conformance certification.
+
+For portable encoding/decoding, `open_sqlite_snapshot(directory)` provides a
+context-managed host adapter exposing the storage operations against an isolated
+staging directory. Providers can populate it from their durable records without
+copying SQLite schemas or importing `TranscriptCatalog`. Close the adapter before
+publishing its files; never use it on a live workspace. The provider still owns
+the consistency of its source snapshot and must preserve all supported facts.
+`read_turn_context`, `replace_runtime_state` and `finish_turn` remain internal
+SQLite helpers; they are not mandatory provider operations.
 
 `SessionStorageSpec.config_schema` declares accepted options (by default an
 empty object). The factory receives `SessionStorageContext`: workspace path,
@@ -111,8 +114,7 @@ not verify a provider's persistence or transaction semantics.
 Calls are synchronous and may arrive from different worker threads. The host
 tracks admitted provider calls and recording leases. Shutdown rejects new calls,
 waits for admitted operations to finish, then closes storage and releases plugin
-ownership. A failed close retains ownership and can be retried.
-The host
+ownership. A failed close retains ownership and can be retried. The host
 offloads I/O and waits for admitted writes before propagating cancellation.
 The provider owns thread safety, connection management and transactions:
 

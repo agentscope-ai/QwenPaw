@@ -131,6 +131,7 @@ PUBLIC_API = MappingProxyType(
         ),
         "qwenpaw.plugins.extensions": ("ExtensionPoint",),
         "qwenpaw.plugins.session_storage": (
+            "open_sqlite_snapshot",
             "session_storage_identity",
             "DeletionTarget",
             "PendingDeletion",
