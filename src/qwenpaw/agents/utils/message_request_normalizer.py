@@ -9,6 +9,7 @@ stored conversation state.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterator
 from copy import deepcopy
@@ -28,6 +29,8 @@ from ...providers.capping_formatter import (
 )
 from .image_resize import downscale_oversized_images_async
 from .tool_message_utils import _sanitize_tool_messages
+
+logger = logging.getLogger(__name__)
 
 # Block types stripped from copied messages during request-time
 # normalization when the target model cannot accept them.  ``file`` is
@@ -407,6 +410,73 @@ def _strip_unsigned_thinking_for_anthropic(msgs: list[Msg]) -> None:
         msg.content = [b for b in msg.content if not _is_unsigned_thinking(b)]
 
 
+# Content block types the AgentScope ``Msg`` validator accepts per role. A
+# message can carry a block its role cannot express when it bypassed validation
+# — a legacy row restored into the context, a third-party middleware, or an
+# in-place content append (#9257) — so the request copy is repaired below
+# rather than raising ``ValidationError`` on every request.
+_ROLE_CONTENT_BLOCK_TYPES = {
+    "user": frozenset({"text", "data"}),
+    "system": frozenset({"text"}),
+}
+
+# Blocks whose payload is the model-facing content a role-limited message can
+# still carry. A hint and a tool result both hold ``str`` or a list of text /
+# data blocks, which is exactly what unfolding them needs.
+_UNFOLDABLE_BLOCK_FIELDS = {"hint": "hint", "tool_result": "output"}
+
+
+def _unfold_role_rejected_block(
+    block: Any,
+    allowed: frozenset[str],
+) -> list[Any]:
+    """Return the blocks *block* can contribute to a role-limited message."""
+    field = _UNFOLDABLE_BLOCK_FIELDS.get(_get(block, "type"))
+    if field is None:
+        return []
+    value = _get(block, field)
+    if isinstance(value, str):
+        return [{"type": "text", "text": value}] if value else []
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if _get(item, "type") in allowed]
+
+
+def _repair_role_content(
+    payload: dict[str, Any],
+    role: str,
+    msg_id: str,
+) -> None:
+    """Make a cloned message's content valid for its role.
+
+    ``user`` messages may only carry text/data blocks and ``system`` messages
+    only text. A message that bypassed validation — the cap-cutoff hint left
+    in a persisted user message (#9257), a legacy row, a third-party
+    middleware — made every later request raise ``ValidationError`` before it
+    reached any provider. A hint/tool result is unfolded into that content; a
+    block the role cannot express is dropped. Only the request copy is
+    repaired: stored history keeps its own shape.
+    """
+    allowed = _ROLE_CONTENT_BLOCK_TYPES.get(role)
+    content = payload.get("content")
+    if allowed is None or not isinstance(content, list):
+        return
+    repaired: list[Any] = []
+    for block in content:
+        block_type = _get(block, "type")
+        if block_type in allowed:
+            repaired.append(block)
+            continue
+        unfolded = _unfold_role_rejected_block(block, allowed)
+        outcome = "unfolded into its content" if unfolded else "dropped"
+        logger.warning(
+            f"Message {msg_id}: {block_type!r} block cannot stay in a "
+            f"{role} message; {outcome} for the request copy.",
+        )
+        repaired.extend(unfolded)
+    payload["content"] = repaired
+
+
 def _clone_msg(msg: Msg) -> Msg:
     """Return a deep copy of an AgentScope message."""
     payload = deepcopy(msg.model_dump(mode="json"))
@@ -416,6 +486,7 @@ def _clone_msg(msg: Msg) -> Msg:
         for block in blocks:
             if _is_media_block(block) and block.get("id") is None:
                 block.pop("id", None)
+    _repair_role_content(payload, msg.role, msg.id)
     return Msg.model_validate(payload)
 
 

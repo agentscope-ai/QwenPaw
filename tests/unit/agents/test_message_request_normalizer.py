@@ -9,6 +9,7 @@ import pytest
 from agentscope.message import (
     Base64Source,
     DataBlock,
+    HintBlock,
     Msg,
     TextBlock,
     ToolCallBlock,
@@ -201,6 +202,157 @@ def test_clone_messages_copies_list(text_message, image_message):
     assert cloned[1].to_dict() == image_message.to_dict()
     assert cloned[0] is not text_message
     assert cloned[1] is not image_message
+
+
+# -----------------------------------------------------------------------------
+# Role-incompatible content repair (#9257)
+# -----------------------------------------------------------------------------
+
+_CAP_ITERATION_HINT = (
+    "<system-reminder>You have reached the maximum of 100 reasoning-acting "
+    "iterations. Summarize the work and findings so far and return the final "
+    "answer as text. Do not call any tools.</system-reminder>"
+)
+
+
+def _append_unvalidated_block(msg, block):
+    """Append a block past the role validator, as runtime writers do.
+
+    ``Msg`` validates its content once, on construction; code that extends a
+    live message's content in place (hint injection, legacy rows restored into
+    the context) can therefore leave a ``user`` message carrying a block the
+    constructor would have rejected.
+    """
+    msg.content.append(block)
+    return msg
+
+
+def test_user_message_with_cap_hint_is_repaired_not_rejected():
+    """The stale cap-cutoff hint must not break every later request.
+
+    #9257: after the iteration cap cut a turn off, the persisted hint block sat
+    in a ``user`` message. ``_clone_msg`` re-validated that copy before any
+    provider call, so every follow-up raised ``ValidationError`` and the whole
+    session stayed unusable.
+    """
+    message = _append_unvalidated_block(
+        Msg(name="user", role="user", content=[TextBlock(text="now finish")]),
+        HintBlock(hint=_CAP_ITERATION_HINT, source='{"label": "System"}'),
+    )
+
+    result = normalize_messages_for_model_request(
+        [message],
+        supports_multimodal=True,
+    )
+
+    assert len(result) == 1
+    assert result[0].role == "user"
+    assert [block.type for block in result[0].content] == ["text", "text"]
+    assert _CAP_ITERATION_HINT in result[0].get_text_content()
+    # Only the request copy is repaired; stored history keeps its own shape.
+    assert [block.type for block in message.content] == ["text", "hint"]
+
+
+def test_user_message_with_tool_result_keeps_its_output_as_text():
+    """A tool result restored under ``user`` must keep the tool's answer.
+
+    Legacy sessions stored tool plumbing under ``role="user"``; unfolding the
+    result keeps the model-facing output instead of discarding it.
+    """
+    message = _append_unvalidated_block(
+        Msg(name="user", role="user", content=[TextBlock(text="run it")]),
+        ToolResultBlock(
+            id="call_1",
+            name="shell",
+            output=[TextBlock(text="42 files changed")],
+        ),
+    )
+
+    result = normalize_messages_for_model_request(
+        [message],
+        supports_multimodal=True,
+    )
+
+    assert [block.type for block in result[0].content] == ["text", "text"]
+    assert "42 files changed" in result[0].get_text_content()
+
+
+def test_user_message_with_only_a_hint_keeps_a_user_turn():
+    """The repaired message must not collapse to an empty user turn."""
+    message = Msg(name="user", role="user", content=[TextBlock(text="go on")])
+    message.content = [HintBlock(hint=_CAP_ITERATION_HINT)]
+
+    result = normalize_messages_for_model_request(
+        [message],
+        supports_multimodal=True,
+    )
+
+    assert [block.type for block in result[0].content] == ["text"]
+    assert result[0].get_text_content() == _CAP_ITERATION_HINT
+
+
+def test_hint_list_contributes_its_text_and_data_blocks():
+    """A multimodal hint unfolds into the blocks a user message may carry."""
+    image = _data_block("image/png", "file:///tmp/report.png")
+    message = _append_unvalidated_block(
+        Msg(
+            name="user",
+            role="user",
+            content=[TextBlock(text="what is this")],
+        ),
+        HintBlock(hint=[TextBlock(text="background result"), image]),
+    )
+
+    result = normalize_messages_for_model_request(
+        [message],
+        supports_multimodal=True,
+    )
+
+    assert [block.type for block in result[0].content] == [
+        "text",
+        "text",
+        "data",
+    ]
+    assert "background result" in result[0].get_text_content()
+
+
+def test_user_tool_call_block_is_dropped_instead_of_rejected():
+    """A block with no user-facing text cannot be sent, but must not crash."""
+    message = _append_unvalidated_block(
+        Msg(name="user", role="user", content=[TextBlock(text="hi")]),
+        ToolCallBlock(
+            id="call_1",
+            name="shell",
+            input=json.dumps({"cmd": "ls"}),
+        ),
+    )
+
+    result = normalize_messages_for_model_request(
+        [message],
+        supports_multimodal=True,
+    )
+
+    assert [block.type for block in result[0].content] == ["text"]
+    assert result[0].get_text_content() == "hi"
+
+
+def test_assistant_hint_block_is_left_untouched():
+    """Assistant messages may carry hints; the repair must not strip them."""
+    message = Msg(
+        name="assistant",
+        role="assistant",
+        content=[
+            TextBlock(text="done"),
+            HintBlock(hint=_CAP_ITERATION_HINT),
+        ],
+    )
+
+    result = normalize_messages_for_model_request(
+        [message],
+        supports_multimodal=True,
+    )
+
+    assert [block.type for block in result[0].content] == ["text", "hint"]
 
 
 # -----------------------------------------------------------------------------
