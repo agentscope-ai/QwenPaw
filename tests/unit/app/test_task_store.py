@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from qwenpaw.app import task_store
+from qwenpaw.app import task_artifacts, task_store
 
 pytestmark = [
     pytest.mark.unit,
@@ -29,6 +29,11 @@ pytestmark = [
 def store_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     target = tmp_path / "background_tasks.json"
     monkeypatch.setattr(task_store, "_TASKS_PATH", target)
+    monkeypatch.setattr(
+        task_artifacts,
+        "_ARTIFACTS_DIR",
+        tmp_path / "task_artifacts",
+    )
     return target
 
 

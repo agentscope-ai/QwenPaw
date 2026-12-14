@@ -22,7 +22,7 @@ from fastapi import (
     UploadFile,
 )
 from pydantic import BaseModel
-from starlette.responses import StreamingResponse
+from starlette.responses import Response, StreamingResponse
 
 from qwenpaw.schemas import (
     AgentRequest,
@@ -48,7 +48,7 @@ from ..replay_snapshot import ReplayPrefix
 from ..task_tracker import REPLAY_END_SSE, RunUnavailableError
 from ..notification_store import snapshot as notification_snapshot
 from ..utils import check_upload_size
-from .. import task_runtime, task_store
+from .. import task_artifacts, task_runtime, task_store
 
 logger = logging.getLogger(__name__)
 
@@ -185,12 +185,19 @@ async def _finish_background_task(
 ) -> bool:
     """CAS one task into a terminal state and derive its summary.
 
-    Returns ``True`` only when this call won the compare-and-set.
+    Returns ``True`` only when this call won the compare-and-set. Large
+    results are spilled to an artifact before the record is written, so
+    the JSON store never carries a multi-megabyte payload.
     """
+    inline_result, artifacts = await task_artifacts.prepare_result(
+        task_id,
+        result,
+    )
     _, changed = await task_store.transition_task(
         task_id,
         to_state=to_state,
-        result=result,
+        result=inline_result,
+        artifacts=artifacts,
         result_summary=task_store.summarize_result(result),
         error=(result or {}).get("error"),
     )
@@ -1853,6 +1860,62 @@ async def stream_console_chat_task_events(
         _events(),
         media_type="text/event-stream",
         headers=dict(_SSE_HEADERS),
+    )
+
+
+@router.get(
+    "/chat/task/{task_id}/artifacts/{name}",
+    status_code=200,
+    summary="Download a background task result artifact",
+)
+async def get_console_chat_task_artifact(
+    task_id: str,
+    name: str,
+    caller_session_id: str | None = None,
+) -> Response:
+    """Download one artifact of a task whose result was spilled.
+
+    ``caller_session_id`` is optional for compatibility with the detail
+    endpoint; when provided, the record must belong to that caller. Only
+    names listed on the record and inside the task directory are served.
+    """
+    record = await task_store.get_task(task_id)
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Task not found: {task_id}",
+        )
+    if (
+        caller_session_id
+        and record.get("caller_session_id") != caller_session_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Task belongs to another session",
+        )
+    allowed = {
+        item.get("name")
+        for item in record.get("artifacts") or []
+        if isinstance(item, dict)
+    }
+    if name not in allowed:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Artifact not found: {name}",
+        )
+    try:
+        data = await task_artifacts.read_artifact(task_id, name)
+    except (KeyError, ValueError, OSError) as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Artifact not found: {name}",
+        ) from exc
+    return Response(
+        content=data,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+        },
     )
 
 

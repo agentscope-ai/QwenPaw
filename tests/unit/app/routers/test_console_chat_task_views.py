@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
-from qwenpaw.app import task_store
+from qwenpaw.app import task_artifacts, task_runtime, task_store
 from qwenpaw.app.routers import console as console_mod
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
@@ -31,6 +31,11 @@ def _isolated_task_store(tmp_path, monkeypatch):
         task_store,
         "_TASKS_PATH",
         tmp_path / "background_tasks.json",
+    )
+    monkeypatch.setattr(
+        task_artifacts,
+        "_ARTIFACTS_DIR",
+        tmp_path / "task_artifacts",
     )
     yield
 
@@ -767,3 +772,110 @@ async def test_task_events_streams_state_until_terminal(
 
     end = json.loads(frames[2].splitlines()[1].removeprefix("data: "))
     assert end == {"task_id": "task-live", "state": "completed"}
+
+
+@pytest.mark.asyncio
+async def test_submit_spills_large_result_to_artifact(
+    app: FastAPI,
+    console_workspace,
+):
+    huge = "x" * (task_artifacts.MAX_INLINE_RESULT_BYTES + 1024)
+    message = {
+        "object": "response",
+        "status": "completed",
+        "output": [{"content": [{"type": "text", "text": huge}]}],
+    }
+
+    async def _big_stream(_payload):
+        yield f"data: {json.dumps(message)}\n\n"
+
+    console_workspace.console_channel.stream_one = _big_stream
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(),
+        )
+        assert response.status_code == 200, response.text
+        task_id = response.json()["task_id"]
+
+        running = task_runtime.get(task_id)
+        assert running is not None and running.asyncio_task is not None
+        await asyncio.wait_for(running.asyncio_task, timeout=2.0)
+
+        detail = (
+            await ac.get(
+                f"/api/console/chat/task/{task_id}",
+                params={"caller_session_id": "console:default"},
+            )
+        ).json()
+        download = await ac.get(
+            f"/api/console/chat/task/{task_id}/artifacts/result.json",
+            params={"caller_session_id": "console:default"},
+        )
+
+    assert detail["state"] == task_store.STATE_COMPLETED
+    assert detail["result"]["status"] == "completed"
+    assert "output" not in detail["result"]
+    assert [item["name"] for item in detail["artifacts"]] == ["result.json"]
+
+    assert download.status_code == 200, download.text
+    assert download.headers["content-disposition"] == (
+        'attachment; filename="result.json"'
+    )
+    assert download.json()["output"][0]["content"][0]["text"] == huge
+
+
+def test_artifact_download_checks_record_and_owner(client: TestClient):
+    big = {
+        "status": "completed",
+        "session_id": "console:default",
+        "output": [{"content": [{"type": "text", "text": "z" * 40000}]}],
+    }
+    inline, artifacts = asyncio.run(
+        task_artifacts.prepare_result("task-big", big),
+    )
+    _seed(
+        "task-big",
+        state=task_store.STATE_COMPLETED,
+        result=inline,
+        artifacts=artifacts,
+    )
+    _seed("task-small", state=task_store.STATE_COMPLETED)
+    endpoint = "/api/console/chat/task/task-big/artifacts"
+
+    ok = client.get(
+        f"{endpoint}/result.json",
+        params={"caller_session_id": "console:default"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert json.loads(ok.text) == big
+
+    compatible = client.get(f"{endpoint}/result.json")
+    assert compatible.status_code == 200
+
+    missing = client.get(
+        f"{endpoint}/result.json",
+        params={"caller_session_id": "other"},
+    )
+    assert missing.status_code == 403
+
+    not_listed = client.get(
+        f"{endpoint}/other.json",
+        params={"caller_session_id": "console:default"},
+    )
+    assert not_listed.status_code == 404
+
+    no_task = client.get(
+        "/api/console/chat/task/task-missing/artifacts/result.json",
+    )
+    assert no_task.status_code == 404
+
+    no_artifact = client.get(
+        "/api/console/chat/task/task-small/artifacts/result.json",
+        params={"caller_session_id": "console:default"},
+    )
+    assert no_artifact.status_code == 404

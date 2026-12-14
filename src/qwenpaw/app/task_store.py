@@ -33,6 +33,7 @@ from filelock import FileLock
 
 from ..constant import WORKING_DIR
 from ..utils.io_utils import read_json, run_sync_io, write_json_atomic
+from . import task_artifacts as _task_artifacts
 
 logger = logging.getLogger(__name__)
 
@@ -541,20 +542,39 @@ async def reconcile_running(reason: str = "process restarted") -> int:
     return await _mutate(mutate)
 
 
+def _is_purgeable(item: dict[str, Any], cutoff: float) -> bool:
+    """A record is dropped once it is terminal and older than the cutoff."""
+    if item.get("state") not in TERMINAL_STATES:
+        return False
+    finished = item.get("finished_at") or item.get("created_at") or 0
+    return finished < cutoff
+
+
 async def purge_expired(ttl_seconds: int = _TERMINAL_TTL_SECONDS) -> int:
-    """Drop terminal records older than ``ttl_seconds``; returns the count."""
+    """Drop terminal records older than ``ttl_seconds``; returns the count.
+
+    Artifacts of removed records are deleted too, and artifact
+    directories with no surviving record are swept, so spilled results do
+    not outlive their task.
+    """
     cutoff = time.time() - ttl_seconds
 
-    def mutate(tasks: list[dict[str, Any]]) -> int:
-        kept = [
-            item
-            for item in tasks
-            if item.get("state") not in TERMINAL_STATES
-            or (item.get("finished_at") or item.get("created_at") or 0)
-            >= cutoff
-        ]
-        removed = len(tasks) - len(kept)
-        tasks[:] = kept
+    def mutate(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        removed = [item for item in tasks if _is_purgeable(item, cutoff)]
+        if removed:
+            dropped = {id(item) for item in removed}
+            tasks[:] = [item for item in tasks if id(item) not in dropped]
         return removed
 
-    return await _mutate(mutate)
+    removed = await _mutate(mutate)
+    if not removed:
+        return 0
+    for item in removed:
+        await _task_artifacts.delete_task_artifacts(
+            str(item.get("task_id") or ""),
+        )
+    remaining = await run_sync_io(_load_tasks)
+    await _task_artifacts.cleanup_orphans(
+        {str(item.get("task_id")) for item in remaining},
+    )
+    return len(removed)
