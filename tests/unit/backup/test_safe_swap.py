@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import io
+import os
 import zipfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -63,6 +64,17 @@ def test_extract_rejects_case_collisions_before_writing(tmp_path):
             extract_to_tmp(archive, "workspace/", dst)
     assert (dst / "keep.txt").read_text() == "live"
     assert not list(tmp_path.rglob("*.db"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows aliases trailing dots")
+def test_extract_preserves_ordinary_trailing_dot_files(tmp_path):
+    dst = tmp_path / "workspace"
+    with _make_zip(
+        {"workspace/example": "first", "workspace/example.": "second"},
+    ) as archive:
+        staged = extract_to_tmp(archive, "workspace/", dst)
+    assert (staged / "example").read_text() == "first"
+    assert (staged / "example.").read_text() == "second"
 
 
 def _tmp_dir(dst: Path) -> Path:

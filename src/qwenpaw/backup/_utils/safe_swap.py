@@ -306,8 +306,14 @@ def _extract_zip_to(
     validate_portable_paths(
         info.filename[len(prefix) :]
         for info in zf.infolist()
-        if not info.is_dir()
-        and info.filename.startswith(prefix)
+        if not info.is_dir() and info.filename.startswith(prefix)
+        # Only session interchange files have the new cross-platform contract.
+        # Other workspace files retain the pre-existing extraction semantics.
+        and info.filename[len(prefix) :]
+        .split("/", 1)[0]
+        .casefold()
+        .rstrip(" .")
+        in {"transcripts", "transcript_catalog.db"}
         and not should_skip_restore_internal_path(info.filename[len(prefix) :])
     )
     for info in zf.infolist():
