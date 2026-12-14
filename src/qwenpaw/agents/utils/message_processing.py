@@ -21,6 +21,7 @@ from ...config import load_config
 from ...utils.media_paths import (
     encode_local_path_for_file_url,
     strip_windows_verbatim_prefix,
+    windows_io_path,
 )
 from .file_handling import download_file_from_base64, download_file_from_url
 from .image_freezing import freeze_local_images_async
@@ -244,7 +245,9 @@ def _local_file_url(path: str) -> str:
     Strips Windows verbatim prefixes and escapes ``%``, ``#``, and ``?``
     while keeping non-ASCII characters readable.
     """
-    resolved = strip_windows_verbatim_prefix(str(Path(path).resolve()))
+    resolved = strip_windows_verbatim_prefix(
+        str(Path(windows_io_path(path)).resolve()),
+    )
     encoded = encode_local_path_for_file_url(resolved)
     if encoded.startswith(f"\\\\"):
         unc_body = encoded.lstrip(f"\\").replace(f"\\", f"/")

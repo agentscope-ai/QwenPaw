@@ -13,7 +13,7 @@ import shutil
 import sys
 import threading
 import types
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from PIL import Image
 
@@ -282,13 +282,25 @@ async def test_pending_outcomes(tmp_path, workspace, outcome):
 
 
 @windows
+async def test_short_staged_path(tmp_path, workspace):
+    source = tmp_path / f"outside.txt"
+    source.write_bytes(b"staged")
+    staged = await outbound_media_mod.stage_outbound_file(source)
+    assert staged.is_relative_to(tmp_path / f"ws" / f"media" / f"outbound")
+    assert staged.read_bytes() == b"staged"
+
+
+@windows
 @pytest.mark.parametrize(f"suffix", [f".", f" "])
-async def test_verbatim_sibling(workspace, suffix):
+async def test_verbatim_sibling(tmp_path, workspace, suffix):
     ordinary = workspace / f"notes"
     ordinary.write_bytes(b"ordinary")
     exact = workspace / f"notes{suffix}"
     exact.write_bytes(b"exact")
     try:
+        raw = str(tmp_path / f"ws" / exact.name)
+        url = mp._local_file_url(raw)
+        assert Path(file_url_to_local_path(url)).read_bytes() == b"exact"
         assert (
             Path(file_url_to_local_path(str(exact))).read_bytes() == b"exact"
         )
@@ -693,39 +705,67 @@ async def test_long_staged_name(tmp_path, workspace, legacy_windows):
         source.unlink(missing_ok=True)
 
 
-def test_qq_plugin_version_bumped_and_old_host_compatible(
-    tmp_path,
-    monkeypatch,
-):
-    """Modified QQ plugin bumped plugin.json and tolerates older 2.3.x host."""
+def test_qq_plugin_version_bumped():
     manifest = json.loads(
         (_QQ_PLUGIN_DIR / f"plugin.json").read_text(encoding=f"utf-8"),
     )
     assert manifest[f"version"] == f"0.1.4"
 
-    # Simulate an older 2.3.1 host missing newly added media_paths exports.
-    old_media_paths = types.ModuleType(f"qwenpaw.utils.media_paths")
-    monkeypatch.setitem(
-        sys.modules,
-        f"qwenpaw.utils.media_paths",
-        old_media_paths,
-    )
 
+@pytest.fixture
+def legacy_qq():
+    """Load the plugin without the new host's media path helpers."""
     spec = importlib.util.spec_from_file_location(
         f"qwenpaw_channel_qq._compat_test_media",
         _QQ_PLUGIN_DIR / f"qwenpaw_channel_qq" / f"media.py",
     )
     assert spec is not None and spec.loader is not None
     qq_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(qq_mod)
+    module_name = f"qwenpaw.utils.media_paths"
+    with patch.dict(sys.modules, {module_name: types.ModuleType(module_name)}):
+        spec.loader.exec_module(qq_mod)
+    return qq_mod
 
+
+def test_qq_old_host_compatible(tmp_path, legacy_qq):
     ws = tmp_path / f"ws"
     ws.mkdir()
     inside = ws / f"ok.txt"
     inside.write_bytes(b"ok")
     if os.name == f"nt":
         inside = Path(to_windows_extended_path(str(inside)))
-    qq = qq_mod.QQMedia(MagicMock(), {f"workspace_dir": str(ws)})
+    qq = legacy_qq.QQMedia(MagicMock(), {f"workspace_dir": str(ws)})
     assert qq._safe_path(inside).read_bytes() == b"ok"
-    with pytest.raises(qq_mod.QQDeliveryError):
+    with pytest.raises(legacy_qq.QQDeliveryError):
         qq._safe_path(tmp_path)
+
+
+@windows
+@pytest.mark.parametrize(f"host", [f"legacy", f"current", f"prefixed"])
+@pytest.mark.parametrize(
+    f"name",
+    [f"a.png", f"notes.", f"x" * 220],
+    ids=[f"short", f"literal", f"long"],
+)
+async def test_qq_download_path(tmp_path, workspace, legacy_qq, host, name):
+    platform = MagicMock()
+    platform._request = AsyncMock(
+        return_value=MagicMock(status_code=200, content=b"download"),
+    )
+    platform._file_io = AsyncMock(side_effect=lambda fn, data: fn(data))
+    plugin = legacy_qq if host == f"legacy" else qq_media
+    root = tmp_path / f"ws"
+    configured = workspace if host == f"prefixed" else root
+    qq = plugin.QQMedia(platform, {f"workspace_dir": str(configured)})
+    directory = root / f"media"
+    directory.mkdir()
+    sibling = directory / f"notes"
+    sibling.write_bytes(b"original")
+    expected = (root if name == f"a.png" else workspace) / f"media" / name
+    try:
+        path = await qq._download(f"https://example.org/file", name)
+        assert sibling.read_bytes() == b"original"
+        assert path == str(expected)
+        assert expected.read_bytes() == b"download"
+    finally:
+        expected.unlink(missing_ok=True)

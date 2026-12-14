@@ -23,6 +23,7 @@ from .io_utils import get_sync_path_lock, run_sync_io, write_json_atomic
 from .media_paths import (
     comparison_path,
     local_media_path,
+    strip_windows_verbatim_prefix,
     to_windows_extended_path,
     windows_io_path,
     windows_path_has_verbatim_component,
@@ -226,7 +227,12 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
                     },
                     retry_windows_replace=True,
                 )
-                return destination
+                return Path(
+                    strip_windows_verbatim_prefix(
+                        str(destination),
+                        preserve_long_paths=True,
+                    ),
+                )
             except BaseException:
                 _remove(directory, name)
                 raise

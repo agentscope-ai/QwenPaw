@@ -1839,7 +1839,7 @@ def _local_path_to_file_url(path: str) -> str:
     return f"file://{normalized_path}"
 
 
-# pylint: disable=too-many-branches
+# pylint: disable-next=too-many-branches,too-many-statements
 def _fixup_media_list(items: list, *, prepare_media: bool = False) -> None:
     """Normalize media blocks in a list in-place.
 

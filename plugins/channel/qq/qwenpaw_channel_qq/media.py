@@ -26,7 +26,9 @@ except ImportError:
         raw = str(path)
         if raw[:8].lower() == f"\\\\?\\unc\\":
             return Path(f"\\\\{raw[8:]}")
-        return Path(raw.removeprefix(f"\\\\?\\"))
+        if raw.startswith(f"\\\\?\\") and raw[5:7] == f":\\":
+            return Path(raw[4:])
+        return Path(raw)
 
     def windows_io_path(path):
         if os.name != f"nt" or not Path(path).is_absolute():
@@ -34,6 +36,17 @@ except ImportError:
         native = os.path.normpath(path)
         if native.startswith((f"\\\\?\\", f"\\\\.\\")):
             return native
+        units = len(native.encode(f"utf-16-le", errors=f"surrogatepass")) // 2
+        if units < 248:
+            if hasattr(os.path, f"isreserved"):
+                special = os.path.isreserved(native)
+            else:
+                special = any(
+                    part.endswith((f".", f" ")) or Path(part).is_reserved()
+                    for part in Path(native).parts[1:]
+                )
+            if not special:
+                return native
         if native.startswith(f"\\\\"):
             return f"\\\\?\\UNC\\{native[2:]}"
         return f"\\\\?\\{native}"
@@ -180,7 +193,9 @@ class QQMedia:
         try:
             directory = self._safe_path(self.directory, exists=False)
             directory.mkdir(parents=True, exist_ok=True)
-            target = directory / name
+            # A short directory can still contain a verbatim-only filename.
+            target = comparison_path(directory / name)
+            target = Path(windows_io_path(str(target)))
             # Reject an existing escaped symlink instead of reading or replacing it.
             self._safe_path(target, exists=False)
             response = await self.platform._request("GET", url)
