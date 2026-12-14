@@ -67,6 +67,21 @@ async def test_create_persists_newest_first(store_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_get_tasks_reads_existing_records_in_one_pass(
+    store_path: Path,
+):
+    await task_store.create_task(_record("task-a"))
+    await task_store.create_task(_record("task-b"))
+
+    found = await task_store.get_tasks(
+        ["task-b", "missing", "task-a", "task-b"],
+    )
+    assert set(found) == {"task-a", "task-b"}
+    assert found["task-b"]["task_id"] == "task-b"
+    assert await task_store.get_tasks([]) == {}
+
+
+@pytest.mark.asyncio
 async def test_create_task_enforces_idempotency_key(store_path: Path):
     first = _record(
         "task-a",

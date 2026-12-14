@@ -269,6 +269,95 @@ async def _cancel_descendant_tasks(
     return cancelled
 
 
+_WAIT_MODES = frozenset({"all", "any"})
+_WAIT_MAX_TASKS = 100
+_WAIT_MAX_SECONDS = 60.0
+_WAIT_POLL_SECONDS = 0.5
+_TASK_EVENT_POLL_SECONDS = 1.0
+_TASK_EVENT_HEARTBEAT_SECONDS = 15.0
+
+
+class WaitTasksRequest(BaseModel):
+    """Body of ``POST /console/chat/tasks/wait``."""
+
+    caller_session_id: str
+    task_ids: list[str]
+    mode: str = "all"
+    timeout: float = 30.0
+
+
+async def _owned_task_records(
+    task_ids: list[str],
+    caller_session_id: str,
+) -> list[Dict[str, Any]]:
+    """Return owned records in request order, or raise 404 / 403."""
+    unique_ids: list[str] = []
+    for task_id in task_ids:
+        if task_id not in unique_ids:
+            unique_ids.append(task_id)
+    records = await task_store.get_tasks(unique_ids)
+    ordered: list[Dict[str, Any]] = []
+    for task_id in unique_ids:
+        record = records.get(task_id)
+        if record is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Task not found: {task_id}",
+            )
+        if record.get("caller_session_id") != caller_session_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Task belongs to another session",
+            )
+        ordered.append(record)
+    return ordered
+
+
+def _tasks_satisfied(
+    records: list[Dict[str, Any]],
+    mode: str,
+) -> bool:
+    """Whether the ``all`` / ``any`` terminal condition already holds."""
+    terminal = [
+        record.get("state") in task_store.TERMINAL_STATES for record in records
+    ]
+    return all(terminal) if mode == "all" else any(terminal)
+
+
+async def _wait_for_tasks(
+    task_ids: list[str],
+    *,
+    caller_session_id: str,
+    mode: str,
+    timeout: float,
+) -> Dict[str, Any]:
+    """Poll owned records until all / any are terminal or timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        records = await _owned_task_records(task_ids, caller_session_id)
+        satisfied = _tasks_satisfied(records, mode)
+        remaining = deadline - time.monotonic()
+        if satisfied or remaining <= 0:
+            return {
+                "mode": mode,
+                "satisfied": satisfied,
+                "timed_out": not satisfied,
+                "tasks": [
+                    task_store.task_view(record, include_status=False)
+                    for record in records
+                ],
+            }
+        await asyncio.sleep(min(_WAIT_POLL_SECONDS, remaining))
+
+
+def _sse_frame(event: str, payload: Dict[str, Any]) -> str:
+    """Render one server-sent event frame."""
+    return (
+        f"event: {event}\n"
+        f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+    )
+
+
 def _resolve_effective_stream_task_timeout(
     raw_timeout: Any,
 ) -> int:
@@ -601,6 +690,13 @@ def _chat_registration_fields(native_payload: dict[str, Any]) -> dict:
     }
 
 
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
 def _empty_sse_response() -> StreamingResponse:
     """An SSE response that terminates immediately."""
 
@@ -611,11 +707,7 @@ def _empty_sse_response() -> StreamingResponse:
     return StreamingResponse(
         _empty(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=dict(_SSE_HEADERS),
     )
 
 
@@ -1697,6 +1789,74 @@ async def get_console_chat_task(
 
 
 @router.get(
+    "/chat/task/{task_id}/events",
+    status_code=200,
+    summary="Stream background chat task state (SSE)",
+)
+async def stream_console_chat_task_events(
+    task_id: str,
+    request: Request,
+    caller_session_id: str,
+) -> StreamingResponse:
+    """Stream ``state`` snapshots as server-sent events.
+
+    Emits the current snapshot immediately, one ``state`` event per
+    transition, and a final ``end`` event once the task is terminal. Only
+    the owning caller may subscribe; the stream ends when the client
+    disconnects.
+    """
+    record = await task_store.get_task(task_id)
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Task not found: {task_id}",
+        )
+    if record.get("caller_session_id") != caller_session_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Task belongs to another session",
+        )
+
+    async def _events() -> AsyncGenerator[str, None]:
+        last_state: Optional[str] = None
+        last_emit = time.monotonic()
+        while True:
+            if await request.is_disconnected():
+                return
+            current = await task_store.get_task(task_id)
+            if current is None:
+                yield _sse_frame(
+                    "error",
+                    {"detail": f"Task not found: {task_id}"},
+                )
+                return
+            state = current.get("state")
+            if state != last_state:
+                last_state = state
+                last_emit = time.monotonic()
+                yield _sse_frame(
+                    "state",
+                    task_store.task_view(current, include_status=False),
+                )
+                if state in task_store.TERMINAL_STATES:
+                    yield _sse_frame(
+                        "end",
+                        {"task_id": task_id, "state": state},
+                    )
+                    return
+            elif time.monotonic() - last_emit >= _TASK_EVENT_HEARTBEAT_SECONDS:
+                last_emit = time.monotonic()
+                yield ": ping\n\n"
+            await asyncio.sleep(_TASK_EVENT_POLL_SECONDS)
+
+    return StreamingResponse(
+        _events(),
+        media_type="text/event-stream",
+        headers=dict(_SSE_HEADERS),
+    )
+
+
+@router.get(
     "/chat/tasks",
     status_code=200,
     summary="List background chat tasks",
@@ -1741,6 +1901,54 @@ async def list_console_chat_tasks(
         ],
         "next_cursor": next_cursor,
     }
+
+
+@router.post(
+    "/chat/tasks/wait",
+    status_code=200,
+    summary="Wait for background chat tasks",
+)
+async def wait_console_chat_tasks(body: WaitTasksRequest) -> dict:
+    """Wait until every (``all``) or any (``any``) task is terminal.
+
+    ``timed_out`` reports that the wait deadline (at most 60s) expired
+    before the condition was met; each task's own outcome is its
+    ``state``. Every id must be owned by ``caller_session_id``.
+    """
+    if body.mode not in _WAIT_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown wait mode: {body.mode}",
+        )
+    if not 1 <= len(body.task_ids) <= _WAIT_MAX_TASKS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "task_ids must contain between 1 and " f"{_WAIT_MAX_TASKS} ids"
+            ),
+        )
+    if any(not str(task_id).strip() for task_id in body.task_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="task_ids must not contain empty ids",
+        )
+    if (
+        not math.isfinite(body.timeout)
+        or not 0 <= body.timeout <= _WAIT_MAX_SECONDS
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "timeout must be a number between 0 and "
+                f"{_WAIT_MAX_SECONDS:g} seconds"
+            ),
+        )
+    return await _wait_for_tasks(
+        body.task_ids,
+        caller_session_id=body.caller_session_id,
+        mode=body.mode,
+        timeout=body.timeout,
+    )
 
 
 @router.post(

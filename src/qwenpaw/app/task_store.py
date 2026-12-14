@@ -27,7 +27,7 @@ import binascii
 import json
 import logging
 import time
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Iterable, TypeVar
 
 from filelock import FileLock
 
@@ -341,6 +341,25 @@ async def get_task(task_id: str) -> dict[str, Any] | None:
         if item.get("task_id") == task_id:
             return item
     return None
+
+
+async def get_tasks(
+    task_ids: Iterable[str],
+) -> dict[str, dict[str, Any]]:
+    """Return the existing records, keyed by ``task_id``, in one read.
+
+    Callers polling a whole batch (wait, event streams) use this instead
+    of reloading the file once per id.
+    """
+    wanted = {str(task_id) for task_id in task_ids}
+    if not wanted:
+        return {}
+    tasks = await run_sync_io(_load_tasks)
+    return {
+        item["task_id"]: item
+        for item in tasks
+        if item.get("task_id") in wanted
+    }
 
 
 async def update_task(

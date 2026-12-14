@@ -2,14 +2,15 @@
 """API tests for the persisted background task views.
 
 Covers owner/target persistence, parent lineage, idempotency, metadata
-limits, detail ownership, legacy ``status`` projection, and cursor
-pagination on the new list endpoint.
+limits, detail ownership, legacy ``status`` projection, cursor pagination
+on the new list endpoint, batch wait, and the SSE state stream.
 """
 
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -115,7 +116,7 @@ def _chat_task_body(**extra: Any) -> dict[str, Any]:
     return body
 
 
-def _seed(
+async def _seed_async(
     task_id: str,
     *,
     caller_session_id: str = "console:default",
@@ -132,8 +133,27 @@ def _seed(
     )
     record["created_at"] = created_at
     record.update(overrides)
-    asyncio.run(task_store.create_task(record))
+    await task_store.create_task(record)
     return record
+
+
+def _seed(
+    task_id: str,
+    *,
+    caller_session_id: str = "console:default",
+    state: str = task_store.STATE_RUNNING,
+    created_at: float = 0.0,
+    **overrides: Any,
+) -> dict[str, Any]:
+    return asyncio.run(
+        _seed_async(
+            task_id,
+            caller_session_id=caller_session_id,
+            state=state,
+            created_at=created_at,
+            **overrides,
+        ),
+    )
 
 
 def test_submit_persists_owner_target_and_metadata(
@@ -547,3 +567,203 @@ async def test_cancel_stops_live_runner(app: FastAPI, console_workspace):
         assert status.json()["state"] == "cancelled"
 
     assert await console_workspace.task_tracker.get_status("chat-1") == "idle"
+
+
+def test_wait_tasks_returns_owned_views(client: TestClient):
+    _seed("task-done", state=task_store.STATE_COMPLETED)
+    _seed("task-running")
+    response = client.post(
+        "/api/console/chat/tasks/wait",
+        json={
+            "caller_session_id": "console:default",
+            "task_ids": ["task-done", "task-running"],
+            "mode": "any",
+            "timeout": 0,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["mode"] == "any"
+    assert body["satisfied"] is True
+    assert body["timed_out"] is False
+    assert [item["task_id"] for item in body["tasks"]] == [
+        "task-done",
+        "task-running",
+    ]
+    states = {item["state"] for item in body["tasks"]}
+    assert states == {"completed", "running"}
+    assert all("status" not in item for item in body["tasks"])
+
+
+def test_wait_tasks_all_mode_reports_deadline(client: TestClient):
+    _seed("task-running")
+    response = client.post(
+        "/api/console/chat/tasks/wait",
+        json={
+            "caller_session_id": "console:default",
+            "task_ids": ["task-running"],
+            "mode": "all",
+            "timeout": 0,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["satisfied"] is False
+    assert body["timed_out"] is True
+    assert body["tasks"][0]["state"] == "running"
+
+
+def test_wait_tasks_validates_and_checks_owner(client: TestClient):
+    _seed("task-owned")
+    _seed("task-foreign", caller_session_id="other")
+    endpoint = "/api/console/chat/tasks/wait"
+
+    def _post(**overrides: Any):
+        body: dict[str, Any] = {
+            "caller_session_id": "console:default",
+            "task_ids": ["task-owned"],
+            "mode": "all",
+            "timeout": 0,
+        }
+        body.update(overrides)
+        return client.post(endpoint, json=body)
+
+    assert _post(mode="bogus").status_code == 400
+    assert _post(task_ids=[]).status_code == 400
+    assert (
+        _post(
+            task_ids=[f"task-{index}" for index in range(101)],
+        ).status_code
+        == 400
+    )
+    assert _post(task_ids=["task-owned", " "]).status_code == 400
+    assert _post(timeout=-1).status_code == 400
+    assert _post(timeout=61).status_code == 400
+    assert _post(task_ids=["task-missing"]).status_code == 404
+    assert (
+        _post(
+            task_ids=["task-foreign"],
+            mode="all",
+        ).status_code
+        == 403
+    )
+
+
+@pytest.mark.asyncio
+async def test_wait_tasks_blocks_until_terminal(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(console_mod, "_WAIT_POLL_SECONDS", 0.02)
+    await _seed_async("task-later")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+
+        async def _finish_later() -> None:
+            await asyncio.sleep(0.1)
+            await task_store.transition_task(
+                "task-later",
+                to_state=task_store.STATE_COMPLETED,
+                result={"status": "completed"},
+            )
+
+        finisher = asyncio.create_task(_finish_later())
+        response = await ac.post(
+            "/api/console/chat/tasks/wait",
+            json={
+                "caller_session_id": "console:default",
+                "task_ids": ["task-later"],
+                "mode": "all",
+                "timeout": 5,
+            },
+        )
+        await finisher
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["satisfied"] is True
+    assert body["timed_out"] is False
+    assert body["tasks"][0]["state"] == "completed"
+
+
+def test_task_events_checks_owner_and_required_caller(client: TestClient):
+    _seed("task-live")
+    _seed("task-foreign", caller_session_id="other")
+
+    missing = client.get(
+        "/api/console/chat/task/task-missing/events",
+        params={"caller_session_id": "console:default"},
+    )
+    assert missing.status_code == 404
+
+    foreign = client.get(
+        "/api/console/chat/task/task-foreign/events",
+        params={"caller_session_id": "console:default"},
+    )
+    assert foreign.status_code == 403
+
+    anonymous = client.get("/api/console/chat/task/task-live/events")
+    assert anonymous.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_task_events_streams_state_until_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The generator emits running, the transition, then ``end``.
+
+    ``ASGITransport`` buffers a whole response, so an open-ended SSE
+    stream is consumed directly instead of through the client.
+    """
+    monkeypatch.setattr(console_mod, "_TASK_EVENT_POLL_SECONDS", 0.02)
+    await _seed_async("task-live")
+
+    class LiveRequest:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    response = await console_mod.stream_console_chat_task_events(
+        "task-live",
+        LiveRequest(),
+        caller_session_id="console:default",
+    )
+    assert response.media_type == "text/event-stream"
+
+    async def _finish_later() -> None:
+        await asyncio.sleep(0.1)
+        await task_store.transition_task(
+            "task-live",
+            to_state=task_store.STATE_COMPLETED,
+            result={"status": "completed"},
+        )
+
+    finisher = asyncio.create_task(_finish_later())
+    chunks: list[str] = []
+    try:
+        async for chunk in response.body_iterator:
+            chunks.append(chunk)
+    finally:
+        await finisher
+
+    frames = [
+        frame for frame in "".join(chunks).split("\n\n") if frame.strip()
+    ]
+    events = [
+        frame.splitlines()[0].removeprefix("event: ") for frame in frames
+    ]
+    assert events == ["state", "state", "end"]
+
+    first = json.loads(frames[0].splitlines()[1].removeprefix("data: "))
+    assert first["task_id"] == "task-live"
+    assert first["state"] == "running"
+    assert "status" not in first
+
+    second = json.loads(frames[1].splitlines()[1].removeprefix("data: "))
+    assert second["state"] == "completed"
+
+    end = json.loads(frames[2].splitlines()[1].removeprefix("data: "))
+    assert end == {"task_id": "task-live", "state": "completed"}
