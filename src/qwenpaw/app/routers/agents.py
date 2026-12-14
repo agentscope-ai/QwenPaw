@@ -999,13 +999,16 @@ def _build_copied_agent_config(
     workspace_dir: Path,
 ) -> AgentProfileConfig:
     """Derive a new agent config from the parsed source profile."""
-    from ...config.config import ChannelConfig
+    from ...config.config import ChannelConfig, SessionStorageConfig
 
     agent_config = source_config.model_copy(deep=True)
     agent_config.id = new_id
     agent_config.name = new_name
     agent_config.workspace_dir = str(workspace_dir)
     agent_config.channels = ChannelConfig()
+    # External options may select the source's namespace or absolute directory.
+    # A profile copy must start with its own local conversations.
+    agent_config.session_storage = SessionStorageConfig()
     # Mail is only supported for the qwenpaw backend; silently drop it so
     # copies of legacy "third-party backend + mail" profiles stay valid
     # and no qwenpawmail driver card is generated for the new agent.

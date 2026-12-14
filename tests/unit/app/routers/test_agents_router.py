@@ -1951,6 +1951,32 @@ def test_copy_agent_copies_skills_and_jobs_when_requested(
     manager_mock.schedule_agent_startup.assert_called_once_with("copied2")
 
 
+def test_copy_agent_does_not_share_external_storage(tmp_path):
+    from qwenpaw.app.routers.agents import _build_copied_agent_config
+    from qwenpaw.config.config import SessionStorageConfig
+
+    source = AgentProfileConfig(
+        id="source",
+        name="Source",
+        workspace_dir=str(tmp_path / "source"),
+        session_storage=SessionStorageConfig(
+            backend="example/database",
+            options={"directory": str(tmp_path / "external")},
+        ),
+    )
+    copied = _build_copied_agent_config(
+        source_config=source,
+        new_id="copy",
+        new_name="Copy",
+        workspace_dir=tmp_path / "copy",
+    )
+    assert copied.session_storage == SessionStorageConfig()
+    assert source.session_storage.backend == "example/database"
+    assert source.session_storage.options["directory"] == str(
+        tmp_path / "external",
+    )
+
+
 def test_copy_agent_returns_404_when_missing(client, fake_config):
     with patch(
         "qwenpaw.app.routers.agents.load_config",
