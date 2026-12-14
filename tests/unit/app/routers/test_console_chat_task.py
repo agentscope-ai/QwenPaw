@@ -331,6 +331,7 @@ async def test_forked_task_timeout_during_finalization_stays_failed(
         timed_out = await _wait_for_task_to_finish(task_id)
         error = (timed_out.get("result") or {}).get("error") or {}
         assert timed_out["status"] == "finished"
+        assert timed_out["state"] == task_store.STATE_TIMED_OUT
         assert timed_out["result"]["status"] == "failed"
         assert error.get("code") == "timeout"
 
@@ -340,6 +341,7 @@ async def test_forked_task_timeout_during_finalization_stays_failed(
         after_release = await console.get_console_chat_task(task_id)
         after_error = (after_release.get("result") or {}).get("error") or {}
         assert after_release["status"] == "finished"
+        assert after_release["state"] == task_store.STATE_TIMED_OUT
         assert after_release["result"]["status"] == "failed"
         assert after_error.get("code") == "timeout"
     finally:
@@ -380,6 +382,7 @@ async def test_timeout_then_detached_finalize_exception_marks_registry_failed(
         timed_out = await _wait_for_task_to_finish(task_id)
         error = (timed_out.get("result") or {}).get("error") or {}
         assert timed_out["status"] == "finished"
+        assert timed_out["state"] == task_store.STATE_TIMED_OUT
         assert timed_out["result"]["status"] == "failed"
         assert error.get("code") == "timeout"
         mid = json.loads(
@@ -396,6 +399,7 @@ async def test_timeout_then_detached_finalize_exception_marks_registry_failed(
         after = await console.get_console_chat_task(task_id)
         after_error = (after.get("result") or {}).get("error") or {}
         assert after["status"] == "finished"
+        assert after["state"] == task_store.STATE_TIMED_OUT
         assert after["result"]["status"] == "failed"
         assert after_error.get("code") == "timeout"
         assert after_reg["forks"][fork.branch]["status"] == "failed"

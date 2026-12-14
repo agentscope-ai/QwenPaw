@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from qwenpaw.app import task_store
 from qwenpaw.app.routers import console as console_mod
@@ -48,6 +49,7 @@ def console_workspace(workspace_mock, monkeypatch):
     workspace_mock.channel_manager.get_channel = AsyncMock(
         return_value=console_channel,
     )
+    workspace_mock.console_channel = console_channel
 
     chat = MagicMock(name="ChatSpec")
     chat.id = "chat-1"
@@ -381,3 +383,167 @@ def test_list_tasks_paginates_and_filters(
 
     missing_caller = client.get("/api/console/chat/tasks")
     assert missing_caller.status_code == 422
+
+
+def test_cancel_is_owned_terminal_first_and_idempotent(
+    client: TestClient,
+):
+    _seed("task-cancel")
+    response = client.post(
+        "/api/console/chat/task/task-cancel/cancel",
+        params={"caller_session_id": "console:default"},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["cancelled"] is True
+    assert body["state"] == "cancelled"
+    assert body["cascade"] == "request_cancel"
+    assert body["descendants"] == []
+
+    detail = client.get(
+        "/api/console/chat/task/task-cancel",
+        params={"caller_session_id": "console:default"},
+    ).json()
+    assert detail["state"] == "cancelled"
+    assert detail["status"] == "finished"
+    assert detail["result"]["status"] == "failed"
+    assert detail["result"]["error"]["message"] == "Task cancelled"
+
+    again = client.post(
+        "/api/console/chat/task/task-cancel/cancel",
+        params={"caller_session_id": "console:default"},
+    )
+    assert again.status_code == 200
+    assert again.json()["cancelled"] is False
+    assert again.json()["state"] == "cancelled"
+
+    foreign = client.post(
+        "/api/console/chat/task/task-cancel/cancel",
+        params={"caller_session_id": "other"},
+    )
+    assert foreign.status_code == 403
+
+    missing = client.post(
+        "/api/console/chat/task/task-missing/cancel",
+        params={"caller_session_id": "console:default"},
+    )
+    assert missing.status_code == 404
+
+    bad_policy = client.post(
+        "/api/console/chat/task/task-cancel/cancel",
+        params={
+            "caller_session_id": "console:default",
+            "cascade": "bogus",
+        },
+    )
+    assert bad_policy.status_code == 400
+
+
+def test_cancel_cascade_policies(client: TestClient):
+    _seed("parent-abandon")
+    _seed(
+        "child-abandon",
+        parent_task_id="parent-abandon",
+        root_task_id="parent-abandon",
+        depth=1,
+    )
+    abandoned = client.post(
+        "/api/console/chat/task/parent-abandon/cancel",
+        params={
+            "caller_session_id": "console:default",
+            "cascade": "abandon",
+        },
+    )
+    assert abandoned.status_code == 200, abandoned.text
+    assert abandoned.json()["descendants"] == []
+    assert (
+        asyncio.run(task_store.get_task("child-abandon"))["state"] == "running"
+    )
+
+    _seed("parent-cascade")
+    _seed(
+        "child-1",
+        parent_task_id="parent-cascade",
+        root_task_id="parent-cascade",
+        depth=1,
+    )
+    _seed(
+        "child-2",
+        parent_task_id="child-1",
+        root_task_id="parent-cascade",
+        depth=2,
+    )
+    _seed("unrelated")
+
+    cascaded = client.post(
+        "/api/console/chat/task/parent-cascade/cancel",
+        params={
+            "caller_session_id": "console:default",
+            "cascade": "request_cancel",
+        },
+    )
+    assert cascaded.status_code == 200, cascaded.text
+    body = cascaded.json()
+    assert body["cancelled"] is True
+    assert {item["task_id"] for item in body["descendants"]} == {
+        "child-1",
+        "child-2",
+    }
+    assert asyncio.run(task_store.get_task("child-2"))["state"] == "cancelled"
+    assert asyncio.run(task_store.get_task("unrelated"))["state"] == "running"
+
+    terminated = client.post(
+        "/api/console/chat/task/parent-cascade/cancel",
+        params={
+            "caller_session_id": "console:default",
+            "cascade": "terminate",
+        },
+    )
+    assert terminated.status_code == 200, terminated.text
+    assert terminated.json()["cancelled"] is False
+    assert terminated.json()["state"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_cancel_stops_live_runner(app: FastAPI, console_workspace):
+    entered = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def _hanging_stream(_payload):
+        try:
+            entered.set()
+            await asyncio.Event().wait()
+            for _ in ():
+                yield ""
+        finally:
+            stopped.set()
+
+    console_workspace.console_channel.stream_one = _hanging_stream
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(timeout=3600),
+        )
+        assert response.status_code == 200, response.text
+        task_id = response.json()["task_id"]
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+        cancelled = await ac.post(
+            f"/api/console/chat/task/{task_id}/cancel",
+            params={"caller_session_id": "console:default"},
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["cancelled"] is True
+        assert cancelled.json()["state"] == "cancelled"
+
+        await asyncio.wait_for(stopped.wait(), timeout=2.0)
+        status = await ac.get(f"/api/console/chat/task/{task_id}")
+        assert status.status_code == 200
+        assert status.json()["state"] == "cancelled"
+
+    assert await console_workspace.task_tracker.get_status("chat-1") == "idle"

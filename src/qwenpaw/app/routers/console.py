@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Optional, Union
@@ -181,15 +182,91 @@ async def _finish_background_task(
     task_id: str,
     to_state: str,
     result: Optional[Dict[str, Any]],
-) -> None:
-    """CAS one task into a terminal state and derive its summary."""
-    await task_store.transition_task(
+) -> bool:
+    """CAS one task into a terminal state and derive its summary.
+
+    Returns ``True`` only when this call won the compare-and-set.
+    """
+    _, changed = await task_store.transition_task(
         task_id,
         to_state=to_state,
         result=result,
         result_summary=task_store.summarize_result(result),
         error=(result or {}).get("error"),
     )
+    return changed
+
+
+_CANCEL_POLICIES = frozenset({"abandon", "request_cancel", "terminate"})
+
+
+async def _collect_descendant_tasks(
+    task_id: str,
+) -> list[Dict[str, Any]]:
+    """Return every transitive child of ``task_id`` from the store."""
+    descendants: list[Dict[str, Any]] = []
+    frontier = [task_id]
+    while frontier:
+        parent = frontier.pop()
+        cursor: Optional[str] = None
+        while True:
+            page, cursor = await task_store.list_tasks(
+                parent_task_id=parent,
+                limit=task_store.MAX_TASK_PAGE_SIZE,
+                cursor=cursor,
+            )
+            for record in page:
+                descendants.append(record)
+                frontier.append(str(record.get("task_id") or ""))
+            if not cursor:
+                break
+    return [item for item in descendants if item.get("task_id")]
+
+
+async def _cancel_task_record(
+    task_id: str,
+    *,
+    reason: str,
+    wait: bool,
+) -> tuple[Optional[Dict[str, Any]], bool]:
+    """Mark one task cancelled, then stop its in-process runner."""
+    result = {"status": "failed", "error": {"message": reason}}
+    record, changed = await task_store.transition_task(
+        task_id,
+        to_state=task_store.STATE_CANCELLED,
+        result=result,
+        result_summary=task_store.summarize_result(result),
+        error=result["error"],
+        cancel_requested_at=time.time(),
+    )
+    if changed:
+        running = task_runtime.get(task_id)
+        atask = running.asyncio_task if running is not None else None
+        if atask is not None and not atask.done():
+            atask.cancel()
+            if wait:
+                await asyncio.gather(atask, return_exceptions=True)
+    return record, changed
+
+
+async def _cancel_descendant_tasks(
+    task_id: str,
+    *,
+    reason: str,
+    wait: bool,
+) -> list[Dict[str, Any]]:
+    """Cancel every transitive child and report what actually changed."""
+    cancelled: list[Dict[str, Any]] = []
+    for child in await _collect_descendant_tasks(task_id):
+        child_id = str(child["task_id"])
+        record, changed = await _cancel_task_record(
+            child_id,
+            reason=reason,
+            wait=wait,
+        )
+        if changed and record is not None:
+            cancelled.append(record)
+    return cancelled
 
 
 def _resolve_effective_stream_task_timeout(
@@ -794,6 +871,8 @@ async def post_console_chat_stop(
     logger.debug(
         "[STOP API] Got workspace, calling task_tracker.request_stop...",
     )
+    # Stopping one chat is the ``abandon`` policy: the task running in
+    # this chat is cancelled, while tasks it spawned elsewhere continue.
     run_stopped = await workspace.task_tracker.request_stop(
         resolved_chat_id,
         reason=cancel_reason.value,
@@ -1476,14 +1555,25 @@ async def post_console_chat_task(
                 timed_out=timed_out,
                 timeout_seconds=effective_timeout,
             )
-            await _finish_background_task(
+            terminal_state = (
+                task_store.STATE_TIMED_OUT
+                if timed_out
+                else task_store.STATE_CANCELLED
+            )
+            changed = await _finish_background_task(
                 task_id,
-                task_store.STATE_CANCELLED,
+                terminal_state,
                 {
                     "status": "failed",
                     "error": cancel_error,
                 },
             )
+            if timed_out and changed:
+                await _cancel_descendant_tasks(
+                    task_id,
+                    reason="Parent task timed out",
+                    wait=False,
+                )
             # In-flight Git finalize is detached bookkeeping; do not race
             # it with mark_fork_failed or let it flip this result later.
             if not finalize_started:
@@ -1650,4 +1740,70 @@ async def list_console_chat_tasks(
             for record in tasks
         ],
         "next_cursor": next_cursor,
+    }
+
+
+@router.post(
+    "/chat/task/{task_id}/cancel",
+    status_code=200,
+    summary="Cancel a background chat task",
+)
+async def cancel_console_chat_task(
+    task_id: str,
+    caller_session_id: str,
+    cascade: str = "request_cancel",
+) -> dict:
+    """Cancel a task, optionally cascading to its descendants.
+
+    The state is written first (CAS ``running -> cancelled``) and the
+    runner is stopped afterwards, so a later completion write cannot
+    resurrect a cancelled task. Repeated calls are idempotent.
+
+    ``abandon`` stops only this task, ``request_cancel`` also cancels
+    every descendant, and ``terminate`` additionally waits for the
+    cancelled runners to exit before returning.
+    """
+    if cascade not in _CANCEL_POLICIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown cascade policy: {cascade}",
+        )
+    record = await task_store.get_task(task_id)
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Task not found: {task_id}",
+        )
+    if record.get("caller_session_id") != caller_session_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Task belongs to another session",
+        )
+
+    wait = cascade == "terminate"
+    current, changed = await _cancel_task_record(
+        task_id,
+        reason="Task cancelled",
+        wait=wait,
+    )
+    descendants: list[Dict[str, Any]] = []
+    if cascade in {"request_cancel", "terminate"}:
+        cancelled_children = await _cancel_descendant_tasks(
+            task_id,
+            reason="Parent task cancelled",
+            wait=wait,
+        )
+        descendants = [
+            {
+                "task_id": item.get("task_id"),
+                "state": item.get("state"),
+            }
+            for item in cancelled_children
+        ]
+    return {
+        "task_id": task_id,
+        "state": (current or record).get("state"),
+        "cancelled": changed,
+        "cascade": cascade,
+        "descendants": descendants,
     }

@@ -312,6 +312,7 @@ async def test_chat_task_timeout_on_production_path(
 
     assert last is not None
     assert last["status"] == "finished", last
+    assert last["state"] == task_store.STATE_TIMED_OUT
     result = last.get("result") or {}
     assert result.get("status") == "failed", result
     error = result.get("error") or {}
