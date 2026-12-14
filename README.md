@@ -60,7 +60,7 @@ Your personal AI assistant — deploy locally or in the cloud, extend with Skill
 
 ## News
 
-- [2026-12-14] **v2.3.1** | Continue conversations and handle approvals from your phone with the Mobile Web App. Fork a chat from an earlier turn, install QwenPaw Desktop on Linux, and manage local models and agent backends through official plugins. [v2.3.1 Release Notes →](https://qwenpaw.agentscope.io/release-notes#v2.3.1)
+- [2026-12-14] **v2.3.1** | Mobile Web App for conversations and approvals across cloud and connected local workspaces, conversation forks, a Linux desktop package, and official plugins for local models and agent backends. [v2.3.1 Release Notes →](https://qwenpaw.agentscope.io/release-notes#v2.3.1)
 
 - [2026-11-11] **v2.3.0** | Piccolo local decision models, QwenPaw Community integration, Advisor Mode for collaboration between larger and smaller models, Code Mode; plugin-system refactoring, the plugin SDK, and channels as plugins; image memory, tag browsing, and Console and desktop multi-window improvements. [v2.3.0 Release Notes →](https://qwenpaw.agentscope.io/release-notes#v2.3.0)
 

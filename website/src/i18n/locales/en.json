@@ -30,9 +30,9 @@
     "titleleft": "Your Personal",
     "titleright": "AI assistant",
     "slogan": "Works for you, grows with you",
-    "sub": "Continue a conversation or approve a request from your phone with the Mobile Web App.",
-    "sub1": "Fork a chat from an earlier turn or run QwenPaw Desktop on Linux.",
-    "releaseNote": "QwenPaw v2.3.1 release notes",
+    "sub": "v2.3.0 introduces Advisor Mode, Code Mode, and Piccolo local decision models.",
+    "sub1": "Channels move to a plugin architecture, and memory supports images and tags.",
+    "releaseNote": "QwenPaw v2.3.0 is now available",
     "cta": "Read the docs",
     "quickStart": "Quick Start",
     "quickTry": "Try Now"

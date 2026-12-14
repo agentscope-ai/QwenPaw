@@ -60,7 +60,7 @@ Trợ lý AI cá nhân của bạn — triển khai cục bộ hoặc trên đá
 
 ## Tin Tức
 
-- [2026-12-14] **v2.3.1** | Tiếp tục cuộc trò chuyện và xử lý yêu cầu phê duyệt trên điện thoại qua ứng dụng web. Bạn cũng có thể tách nhánh từ một lượt trò chuyện trước đó, cài ứng dụng desktop trên Linux và quản lý mô hình cục bộ cùng backend của agent qua các plugin chính thức. [Ghi chú phát hành v2.3.1 →](https://qwenpaw.agentscope.io/release-notes#v2.3.1)
+- [2026-12-14] **v2.3.1** | Ứng dụng web di động cho phép trò chuyện và phê duyệt trong các workspace trên đám mây và workspace cục bộ đã kết nối, tính năng tách nhánh hội thoại, gói desktop cho Linux và plugin chính thức cho mô hình cục bộ và backend của agent. [Ghi chú phát hành v2.3.1 →](https://qwenpaw.agentscope.io/release-notes#v2.3.1)
 
 - [2026-11-11] **v2.3.0** | Mô hình ra quyết định cục bộ Piccolo, tích hợp QwenPaw Community, Advisor Mode phối hợp mô hình lớn và nhỏ, Code Mode; tái cấu trúc hệ thống plugin, SDK plugin và các kênh dạng plugin; bộ nhớ hình ảnh, duyệt theo thẻ, cải tiến Console và nhiều cửa sổ trên desktop. [Ghi chú phát hành v2.3.0 →](https://qwenpaw.agentscope.io/release-notes#v2.3.0)
 

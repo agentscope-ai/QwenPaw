@@ -60,7 +60,7 @@
 
 ## 新闻
 
-- [2026-12-14] **v2.3.1** | 手机 Web App 支持接着电脑上的会话聊天、处理审批。还可从历史轮次创建会话分支、在 Linux 安装桌面端，并通过官方插件管理本地模型和智能体后端。 [v2.3.1 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.3.1)
+- [2026-12-14] **v2.3.1** | 新增手机 Web App，支持在云端和已连接的本机工作区继续对话、处理审批；新增会话分支和 Linux 桌面安装包，本地模型和智能体后端改由官方插件管理。 [v2.3.1 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.3.1)
 
 - [2026-11-11] **v2.3.0** | 新增 Piccolo 本地决策模型、QwenPaw 社区接入、支持大小模型协同的 Advisor Mode，Code Mode；重构插件系统，提供插件 SDK 并将频道插件化；支持图片记忆与标签浏览，改进控制台与桌面多窗口体验。 [v2.3.0 发布说明 →](https://qwenpaw.agentscope.io/release-notes#v2.3.0)
 
