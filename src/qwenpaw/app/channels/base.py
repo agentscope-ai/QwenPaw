@@ -769,47 +769,66 @@ class BaseChannel(ABC):
         user_id = getattr(request, "user_id", "") or ""
         channel_id = getattr(request, "channel", self.channel)
 
-        chat = await self._workspace.chat_manager.get_or_create_chat(
+        query = self._extract_query_from_payload(request)
+        native = self.channel != "console"
+        command = session_command(query) if native else None
+        error = None
+        stop_session = None
+        intent = "interrupt" if native else "auto"
+        if command:
+            intent = SESSION_COMMAND_INTENTS[command[0]]
+            request, stop_session, error = session_command_request(
+                request,
+                command,
+            )
+        elif query.lstrip().startswith("/"):
+            intent = "follow_up"
+        chat_manager = self._workspace.chat_manager
+        chat = await chat_manager.get_or_create_chat(
             session_id,
             user_id,
             channel_id,
             name=self._extract_chat_name(payload),
         )
-
-        query = self._extract_query_from_payload(request)
-        native = self.channel != "console"
-        command = session_command(query) if native else None
-        intent = "interrupt" if native else "auto"
-        if command:
-            intent = SESSION_COMMAND_INTENTS[command[0]]
-        elif query.lstrip().startswith("/"):
-            intent = "follow_up"
+        chat_id = chat.id
+        if stop_session and stop_session != session_id:
+            target_chat_id = (
+                await chat_manager.get_chat_id_by_session(
+                    stop_session,
+                    channel_id,
+                    user_id,
+                )
+                if user_id
+                else None
+            )
+            if target_chat_id is None:
+                error = "no_active_run"
+            else:
+                chat_id = target_chat_id
         target = (
-            self._workspace.sessions.active_run(chat.id)
-            if intent in ("steer", "stop")
+            self._workspace.sessions.active_run(chat_id)
+            if not error and intent in ("steer", "stop")
             else None
         )
 
         logger.info(
-            f"{self.channel} consuming tracked chat: chat_id={chat.id}",
+            f"{self.channel} consuming tracked chat: chat_id={chat_id}",
         )
 
         # Refresh updated_at so the session list surfaces this chat as the
         # latest activity (issue #6131). get_or_create_chat returns an
         # existing chat unchanged, so without this the timestamp stays stale.
         try:
-            await self._workspace.chat_manager.touch_chat(chat.id)
+            if intent != "stop":
+                await chat_manager.touch_chat(chat_id)
         except Exception as exc:  # pylint: disable=broad-except
             logger.debug(
-                f"Failed to touch chat updated_at: chat_id={chat.id} "
+                f"Failed to touch chat updated_at: chat_id={chat_id} "
                 f"({type(exc).__name__})",
             )
 
-        error = None
-        if command:
-            request, error = session_command_request(request, command)
         envelope = self._session_input(
-            chat.id,
+            chat_id,
             request,
             (account, generation),
             payload,
@@ -868,7 +887,7 @@ class BaseChannel(ABC):
                 await self.discard_session_input(
                     request,
                     outcome,
-                    self._workspace.sessions.active_payloads(chat.id),
+                    self._workspace.sessions.active_payloads(chat_id),
                 )
         return receipt
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -326,15 +327,13 @@ async def test_reconnect_returns_one_materialized_replay_snapshot(
             "app": app,
         },
     )
-    streamed = await post_console_chat(
-        request_data={
-            "reconnect": True,
-            "session_id": "console:default",
-            "user_id": "default",
-            "channel": "console",
-        },
-        request=request,
-    )
+    payload = {
+        "reconnect": True,
+        "session_id": "console:default",
+        "user_id": "default",
+        "channel": "console",
+    }
+    streamed = await post_console_chat(payload, request)
     received: list[str] = []
 
     async def _consume() -> None:
@@ -354,6 +353,18 @@ async def test_reconnect_returns_one_materialized_replay_snapshot(
     assert json.loads(received[1][len("data: ") :]) == {
         "type": "replay_end",
     }
+
+    # The previous question may still be on screen when this replay is ready.
+    await tracker.wait_all_done(timeout=5)
+    for target, expected in (("previous", []), (run.run_id, received)):
+        pinned = Request(
+            {
+                **request.scope,
+                "query_string": f"expected_run_id={target}".encode(),
+            },
+        )
+        replay = await post_console_chat(payload, pinned)
+        assert [part async for part in replay.body_iterator] == expected
 
 
 @pytest.mark.asyncio
@@ -424,7 +435,9 @@ async def test_new_message_rejects_active_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remote", [False, True])
 async def test_parent_stop_during_foreground_child_admission(
+    remote,
     app,
     console_workspace,
     monkeypatch,
@@ -444,14 +457,44 @@ async def test_parent_stop_during_foreground_child_admission(
     server_tasks, children = [], []
     receive = console.receive_channel
 
+    if remote:
+        # The other process cannot claim a delegation from our coordinator.
+        monkeypatch.setattr(
+            console.ForegroundChat,
+            "is_local",
+            lambda _: False,
+        )
+        chat = workspace.chat_manager.get_chat.return_value
+        chat.session_id = "console:default"
+        workspace.chat_manager.get_chat.side_effect = (
+            lambda key: chat if key == chat.id else None
+        )
+        workspace.chat_manager.get_chat_id_by_session = AsyncMock(
+            return_value=chat.id,
+        )
+
+        async def stream(_request):
+            receiving.set()
+            await release.wait()
+            yield "data: completed\n\n"
+
+        workspace.console_channel.stream_one = stream
+
     async def held_admission(*args, **kwargs):
-        receiving.set()
-        await release.wait()
+        if not remote:
+            receiving.set()
+            await release.wait()
         result = await receive(*args, **kwargs)
         children.append(workspace.sessions.active_run("chat-1"))
+        if remote:
+            await release.wait()  # accepted, no response headers yet
         return result
 
+    stops = []
+
     async def server(request):
+        if request.url.path.endswith("/stop"):
+            stops.append(request)
         # The ASGI server can finish admission after its HTTP client leaves.
         task = asyncio.create_task(
             httpx.ASGITransport(app=app).handle_async_request(request),
@@ -520,3 +563,26 @@ async def test_parent_stop_during_foreground_child_admission(
             release.set()
             await asyncio.gather(*server_tasks)
         assert len(children) == 1 and children[0].outcome == "cancelled"
+        if remote:
+            assert len(stops) == 1
+            release.clear()
+            original = children[0].request
+            envelope = original.envelope.model_copy(
+                update={"correlation_id": "next", "input_id": "next"},
+            )
+            successor = workspace.sessions.start_if_idle(
+                "chat-1",
+                replace(original, envelope=envelope, receipt=None),
+            )
+            try:
+                response = await httpx.ASGITransport(
+                    app=app,
+                ).handle_async_request(
+                    stops[0],
+                )
+                await response.aread()
+                assert response.json() == {"stopped": False}
+                assert not successor.stopping
+            finally:
+                release.set()
+                await successor.wait()

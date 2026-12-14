@@ -46,13 +46,12 @@ class InputSource(BaseModel):
     session_user: str | None = None
 
     @property
-    def execution_principal(self):
-        """Identity granted control of work in this channel instance."""
+    def channel_principal(self):
+        """Authenticated author within a channel instance."""
         return (
             self.channel,
             self.account,
             self.generation,
-            self.conversation,
             self.actor,
             self.sender,
         )
@@ -76,6 +75,10 @@ class InputRoute(BaseModel):
 
     fields: dict[str, str | bool | int] = Field(default_factory=dict)
     requires_live_request: bool = False
+
+    @property
+    def shares_session_between_senders(self) -> bool:
+        return self.fields.get("_sdk_session_scope") == "group"
 
     @classmethod
     def from_metadata(cls, metadata):
@@ -157,10 +160,17 @@ class SessionInput(BaseModel):
     def delivery_keys(self):
         source = self.source
         if source.event_ids:
+            # A resent Stop has the same origin even if its addressed chat
+            # was created or deleted after the first attempt.
+            address = self.session_id
+            kind = "event"
+            if self.intent == "stop":
+                address = source.conversation
+                kind = "stop_event"
             return tuple(
                 source.delivery_key(
-                    self.session_id,
-                    "event",
+                    address,
+                    kind,
                     event_id,
                     self.payload.kind,
                 )

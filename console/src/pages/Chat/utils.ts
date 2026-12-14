@@ -33,6 +33,14 @@ export type RuntimeLoadingBridgeApi = {
 // Text extraction utilities
 // ---------------------------------------------------------------------------
 
+export function formatBlockquote(text: string) {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+}
+
 /** Extract copyable text from assistant response. */
 export function extractCopyableText(response: CopyableResponse): string {
   const chunks = (response.output || []).flatMap((item: CopyableMessage) => {

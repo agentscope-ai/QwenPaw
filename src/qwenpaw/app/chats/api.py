@@ -1247,22 +1247,18 @@ async def post_chat_steer(
     workspace=Depends(get_workspace),
 ) -> dict:
     identity, control = await _steer_chat(chat_id, mgr, workspace)
-    try:
-        receipts = await run_sync_io(
-            workspace.transcript_store.list_steers,
-            **identity,
-            turn_id=payload.turn_id,
-        )
-    except (KeyError, ValueError):
-        receipts = []
-    for receipt in receipts:
-        if receipt["client_message_id"] == payload.client_message_id:
-            if (
-                receipt["turn_id"] != payload.turn_id
-                or receipt["content"] != payload.content
-            ):
-                raise HTTPException(409, "idempotency_conflict")
-            return receipt
+    receipt = await run_sync_io(
+        workspace.transcript_store.find_steer,
+        **identity,
+        client_message_id=payload.client_message_id,
+    )
+    if receipt is not None:
+        if (
+            receipt["turn_id"] != payload.turn_id
+            or receipt["content"] != payload.content
+        ):
+            raise HTTPException(409, "idempotency_conflict")
+        return receipt
     if control is None or control.turn_id != payload.turn_id:
         raise HTTPException(409, "no_active_turn")
     try:

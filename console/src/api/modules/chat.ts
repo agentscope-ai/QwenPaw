@@ -28,6 +28,15 @@ export interface InputReceipt {
   reason?: string;
 }
 
+export interface ConsoleQueueInput {
+  input_id: string;
+  status: "pending" | "paused";
+  text: string;
+  attachments: { url: string; name?: string | null; type?: string | null }[];
+  approval_level?: string | null;
+  received_at: string;
+}
+
 export interface ChatStatusResponse {
   status: "idle" | "running";
   run_id?: string | null;
@@ -366,6 +375,15 @@ export const chatApi = {
       }),
     }),
 
+  getChatQueue: (chatId: string, agentId: string, signal?: AbortSignal) =>
+    request<ConsoleQueueInput[]>(
+      `/console/chat/queue/${encodeURIComponent(chatId)}`,
+      {
+        headers: { "X-Agent-Id": agentId },
+        signal,
+      },
+    ),
+
   getInputReceipts: (
     chatId: string,
     inputIds: string[],
@@ -408,6 +426,7 @@ export const chatApi = {
     inputId: string,
     agentId: string,
     scope: "input" | "next" | "queue" = "queue",
+    expectedIds?: string[],
   ) =>
     request<InputReceipt>(
       `/console/chat/queue/${encodeURIComponent(
@@ -415,6 +434,7 @@ export const chatApi = {
       )}/resume?input_id=${encodeURIComponent(inputId)}&scope=${scope}`,
       {
         method: "POST",
+        body: JSON.stringify(expectedIds),
         headers: { "X-Agent-Id": agentId },
       },
     ),

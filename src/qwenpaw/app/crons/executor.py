@@ -354,6 +354,7 @@ class CronExecutor:
                     owner=self._workspace,
                     finished=chat_manager.mark_chat_finished,
                     channel_id=target_channel,
+                    stop_user=target_user_id or None,
                     handoff_safe=delivery is not None,
                     cancel_tools=foreground_tool_cancellation(
                         getattr(self._workspace, "_app_services", None),

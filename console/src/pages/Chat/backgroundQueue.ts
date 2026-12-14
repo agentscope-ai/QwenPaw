@@ -22,7 +22,8 @@ import {
 } from "./backgroundQueueRegistry";
 import {
   applyChatPayloadTransforms,
-  buildAttachmentContentItems,
+  queuedBizParams,
+  queuedContent,
   chatRequestOptions,
   DEFAULT_CHANNEL,
   DEFAULT_USER_ID,
@@ -31,6 +32,7 @@ import {
   awaitInChatScope,
   recoverSendingQueueHead,
   waitForChatStatusIdle,
+  waitForChatIdle,
 } from "./chatRunLifecycle";
 import sessionApi from "./sessionApi";
 
@@ -78,8 +80,10 @@ export async function startBackgroundQueue(
               );
               return true;
             }
-            if (!(await waitForChatStatusIdle(chatId, signal, agentId)))
-              return false;
+            const idle = head.retryCount
+              ? await waitForChatIdle(chatId, signal, agentId, queueKey)
+              : await waitForChatStatusIdle(chatId, signal, agentId);
+            if (!idle) return false;
           } catch (error) {
             if (
               !signal.aborted &&
@@ -102,8 +106,9 @@ export async function startBackgroundQueue(
           )
             return false;
           const [current] = store.getDispatchQueue(queueKey);
-          if (!current || current.status !== "pending") return false;
+          if (!current) return false;
           if (current.id !== head.id) return true;
+          if (current.status !== "pending") return false;
 
           const item = store.setItemStatus(queueKey, current.id, "sending");
           if (!item) return false;
@@ -127,21 +132,17 @@ async function sendBackgroundInput(
   const store = useMessageQueueStore.getState();
   const inputId = item.clientMessageId ?? item.id;
   const agentId = item.agentId || DEFAULT_AGENT_ID;
-  const content = [
-    { type: "text", text: item.text },
-    ...buildAttachmentContentItems(item.attachments),
-  ];
   let accepted = false;
   try {
     const pendingRequest = withPendingSessionSettings(
       applyChatPayloadTransforms(
         {
-          ...chatRequestOptions(item.requestContext, item.bizParams),
+          ...chatRequestOptions(item.requestContext, queuedBizParams(item)),
           input: [
             {
               role: "user",
               metadata: { [QWENPAW_CLIENT_MESSAGE_ID_KEY]: inputId },
-              content,
+              content: queuedContent(item),
             },
           ],
           session_id: item.backendSessionId || backendSessionId,

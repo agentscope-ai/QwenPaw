@@ -66,7 +66,10 @@ import { enqueuePluginSubmission } from "./pluginSubmission";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence } from "motion/react";
 import { useLocation, useNavigate } from "react-router-dom";
-import sessionApi, { buildPendingUserCard, mergeHistoryMessages } from "./sessionApi";
+import sessionApi, {
+  buildPendingUserCard,
+  mergeHistoryMessages,
+} from "./sessionApi";
 import {
   captureLiveTurn,
   captureResumedTurn,
@@ -182,6 +185,7 @@ import {
   awaitQueueAcceptance,
   recoverSendingQueueHead,
   refreshHostInputs,
+  restoreHostQueue,
   pauseChatQueue,
   resumeChatQueue,
   submittingHostInputs,
@@ -190,7 +194,9 @@ import {
 } from "./chatRunLifecycle";
 import {
   applyChatPayloadTransforms,
-  buildAttachmentContentItems,
+  queuedContent,
+  queuedBizParams,
+  queuedQuery,
   chatRequestOptions,
   DEFAULT_USER_ID,
   DEFAULT_CHANNEL,
@@ -351,6 +357,9 @@ import {
   useMessageQueueStore,
   getQueueKey,
   isDraftQueueKey,
+  hasQueueItemContent,
+  isComposerTextDraft,
+  queueAttachments,
   isQueuePaused,
   recoverLegacyDraftQueue,
   type QueueItem,
@@ -417,11 +426,7 @@ function previewQueuedInput(
   item: QueueItem,
 ) {
   const inputId = item.clientMessageId ?? item.id;
-  const content = [
-    ...(item.text ? [{ type: "text", text: item.text }] : []),
-    ...buildAttachmentContentItems(item.attachments),
-  ];
-  const card = buildPendingUserCard(content, inputId);
+  const card = buildPendingUserCard(queuedContent(item), inputId);
   messages?.setSessionMessages(sessionId, (current) =>
     current.some((bubble) => userReceipt(bubble) === inputId)
       ? current
@@ -600,17 +605,6 @@ function canSubmitHostInput(
       ["session_id", "user_id", "channel"].includes(key),
     ) &&
     !chatExtensions.getListSnapshot()[ChatList.requestPayloadTransforms].length
-  );
-}
-
-// The SDK textarea can restore plain text. Rich content stays in its queue editor.
-function isComposerTextDraft(item: QueueItem) {
-  return !(
-    item.attachments?.length ||
-    item.images?.length ||
-    item.mentions?.length ||
-    item.quote ||
-    item.retryCount
   );
 }
 
@@ -1149,9 +1143,7 @@ export default function ChatPage() {
   const usesQwenPawBackend = requiresQwenPawModel(selectedAgentBackend);
   const sessionIdentity = sessionApi.getSessionIdentity(chatId);
   const supportsConsoleInput =
-    usesQwenPawBackend &&
-    sessionIdentity.channel === DEFAULT_CHANNEL &&
-    sessionIdentity.source !== "subagent";
+    usesQwenPawBackend && sessionIdentity.channel === DEFAULT_CHANNEL;
   // An Advisor conversation runs two models, so its pill shows the pair.
   const advisorConversation = useIsAdvisorConversation();
   useAdvisorDecisionAvailability({
@@ -1267,29 +1259,19 @@ export default function ChatPage() {
 
   // Build SDK fileList from QueueItem.attachments
   // SDK reads file.response.url for image_url / file_url (see AgentScopeRuntimeRequestBuilder)
-  const buildFileList = useCallback(
-    (item: {
-      attachments?: {
-        url: string;
-        name?: string;
-        type?: string;
-        size?: number;
-      }[];
-    }) => {
-      if (!item.attachments || item.attachments.length === 0) return undefined;
-      return item.attachments.map((a) => ({
-        uid: a.url,
-        name: a.name ?? "file",
-        url: a.url,
-        thumbUrl: a.type?.startsWith("image/") ? a.url : undefined,
-        status: "done" as const,
-        response: { url: a.url },
-        size: a.size,
-        type: a.type,
-      }));
-    },
-    [],
-  );
+  const buildFileList = useCallback((attachments?: QueueAttachment[]) => {
+    if (!attachments?.length) return undefined;
+    return attachments.map((a) => ({
+      uid: a.url,
+      name: a.name ?? "file",
+      url: a.url,
+      thumbUrl: a.type?.startsWith("image/") ? a.url : undefined,
+      status: "done" as const,
+      response: { url: a.url },
+      size: a.size,
+      type: a.type,
+    }));
+  }, []);
 
   const historyTurnRowsRef = useRef<IAgentScopeRuntimeWebUIMessage[][] | null>(
     null,
@@ -1450,13 +1432,15 @@ export default function ChatPage() {
         const accepted = await awaitQueueAcceptance(
           execution.execute(
             {
-              query: beginLoopModeSubmission(item.text),
-              fileList: buildFileList(item),
+              query: beginLoopModeSubmission(queuedQuery(item)),
+              fileList: buildFileList(queueAttachments(item)),
+              mentions: item.mentions,
+              quote: item.quote,
               session_id: runtimeSessionId,
               user_id: userId,
               channel,
               agent_id: agentId,
-              biz_params: item.bizParams,
+              biz_params: queuedBizParams(item),
               context: buildChatSubmissionContext(
                 item.requestContext,
                 { sessionId: runtimeSessionId, userId, channel },
@@ -2033,34 +2017,39 @@ export default function ChatPage() {
       ) {
         return false;
       }
+      // A confirmed handoff retires the old writer even while the next
+      // reply is live. Reconciliation still requires its exact terminal record.
+      const candidate = getPendingHistoryWriter(
+        chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
+        queueVisit,
+      );
       let disconnectedWriter: PendingHistoryWriter | undefined;
-      if (requireIdle) {
-        const candidate = getPendingHistoryWriter(
+      if (
+        syncState.handoffRunId &&
+        syncState.handoffRunId === syncState.runId
+      ) {
+        disconnectedWriter = candidate;
+      } else if (requireIdle && candidate) {
+        const activeRun = await chatRef.current?.execution.getActiveRun(
+          queueSessionId,
+        );
+        const current = getPendingHistoryWriter(
           chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
           queueVisit,
         );
-        if (candidate) {
-          const activeRun = await chatRef.current?.execution.getActiveRun(
-            queueSessionId,
-          );
-          const current = getPendingHistoryWriter(
-            chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
-            queueVisit,
-          );
-          if (
-            !isCurrent(revision) ||
-            queueSessionIdRef.current !== queueSessionId ||
-            !isChatActiveRef.current ||
-            chatLoadingRef.current ||
-            runtimeLoadingBridgeRef.current?.getLoading?.() ||
-            current?.owner !== candidate.owner ||
-            current.turnId !== candidate.turnId ||
-            current.receipt !== candidate.receipt
-          )
-            return false;
-          if (activeRun?.getState() === "disconnected")
-            disconnectedWriter = current;
-        }
+        if (
+          !isCurrent(revision) ||
+          queueSessionIdRef.current !== queueSessionId ||
+          !isChatActiveRef.current ||
+          chatLoadingRef.current ||
+          runtimeLoadingBridgeRef.current?.getLoading?.() ||
+          current?.owner !== candidate.owner ||
+          current.turnId !== candidate.turnId ||
+          current.receipt !== candidate.receipt
+        )
+          return false;
+        if (activeRun?.getState() === "disconnected")
+          disconnectedWriter = current;
       }
       // Decide from the visible outlet after the await, before replacing
       // messages. A hidden SDK anchor does not represent the reader's intent.
@@ -2091,6 +2080,17 @@ export default function ChatPage() {
         if (!isCurrent(requestRevision)) return;
 
         if (runStatus.status === "running") {
+          // The host can advance the queue while the SDK still owns the
+          // previous reader. Its recovery attempts belong to that run.
+          if (
+            runStatus.run_id &&
+            syncState.runId &&
+            runStatus.run_id !== syncState.runId
+          ) {
+            syncState.handoffRunId = runStatus.run_id;
+            syncState.resumeAttempted = false;
+            syncState.recovery = { attempts: 0, notified: false };
+          }
           syncState.runId = runStatus.run_id ?? null;
           const handoff = Boolean(
             runStatus.run_id && runStatus.run_id === syncState.handoffRunId,
@@ -2104,7 +2104,11 @@ export default function ChatPage() {
           if (!handoff && !activeRun && performance.now() < settleUntil) return;
           settleUntil = 0;
           setRunningVisit(queueVisit);
-          if (!handoff && activeRun && activeRun.getState() !== "disconnected") {
+          if (
+            !handoff &&
+            activeRun &&
+            activeRun.getState() !== "disconnected"
+          ) {
             if (activeRun.getState() === "streaming") {
               syncState.recovery = { attempts: 0, notified: false };
               syncState.resumeAttempted = false;
@@ -2732,12 +2736,7 @@ export default function ChatPage() {
             const receipt = await chatApi.submitChatInput(
               chatId,
               inputId,
-              [
-                ...(item.text.trim()
-                  ? [{ type: "text", text: item.text }]
-                  : []),
-                ...buildAttachmentContentItems(item.attachments),
-              ],
+              queuedContent(item),
               agentId,
               {
                 intent,
@@ -2822,6 +2821,41 @@ export default function ChatPage() {
       usesQwenPawBackend,
     ],
   );
+
+  useEffect(() => {
+    if (
+      !backendChatId ||
+      !supportsConsoleInput ||
+      !isChatActivePage ||
+      isSessionTransition
+    )
+      return;
+    const controller = new AbortController();
+    const restore = () => {
+      void restoreHostQueue(
+        backendChatId,
+        selectedAgent,
+        queueKey,
+        controller.signal,
+      ).catch((error) => {
+        if (!controller.signal.aborted)
+          console.warn("Failed to load chat queue", error);
+      });
+    };
+    restore();
+    window.addEventListener("online", restore);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", restore);
+    };
+  }, [
+    backendChatId,
+    supportsConsoleInput,
+    isChatActivePage,
+    isSessionTransition,
+    selectedAgent,
+    queueKey,
+  ]);
 
   const hasHostInputs = messageQueue.some((item) => item.hostInput);
   useEffect(() => {
@@ -5231,15 +5265,21 @@ export default function ChatPage() {
       );
       const backendChatId = resolveBackendChatId(chatIdRef.current);
       const val = data.query.trim();
-      const queueAttachments = getSubmissionAttachments(data);
+      const files = getSubmissionAttachments(data);
+      const content = {
+        text: val,
+        attachments: files.length ? files : undefined,
+        ...structuredClone({
+          images: data.images,
+          mentions: data.mentions,
+          quote: data.quote,
+        }),
+      };
       const requestContext = captureRequestContext(data.context);
       let observedRunId = submittedDuringRunId;
       let backendRunning = submittedWhileRunning;
       try {
-        const recovery = recoverLegacySubmission([
-          ...(val ? [{ type: "text", text: val }] : []),
-          ...buildAttachmentContentItems(queueAttachments),
-        ]);
+        const recovery = recoverLegacySubmission(queuedContent(content));
         const recovered = recovery && (await recovery);
         if (!sessionSwitch.canSubmit(switchVersion)) return false;
         if (recovered) {
@@ -5282,12 +5322,10 @@ export default function ChatPage() {
       if (forceQueue || !backendRunning)
         useMessageQueueStore.getState().loadFromStorage(queueKey);
       if (forceQueue || backendRunning || !sameVisit || queueBusy()) {
-        if (!val && queueAttachments.length === 0) return false;
+        if (!hasQueueItemContent(content)) return false;
         const enqueued = enqueueComposerInput(
           {
-            text: val,
-            attachments:
-              queueAttachments.length > 0 ? queueAttachments : undefined,
+            ...content,
             agentId: selectedAgent,
             backendSessionId: enqueueIdentity.sessionId,
             userId: enqueueIdentity.userId,
@@ -6258,13 +6296,16 @@ export default function ChatPage() {
             .getState()
             .beginTurn(snapshot.agentId, snapshot.sessionId);
           headlineStreamFilterRef.current = createHeadlineFilterState();
-          const priorRunId = activeRunSyncRef.current.runId;
+          const priorRunId = syncState.key === syncKey ? syncState.runId : null;
+          // A queued successor may start between refreshing history and attaching.
+          const query = new URLSearchParams({ materialized_replay: "1" });
+          if (priorRunId) query.set("expected_run_id", priorRunId);
           let response: Response;
           try {
             response = await runCancellation.current.bind(
               syncKey,
               data.signal,
-              fetch(getApiUrl("/console/chat?materialized_replay=1"), {
+              fetch(getApiUrl(`/console/chat?${query}`), {
                 method: "POST",
                 headers,
                 body: JSON.stringify({
@@ -6287,12 +6328,14 @@ export default function ChatPage() {
             ? sessionApi.getRealIdForSession(displayChatId) || displayChatId
             : null;
 
+          const attachedRunId = response.headers?.get("X-QwenPaw-Run-Id");
           if (
-            activeRunSyncRef.current.key === syncKey &&
-            activeRunSyncRef.current.runId === priorRunId
+            activeRunSyncRef.current === syncState &&
+            syncState.key === syncKey &&
+            syncState.runId === priorRunId
           ) {
-            activeRunSyncRef.current.runId =
-              response.headers?.get("X-QwenPaw-Run-Id") ?? null;
+            if (attachedRunId) syncState.runId = attachedRunId;
+            else if (response.ok && priorRunId) recheckActiveRunRef.current?.();
           }
           // Fast-forward the replayed section: render the already
           // generated part instantly instead of re-animating it.

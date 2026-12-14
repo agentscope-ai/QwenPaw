@@ -398,9 +398,10 @@ def _is_reconnect_request(request_data: Union[AgentRequest, dict]) -> bool:
 async def _attach_reconnect(
     sessions: Any,
     chat_id: str,
+    expected_run_id: str | None = None,
 ) -> tuple[list[str] | ReplayPrefix, asyncio.Queue | None]:
     """Attach with standard envelope events, including durable replay."""
-    attached = await sessions.attach_materialized(chat_id)
+    attached = await sessions.attach_materialized(chat_id, expected_run_id)
     if attached is None:
         return [], None
     replay_prefix, queue = attached
@@ -549,7 +550,11 @@ async def post_console_chat(
     replay_prefix: list[str] | ReplayPrefix = []
     if is_reconnect:
         run = sessions.active_run(chat.id)
-        replay_prefix, queue = await _attach_reconnect(sessions, chat.id)
+        replay_prefix, queue = await _attach_reconnect(
+            sessions,
+            chat.id,
+            request.query_params.get("expected_run_id"),
+        )
         if queue is None:
             # The run finished (or never existed): reply with an
             # immediately-terminated SSE stream so the client's reader
@@ -601,10 +606,13 @@ async def post_console_chat(
                     409,
                     detail="Foreground caller is no longer active",
                 )
+        envelope = SessionInput.from_request(chat.id, agent_request)
+        if isinstance(message_id, str) and message_id:
+            envelope.correlation_id = message_id
         receipt, queue = await receive_channel(
             workspace,
             console_channel,
-            SessionInput.from_request(chat.id, agent_request),
+            envelope,
             agent_request,
             start_only=True,
             subscribe=True,
@@ -690,12 +698,7 @@ class ConsoleChatInput(BaseModel):
 async def _get_console_input_chat(request, chat_id):
     workspace = await get_agent_for_request(request)
     chat = await workspace.chat_manager.get_chat(chat_id)
-    if (
-        chat is None
-        or chat.channel != "console"
-        or chat.source == "subagent"
-        or is_app_owned_chat(chat)
-    ):
+    if chat is None or chat.channel != "console" or is_app_owned_chat(chat):
         raise HTTPException(status_code=404, detail="Console chat not found")
     return workspace, chat
 
@@ -762,6 +765,46 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
     if receipt.reason == "idempotency_conflict":
         raise HTTPException(409, receipt.reason)
     return receipt
+
+
+def _console_queue_item(work):
+    """Expose authored content, never the native request or its private metadata."""
+    text, attachments = [], []
+    for message in work.envelope.payload.messages:
+        for block in message.content:
+            if block.type == "text":
+                text.append(block.text)
+                continue
+            kind = block.type.value
+            field = "data" if kind == "audio" else f"{kind}_url"
+            if url := getattr(block, field, None):
+                attachments.append(
+                    {
+                        "url": url,
+                        "name": getattr(block, "filename", None)
+                        or getattr(block, "file_name", None),
+                        "type": None if kind == "file" else f"{kind}/*",
+                    },
+                )
+    context = work.payload.request_context or {}
+    return {
+        "input_id": work.receipt.input_id,
+        "status": work.receipt.status,
+        "text": "\n".join(text),
+        "attachments": attachments,
+        "approval_level": context.get("approval_level"),
+        "received_at": work.envelope.received_at,
+    }
+
+
+@router.get("/chat/queue/{chat_id}")
+async def get_console_queue(chat_id: str, request: Request):
+    """List editable submissions visible to this Console chat, in admission order."""
+    workspace, chat = await _get_console_input_chat(request, chat_id)
+    return [
+        _console_queue_item(work)
+        for work in workspace.sessions.console_queue(chat)
+    ]
 
 
 @router.post("/chat/queue/{chat_id}/receipts")
@@ -842,6 +885,7 @@ async def resume_console_queue(
     input_id: str,
     request: Request,
     scope: Literal["queue", "next", "input"] = "queue",
+    expected_ids: list[str] | None = None,
 ):
     """Resume all paused inputs (queue), resume one in order (next), or
     interrupt the current reply to send the selected input now (input).
@@ -867,6 +911,7 @@ async def resume_console_queue(
             workspace,
             prepare,
             only_selected=scope == "next",
+            expected_ids=expected_ids if scope == "queue" else None,
         )
     else:
         receipt, reason = await sessions.send_console_input_now(
@@ -886,6 +931,7 @@ async def resume_console_queue(
             "capacity": 503,
             "busy": 409,
             "input_requires_original_turn": 409,
+            "queue_changed": 412,
         }[reason]
         raise HTTPException(status_code=status, detail=reason)
     return receipt
@@ -901,6 +947,7 @@ async def post_console_chat_stop(
     chat_id: str = Query(..., description="Chat id (ChatSpec.id) to stop"),
     cancel_reason: CancelReason = Query(default=CancelReason.USER),
     expected_run_id: str | None = None,
+    expected_client_message_id: str | None = None,
     initiator: str = Query(
         default="",
         description=(
@@ -933,6 +980,21 @@ async def post_console_chat_stop(
                 )
         if chat is not None:
             runtime_session_id = chat.session_id
+
+    if expected_client_message_id is not None:
+        # Before SSE headers arrive, only the initiating submission is known.
+        run = workspace.sessions.active_run(resolved_chat_id)
+        if (
+            not expected_client_message_id
+            or run is None
+            or run.request.channel_id != "console"
+            or run.request.envelope is None
+            or run.request.envelope.correlation_id
+            != expected_client_message_id
+            or (expected_run_id is not None and run.run_id != expected_run_id)
+        ):
+            return {"stopped": False}
+        expected_run_id = run.run_id
 
     target = workspace.sessions.begin_stop(
         resolved_chat_id,

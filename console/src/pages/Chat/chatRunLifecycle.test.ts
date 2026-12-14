@@ -290,6 +290,41 @@ describe("background queue transport handoff", () => {
     expect(fetchFixture).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])(
+    "reconciles a lost response on background retry (received=%s)",
+    async (received) => {
+      const store = useMessageQueueStore.getState();
+      const [first] = store.getQueue(key);
+      const send = vi
+        .fn<typeof fetch>()
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue(new Response(null));
+      vi.stubGlobal("fetch", send);
+      await startBackgroundQueue(key, "runtime-a", key);
+      expect(store.getRunState(key)).toBe("error");
+
+      await resumeChatQueue(key, key, "agent-a", "retry failed");
+      vi.mocked(request).mockResolvedValue({
+        status: "idle",
+        messages: received
+          ? [
+              {
+                role: "user",
+                metadata: { qwenpaw_client_message_id: first.clientMessageId },
+              },
+            ]
+          : [],
+      });
+      await startBackgroundQueue(key, "runtime-a", key);
+      expect(
+        send.mock.calls.map(
+          ([, init]) => JSON.parse(String(init?.body)).input[0].content[0].text,
+        ),
+      ).toEqual(received ? ["first", "second"] : ["first", "first", "second"]);
+      expect(store.getQueue(key)).toEqual([]);
+    },
+  );
+
   it("retains an actual pre-acceptance HTTP failure as failed", async () => {
     vi.stubGlobal(
       "fetch",

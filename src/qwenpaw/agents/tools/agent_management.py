@@ -419,6 +419,7 @@ async def stop_agent_chat_async(
     cancel_reason: Optional[str] = None,
     initiator: Optional[str] = None,
     expected_run_id: str | None = None,
+    expected_client_message_id: str | None = None,
 ) -> bool:
     """Stop an inter-agent chat running on the target agent.
 
@@ -437,6 +438,8 @@ async def stop_agent_chat_async(
         params = {"chat_id": session_id}
         if expected_run_id is not None:
             params["expected_run_id"] = expected_run_id
+        if expected_client_message_id is not None:
+            params["expected_client_message_id"] = expected_client_message_id
         if cancel_reason:
             params["cancel_reason"] = cancel_reason
         if initiator:
@@ -455,7 +458,7 @@ async def _stop_cancelled_agent_chat(
     session_id: str,
     to_agent: str,
     tool_name: str = "chat_with_agent",
-    expected_run_id: str | None = None,
+    delegation: ForegroundChat | None = None,
 ) -> None:
     """Best-effort stop of a target chat after caller cancellation."""
     from ...tool_calls import get_call_context
@@ -467,6 +470,13 @@ async def _stop_cancelled_agent_chat(
         else None
     )
     initiator = ctx.session_id if ctx is not None else None
+    if delegation is not None and delegation.run_id is None:
+        if delegation.claimed:
+            # The local admission callback observes cancel_reason before replying.
+            return
+        target = {"expected_client_message_id": delegation.client_message_id}
+    else:
+        target = {"expected_run_id": delegation.run_id if delegation else None}
     try:
         stopped = await asyncio.shield(
             stop_agent_chat_async(
@@ -475,7 +485,7 @@ async def _stop_cancelled_agent_chat(
                 to_agent,
                 cancel_reason=cancel_reason,
                 initiator=initiator,
-                expected_run_id=expected_run_id,
+                **target,
             ),
         )
     except Exception as exc:  # pylint: disable=broad-except
@@ -1171,13 +1181,12 @@ async def _collect_foreground_agent_chat(
         if not collecting.done():
             collecting.cancel()
             await asyncio.gather(collecting, return_exceptions=True)
-        if delegation is None or delegation.run_id is not None:
-            await _stop_cancelled_agent_chat(
-                session_id,
-                to_agent,
-                tool_name=tool_name,
-                expected_run_id=delegation.run_id if delegation else None,
-            )
+        await _stop_cancelled_agent_chat(
+            session_id,
+            to_agent,
+            tool_name=tool_name,
+            delegation=delegation,
+        )
         raise
     finally:
         if delegation is not None:

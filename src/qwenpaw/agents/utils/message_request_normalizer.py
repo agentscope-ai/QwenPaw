@@ -634,17 +634,23 @@ def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-
                 stripped_this_message += 1
                 continue
 
-            # Handle tool_result with nested media (dict format)
-            btype = (
-                block.get("type")
-                if isinstance(block, dict)
-                else getattr(block, "type", None)
-            )
-            output = (
-                block.get("output")
-                if isinstance(block, dict)
-                else getattr(block, "output", None)
-            )
+            btype = _get(block, "type")
+            hint = _get(block, "hint") if btype == "hint" else None
+            if isinstance(hint, list) and not tool_result_only:
+                kept_hint = [item for item in hint if not should_strip(item)]
+                stripped_count = len(hint) - len(kept_hint)
+                if stripped_count:
+                    total_stripped += stripped_count
+                    if not kept_hint:
+                        kept_hint.append(
+                            TextBlock(text=MEDIA_UNSUPPORTED_PLACEHOLDER),
+                        )
+                    if isinstance(block, dict):
+                        block["hint"] = kept_hint
+                    else:
+                        block.hint = kept_hint
+
+            output = _get(block, "output")
             if btype == "tool_result" and isinstance(output, list):
                 original_len = len(output)
                 removed = [item for item in output if should_strip(item)]
