@@ -327,7 +327,11 @@ export function useChatInputDraft(
       if (!(e.target instanceof HTMLTextAreaElement)) return;
       const textarea = getSenderTextareaFromTarget(e.target);
       if (!textarea) return;
-      onDraftChange(textarea.value, textarea.selectionStart, textarea.selectionEnd);
+      onDraftChange(
+        textarea.value,
+        textarea.selectionStart,
+        textarea.selectionEnd,
+      );
 
       // Minimal loop mode detection: sync indicator with availableModes
       const val = textarea.value.trimStart();

@@ -410,7 +410,9 @@ function mountHost(
         },
         sender: {
           suggestions: composer?.suggestions,
-          queue: borrowQueueEntry ? { enable: true, getQueueKey: () => "", maxSize: 0 } : false,
+          queue: borrowQueueEntry
+            ? { enable: true, getQueueKey: () => "", maxSize: 0 }
+            : false,
           beforeSubmit: beforeSubmit
             ? () => beforeSubmit(currentSessionId)
             : undefined,

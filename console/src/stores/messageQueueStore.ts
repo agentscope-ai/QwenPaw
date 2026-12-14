@@ -1,3 +1,4 @@
+import type { IAgentScopeRuntimeWebUIInputData } from "@agentscope-ai/chat";
 import { create } from "zustand";
 import {
   createClientMessageId,
@@ -31,33 +32,31 @@ export interface QueueAttachment {
   size?: number;
 }
 
-/** Image reference */
-export interface QueueImage {
-  url: string;
-  thumbUrl?: string;
+type QueueRichContent = Pick<
+  IAgentScopeRuntimeWebUIInputData,
+  "images" | "mentions" | "quote"
+>;
+
+/** The SDK can also supply an uploaded image outside fileList. */
+export function queueAttachments(
+  item: Pick<QueueItem, "attachments" | "images">,
+): QueueAttachment[] | undefined {
+  if (!item.images?.length) return item.attachments;
+  const files = [...(item.attachments ?? [])];
+  const urls = new Set(files.map((file) => file.url));
+  for (const { url, name } of item.images) {
+    if (urls.has(url)) continue;
+    urls.add(url);
+    files.push({ url, name, type: "image/*" });
+  }
+  return files;
 }
 
-/** Mention reference */
-export interface QueueMention {
-  id: string;
-  name: string;
-}
-
-/** Quote reference */
-export interface QueueQuote {
-  messageId: string;
-  text: string;
-}
-
-/** Full message body for a queued item (Phase 3 ready) */
-export interface QueueItem {
+export interface QueueItem extends QueueRichContent {
   id: string;
   clientMessageId?: string;
   text: string;
   attachments?: QueueAttachment[];
-  images?: QueueImage[];
-  mentions?: QueueMention[];
-  quote?: QueueQuote;
   /** Agent ID captured at enqueue time to prevent cross-agent delivery */
   agentId?: string;
   /** Backend session_id captured at enqueue time so background sender uses
@@ -87,13 +86,10 @@ export function isQueuePaused(items: QueueItem[], state: QueueRunState) {
 }
 
 /** Data required to enqueue a new item */
-export interface QueueItemInput {
+export interface QueueItemInput extends QueueRichContent {
   hostInput?: "submitting";
   text: string;
   attachments?: QueueAttachment[];
-  images?: QueueImage[];
-  mentions?: QueueMention[];
-  quote?: QueueQuote;
   /** Agent identity captured by the caller before any async admission check. */
   agentId?: string;
   /** Authoritative backend session_id captured by the caller. */
@@ -102,6 +98,17 @@ export interface QueueItemInput {
   channel?: string;
   requestContext?: Record<string, unknown>;
   bizParams?: Record<string, unknown>;
+}
+
+// The SDK textarea can restore plain text. Rich content stays in its queue editor.
+export function isComposerTextDraft(item: QueueItem) {
+  return !(
+    item.attachments?.length ||
+    item.images?.length ||
+    item.mentions?.length ||
+    item.quote ||
+    item.retryCount
+  );
 }
 
 export function hasQueueItemContent(item: QueueItemInput | QueueItem): boolean {
@@ -654,6 +661,11 @@ interface MessageQueueStore {
   ) => QueueItem | undefined;
   /** Set run state for a specific session (persists to localStorage). */
   setRunState: (sessionId: string, state: QueueRunState) => void;
+  restoreHostInputs: (
+    sessionId: string,
+    before: QueueItem[],
+    rows: QueueItem[],
+  ) => void;
   pauseQueue: (sessionId: string, hostInputIds?: string[]) => void;
   resumeQueue: (sessionId: string) => void;
   updateResumedHostInputs: (
@@ -929,6 +941,11 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
       hostInput,
       retryCount: current.retryCount + (status === "failed" ? 1 : 0),
     };
+    if (status === "draft" && current.images?.length) {
+      // The editor has a single removable file list.
+      updated.attachments = queueAttachments(current);
+      delete updated.images;
+    }
     if (
       !hostInput ||
       (current.hostInput === "paused" && hostInput !== "paused")
@@ -954,6 +971,42 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     set((state) => {
       const { items } = queueForMutation(sessionId, state);
       return commitQueueUpdate(state, "runState", sessionId, items, runState);
+    });
+  },
+
+  restoreHostInputs: (sessionId, before, rows) => {
+    set((state) => {
+      const { items, runState } = queueForMutation(sessionId, state);
+      const key = (item: QueueItem) => item.clientMessageId ?? item.id;
+      const known = new Set(before.map(key));
+      const current = new Map(items.map((item) => [key(item), item]));
+      const ordered: QueueItem[] = [];
+      for (const row of rows) {
+        const existing = current.get(key(row));
+        // Retain local file details and any newer receipt. Don't resurrect
+        // a withdrawal or deletion that won the race with the snapshot.
+        if (existing?.hostInput) ordered.push(existing);
+        else if (!existing && !known.has(key(row))) ordered.push(row);
+      }
+
+      // Only replace host slots. Drafts and mixed-queue entries stay in place.
+      const ids = new Set(ordered.map(key));
+      let index = 0;
+      const restored = items.map((item) =>
+        ids.has(key(item)) ? ordered[index++] : item,
+      );
+      restored.push(...ordered.slice(index));
+      if (restored.every((item, i) => item === items[i])) return state;
+      const paused = restored.some(
+        (item) => item.hostInput === "paused" && !item.resumeRequested,
+      );
+      return commitQueueUpdate(
+        state,
+        "setItemStatus",
+        sessionId,
+        restored,
+        paused ? "paused" : runState,
+      );
     });
   },
 

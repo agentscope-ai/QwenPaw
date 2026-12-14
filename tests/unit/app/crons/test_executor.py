@@ -12,7 +12,8 @@ from qwenpaw.app.crons.executor import CronExecutor
 from qwenpaw.app.crons.models import DispatchSpec, DispatchTarget
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.runtime import RunRequest
-from qwenpaw.schemas import Event, Message, RunStatus
+from qwenpaw.runtime.session_input import SessionInput
+from qwenpaw.schemas import AgentRequest, Event, Message, RunStatus
 from tests.unit.app.conftest import make_cron_job_spec
 
 
@@ -245,7 +246,14 @@ async def test_timeout_preserves_run_reference(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_agent_run_is_tracked_by_chat_id_and_can_stop(monkeypatch):
+@pytest.mark.parametrize(
+    "stop_via",
+    ["console", "native_shared", "native_dedicated"],
+)
+async def test_agent_run_is_tracked_by_chat_id_and_can_stop(
+    monkeypatch,
+    stop_via,
+):
     started = asyncio.Event()
     event = Event(object="message", status=RunStatus.InProgress)
 
@@ -261,7 +269,14 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(monkeypatch):
     workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
         id="cron-chat",
     )
-    job = make_cron_job_spec(job_id="tracked-job")
+    job = make_cron_job_spec(
+        job_id="tracked-job",
+        user_id="alice",
+        session_id="conversation",
+    )
+    if stop_via != "console":
+        job.dispatch.channel = "telegram"
+        job.runtime.share_session = stop_via == "native_shared"
     finalize = _patch_trace_storage(monkeypatch)
     execution = asyncio.create_task(
         CronExecutor(
@@ -278,7 +293,35 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(monkeypatch):
     assert sse.startswith("data: ")
     assert '"object":"message"' in sse
     await workspace.sessions.detach_subscriber("cron-chat", queue)
-    assert await workspace.sessions.request_stop("cron-chat") is True
+    if stop_via != "console":
+        run = workspace.sessions.active_run("cron-chat")
+        for sender in ("bob", "alice"):
+            request = AgentRequest(
+                session_id="conversation",
+                user_id="alice",
+                channel="telegram",
+                acl_sender_id=sender,
+                channel_meta={"_sdk_sender_id": sender},
+            )
+            envelope = SessionInput.from_request("cron-chat", request)
+            envelope.intent = "stop"
+            envelope.expected_run_id = run.run_id
+            receipt, _ = await workspace.sessions.admit(
+                RunRequest(
+                    request,
+                    None,
+                    workspace,
+                    "telegram",
+                    envelope=envelope,
+                ),
+            )
+            if sender == "bob":
+                assert receipt.reason == "run_control_denied"
+                assert not run.stopping
+            else:
+                assert receipt.disposition == "stopped"
+    else:
+        assert await workspace.sessions.request_stop("cron-chat") is True
 
     with pytest.raises(asyncio.CancelledError):
         await execution

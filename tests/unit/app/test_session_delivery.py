@@ -659,7 +659,12 @@ async def test_stale_native_stop_at_capacity_cannot_stop_the_next_run():
         yield DONE
 
     async def submit(chat, text, target=None):
-        envelope = user_input(chat, text, ("stop-event",) if target else ())
+        envelope = user_input(
+            "origin" if target else chat,
+            text,
+            ("stop-event",) if target else (),
+        )
+        envelope.session_id = chat
         envelope.source = envelope.source.model_copy(update={"channel": "im"})
         if target:
             envelope.intent = "stop"
@@ -671,7 +676,7 @@ async def test_stale_native_stop_at_capacity_cannot_stop_the_next_run():
 
     try:
         await submit("other", "busy")
-        rejected = await submit("chat", "/stop", "finished-run")
+        rejected = await submit("unresolved", "/stop", "finished-run")
         release.set()
         assert await sessions.wait_all_done(1)
         release.clear()

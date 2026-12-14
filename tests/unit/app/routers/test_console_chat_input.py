@@ -16,6 +16,7 @@ from httpx import ASGITransport, AsyncClient, HTTPStatusError
 from qwenpaw.app.chats import api as chats_api
 from qwenpaw.app.chats.api import get_chat
 from qwenpaw.app.chats.manager import ChatManager
+from qwenpaw.app.chats.models import SessionSource
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.routers import console
 from qwenpaw.app.sessions import SessionRegistry
@@ -25,15 +26,26 @@ from tests.unit.runtime.steering_support import read_at_sdk_boundary
 from qwenpaw.runtime.console_turn_state import CLIENT_ID
 from qwenpaw.runtime.steering_history import authored_corrections
 
-from qwenpaw.schemas import Event, RunStatus
+from qwenpaw.schemas import AgentResponse, Event, RunStatus
 
 DONE = Event(object="response", status=RunStatus.Completed)
 
 
 @asynccontextmanager
-async def console_chat(tmp_path, monkeypatch, stream, cancel_tools=None):
+async def console_chat(
+    tmp_path,
+    monkeypatch,
+    stream,
+    cancel_tools=None,
+    source=SessionSource.chat,
+):
     manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))
-    chat = await manager.get_or_create_chat("chat", "user", "console")
+    chat = await manager.get_or_create_chat(
+        "chat",
+        "user",
+        "console",
+        source=source,
+    )
     channel = SimpleNamespace(channel="console", stream_one=stream)
     workspace = SimpleNamespace(
         agent_id="test",
@@ -92,11 +104,20 @@ async def submit(client, chat_id, text, input_id, **options):
     return response.json()
 
 
-@pytest.mark.parametrize("next_level", ["off", "STRICT", None])
+@pytest.mark.parametrize(
+    ("next_level", "source"),
+    [
+        ("off", SessionSource.chat),
+        ("STRICT", SessionSource.chat),
+        (None, SessionSource.chat),
+        ("off", SessionSource.subagent),
+    ],
+)
 async def test_console_steering_preserves_run_approval(
     tmp_path,
     monkeypatch,
     next_level,
+    source,
 ):
     finish = asyncio.Event()
     executed = []
@@ -106,7 +127,7 @@ async def test_console_steering_preserves_run_approval(
         await finish.wait()
         yield DONE
 
-    async with console_chat(tmp_path, monkeypatch, stream) as (
+    async with console_chat(tmp_path, monkeypatch, stream, source=source) as (
         client,
         workspace,
         chat,
@@ -658,7 +679,8 @@ async def test_pause_parks_waiting_inputs_without_stopping_the_current_reply(
         workspace,
         chat,
     ):
-        pause = f"/console/chat/queue/{chat.id}/pause"
+        queue = f"/console/chat/queue/{chat.id}"
+        pause = f"{queue}/pause"
         inputs = f"/console/chat/input/{chat.id}"
         sessions = workspace.sessions
         assert (await client.post(pause)).json() == []
@@ -666,7 +688,27 @@ async def test_pause_parks_waiting_inputs_without_stopping_the_current_reply(
         run = sessions.active_run(chat.id)
         input_id = "provider/price"
         resume = f"/console/chat/queue/{chat.id}/resume"
-        auto = await submit(client, chat.id, "price", input_id)
+        auto = await submit(
+            client,
+            chat.id,
+            "price",
+            input_id,
+            input=[
+                {
+                    "role": "user",
+                    "metadata": {"private": "never project"},
+                    "content": [
+                        {"type": "text", "text": "price"},
+                        {"type": "image", "image_url": "/chart.png"},
+                        {
+                            "type": "file",
+                            "file_url": "/bill.pdf",
+                            "file_name": "bill.pdf",
+                        },
+                    ],
+                },
+            ],
+        )
         assert auto["disposition"] == "steer_accepted"
         await submit(
             client,
@@ -683,6 +725,15 @@ async def test_pause_parks_waiting_inputs_without_stopping_the_current_reply(
             expected_run_id=run.run_id,
         )
 
+        rows = (await client.get(queue)).json()
+        assert [row["input_id"] for row in rows] == [input_id, "delivery"]
+        assert rows[0]["text"] == "price"
+        assert "never project" not in json.dumps(rows)
+        assert rows[0]["attachments"] == [
+            {"url": "/chart.png", "type": "image/*", "name": None},
+            {"url": "/bill.pdf", "type": None, "name": "bill.pdf"},
+        ]
+        assert rows[0]["status"] == "pending"
         assert (await client.post(pause)).json() == [input_id, "delivery"]
         reading = await reasoning_boundary(run)
         pinned = await client.get(f"{inputs}/pinned")
@@ -701,11 +752,30 @@ async def test_pause_parks_waiting_inputs_without_stopping_the_current_reply(
         assert await sessions.wait_all_done(2)
         assert executed == ["compare"]
         assert (await client.post(pause)).json() == [input_id, "delivery"]
+        # A different browser saw only the second row. Its Resume must
+        # not release either row until the user sees the actual queue.
+        stale = await client.post(
+            resume,
+            params={"input_id": "delivery"},
+            json=["delivery"],
+        )
+        assert stale.status_code == 412
+        assert not sessions.active_run(chat.id)
+        rows = (await client.get(queue)).json()
+        assert [(row["input_id"], row["status"]) for row in rows] == [
+            (input_id, "paused"),
+            ("delivery", "paused"),
+        ]
         assert (
-            await client.post(resume, params={"input_id": input_id})
+            await client.post(
+                resume,
+                params={"input_id": input_id},
+                json=[input_id, "delivery"],
+            )
         ).status_code == 200
         assert await sessions.wait_all_done(2)
         assert executed == ["compare", "price", "delivery"]
+        assert (await client.get(queue)).json() == []
         assert (await client.post(pause)).json() == []
 
 
@@ -1221,8 +1291,8 @@ async def test_console_receives_authored_steering_while_the_run_is_active(
 
 
 @asynccontextmanager
-async def recorded_console_chat(tmp_path, monkeypatch):
-    from qwenpaw.app.chats.transcript import TranscriptStore
+async def recorded_console_chat(tmp_path, monkeypatch, initial_id="first"):
+    from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
     from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
     from qwenpaw.runtime.envelope import Envelope
 
@@ -1235,7 +1305,7 @@ async def recorded_console_chat(tmp_path, monkeypatch):
         finally:
             await request._run_inbox.close("turn_finished")
 
-    store = TranscriptStore(tmp_path / "session.db")
+    store = TranscriptCatalog(tmp_path)
     try:
         async with console_chat(tmp_path, monkeypatch, stream) as (
             client,
@@ -1243,7 +1313,7 @@ async def recorded_console_chat(tmp_path, monkeypatch):
             chat,
         ):
             workspace.transcript_store = store
-            await submit(client, chat.id, "inspect login", "first")
+            await submit(client, chat.id, "inspect login", initial_id)
             run = workspace.sessions.active_run(chat.id)
             control = run.inbox
             control.recorder = TranscriptRecorder(
@@ -1270,6 +1340,45 @@ def exact_input(control, input_id, text):
         "client_message_id": input_id,
         "content": [{"type": "text", "text": text}],
     }
+
+
+async def test_applied_input_cannot_enter_another_turn_after_restart(
+    tmp_path,
+    monkeypatch,
+):
+    async with recorded_console_chat(tmp_path, monkeypatch) as (
+        client,
+        workspace,
+        chat,
+        control,
+        gate,
+    ):
+        await submit(client, chat.id, "keep the API", "edit")
+        applied = [m async for m in read_at_sdk_boundary(control)]
+        assert [m.content[0].text for m in applied] == ["keep the API"]
+        await control.recorder.observe(
+            AgentResponse(status=RunStatus.Completed),
+        )
+        gate.set()
+        assert await workspace.sessions.wait_all_done(2)
+
+    async with recorded_console_chat(tmp_path, monkeypatch, "second") as (
+        client,
+        _,
+        chat,
+        control,
+        _,
+    ):
+        for text in ("keep the API", "different"):
+            with pytest.raises(HTTPStatusError) as conflict:
+                await submit(client, chat.id, text, "edit")
+            assert conflict.value.response.status_code == 409
+            assert conflict.value.response.json() == {
+                "detail": "idempotency_conflict",
+            }
+        await submit(client, chat.id, "run tests", "fresh")
+        applied = [m async for m in read_at_sdk_boundary(control)]
+        assert [m.content[0].text for m in applied] == ["run tests"]
 
 
 @pytest.mark.parametrize("exact_first", [True, False])

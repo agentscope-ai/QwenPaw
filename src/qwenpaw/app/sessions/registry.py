@@ -11,9 +11,10 @@ from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from itertools import count
+from typing import NamedTuple
 from weakref import WeakValueDictionary
 
-from ...utils.io_utils import run_async_to_completion
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...tool_calls._context import CancelReason
 from ..._session_request import session_storage_identity
 from ...runtime.session_input import InputReceipt, InputSource, SessionInput
@@ -52,6 +53,14 @@ async def _release_routes(discarded):
 
 class RunUnavailableError(ValueError):
     """The conversation was removed or is being deleted."""
+
+
+class _RetainedReplay(NamedTuple):
+    """Keep the output addressable without retaining the task or request."""
+
+    run_id: str
+    events: RunEventStream
+    timer: asyncio.TimerHandle
 
 
 class SessionRegistry:
@@ -339,7 +348,7 @@ class SessionRegistry:
             outcome = run.outcome or "cancelled"
         run.close(outcome)
         if run.used_route and session.chat_id not in self._closing_chats:
-            self._retain_replay(session.chat_id, run.events)
+            self._retain_replay(session.chat_id, run)
         if run.request.receipt is not None:
             self._archive_receipt(run.request.envelope)
         work, run.successor = run.successor, None
@@ -373,19 +382,44 @@ class SessionRegistry:
             self._sessions.pop(session.chat_id, None)
         session.idle.set_result(None)
 
-    async def admit(self, work: RunRequest, subscribe=False, start_only=False):
-        """Publish an input receipt only after its admission is complete."""
+    async def _console_input_conflicts(self, work: RunRequest) -> bool:
+        """Keep settled steer IDs reserved after the in-memory retry window."""
         envelope = work.envelope
+        store = getattr(work.owner, "transcript_store", None)
+        stored = None
+        if store is not None and self.input_receipt(envelope) is None:
+            stored = await run_sync_io(
+                store.find_steer,
+                session_id=work.payload.session_id,
+                user_id=work.payload.user_id,
+                channel=work.channel_id,
+                client_message_id=envelope.input_id,
+            )
         run = self.active_run(envelope.session_id)
         if (
             run
             and run.inbox
-            and envelope.source.channel == "console"
             and run.inbox.recording_input_id == envelope.input_id
         ):
             # Only a retry of the exact input waits for its durable write.
             async with run.inbox.lock:
                 pass
+        # A live receipt can verify the full submission, including approval
+        # and intent. A transcript alone only proves the ID was used.
+        return stored is not None and self.input_receipt(envelope) is None
+
+    async def admit(self, work: RunRequest, subscribe=False, start_only=False):
+        """Publish an input receipt only after its admission is complete."""
+        envelope = work.envelope
+        if (
+            not start_only
+            and work.channel_id == envelope.source.channel == "console"
+            and await self._console_input_conflicts(work)
+        ):
+            return (
+                InputReceipt.for_input(envelope, "idempotency_conflict"),
+                None,
+            )
         run = self.active_run(envelope.session_id)
         session = self._sessions.get(envelope.session_id)
         settled = session.take_settled_inputs() if session else []
@@ -631,6 +665,18 @@ class SessionRegistry:
             self._sessions.pop(chat.id)
         return receipt, accepted
 
+    def console_queue(self, chat):
+        """Return the editable inputs addressable by this chat's principal."""
+        session = self._sessions.get(chat.id)
+        if not session or chat.id in self._closing_chats:
+            return []
+        return [
+            item
+            for item in session.console_inputs()
+            if self.console_receipt(chat, item.receipt.input_id)
+            is item.receipt
+        ]
+
     def pause_console_queue(self, chat_id):
         session = self._sessions.get(chat_id)
         if not session:
@@ -647,6 +693,7 @@ class SessionRegistry:
         owner,
         prepare,
         only_selected=False,
+        expected_ids=None,
     ):
         """Release paused follow-ups in order, behind any current reply."""
         receipt = self.console_receipt(chat, input_id)
@@ -673,6 +720,11 @@ class SessionRegistry:
         paused = (
             [selected] if only_selected else session.paused_console_inputs()
         )
+        # Compare and release on the same event-loop turn, before any launch.
+        if expected_ids is not None and expected_ids != [
+            item.receipt.input_id for item in paused
+        ]:
+            return receipt, "queue_changed"
         work = [self._prepare_paused_input(item, prepare) for item in paused]
         if not run:
             head = work.pop(0)
@@ -995,35 +1047,42 @@ class SessionRegistry:
     def _forget_replay(self, chat_id):
         entry = self._completed_streams.pop(chat_id, None)
         if entry is not None:
-            entry[1].cancel()
+            entry.timer.cancel()
 
-    def _retain_replay(self, chat_id, events):
+    def _retain_replay(self, chat_id, run):
         """Keep recent terminal output available to reconnecting clients."""
         self._forget_replay(chat_id)
-        if events.replay is None or self._reconnect_grace_seconds == 0:
+        if run.events.replay is None or self._reconnect_grace_seconds == 0:
             return
         timer = asyncio.get_running_loop().call_later(
             self._reconnect_grace_seconds,
             self._forget_replay,
             chat_id,
         )
-        self._completed_streams[chat_id] = events, timer
+        self._completed_streams[chat_id] = _RetainedReplay(
+            run.run_id,
+            run.events,
+            timer,
+        )
         if len(self._completed_streams) > self._completed_run_max:
             self._forget_replay(next(iter(self._completed_streams)))
 
-    def _output(self, chat_id):
-        run = self.active_run(chat_id)
-        if run:
-            return run.events if run.events.replay is not None else None
-        entry = self._completed_streams.get(chat_id)
-        return entry[0] if entry else None
+    def _output(self, chat_id, expected_run_id=None):
+        source = self.active_run(chat_id) or self._completed_streams.get(
+            chat_id,
+        )
+        if source is None or source.events.replay is None:
+            return None
+        if expected_run_id is not None and source.run_id != expected_run_id:
+            return None
+        return source.events
 
     async def attach(self, run_key):
         events = self._output(run_key)
         return events.subscribe(replay_end=True) if events else None
 
-    async def attach_materialized(self, run_key):
-        events = self._output(run_key)
+    async def attach_materialized(self, run_key, expected_run_id=None):
+        events = self._output(run_key, expected_run_id)
         return await events.attach_materialized() if events else None
 
     async def detach_subscriber(self, run_key, queue):

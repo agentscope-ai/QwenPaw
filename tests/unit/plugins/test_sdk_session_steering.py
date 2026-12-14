@@ -731,6 +731,7 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
         ("switch to dinner", None),
         ("/interrupt switch to dinner", None),
         ("/stop", None),
+        pytest.param("/stop", "other_chat", id="stop-by-session-address"),
         pytest.param("/stop", "queued", id="stop-keeps-queued-work"),
         pytest.param("switch to dinner", "replace", id="replace-reservation"),
     ],
@@ -787,7 +788,7 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
             try:
                 first = await submit("stock price", "a")
                 await entered.wait()
-                if scenario:
+                if scenario in ("queued", "replace"):
                     queued = await submit("/queue send report", "d")
                     assert queued.disposition == "followup_queued"
                 if scenario == "queued":
@@ -805,10 +806,39 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
                     )
                     other = await admissions.get()
                     assert other.disposition == "followup_queued"
-                await host.receive_channel(
-                    CHANNEL,
-                    incoming(busy_message, "b"),
-                )
+                if scenario == "other_chat":
+                    target = await workspace.chat_manager.get_chat(
+                        first.session_id,
+                    )
+                    command = f"/stop session={target.session_id}"
+                    await host.receive_channel(
+                        CHANNEL,
+                        replace(
+                            incoming(
+                                command,
+                                "wrong-owner",
+                                sender="bob",
+                                acl="bob",
+                            ),
+                            session_id="another-session",
+                        ),
+                    )
+                    denied = await admissions.get()
+                    assert denied.disposition == "rejected"
+                    assert not cancelled.is_set()
+                    await host.receive_channel(
+                        CHANNEL,
+                        replace(
+                            incoming(command, "b"),
+                            session_id="another-session",
+                            reply_to="command-origin",
+                        ),
+                    )
+                else:
+                    await host.receive_channel(
+                        CHANNEL,
+                        incoming(busy_message, "b"),
+                    )
                 await cancelled.wait()
                 assert tool_runs == [first.run_id]
                 assert len(plugin.storage.read_json("requests.json")) == 1
@@ -875,6 +905,11 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
                 assert starts == [first.run_id]
                 assert not answers
                 assert "Task Stopped" in sent
+                if scenario == "other_chat":
+                    assert {
+                        "text": "Task Stopped",
+                        "target": "command-origin",
+                    } in plugin.storage.read_json("sent.json", [])
             elif scenario == "replace":
                 assert starts == [
                     first.run_id,
@@ -995,7 +1030,7 @@ async def test_late_tool_result_keeps_original_run_ownership(
     callbacks = {}
     model_inputs = []
     finished = asyncio.Event()
-    lookup_started = asyncio.Event()
+    third_started = asyncio.Event()
     monkeypatch.setattr(
         "qwenpaw.tool_calls._coordinator._COMPLETED_CACHE_MAX",
         1,
@@ -1044,8 +1079,11 @@ async def test_late_tool_result_keeps_original_run_ownership(
             if first_outcome == "cancelled":
                 await release_old.wait()
             return ContentBlock(text="A finished")
+        if index == 4:
+            third_started.set()
+            if first_outcome == "completed":
+                return ContentBlock(text="C finished")
         if index in (4, 5):
-            lookup_started.set()
             listing = index == 4
             arguments = (
                 {}
@@ -1182,10 +1220,16 @@ async def test_late_tool_result_keeps_original_run_ownership(
             assert "LATE_RESULT_FROM_A" not in str(history.messages)
             assert "LATE_RESULT_FROM_A" not in str(snapshot.state)
             assert coordinator.get("sales-0", first.run_id) is None
-            async with asyncio.timeout(5):
-                await host.receive_channel(CHANNEL, incoming("Run C", "c"))
-                await lookup_started.wait()
-                assert await workspace.sessions.wait_all_done(5)
+        async with asyncio.timeout(5):
+            await host.receive_channel(CHANNEL, incoming("Run C", "c"))
+            await third_started.wait()
+            assert await workspace.sessions.wait_all_done(5)
+        if first_outcome == "completed":
+            texts = model_inputs[4]["texts"]
+            assert texts.index("LATE_RESULT_FROM_A") < texts.index(
+                "B finished",
+            )
+        else:
             assert "LATE_RESULT_FROM_A" not in str(model_inputs[4:6])
             listings = dict(model_inputs[5]["results"])
             assert first.run_id in listings["list-background"]

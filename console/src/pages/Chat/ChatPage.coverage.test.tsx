@@ -237,6 +237,7 @@ vi.mock("@/api/modules/chat", () => ({
     filePreviewUrl: mockFilePreviewUrl,
     getChatStatus: mockGetChatStatus,
     submitChatInput: mockSubmitChatInput,
+    getChatQueue: vi.fn(async () => []),
     getInputReceipts: vi.fn(async (_chatId: string, ids: string[]) =>
       ids.map(() => ({ disposition: "steer_accepted", status: "pending" })),
     ),
@@ -692,6 +693,7 @@ describe("ChatPage coverage", () => {
     mockGetChatStatus.mockReset();
     mockGetChatStatus.mockResolvedValue({ status: "idle" });
     mockSubmitChatInput.mockReset();
+    vi.mocked(chatApi.getChatQueue).mockReset();
     vi.mocked(chatApi.getInputReceipts).mockReset();
     vi.mocked(chatApi.pauseChatQueue).mockReset();
     vi.mocked(chatApi.resumeChatQueue).mockReset();
@@ -1584,6 +1586,41 @@ describe("ChatPage coverage", () => {
       expect(mockRuntimeResume).toHaveBeenCalledTimes(1);
     });
     setIntervalSpy.mockRestore();
+  });
+
+  it("reconnects to the observed run and refreshes when the queue advances", async () => {
+    mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "first" });
+    mockRuntimeGetActiveRun.mockResolvedValue(null);
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await waitFor(() => expect(mockRuntimeResume).toHaveBeenCalledOnce());
+
+    // The first reply finished while its subscription was in transit.
+    mockGetChatStatus.mockResolvedValue({
+      status: "running",
+      run_id: "second",
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(""));
+    await act(async () => {
+      await capturedOptions.api.reconnect({
+        chatSessionId: "test-session",
+        signal: new AbortController().signal,
+      });
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("expected_run_id=first"),
+      expect.objectContaining({ method: "POST" }),
+    );
+    await waitFor(() =>
+      expect(mockRuntimeResume).toHaveBeenLastCalledWith({
+        sessionId: "test-session",
+        runId: "second",
+        source: "direct",
+      }),
+    );
   });
 
   it("retries polling after an SDK reconnect request fails", async () => {
@@ -4067,7 +4104,7 @@ describe("ChatPage coverage", () => {
     expect(useMessageQueueStore.getState().getQueue(chatId)).toEqual([]);
   });
 
-  it("queues an input locally while a subagent chat is running", async () => {
+  it("submits a supplement to the running subagent chat", async () => {
     const chatId = "11111111-1111-4111-8111-111111111113";
     vi.mocked(sessionApi.getSessionIdentity).mockReturnValue({
       sdkSessionId: chatId,
@@ -4081,6 +4118,10 @@ describe("ChatPage coverage", () => {
       status: "running",
       run_id: "child-run",
     });
+    mockSubmitChatInput.mockResolvedValue({
+      disposition: "steer_accepted",
+      status: "pending",
+    });
     renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
     await screen.findByTestId("chat-ui");
     await act(async () => {
@@ -4091,10 +4132,16 @@ describe("ChatPage coverage", () => {
     const [item] = useMessageQueueStore.getState().getQueue(chatId);
     expect(item).toMatchObject({
       text: "check the logs too",
-      status: "pending",
+      status: "sending",
+      hostInput: "pending",
     });
-    expect(item.hostInput).toBeUndefined();
-    expect(mockSubmitChatInput).not.toHaveBeenCalled();
+    expect(mockSubmitChatInput).toHaveBeenCalledWith(
+      chatId,
+      item.clientMessageId,
+      [{ type: "text", text: "check the logs too" }],
+      "default",
+      expect.objectContaining({ intent: "auto", duringRunId: "child-run" }),
+    );
   });
 
   it("keeps IM supplements and edited drafts on their original channel", async () => {
@@ -4388,6 +4435,55 @@ describe("ChatPage coverage", () => {
     expect(mockSubmitChatInput).not.toHaveBeenCalled();
   });
 
+  it("keeps rich input together from Ctrl+Enter through background delivery", async () => {
+    const chatId = "75590000-0000-4000-8000-00000000000f";
+    mockHoldOwnershipLock.mockResolvedValue(undefined);
+    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
+    await screen.findByTestId("chat-ui");
+    const textarea = mountSender();
+    const quote = { messageId: "prior", text: "first\nsecond" };
+    const mentions = [{ value: "reviewer", type: "user" }];
+    let admission: Promise<unknown>;
+    textarea.addEventListener("keydown", () => {
+      admission = capturedOptions.sender.beforeSubmit({
+        query: "@reviewer check",
+        quote,
+        mentions,
+        images: [{ url: "chart.png" }],
+        fileList: [{ uid: "f", name: "notes.txt", url: "notes.txt" }],
+      });
+    });
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+      expect(await admission).toEqual({ proceed: false, clear: true });
+    });
+    expect(mockSubmitChatInput).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockImplementation(async () =>
+      Response.json({ status: "idle", messages: [] }),
+    );
+    await act(async () => startBackgroundQueue(chatId, "test-session", chatId));
+    const posts = vi
+      .mocked(fetch)
+      .mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith("/console/chat") && init?.method === "POST",
+      );
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
+      quote,
+      mentions,
+      input: [
+        {
+          content: [
+            { text: "@reviewer check\n\n> first\n> second" },
+            { type: "file", file_url: "notes.txt" },
+            { type: "image", image_url: "chart.png" },
+          ],
+        },
+      ],
+    });
+  });
+
   it.each(["plugin", "composer", "biz_params"])(
     "preserves %s request options when a busy chat drains",
     async (source) => {
@@ -4465,9 +4561,16 @@ describe("ChatPage coverage", () => {
   it("submits an edited queue draft through the SDK when a plugin transforms requests", async () => {
     const chatId = "75590000-0000-4000-8000-00000000000c";
     const store = useMessageQueueStore.getState();
-    const original = store.enqueue(chatId, { text: "original" })!;
+    const original = store.enqueue(chatId, {
+      text: "original",
+      images: [{ url: "remove.png" }, { url: "keep.png" }],
+      quote: { messageId: "prior", text: "context" },
+    })!;
     store.setItemStatus(chatId, original.id, "draft");
-    store.editDraft(chatId, original.id, () => ({ text: "revised" }));
+    store.editDraft(chatId, original.id, (draft) => ({
+      text: "revised",
+      attachments: draft.attachments?.slice(1),
+    }));
     chatExtensions.addRequestPayloadTransform("test-plugin", {
       id: "prompt",
       transform: ({ payload }) => ({
@@ -4490,7 +4593,13 @@ describe("ChatPage coverage", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(store.getQueue(chatId)).toEqual([]));
     expect(mockRuntimeSubmit).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ query: "revised" }),
+      expect.objectContaining({
+        query: "revised\n\n> context",
+        fileList: [expect.objectContaining({ url: "keep.png" })],
+        biz_params: expect.objectContaining({
+          quote: { messageId: "prior", text: "context" },
+        }),
+      }),
       expect.objectContaining({
         source: "host-queue",
         clientRequestId: expect.any(String),
@@ -4623,6 +4732,53 @@ describe("ChatPage coverage", () => {
     });
     expect(next).toMatchObject({ proceed: true, query: "new question" });
     expect(mockSubmitChatInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("discovers paused inputs on a fresh browser and resumes exactly the displayed rows", async () => {
+    const chatId = "75590000-0000-4000-8000-000000000002";
+    renderQueuePanel = true;
+    const rows = ["report", "email"].map((text) => ({
+      input_id: text,
+      text,
+      status: "paused" as const,
+      attachments: [],
+      received_at: "2026-01-01T00:00:00Z",
+    }));
+    const { ApiError } = await import("@/api/request");
+    vi.mocked(chatApi.getChatQueue)
+      .mockResolvedValueOnce(rows.slice(1))
+      .mockResolvedValue(rows);
+    vi.mocked(chatApi.resumeChatQueue).mockRejectedValueOnce(
+      new ApiError(412, "queue_changed"),
+    );
+    vi.mocked(chatApi.getInputReceipts).mockImplementation(async (_, ids) =>
+      ids.map(() => ({ status: "paused", disposition: "followup_queued" })),
+    );
+    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
+    const resume = await screen.findByRole("button", { name: "Resume queue" });
+    expect(screen.getByText("email")).toBeVisible();
+    expect(screen.queryByText("report")).toBeNull();
+    await act(async () => fireEvent.click(resume));
+    expect(chatApi.resumeChatQueue).toHaveBeenCalledExactlyOnceWith(
+      chatId,
+      "email",
+      "default",
+      "queue",
+      ["email"],
+    );
+    expect(screen.getByText("report")).toBeVisible();
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "Resume queue" })),
+    );
+    expect(chatApi.resumeChatQueue).toHaveBeenNthCalledWith(
+      2,
+      chatId,
+      "report",
+      "default",
+      "queue",
+      ["report", "email"],
+    );
   });
 
   it("sends only the selected paused input despite a late status read", async () => {
@@ -5307,6 +5463,7 @@ describe("ChatPage coverage", () => {
       first.clientMessageId,
       "default",
       "queue",
+      [first.clientMessageId, second.clientMessageId],
     );
     const phase = (id: string) =>
       useMessageQueueStore
@@ -5339,6 +5496,7 @@ describe("ChatPage coverage", () => {
       second.clientMessageId,
       "default",
       "queue",
+      [second.clientMessageId],
     );
     expect(phase(second.id)).toBe("pending");
     expect(
@@ -5464,6 +5622,7 @@ describe("ChatPage coverage", () => {
           expect.any(String),
           "default",
           "next",
+          undefined,
         );
         expect(store.getDispatchQueue(chatId)).toEqual([]);
       } finally {

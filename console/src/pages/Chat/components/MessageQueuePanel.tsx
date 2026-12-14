@@ -19,6 +19,8 @@ import {
   isQueuePaused,
   type QueueAttachment,
   hasQueueItemContent,
+  isComposerTextDraft,
+  queueAttachments,
   type QueueItem,
   type QueueRunState,
 } from "../../../stores/messageQueueStore";
@@ -293,10 +295,10 @@ export default function MessageQueuePanel({
         const draggable =
           !isEditing && !item.hostInput && item.status !== "sending";
         const uploading = uploadingDraftIds.has(item.id);
+        const attachments = queueAttachments(item);
         const emptyDraft = isDraft && !hasQueueItemContent(item);
         const editInQueue =
-          !item.hostInput &&
-          Boolean(isDraft || item.retryCount || item.attachments?.length);
+          !item.hostInput && (isDraft || !isComposerTextDraft(item));
         const sendLabel = t(
           item.status === "draft" ? "chat.composer.send" : "chat.queue.sendNow",
         );
@@ -386,6 +388,19 @@ export default function MessageQueuePanel({
             )}
 
             {/* Content: editing or display */}
+            {item.quote && (
+              <span
+                title={item.quote.text}
+                style={{
+                  maxWidth: "30%",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                “{item.quote.text}”
+              </span>
+            )}
             {isEditing ? (
               <Input.TextArea
                 data-queue-editor
@@ -444,7 +459,7 @@ export default function MessageQueuePanel({
             )}
 
             {/* Attachment previews */}
-            {(item.attachments?.length || 0) > 0 && (
+            {(attachments?.length || 0) > 0 && (
               <span
                 style={{
                   display: "inline-flex",
@@ -454,7 +469,7 @@ export default function MessageQueuePanel({
                   overflowX: "auto",
                 }}
               >
-                {item.attachments!.map((att, ai) => {
+                {attachments!.map((att, ai) => {
                   const isImage = att.type?.startsWith("image/");
                   return (
                     <Tooltip
