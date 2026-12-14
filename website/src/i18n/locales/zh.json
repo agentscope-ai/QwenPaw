@@ -30,9 +30,9 @@
     "titleleft": "欢迎使用你的",
     "titleright": "专业AI助手",
     "slogan": "懂你所需，伴你左右",
-    "sub": "v2.3.0：新增 Advisor Mode、Code Mode 和 Piccolo 本地决策模型。",
-    "sub1": "Channel 插件化重构，记忆支持图片和标签。",
-    "releaseNote": "QwenPaw v2.3.0 已发布",
+    "sub": "用手机 Web App 接着电脑上的话题聊，也能随时处理待审批的请求。",
+    "sub1": "从历史轮次开启会话分支，或在 Linux 上使用 QwenPaw 桌面端。",
+    "releaseNote": "QwenPaw v2.3.1 发布说明",
     "cta": "查看文档",
     "quickStart": "快速开始",
     "quickTry": "快速体验"
