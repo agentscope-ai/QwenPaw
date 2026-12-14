@@ -34,7 +34,8 @@ wrapper, in UTF-8 bytes; a response that cannot fit is not injected.
 
 `context_assembly.sections` defines the included families and their order. Each
 family can appear once, with a limit of 1–8; Experience is limited to 1–2. An empty
-list requests no context. The default server allows a total section limit of 8;
+list skips the automatic Prepare request entirely. Explicit `prepare_context`
+calls still reach the server. The default server allows a total section limit of 8;
 a server may configure a different total, which it validates. The plugin accepts
 per-family limits without imposing the default server's total. Optional `show`
 fields are `recall_rank` and `confidence`, each at most once. The output format is
@@ -81,6 +82,10 @@ distribution, or Handoff activation/continuation. Generic Handoff content access
 does not execute those lifecycle operations.
 
 ## Quick Start
+
+Use the matching QwenPaw source checkout or a build that meets both
+[host requirements](#requirements). Installing the plugin alone does not add
+reload support to an older host.
 
 ### 1. Start a PowerContext server
 
@@ -203,8 +208,10 @@ Scope errors are reported without automatic retries. After correcting the
 configuration or repairing the server-side Scope/access, reload the Agent to
 create a fresh manager and retry binding, even if the QwenPaw configuration is
 unchanged. Healthy managers and managers still retrying a transient failure are
-reused on reload. Closing the manager cancels pending retries. Recovery
-enables future turns; turns skipped during the outage are not backfilled.
+reused on reload. Closing the manager cancels and waits for the initial Scope
+lookup and any pending retry. If client cleanup fails, the manager reports
+failure and keeps the client for another close attempt. Recovery enables
+future turns; turns skipped during the outage are not backfilled.
 
 Default Scope creation and replay of the creation request require
 `server.admin`. Reading an explicit Scope requires `scope.read`; remembering
@@ -225,7 +232,11 @@ server URL, token, and server availability in the QwenPaw logs.
 ## Requirements
 
 - A reachable PowerContext server; v1.6.2 is recommended for new databases.
-- QwenPaw with memory-backend plugin support.
+- QwenPaw 2.3.1 or later **with** the `BaseMemoryManager.can_reuse_on_reload`
+  hook. The host must consult this hook to replace a manager after a terminal
+  Scope failure. QwenPaw checks beta builds against their target release, so
+  the plugin also checks for the hook before registration. For example,
+  2.3.1b3 passes the version check but lacks the hook.
 - The Python packages in `requirements.txt`; the plugin installer installs
   these automatically.
 
@@ -241,7 +252,7 @@ qwenpaw plugin install plugins/memory/powercontext --force
 All 15 real HTTP tests passed against the published
 [PowerContext v1.6.2 package](https://pypi.org/project/powercontext/1.6.2/), using
 a fresh, isolated SQLite database with authentication and inference models
-disabled. The 258 non-integration plugin tests and six host memory-backend
+disabled. The 265 non-integration plugin tests and six host memory-backend
 contract tests also passed. This verifies adapter compatibility with a new
 server database, not migration of an existing database.
 

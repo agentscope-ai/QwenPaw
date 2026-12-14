@@ -488,6 +488,29 @@ async def test_client_rejects_invalid_request_fields_before_network_io():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["remember", "search"])
+async def test_atomic_memory_requires_completed_response(operation):
+    client = PowerContextMemoryClient(
+        PowerContextConfig("http://pc", scope_id="agent:test"),
+    )
+    await client._http.aclose()
+    client._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(202, json={"hits": []}),
+        ),
+        base_url="http://pc",
+    )
+    try:
+        with pytest.raises(PowerContextProtocolError, match="HTTP status"):
+            if operation == "remember":
+                await client.remember(kind="fact", text="memory")
+            else:
+                await client.search(query="memory")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_client_rejects_success_response_without_hits():
     client = PowerContextMemoryClient(
         PowerContextConfig("http://pc", scope_id="agent:test"),

@@ -7,6 +7,7 @@ the live PowerContext service are outside this controlled lifecycle check.
 """
 
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 from agentscope.message import ToolResultState
@@ -16,10 +17,24 @@ from plugins.memory.powercontext.backend.config import PowerContextMemoryConfig
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.config.config import AgentProfileConfig
+from qwenpaw.memory import BaseMemoryManager
 
 # pylint: disable-next=unused-import
 from .test_scope_recovery import fault_server  # noqa: F401
 from .test_scope_recovery import wait_until
+
+
+def test_registration_rejects_host_without_reload_support(
+    register_plugin_contract,
+    monkeypatch,
+):
+    # Pre-release hosts can satisfy the numeric version check before they
+    # implement the reload contract.
+    monkeypatch.delattr(BaseMemoryManager, "can_reuse_on_reload")
+    api = Mock()
+    with pytest.raises(RuntimeError, match="can_reuse_on_reload"):
+        register_plugin_contract.register(api)
+    api.register_memory_backend.assert_not_called()
 
 
 @pytest.fixture

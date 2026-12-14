@@ -29,7 +29,8 @@ PowerContext Memory 插件将 QwenPaw 连接到单独部署的
 和标记；超过预算时不注入该响应。
 
 `context_assembly.sections` 决定包含哪些类型及其顺序。每种类型只能出现一次，每个区块
-允许 1–8 条，经验区块允许 1–2 条。空列表表示不请求上下文。服务端默认要求各区块条数上限
+允许 1–8 条，经验区块允许 1–2 条。空列表会跳过自动 Prepare 请求。显式调用
+`prepare_context` 仍会访问服务端。服务端默认要求各区块条数上限
 之和不超过 8，也可配置其他总上限，最终由服务端校验。插件仅校验各类型的范围，不把服务端
 默认总上限写死。`show` 可选 `recall_rank` 和 `confidence`，每项最多出现一次。输出格式
 为 `markdown`。
@@ -70,6 +71,9 @@ Candidate。`artifact_replace` 必须使用读取时取得的 ETag，版本冲�
 不会执行这些生命周期操作。
 
 ## 快速开始
+
+请使用与插件配套的 QwenPaw 源码，或同时满足[宿主运行要求](#运行要求)的构建版本。
+单独安装插件无法为旧版宿主增加重载支持。
 
 ### 1. 启动 PowerContext 服务
 
@@ -176,7 +180,9 @@ QwenPaw 规范工作目录下的 `plugin-state/memory-powercontext/installation-
 鉴权、配置和无效作用域错误会明确报告，不会自动重试。修正配置，或在服务端修复作用域与
 访问权限后，重新加载 Agent 即会创建新管理器并重新绑定，即使 QwenPaw 配置没有变化。
 健康的管理器和仍在重试暂态故障的管理器会继续复用。
-关闭管理器会取消待执行的重试。恢复后，从后续回合开始正常工作，不会补写故障期间跳过的回合。
+关闭管理器时，会取消首次作用域查询和待执行的重试，并等待相关任务结束。如果客户端清理失败，
+管理器会报告失败并保留客户端，供下次关闭时重试。恢复后，从后续回合开始正常工作，
+不会补写故障期间跳过的回合。
 
 创建默认作用域和重放创建请求都需要 `server.admin` 权限。读取显式作用域需要
 `scope.read`，写入记忆需要 `scope.contribute`。部分 Artifact 类型的写入需要额外权限。
@@ -194,7 +200,10 @@ qwenpaw plugin list
 ## 运行要求
 
 - 可访问的 PowerContext 服务；使用新数据库时，推荐 v1.6.2 正式版。
-- QwenPaw 支持 memory backend 插件。
+- QwenPaw 版本至少为 2.3.1，且须支持 `BaseMemoryManager.can_reuse_on_reload`。
+  宿主需要在重载时调用此接口，才能替换作用域绑定已永久失败的管理器。QwenPaw 按目标
+  正式版检查测试版的版本号，因此插件在注册前也会检查此接口。例如，2.3.1b3 能通过
+  版本检查，但缺少此接口。
 - `requirements.txt` 中的 Python 包；QwenPaw 插件安装器会自动安装。
 
 ## 开发
@@ -207,7 +216,7 @@ qwenpaw plugin install plugins/memory/powercontext --force
 
 已使用正式发布的 [PowerContext v1.6.2 包](https://pypi.org/project/powercontext/1.6.2/)，
 在全新、隔离的 SQLite 数据库上通过全部 15 项真实 HTTP 测试，测试服务关闭认证且未配置
-推理模型。258 项非集成插件测试和 6 项宿主 memory-backend 契约测试也全部通过。
+推理模型。265 项非集成插件测试和 6 项宿主 memory-backend 契约测试也全部通过。
 该结果验证适配器与新建服务数据库的兼容性，不代表现有数据库迁移通过验收。
 
 其中 5 项插件测试通过受控 HTTP 故障服务运行真实的工作区记忆服务生命周期：作用域绑定

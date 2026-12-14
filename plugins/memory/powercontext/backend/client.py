@@ -538,20 +538,7 @@ class PowerContextMemoryClient:
                 "text": _validate_memory_text(text),
             },
         )
-        self._raise_for_status("memory remember", response)
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise PowerContextProtocolError(
-                operation="memory remember",
-                summary="response body is not valid JSON",
-            ) from exc
-        if not isinstance(payload, dict):
-            raise PowerContextProtocolError(
-                operation="memory remember",
-                summary="response body must be an object",
-            )
-        return payload
+        return self._json_response(response, operation="memory remember")
 
     async def search(
         self,
@@ -571,19 +558,7 @@ class PowerContextMemoryClient:
                 "limit": bound_search_limit(limit),
             },
         )
-        self._raise_for_status("memory search", response)
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise PowerContextProtocolError(
-                operation="memory search",
-                summary="response body is not valid JSON",
-            ) from exc
-        if not isinstance(payload, dict):
-            raise PowerContextProtocolError(
-                operation="memory search",
-                summary="response body must be an object",
-            )
+        payload = self._json_response(response, operation="memory search")
         hits = payload.get("hits")
         if not isinstance(hits, list):
             raise PowerContextProtocolError(

@@ -104,10 +104,17 @@ def test_removed_fallback_backend_is_ignored():
 
 
 def test_rejects_more_than_fifty_auto_results():
-    with pytest.raises(ValidationError, match="must be <= 50"):
+    with pytest.raises(ValidationError) as exc:
         PowerContextMemoryConfig(
             auto_memory_search_config={"enabled": True, "max_results": 51},
         )
+    (error,) = exc.value.errors()
+    assert error["loc"] == ("auto_memory_search_config", "max_results")
+    assert error["type"] == "less_than_equal"
+    assert error["ctx"]["le"] == 50
+    schema = PowerContextMemoryConfig.model_json_schema()
+    search = schema["$defs"]["PowerContextAutoMemorySearchConfig"]
+    assert search["properties"]["max_results"]["maximum"] == 50
 
 
 @pytest.mark.parametrize("timeout", [0.99, 60.01, float("inf"), float("nan")])

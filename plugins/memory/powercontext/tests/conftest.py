@@ -32,7 +32,7 @@ def register_plugin_contract():
         plugin = runpy.run_path(str(plugin_path))["plugin"]
     plugin.register(PluginApi(plugin_id, config={}))
     try:
-        yield
+        yield plugin
     finally:
         memory_registry.unregister_owner(plugin_id)
         release_tool_ownership_for_plugin(plugin_id)

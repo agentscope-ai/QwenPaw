@@ -115,7 +115,27 @@ def _legacy_installation_id(host_working_dir: str | Path) -> str:
     return ""
 
 
+def _network_policy(name: str, target: str = "") -> dict[str, str]:
+    policy = {"policy_name": "PowerContext" + name, "tool_type": "network"}
+    if target:
+        policy["target_param"] = target
+    return policy
+
+
 class PowerContextMemoryManager(BaseMemoryManager):
+    TOOL_POLICIES = {
+        "memory_search": _network_policy("MemorySearch", "query"),
+        "memory_remember": _network_policy("MemoryRemember"),
+        "prepare_context": _network_policy("PrepareContext", "query"),
+        "artifact_schema": _network_policy("ArtifactSchema", "family"),
+        "artifact_search": _network_policy("ArtifactSearch", "query"),
+        "artifact_list": _network_policy("ArtifactList", "family"),
+        "artifact_get": _network_policy("ArtifactGet", "artifact_id"),
+        "artifact_history": _network_policy("ArtifactHistory", "artifact_id"),
+        "artifact_create": _network_policy("ArtifactCreate", "family"),
+        "artifact_replace": _network_policy("ArtifactReplace", "artifact_id"),
+    }
+
     def __init__(self, context: MemoryBackendContext) -> None:
         super().__init__(context=context)
         self._client: PowerContextMemoryClient | None = None
@@ -123,7 +143,10 @@ class PowerContextMemoryManager(BaseMemoryManager):
         self._resolved_scope_id = ""
         self._binding_error = ""
         self._binding_terminal_failure = False
-        self._binding_client: PowerContextMemoryClient | None = None
+        # Unbound clients and failed closes stay owned but unavailable to tools.
+        self._pending_client: PowerContextMemoryClient | None = None
+        self._client_close_task: asyncio.Task[bool] | None = None
+        self._initial_scope_task: asyncio.Task[None] | None = None
         self._scope_retry_task: asyncio.Task | None = None
         self._closing = False
 
@@ -135,7 +158,8 @@ class PowerContextMemoryManager(BaseMemoryManager):
         if (
             self._closing
             or self._client
-            or self._binding_client
+            or self._pending_client
+            or self._initial_scope_task
             or self._scope_retry_task
         ):
             return
@@ -146,6 +170,20 @@ class PowerContextMemoryManager(BaseMemoryManager):
         if cfg is None or not cfg.base_url.strip():
             logger.warning("PowerContext is not configured; backend disabled")
             return
+        # Own the lookup, not the host task that called start(). A default
+        # lookup can still create a Scope after its initial GET returns 404.
+        task = asyncio.create_task(self._bind_initial_scope(cfg))
+        self._initial_scope_task = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            caller = asyncio.current_task()
+            if not self._closing or (caller and caller.cancelling()):
+                raise
+        finally:
+            self._initial_scope_task = None
+
+    async def _bind_initial_scope(self, cfg: PowerContextMemoryConfig) -> None:
         client: PowerContextMemoryClient | None = None
         try:
             scope_id = cfg.scope_id.strip()
@@ -173,7 +211,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
         except Exception as exc:
             retry = self._record_binding_failure(exc)
             if retry and client is not None and not self._closing:
-                self._binding_client = client
+                self._pending_client = client
                 self._scope_retry_task = asyncio.create_task(
                     self._retry_scope_binding(client, cfg),
                 )
@@ -181,9 +219,9 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 client = None
         finally:
             if client is not None and self._client is not client:
-                self._binding_client = client
-                if await self._close_client(client):
-                    self._binding_client = None
+                self._pending_client = client
+                if not self._closing:
+                    await self._close_pending_client()
 
     def _record_binding_failure(self, exc: Exception) -> bool:
         retry = (
@@ -235,38 +273,49 @@ class PowerContextMemoryManager(BaseMemoryManager):
                     return
                 delay = min(delay * 2, _SCOPE_RETRY_MAX_DELAY)
         finally:
-            if self._client is client or await self._close_client(client):
-                self._binding_client = None
+            if self._client is client:
+                self._pending_client = None
+            elif not self._closing:
+                await self._close_pending_client()
             self._scope_retry_task = None
 
     def _get_installation_id(self) -> str:
         return get_or_create_installation_id(self.context.host_working_dir)
 
     async def close(self) -> bool:
-        """Stop binding retries even if shared worker shutdown fails."""
+        """Finish all Scope work before releasing the manager to the host."""
         self._closing = True
-        task = self._scope_retry_task
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        # Cancellation before the task's first step cannot run its finally.
-        if self._binding_client is not None:
-            if not await self._close_client(self._binding_client):
-                return False
-            self._binding_client = None
+        for task in (self._initial_scope_task, self._scope_retry_task):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        if not await self._close_pending_client():
+            return False
         return await super().close()
 
     async def _close_backend(self) -> bool:
         """Close the remote client after shared auto-memory work stops."""
-        client, self._client = self._client, None
-        self._resolved_scope_id = ""
+        if self._client is not None:
+            self._pending_client, self._client = self._client, None
+            self._resolved_scope_id = ""
+        return await self._close_pending_client()
+
+    async def _close_pending_client(self) -> bool:
+        client = self._pending_client
         if client is None:
             return True
-        return await self._close_client(client)
+        # HTTPX marks itself closed before the transport finishes closing.
+        # Keep that operation alive even if a shutdown waiter is cancelled.
+        if self._client_close_task is None:
+            self._client_close_task = asyncio.create_task(
+                self._close_client(client),
+            )
+        return await asyncio.shield(self._client_close_task)
 
     async def _close_client(self, client: PowerContextMemoryClient) -> bool:
         try:
             await client.close()
+            self._pending_client = None
             return True
         except Exception as exc:
             logger.warning(
@@ -279,6 +328,8 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 ),
             )
             return False
+        finally:
+            self._client_close_task = None
 
     def get_memory_prompt(self) -> str:
         if self._client is None:
@@ -308,7 +359,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
         setattr(
             powercontext_memory_search,
             "_qwenpaw_policy_name",
-            "PowerContextMemorySearch",
+            self.TOOL_POLICIES["memory_search"]["policy_name"],
         )
 
         tools = [
@@ -326,8 +377,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
             setattr(
                 tool.__func__,
                 "_qwenpaw_policy_name",
-                "PowerContext"
-                + "".join(part.title() for part in tool.__name__.split("_")),
+                self.TOOL_POLICIES[tool.__name__]["policy_name"],
             )
         return [powercontext_memory_search, *tools]
 
@@ -350,6 +400,11 @@ class PowerContextMemoryManager(BaseMemoryManager):
         ):
             return None
         search_config = config.auto_memory_search_config
+        if (
+            search_config.mode == "prepare"
+            and not config.context_assembly.sections
+        ):
+            return None
         return AutoMemorySearchOptions(
             max_results=max(
                 1,

@@ -17,7 +17,7 @@ class PowerContextAutoMemorySearchConfig(BaseModel):
 
     enabled: bool = True
     mode: Literal["prepare", "memory"] = "prepare"
-    max_results: int = Field(default=3, ge=1)
+    max_results: int = Field(default=3, ge=1, le=50)
     max_context_bytes: int = Field(default=12000, ge=1024, le=32768)
 
 
@@ -73,12 +73,6 @@ class PowerContextMemoryConfig(BaseModel):
     context_assembly: PowerContextAssemblyConfig = Field(
         default_factory=PowerContextAssemblyConfig,
     )
-
-    @model_validator(mode="after")
-    def validate_search_limit(self):
-        if self.auto_memory_search_config.max_results > 50:
-            raise ValueError("PowerContext max_results must be <= 50")
-        return self
 
     @field_validator("scope_id")
     @classmethod

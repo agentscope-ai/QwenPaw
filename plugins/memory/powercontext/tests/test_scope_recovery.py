@@ -367,11 +367,15 @@ async def test_close_retries_failed_initial_binding_cleanup(
         assert await manager.close()
 
 
-async def test_close_retries_failed_unbound_connection_cleanup(
+@pytest.mark.parametrize("bound", [False, True], ids=["unbound", "bound"])
+async def test_close_retries_failed_connection_cleanup(
     tmp_path,
     scope_server,
     monkeypatch,
+    bound,
 ):
+    if bound:
+        scope_server.healthy.set()
     close = manager_module.PowerContextMemoryClient.close
     attempted_clients = []
 
@@ -389,10 +393,12 @@ async def test_close_retries_failed_unbound_connection_cleanup(
     manager = make_manager(tmp_path, scope_server)
     try:
         await manager.start()
+        assert bool(manager.list_memory_tools()) is bound
         assert not await manager.close()
         assert not scope_server.connection_closed.is_set()
         assert not manager.list_memory_tools()
         assert await manager.close()
+        assert attempted_clients[0]._http.is_closed
         await wait_until(scope_server.connection_closed.is_set)
     finally:
         monkeypatch.setattr(
@@ -402,6 +408,39 @@ async def test_close_retries_failed_unbound_connection_cleanup(
         )
         for client in attempted_clients:
             await close(client)
+        assert await manager.close()
+
+
+async def test_cancelled_close_waiter_does_not_abandon_transport(
+    tmp_path,
+    scope_server,
+    monkeypatch,
+):
+    scope_server.healthy.set()
+    manager = make_manager(tmp_path, scope_server)
+    await manager.start()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    close_transport = httpx.AsyncHTTPTransport.aclose
+
+    async def pause_transport(transport):
+        entered.set()
+        await release.wait()
+        await close_transport(transport)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "aclose", pause_transport)
+    waiter = asyncio.create_task(manager.close())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        assert await manager.close()
+        await wait_until(scope_server.connection_closed.is_set)
+    finally:
+        release.set()
+        await asyncio.gather(waiter, return_exceptions=True)
         assert await manager.close()
 
 
@@ -453,20 +492,31 @@ async def test_invalid_transport_configuration_is_not_retried(
         assert await manager.close()
 
 
+@pytest.mark.parametrize(
+    "default_scope",
+    [False, True],
+    ids=["explicit", "default"],
+)
 async def test_close_during_initial_lookup_prevents_activation(
     tmp_path,
     scope_server,
+    default_scope,
 ):
+    scope_server.default_creation = default_scope
+    scope_server.drop_created_response = False
     scope_server.hold_lookup.set()
     scope_server.healthy.set()
-    manager = make_manager(tmp_path, scope_server)
+    manager = make_manager(tmp_path, scope_server, default_scope=default_scope)
     startup = asyncio.create_task(manager.start())
     try:
         await wait_until(scope_server.lookup_entered.is_set)
         assert await asyncio.wait_for(manager.close(), timeout=1)
+        stopped_before_release = startup.done()
         scope_server.release_lookup.set()
         await asyncio.wait_for(startup, timeout=2)
         await wait_until(scope_server.connection_closed.is_set)
+        assert not scope_server.creation_payloads
+        assert stopped_before_release
         assert not manager.list_memory_tools()
         assert manager.get_auto_memory_interval() == 0
         result = await manager.memory_search("closed")
@@ -476,6 +526,29 @@ async def test_close_during_initial_lookup_prevents_activation(
     finally:
         scope_server.release_lookup.set()
         await asyncio.gather(startup, return_exceptions=True)
+        assert await manager.close()
+
+
+async def test_empty_sections_skip_automatic_prepare_only(
+    tmp_path,
+    scope_server,
+):
+    scope_server.healthy.set()
+    manager = make_manager(tmp_path, scope_server)
+    manager.context.backend_config["context_assembly"]["sections"] = []
+    try:
+        await manager.start()
+        recalled = await manager.auto_memory_search([message()])
+        assert not scope_server.operations
+        assert recalled is None
+        result = await manager.prepare_context("Explicit query")
+        assert result.state == ToolResultState.SUCCESS
+        assert len(scope_server.operations) == 1
+        method, path, payload = scope_server.operations[0]
+        assert (method, path) == ("POST", "/v1/context/prepare")
+        assert payload["query"] == "Explicit query"
+        assert payload["assembly"]["sections"] == []
+    finally:
         assert await manager.close()
 
 
