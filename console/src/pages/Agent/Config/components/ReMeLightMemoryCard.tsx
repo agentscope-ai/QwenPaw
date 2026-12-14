@@ -17,11 +17,11 @@ import { useTranslation } from "react-i18next";
 import { agentsApi } from "@/api";
 import type { ReMeLightMemoryConfig } from "@/api/types/agent";
 import { useAppMessage } from "@/hooks/useAppMessage";
+import { RerankerModelCenter } from "./RerankerModelCenter";
 import { useAgentStore } from "@/stores/agentStore";
 import styles from "../index.module.less";
 import { useMemoryMaintenance } from "../memoryMaintenanceContext";
 import { ReMeStatusModal } from "./ReMeStatusModal";
-import { RerankerModelCenter } from "./RerankerModelCenter";
 
 const AUTO_FIN_MAX_WINDOW_HOURS = 168;
 

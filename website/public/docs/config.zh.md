@@ -500,7 +500,6 @@ ADBPG 和 PowerContext 插件配置见[长期记忆](./memory)。
 | `auto_fin_window_hours`          | float       | `24`                             | 每次向前抓取财联社电报的滚动小时数，范围为 1–168                                                  |
 | `memory_search_enabled`          | bool        | `true`                           | 是否向智能体提供 `memory_search` 工具；不影响自动记忆搜索                                         |
 | `auto_memory_search_config`      | object      | _（见下方）_                     | 自动记忆搜索配置                                                                                  |
-| `reranker_config`                | object      | _（见下方）_                     | 记忆检索重排序配置                                                                                |
 | `embedding_model_config`         | object      | _（见下方）_                     | Embedding 模型配置                                                                                |
 | `needs_reindex`                  | bool        | `false`                          | 运行时维护的标记，表示已保存的向量空间发生变化，需要手动重建索引                                  |
 
