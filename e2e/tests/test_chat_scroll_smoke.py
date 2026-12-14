@@ -493,6 +493,7 @@ def test_message_list_scrolls_with_the_keyboard(
         '[data-history-message-window="true"]' if status == "idle"
         else '[class*="chat-anywhere-message-list-bubble-scroll"]',
     )
+    scroller.wait_for(state="visible")
     message = scroller.get_by_text("history message 1", exact=True)
     expect(message).to_be_in_viewport()
 
