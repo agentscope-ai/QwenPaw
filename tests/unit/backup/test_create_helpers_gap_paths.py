@@ -64,13 +64,10 @@ class TestAddAgentWorkspaces:
         broken,
     ):
         from qwenpaw.exceptions import ConfigurationException
-        from qwenpaw.agents.context.scroll.history import HistoryStore
 
         ws = tmp_path / "agent-ws"
         ws.mkdir()
         (ws / "agent.json").write_bytes(broken)
-        history = HistoryStore(ws / "history.db")
-        history.close()
         other = tmp_path / "other"
         other.mkdir()
         (other / "note.txt").write_text("other workspace", encoding="utf-8")
@@ -80,8 +77,8 @@ class TestAddAgentWorkspaces:
                 ch.add_agent_workspaces(
                     zf,
                     [
-                        ("agent-1", SimpleNamespace(workspace_dir=ws)),
                         ("agent-2", SimpleNamespace(workspace_dir=other)),
+                        ("agent-1", SimpleNamespace(workspace_dir=ws)),
                     ],
                 )
             assert zf.namelist() == []

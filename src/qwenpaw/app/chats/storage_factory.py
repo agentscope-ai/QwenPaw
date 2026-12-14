@@ -29,8 +29,13 @@ from .transcript_catalog import TranscriptCatalog
 
 def storage_config(workspace_dir: str | Path) -> SessionStorageConfig:
     """Read selection without loading a plugin or creating any storage."""
+    return storage_config_from_file(Path(workspace_dir) / "agent.json")
+
+
+def storage_config_from_file(path: Path) -> SessionStorageConfig:
+    """Read a live or staged agent config without exposing provider secrets."""
     try:
-        raw = json.loads((Path(workspace_dir) / "agent.json").read_bytes())
+        raw = json.loads(path.read_bytes())
         if not isinstance(raw, dict):
             raise ValueError("Agent configuration must be an object")
         return SessionStorageConfig.model_validate(
@@ -41,7 +46,7 @@ def storage_config(workspace_dir: str | Path) -> SessionStorageConfig:
     except (OSError, ValueError, TypeError):
         # Parser and validation errors can include credentials from options.
         raise ConfigurationException(
-            f"Invalid session storage configuration in {Path(workspace_dir) / 'agent.json'}",
+            f"Invalid session storage configuration in {path}",
         ) from None
 
 

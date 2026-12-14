@@ -26,6 +26,15 @@ from qwenpaw.schemas import Message, TextContent
 from .sdk_author_fixture import make_plugin
 
 
+def _assert_saved_conversation(store, identity, storage_id):
+    assert store.storage_id_for(**identity) == storage_id
+    assert [
+        (message.id, message.content[0].text)
+        for message in store.get_page(**identity).messages
+    ] == [("message-0", "saved-0"), ("message-1", "saved-1")]
+    assert store.read_runtime_state(**identity).state == {"answer": 1}
+
+
 async def test_public_sdk_json_provider_portable_roundtrip(tmp_path):
     source = (
         Path(__file__).parent / "fixtures" / "json_session_storage.py"
@@ -84,15 +93,7 @@ async def test_public_sdk_json_provider_portable_roundtrip(tmp_path):
             store.close()
             store = create_transcript_catalog(workspace)
             live.transcript_store = store
-            assert store.storage_id_for(**identity) == chat.storage_id
-            assert [
-                (m.id, m.content[0].text)
-                for m in store.get_page(**identity).messages
-            ] == [
-                ("message-0", "saved-0"),
-                ("message-1", "saved-1"),
-            ]
-            assert store.read_runtime_state(**identity).state == {"answer": 1}
+            _assert_saved_conversation(store, identity, chat.storage_id)
             assert not list(workspace.rglob("*.db"))
 
             metadata = BackupMeta(
@@ -134,12 +135,4 @@ async def test_public_sdk_json_provider_portable_roundtrip(tmp_path):
         "options": {},
     }
     with open_sqlite_snapshot(destination) as restored:
-        assert restored.storage_id_for(**identity) == chat.storage_id
-        assert [
-            (m.id, m.content[0].text)
-            for m in restored.get_page(**identity).messages
-        ] == [
-            ("message-0", "saved-0"),
-            ("message-1", "saved-1"),
-        ]
-        assert restored.read_runtime_state(**identity).state == {"answer": 1}
+        _assert_saved_conversation(restored, identity, chat.storage_id)

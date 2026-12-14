@@ -142,6 +142,7 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
     from ...app.chats.storage_factory import (
         live_session_storage,
         storage_config,
+        storage_config_from_file,
     )
     from ...exceptions import ConfigurationException
 
@@ -276,7 +277,11 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                     rel = entry.relative_to(ws).as_posix()
                     arcname = f"{PREFIX_WORKSPACES}{aid}/{rel}"
                     if rel == "agent.json":
-                        if storage_config(ws) != selections[aid]:
+                        if (
+                            storage_config(ws) != selections[aid]
+                            or storage_config_from_file(Path(source))
+                            != selections[aid]
+                        ):
                             raise ConfigurationException(
                                 "Session storage configuration changed; retry backup",
                             )
@@ -285,22 +290,6 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                             history_filename,
                         )
                         config = json.loads(content)
-                        from ...config.config import SessionStorageConfig
-
-                        try:
-                            archived_selection = (
-                                SessionStorageConfig.model_validate(
-                                    config.get("session_storage", {}),
-                                )
-                            )
-                        except (ValueError, TypeError):
-                            raise ConfigurationException(
-                                "Invalid archived session storage configuration",
-                            ) from None
-                        if archived_selection != selections[aid]:
-                            raise ConfigurationException(
-                                "Archived session storage configuration changed; retry backup",
-                            )
                         # Portable restores use local SQLite. Arbitrary provider
                         # options may contain credentials, including nested DSNs.
                         config["session_storage"] = {
