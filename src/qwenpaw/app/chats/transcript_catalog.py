@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import sqlite3
 import threading
 from contextlib import closing, contextmanager, nullcontext
@@ -228,7 +229,7 @@ class TranscriptCatalog:
                     self._workspace_dir,
                 )
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(Path(snapshot).read_bytes())
+                shutil.copyfile(snapshot, target)
             if before[3] is not None:
                 (destination / "chats.json").write_bytes(before[3])
 
