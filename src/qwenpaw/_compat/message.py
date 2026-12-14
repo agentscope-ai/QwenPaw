@@ -17,8 +17,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
-import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 from urllib.parse import unquote
 
@@ -33,7 +32,9 @@ from ..utils.media_paths import (
     encode_local_path_for_file_url,
     media_basename,
     normalize_windows_verbatim_file_url,
+    path_to_file_url,
     strip_windows_verbatim_prefix,
+    windows_io_path,
 )
 
 _MODALITY_DEFAULT_MIME = {
@@ -44,59 +45,22 @@ _MODALITY_DEFAULT_MIME = {
 
 
 def _ensure_url_scheme(url: str) -> str:
-    """Prepend ``file://`` when *url* is an absolute local path.
-
-    Handles Unix paths (``/``, ``~``), Windows drive paths
-    (e.g. ``C:\\`` or ``C:/``), Windows verbatim paths (``\\\\?\\``),
-    and Windows UNC paths (``\\\\server\\share\\x.png``).
-
-    When the literal local path already exists on disk, preserves literal
-    ``%`` sequences (such as ``report%20.png``) by escaping them rather than
-    calling ``unquote()`` first. Otherwise falls back to ``unquote()`` for
-    legacy percent-encoded non-ASCII paths while escaping URI-structural
-    characters (``%``, ``#``, ``?``) so they cannot corrupt URL parsing.
-    """
-    if url[:7].casefold() == f"file://":
+    """Accept legacy encoded paths while preferring an existing literal."""
+    if url[:7].lower() == f"file://":
         return normalize_windows_verbatim_file_url(url)
-
-    cleaned = strip_windows_verbatim_prefix(url)
-    if cleaned.startswith((f"/", f"~")):
-        literal = Path(cleaned).expanduser()
-        if literal.exists():
-            resolved = str(literal.resolve())
-        else:
-            resolved = str(Path(unquote(cleaned)).expanduser().resolve())
-    elif (
-        len(cleaned) >= 3
-        and cleaned[0].isalpha()
-        and cleaned[1] == f":"
-        and cleaned[2] in (f"/", f"\\")
+    clean = strip_windows_verbatim_prefix(url)
+    if (
+        not clean.startswith((f"/", f"~"))
+        and not PureWindowsPath(clean).is_absolute()
     ):
-        raw_path = Path(url)
-        literal = Path(cleaned)
-        if raw_path.exists():
-            resolved = str(raw_path.resolve())
-        elif literal.exists():
-            resolved = str(literal.resolve())
-        else:
-            resolved = str(Path(unquote(cleaned)).resolve())
-    elif cleaned.startswith(f"\\\\"):
-        if os.path.exists(url) or os.path.exists(cleaned):
-            resolved = cleaned
-        else:
-            resolved = unquote(cleaned)
-    else:
         return url
-
-    resolved = strip_windows_verbatim_prefix(resolved).replace(f"\\", f"/")
-    encoded = encode_local_path_for_file_url(resolved)
-    if encoded.startswith(f"//"):
-        # UNC path: \\server\share\... -> file://server/share/...
-        unc_body = encoded.lstrip(f"/")
-        return f"file://{unc_body}"
-    if not encoded.startswith(f"/"):
-        encoded = f"/{encoded}"
-    return f"file://{encoded}"
+    path = Path(windows_io_path(url)).expanduser()
+    if f"%" in url and not path.exists():
+        path = Path(windows_io_path(unquote(url))).expanduser()
+    if clean.startswith((f"\\\\", f"//")):
+        share = strip_windows_verbatim_prefix(str(path)).replace(f"\\", f"/")
+        return f"file:{encode_local_path_for_file_url(share)}"
+    return path_to_file_url(str(path.resolve()))
 
 
 def _coerce_source(

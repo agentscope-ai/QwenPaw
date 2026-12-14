@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 # flake8: noqa: E501
 # pylint: disable=line-too-long
-import os
 from codecs import BOM_UTF8
 from io import FileIO
 from pathlib import Path
@@ -30,55 +29,10 @@ from ...utils.io_utils import (
     run_sync_io,
     write_text_atomic_async,
 )
-from ...utils.media_paths import (
-    encode_local_path_for_file_url,
-    strip_windows_verbatim_prefix,
-    windows_path_has_verbatim_component,
-)
+from ...utils.media_paths import path_to_file_url
 
+_path_to_file_url = path_to_file_url
 _USER_FILE_MODE = 0o644
-
-
-def _path_to_file_url(path: str) -> str:
-    """Convert a raw local filesystem path to a ``file://`` URL.
-
-    Strips Windows verbatim drive/UNC prefixes and escapes URI-structural
-    characters (``%``, ``#``, ``?``, trailing spaces) while preserving exact
-    verbatim segments (such as trailing dots) without calling Win32
-    ``os.path.abspath`` on already-absolute verbatim paths. Raises
-    ``ValueError`` for non-drive/non-UNC Windows device paths that cannot be
-    represented as a standard ``file://`` URI.
-    """
-    was_verbatim = path.startswith((f"\\\\?\\", f"//?/"))
-    cleaned = strip_windows_verbatim_prefix(path)
-    if cleaned.startswith((f"\\\\?\\", f"//?/", f"\\\\.\\", f"//./")):
-        raise ValueError(
-            f"Windows device path cannot be represented as a file URL: {path}",
-        )
-    if os.name == f"nt":
-        is_abs_win = (
-            len(cleaned) >= 3
-            and cleaned[0].isalpha()
-            and cleaned[1] == f":"
-            and cleaned[2] in (f"\\", f"/")
-        ) or cleaned.startswith((f"\\\\", f"//"))
-        if was_verbatim or (
-            is_abs_win and windows_path_has_verbatim_component(cleaned)
-        ):
-            abs_path = cleaned.replace(f"\\", f"/")
-        else:
-            abs_path = strip_windows_verbatim_prefix(
-                os.path.abspath(cleaned),
-            ).replace(f"\\", f"/")
-    else:
-        abs_path = strip_windows_verbatim_prefix(os.path.abspath(cleaned))
-    encoded = encode_local_path_for_file_url(abs_path)
-
-    if os.name == f"nt":
-        if encoded.startswith(f"//"):
-            return f"file:{encoded}"
-        return f"file:///{encoded}"
-    return f"file://{encoded}"
 
 
 def _effective_project_roots() -> list[Path]:

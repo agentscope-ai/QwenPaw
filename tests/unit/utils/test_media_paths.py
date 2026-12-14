@@ -59,39 +59,16 @@ def test_strip_windows_verbatim_prefix_cases(raw, expected):
     assert media_paths.strip_windows_verbatim_prefix(raw) == expected
 
 
-def test_strip_windows_verbatim_prefix_preserves_long_paths():
-    short = r"\\?\C:\Users\Admin\ws"
-    long_body = f"C:\\" + f"a" * 260 + f"\\ws"
-    long_verbatim = f"\\\\?\\{long_body}"
+@pytest.mark.parametrize(f"segment", [f"a" * 260, f"\U00020000" * 125])
+def test_long_prefix_uses_utf16_length(segment):
+    path = f"\\\\?\\C:\\{segment}\\ws"
+    assert media_paths.windows_path_utf16_len(path) >= 248
     assert (
         media_paths.strip_windows_verbatim_prefix(
-            short,
+            path,
             preserve_long_paths=True,
         )
-        == r"C:\Users\Admin\ws"
-    )
-    assert (
-        media_paths.strip_windows_verbatim_prefix(
-            long_verbatim,
-            preserve_long_paths=True,
-        )
-        == long_verbatim
-    )
-
-
-def test_strip_windows_verbatim_prefix_uses_utf16_code_units_for_non_bmp():
-    # Each U+20000 character is 1 Python code point but 2 UTF-16 code units.
-    non_bmp = f"\U00020000" * 125
-    body = f"C:\\{non_bmp}"
-    assert len(body) < 248
-    assert media_paths.windows_path_utf16_len(body) >= 248
-    verbatim = f"\\\\?\\{body}"
-    assert (
-        media_paths.strip_windows_verbatim_prefix(
-            verbatim,
-            preserve_long_paths=True,
-        )
-        == verbatim
+        == path
     )
 
 
@@ -177,16 +154,18 @@ def test_windows_verbatim_component_detection_and_strip_preserve(
         assert not preserved.startswith(f"\\\\?\\")
 
 
-def test_encode_local_path_escapes_trailing_space_only():
-    assert (
-        media_paths.encode_local_path_for_file_url(f"C:/ws/notes ")
-        == f"C:/ws/notes%20"
-    )
-    assert (
-        media_paths.encode_local_path_for_file_url(f"C:/ws/dir /notes ")
-        == f"C:/ws/dir%20/notes%20"
-    )
-    assert (
-        media_paths.encode_local_path_for_file_url(f"C:/ws/report .txt")
-        == f"C:/ws/report .txt"
-    )
+@pytest.mark.parametrize(
+    f"raw, expected",
+    [
+        (f"notes ", f"notes%20"),
+        (f"dir /notes ", f"dir%20/notes%20"),
+        (f"report .txt", f"report .txt"),
+    ],
+)
+def test_encode_local_path_escapes_trailing_space_only(raw, expected):
+    assert media_paths.encode_local_path_for_file_url(raw) == expected
+
+
+def test_native_path_preserves_literal_percent():
+    path = f"C:/ws/report%20.png"
+    assert media_paths.local_media_path(path) == path

@@ -11,10 +11,7 @@ from agentscope.message import (
 from agentscope.tool import ToolChunk
 
 from ...runtime.tool_registry import tool_descriptor
-from ...utils.media_paths import (
-    to_windows_extended_path,
-    windows_path_has_verbatim_component,
-)
+from ...utils.media_paths import windows_io_path
 from ...utils.outbound_media import stage_outbound_file
 from .file_io import _path_to_file_url, _resolve_file_path
 
@@ -26,18 +23,6 @@ def _error_chunk(message: str) -> ToolChunk:
         state=ToolResultState.ERROR,
         content=[TextBlock(text=message)],
     )
-
-
-def _readable_local_path(path: str) -> str:
-    """Return a path readable on Windows (verbatim segments or long paths)."""
-    if os.name == f"nt" and path:
-        if windows_path_has_verbatim_component(path):
-            return to_windows_extended_path(path)
-        if not os.path.exists(path):
-            extended = to_windows_extended_path(path)
-            if extended != path and os.path.exists(extended):
-                return extended
-    return path
 
 
 @tool_descriptor(
@@ -66,7 +51,7 @@ async def send_file_to_user(
     """
     try:
         resolved_path = _resolve_file_path(file_path)
-        check_path = _readable_local_path(resolved_path)
+        check_path = windows_io_path(resolved_path)
         exists = os.path.exists(check_path)
         is_file = os.path.isfile(check_path) if exists else False
     except ValueError as exc:
@@ -82,12 +67,9 @@ async def send_file_to_user(
             f"Error: The path {resolved_path} is not a file.",
         )
 
-    # Detect MIME type
-    mime_type, _ = mimetypes.guess_type(resolved_path)
-    if mime_type is None:
-        # Default to application/octet-stream for unknown types
-        mime_type = f"application/octet-stream"
-
+    mime_type = (
+        mimetypes.guess_type(resolved_path)[0] or f"application/octet-stream"
+    )
     try:
         snapshot = await stage_outbound_file(check_path)
         file_url = _path_to_file_url(str(snapshot))

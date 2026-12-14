@@ -4,8 +4,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .utils.media_paths import strip_windows_verbatim_prefix
-
 # Load .env file from project root before reading any env vars
 _env_path = Path(__file__).resolve().parent.parent.parent / ".env"
 if not os.environ.get("QWENPAW_RUNTIME_ID") and _env_path.exists():
@@ -82,12 +80,22 @@ CUSTOM_AGENT_STARTUP_CONCURRENCY = EnvVarLoader.get_int(
 
 
 def _normalize_resolved_path(path: Path) -> Path:
-    """Strip short Windows verbatim prefixes while keeping long paths safe."""
-    if os.name != f"nt":
+    """Strip Windows verbatim prefixes so resolved paths stay standard."""
+    if os.name != "nt":
         return path
     raw = str(path)
-    normalized = strip_windows_verbatim_prefix(raw, preserve_long_paths=True)
-    return Path(normalized) if normalized != raw else path
+    if raw[:8].casefold() == "\\\\?\\unc\\":
+        return Path(f"\\\\{raw[8:]}")
+    if raw.startswith("\\\\?\\"):
+        rest = raw[4:]
+        if (
+            len(rest) >= 3
+            and rest[0].isalpha()
+            and rest[1] == ":"
+            and rest[2] in ("\\", "/")
+        ):
+            return Path(rest)
+    return path
 
 
 # WORKING_DIR priority:

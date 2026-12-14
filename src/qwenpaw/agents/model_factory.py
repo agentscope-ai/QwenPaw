@@ -92,14 +92,14 @@ from ..utils.image_resize import (
 )
 from ..utils.logging import sanitize_log_value
 from ..utils.media_paths import (
+    media_basename,
     file_url_to_path as _file_url_to_path,
     local_media_path as _local_media_path,
-    media_basename,
+    path_to_file_url,
     strip_windows_verbatim_prefix,
-    to_windows_extended_path,
-    windows_path_has_verbatim_component,
+    windows_io_path,
 )
-from ..utils.outbound_media import resolve_outbound_staging_dir
+from ..utils.outbound_media import resolve_history_media
 
 # Only SDK single-request consumers opt into construction-time ownership.
 # Normal agent construction retains its existing provider lifecycle.
@@ -185,32 +185,15 @@ class _LocalMediaRead:
 # can reset it between its measuring and enforcing passes.
 
 
-def _resolve_readable_local_path(path: str) -> str:
-    """Return *path*, adding Windows verbatim prefix or recovering stage."""
-    readable = path
-    if os.name == f"nt" and path:
-        if windows_path_has_verbatim_component(path):
-            readable = to_windows_extended_path(path)
-        elif not os.path.exists(path):
-            extended = to_windows_extended_path(path)
-            if extended != path and os.path.exists(extended):
-                readable = extended
-    if readable and os.path.isdir(readable):
-        recovered = resolve_outbound_staging_dir(readable)
-        if recovered is not None:
-            return str(recovered)
-    return readable
-
-
 def _read_local_media(
     path: str,
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
 ) -> _LocalMediaRead:
     """Inspect and, when allowed, encode a local file synchronously."""
-    readable_path = _resolve_readable_local_path(path)
+    path = windows_io_path(path)
     try:
-        size = os.path.getsize(readable_path)
-        if not os.path.isfile(readable_path):
+        size = os.path.getsize(path)
+        if not os.path.isfile(path):
             return _LocalMediaRead(False, 0, None)
     except OSError:
         return _LocalMediaRead(False, 0, None)
@@ -219,8 +202,8 @@ def _read_local_media(
         return _LocalMediaRead(True, size, None)
 
     try:
-        with open(readable_path, f"rb") as handle:
-            encoded = base64.b64encode(handle.read()).decode(f"utf-8")
+        with open(path, "rb") as handle:
+            encoded = base64.b64encode(handle.read()).decode("utf-8")
     except OSError:
         return _LocalMediaRead(False, 0, None)
     return _LocalMediaRead(True, size, encoded)
@@ -507,7 +490,6 @@ async def _prepare_media_sources(
     include_hint_videos: bool = False,
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
     resize_images_to_max_bytes: bool = False,
-    resolved_local_paths: dict[str, str] | None = None,
 ) -> None:
     """Prepare media so downstream formatting performs no blocking I/O."""
     references: list[_MediaReference] = []
@@ -524,16 +506,7 @@ async def _prepare_media_sources(
     prepared_keys: list[tuple[str, str, int] | None] = []
     for reference in references:
         url = str(_media_source_value(reference.source, "url", "") or "")
-        cached_local = (
-            resolved_local_paths.get(url)
-            if resolved_local_paths is not None
-            else None
-        )
-        local_path = (
-            cached_local
-            if cached_local is not None
-            else _local_media_path(url)
-        )
+        local_path = _local_media_path(url)
         resize_image = (
             resize_images_to_max_bytes
             and reference.kind == "image"
@@ -1430,7 +1403,9 @@ def _media_source_key(block: dict) -> str | None:
     if not url:
         return None
     raw = _file_url_to_path(url)
-    if os.path.isabs(raw):
+    # A slash-rooted file URI stays local even when Windows requires a
+    # drive for isabs() (Python 3.13+).
+    if os.path.isabs(raw) or url.startswith(f"file:///"):
         return os.path.normpath(raw)
     return url
 
@@ -1860,70 +1835,12 @@ def _reasoning_by_assistant_segment(
 
 def _local_path_to_file_url(path: str) -> str:
     """Build an unescaped file URL compatible with upstream formatters."""
-    normalized_path = strip_windows_verbatim_prefix(path).replace(f"\\", f"/")
+    normalized_path = strip_windows_verbatim_prefix(path).replace("\\", "/")
     return f"file://{normalized_path}"
 
 
-def _rewrite_local_media_urls(
-    items: list,
-    *,
-    resolved_local_paths: dict[str, str] | None = None,
-) -> None:
-    """Rewrite surviving local ``file://`` URLs without disk I/O.
-
-    Runs after ``_prepare_media_sources`` so RFC 3986 percent-encoding stays
-    intact during local file reads (preventing double-``unquote`` on literal
-    ``%20`` filenames) while remaining ``URLSource`` blocks still receive
-    unescaped ``file://`` paths expected by upstream formatters.
-    """
-    resolved = resolved_local_paths or {}
-    for block in items:
-        btype = (
-            block.get(f"type")
-            if isinstance(block, dict)
-            else getattr(block, f"type", None)
-        )
-        if btype in _MEDIA_BLOCK_TYPES and isinstance(block, dict):
-            source = block.get(f"source")
-            if (
-                isinstance(source, dict)
-                and source.get(f"type") == f"url"
-                and isinstance(source.get(f"url"), str)
-                and source[f"url"].startswith(f"file://")
-            ):
-                url_str = source[f"url"]
-                local_path = resolved.get(url_str)
-                if local_path is None:
-                    local_path = _file_url_to_path(url_str)
-                source[f"url"] = strip_windows_verbatim_prefix(local_path)
-        elif btype == f"data":
-            source = getattr(block, f"source", None)
-            url_str = str(getattr(source, f"url", f"")) if source else f""
-            if source is not None and url_str.startswith(f"file://"):
-                local_path = resolved.get(url_str)
-                if local_path is None:
-                    local_path = _file_url_to_path(url_str)
-                source.url = _local_path_to_file_url(local_path)
-        elif btype == f"tool_result":
-            output = (
-                block.get(f"output")
-                if isinstance(block, dict)
-                else getattr(block, f"output", None)
-            )
-            if isinstance(output, list):
-                _rewrite_local_media_urls(
-                    output,
-                    resolved_local_paths=resolved_local_paths,
-                )
-
-
-# pylint: disable=too-many-branches, too-many-statements
-def _fixup_media_list(
-    items: list,
-    *,
-    rewrite_local_urls: bool = True,
-    resolved_local_paths: dict[str, str] | None = None,
-) -> None:
+# pylint: disable=too-many-branches
+def _fixup_media_list(items: list, *, prepare_media: bool = False) -> None:
     """Normalize media blocks in a list in-place.
 
     - Normalizes local source URLs while preserving typed ``file://`` URIs.
@@ -1943,77 +1860,52 @@ def _fixup_media_list(
             else getattr(block, "type", None)
         )
 
-        if btype in _MEDIA_BLOCK_TYPES:
-            # Dict block (1.x format)
-            if isinstance(block, dict):
-                source = block.get("source")
-                if not (
-                    isinstance(source, dict)
-                    and source.get("type") == "url"
-                    and isinstance(source.get("url"), str)
-                ):
-                    continue
-                raw_url = source["url"]
-                if raw_url.startswith("file://"):
-                    url = _file_url_to_path(raw_url)
-                else:
-                    url = raw_url
-            else:
-                continue  # Pydantic media blocks handled by 2.0 formatter
-
-            readable_url = _resolve_readable_local_path(url)
-            is_remote = url.startswith(("http://", "https://", "data:"))
-            if not is_remote and (
-                not os.path.exists(readable_url) or os.path.isdir(readable_url)
+        if btype in _MEDIA_BLOCK_TYPES or btype == f"data":
+            if btype != f"data" and not isinstance(block, dict):
+                continue
+            source = _media_source_value(block, f"source")
+            url = _media_source_value(source, f"url")
+            if isinstance(source, dict) and not isinstance(url, str):
+                continue
+            if _media_source_value(source, f"type") != f"url" or not url:
+                continue
+            url = str(url)
+            if url.startswith(f"file://"):
+                local = _file_url_to_path(url)
+            elif btype == f"data" or url.startswith(
+                (f"http://", f"https://", f"data:"),
             ):
-                logger.warning(
-                    "Media file no longer exists, "
-                    "replacing with placeholder: %s",
-                    url,
-                )
-                items[i] = TextBlock(
-                    type="text",
-                    text=(
-                        f"[{btype.title()} unavailable"
-                        f" — file deleted from disk]"
-                    ),
-                )
+                continue
             else:
-                if resolved_local_paths is not None and not is_remote:
-                    resolved_local_paths[raw_url] = readable_url
-                if rewrite_local_urls and raw_url.startswith("file://"):
-                    source["url"] = strip_windows_verbatim_prefix(readable_url)
-        elif btype == "data":
-            # 2.0 DataBlock — decode percent-encoded file:// URLs and
-            # check if local file still exists. Keep the file scheme so
-            # formatters do not mistake the local path for a remote URL.
-            source = getattr(block, "source", None)
-            url_str = str(getattr(source, "url", "")) if source else ""
-            if url_str.startswith("file://"):
-                local_path = _file_url_to_path(url_str)
-                readable_path = _resolve_readable_local_path(local_path)
-                if not os.path.exists(readable_path) or os.path.isdir(
-                    readable_path,
-                ):
-                    mt = getattr(source, "media_type", "") or ""
-                    media_name = mt.split("/")[0] or "media"
-                    logger.warning(
-                        "Media file no longer exists, "
-                        "replacing with placeholder: %s",
-                        local_path,
-                    )
-                    items[i] = TextBlock(
-                        type="text",
-                        text=(
-                            f"[{media_name.title()} unavailable"
-                            f" — file deleted from disk]"
-                        ),
-                    )
-                else:
-                    if resolved_local_paths is not None:
-                        resolved_local_paths[url_str] = readable_path
-                    if rewrite_local_urls and source is not None:
-                        source.url = _local_path_to_file_url(readable_path)
+                local = url
+            path = resolve_history_media(local)
+            if not os.path.exists(path) or os.path.isdir(path):
+                logger.warning(
+                    f"Media file no longer exists, "
+                    f"replacing with placeholder: {local}",
+                )
+                kind = btype
+                if btype == f"data":
+                    mime = _media_source_value(source, f"media_type", f"")
+                    kind = (mime or f"media").split(f"/")[0]
+                items[i] = TextBlock(
+                    text=f"[{kind.title()} unavailable "
+                    f"— file deleted from disk]",
+                )
+                continue
+
+            # The media reader decodes its input once. Other attachments go
+            # straight to SDK formatters, which expect unescaped local paths.
+            if prepare_media and _media_kind(block):
+                value = path_to_file_url(path)
+            elif isinstance(source, dict):
+                value = strip_windows_verbatim_prefix(path)
+            else:
+                value = _local_path_to_file_url(path)
+            if isinstance(source, dict):
+                source[f"url"] = value
+            else:
+                source.url = value
         elif btype == "file":
             if isinstance(block, dict):
                 source = block.get("source") or {}
@@ -2056,11 +1948,7 @@ def _fixup_media_list(
                 else getattr(block, "output", None)
             )
             if isinstance(output, list):
-                _fixup_media_list(
-                    output,
-                    rewrite_local_urls=rewrite_local_urls,
-                    resolved_local_paths=resolved_local_paths,
-                )
+                _fixup_media_list(output, prepare_media=prepare_media)
 
 
 _EXACT_REASONING_REPLAY_PROVIDER_IDS = frozenset({"deepseek"})
@@ -2410,28 +2298,14 @@ def _create_file_block_support_formatter(
                             bid = _battr(block, "id", "")
                             extra_contents[bid].append(ec)
 
-            # Validate local media existence and replace deleted files with
-            # placeholders while keeping RFC 3986 file:// URLs intact for
-            # _prepare_media_sources so literal percent sequences decode once.
-            per_msg_resolved: list[dict[str, str]] = []
-            fixup_tasks = []
-            for msg in normalized_msgs:
-                if isinstance(msg.content, list):
-                    msg_resolved: dict[str, str] = {}
-                    per_msg_resolved.append(msg_resolved)
-                    fixup_tasks.append(
-                        run_sync_io(
-                            _fixup_media_list,
-                            msg.content,
-                            rewrite_local_urls=False,
-                            resolved_local_paths=msg_resolved,
-                        ),
-                    )
+            # Resolve legacy snapshots off-loop before media preparation.
+            fixup_tasks = [
+                run_sync_io(_fixup_media_list, msg.content, prepare_media=True)
+                for msg in normalized_msgs
+                if isinstance(msg.content, list)
+            ]
             if fixup_tasks:
                 await asyncio.gather(*fixup_tasks)
-            resolved_local_paths: dict[str, str] = {}
-            for msg_resolved in per_msg_resolved:
-                resolved_local_paths.update(msg_resolved)
 
             include_hint_videos = (
                 is_anthropic_formatter
@@ -2455,14 +2329,7 @@ def _create_file_block_support_formatter(
                     "resize_images_to_max_bytes",
                     False,
                 ),
-                resolved_local_paths=resolved_local_paths,
             )
-            for msg in normalized_msgs:
-                if isinstance(msg.content, list):
-                    _rewrite_local_media_urls(
-                        msg.content,
-                        resolved_local_paths=resolved_local_paths,
-                    )
             await _resize_request_images(
                 normalized_msgs,
                 max_bytes=(
