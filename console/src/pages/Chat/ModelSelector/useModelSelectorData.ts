@@ -33,13 +33,15 @@ export function useModelSelectorData({
   const providersRequestRef = useRef(0);
   const activeRequestRef = useRef(0);
 
-  const applyActiveModels = useCallback(
-    (value: ActiveModelsInfo) => {
-      setActiveModels(value);
-      onActiveModels(value);
-    },
-    [onActiveModels],
-  );
+  // Latest-callback ref: the mount load is keyed on fetchData, so a callback
+  // recreated by the parent on every render would restart it.
+  const onActiveModelsRef = useRef(onActiveModels);
+  onActiveModelsRef.current = onActiveModels;
+
+  const applyActiveModels = useCallback((value: ActiveModelsInfo) => {
+    setActiveModels(value);
+    onActiveModelsRef.current(value);
+  }, []);
 
   const updateActiveModels = useCallback((value: ActiveModelsInfo) => {
     activeRequestRef.current += 1;

@@ -1199,6 +1199,46 @@ describe("ModelSelector", () => {
     },
   );
 
+  it("loads the memory picker once when the shared catalog re-publishes", async () => {
+    let publishInitial = () => {};
+    const initial = new Promise<
+      Awaited<ReturnType<typeof providerApi.listProviders>>
+    >((resolve) => {
+      publishInitial = () => resolve([mockProvider]);
+    });
+    // A fresh array per response, like the API: a re-publish must be observable.
+    vi.mocked(providerApi.listProviders)
+      .mockImplementationOnce(() => initial)
+      .mockImplementation(async () => [
+        { ...mockProvider, models: [...mockProvider.models] },
+      ]);
+    function MemoryField() {
+      const [value, setValue] = useState<ModelSlotConfig | null>(null);
+      return <MemoryModelChoice value={value} onChange={setValue} />;
+    }
+    const user = userEvent.setup();
+    renderWithProviders(<MemoryField />);
+    await waitFor(() =>
+      expect(providerApi.listProviders).toHaveBeenCalledOnce(),
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "agentConfig.memoryModelLabel" }),
+    );
+    // The catalog lands while the picker is open: the memory card re-renders
+    // with a fresh inline onPick, which used to restart the picker's load.
+    await waitFor(() =>
+      expect(providerApi.getActiveModels).toHaveBeenCalledOnce(),
+    );
+    publishInitial();
+    await screen.findAllByText("GPT-4");
+
+    await waitFor(() =>
+      expect(providerApi.getActiveModels).toHaveBeenCalledOnce(),
+    );
+    expect(providerApi.listProviders).toHaveBeenCalledOnce();
+  });
+
   it("collapses available models by default and toggles the section", async () => {
     const candidate = {
       ...mockProvider.models[0],

@@ -166,3 +166,50 @@ it("restores the selected session model and discards late previous results", asy
   expect(result.current.activeModels?.active_llm?.model).toBe("second");
   expect(onActiveModels).toHaveBeenCalledTimes(1);
 });
+
+it("loads once when the caller re-renders with a new callback identity", async () => {
+  vi.clearAllMocks();
+  const first = vi.fn<(value: ActiveModelsInfo) => void>();
+  vi.mocked(modelSelectorApi.loadModelSelectorData).mockResolvedValue({
+    providers: [],
+    activeModels: null,
+    loadError: false,
+  });
+  vi.mocked(modelSelectorApi.loadActiveModels).mockResolvedValue({
+    active_llm: { provider_id: "openai", model: "gpt-new" },
+  });
+  const { result, rerender } = renderHook(
+    ({
+      onActiveModels,
+    }: {
+      onActiveModels: (value: ActiveModelsInfo) => void;
+    }) => useModelSelectorData({ agentId: "default", onActiveModels }),
+    {
+      initialProps: {
+        onActiveModels: first as (value: ActiveModelsInfo) => void,
+      },
+    },
+  );
+  await waitFor(() =>
+    expect(modelSelectorApi.loadModelSelectorData).toHaveBeenCalledTimes(1),
+  );
+
+  // The memory card recreates its callbacks on every render, so a re-render
+  // must not be mistaken for a new scope and restart the load.
+  const second = vi.fn<(value: ActiveModelsInfo) => void>();
+  for (let index = 0; index < 3; index += 1) {
+    rerender({ onActiveModels: index === 2 ? second : () => {} });
+  }
+
+  await waitFor(() =>
+    expect(modelSelectorApi.loadModelSelectorData).toHaveBeenCalledTimes(1),
+  );
+
+  // Stabilising the callback must not freeze the first one: the parent still
+  // expects notifications through the callback it passed most recently.
+  await act(async () => {
+    await result.current.refreshActiveModels();
+  });
+  expect(second).toHaveBeenCalledTimes(1);
+  expect(first).not.toHaveBeenCalled();
+});

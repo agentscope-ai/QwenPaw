@@ -31,8 +31,13 @@ export function ModelChoice({
   providerCatalog?: ProviderCatalog;
 }) {
   const [localOpen, setLocalOpen] = useState(false);
+  const [openSession, setOpenSession] = useState(0);
   const open = controlledOpen ?? localOpen;
   const setOpen = (next: boolean) => {
+    // Every open remounts the picker so it re-reads the shared catalog instead
+    // of relying on the popover to unmount its content. Its search text and
+    // expanded sections are transient, so a fresh instance is intended.
+    if (next && !open) setOpenSession((session) => session + 1);
     setLocalOpen(next);
     onOpenChange?.(next);
   };
@@ -58,6 +63,7 @@ export function ModelChoice({
           {open && (
             <Suspense fallback={<Spin />}>
               <ModelSelector
+                key={openSession}
                 providerCatalog={providerCatalog}
                 embedded
                 modelType={modelType}
