@@ -31,11 +31,6 @@ from .channels.config_apply import (
     diff_channel_config,
 )
 from .workspace import Workspace
-from .workspace.service_factories import history_service_path
-from ..agents.context.scroll.sync import (
-    PENDING_MIGRATION,
-    invalidate_agent_migration,
-)
 from ..constant import (
     BUILTIN_QA_AGENT_ID,
     CUSTOM_AGENT_STARTUP_CONCURRENCY,
@@ -96,7 +91,6 @@ class MultiAgentManager:
         self._unloaded_stop_tasks: Dict[str, asyncio.Task] = {}
         self._reloading_agents: Dict[str, int] = {}
         self._driver_preparations: dict[str, asyncio.Task] = {}
-        self._history_transition_agents: Set[str] = set()
         self._config_generations: Dict[str, int] = {}
         self._applied_non_channel_configs: dict[str, dict[str, Any]] = {}
         self._config_dispatch_locks: dict[str, asyncio.Lock] = {}
@@ -266,61 +260,12 @@ class MultiAgentManager:
         candidate._defer_channel_start = True
         candidate.cron_start_paused = True
         candidate.set_manager(self)
-        await self._drain_history_writers(candidate)
         await candidate.start()
         await self._setup_workspace_plugins(candidate, str(workspace_dir))
         logger.info(
             f"New workspace instance started: {sanitize_log_value(agent_id)}",
         )
         return reusable
-
-    async def _drain_history_writers(self, candidate: Workspace) -> None:
-        """Finish outgoing saves before reconciling a different history sink."""
-        target = history_service_path(candidate)
-        if target is None:
-            return
-        pending = (candidate.workspace_dir / PENDING_MIGRATION).exists()
-        owners = {
-            instance
-            for instance in (
-                *self.agents.values(),
-                *self._retired_instances.values(),
-            )
-            if instance.agent_id == candidate.agent_id
-            and instance is not candidate
-            and (
-                pending
-                or instance.history_store is None
-                or not instance.history_store.matches_path(target)
-            )
-        }
-        if not owners:
-            return
-        self._history_transition_agents.add(candidate.agent_id)
-        # Even a previously used target must reconcile outgoing final saves.
-        await run_sync_io(invalidate_agent_migration, candidate.workspace_dir)
-        tasks = set()
-        for owner in owners:
-            tasks.update(
-                (
-                    await owner.task_tracker.snapshot_active_tasks(owner=owner)
-                ).values(),
-            )
-            if owner.cron_manager is not None:
-                tasks.update(
-                    owner.cron_manager.snapshot_active_tasks().values(),
-                )
-        if asyncio.current_task() in tasks:
-            raise RuntimeError("An active request must schedule its reload")
-        logger.info(
-            "Waiting for %d outgoing request(s) before Scroll migration: %s",
-            len(tasks),
-            candidate.agent_id,
-        )
-        await asyncio.gather(
-            *(asyncio.shield(task) for task in tasks),
-            return_exceptions=True,
-        )
 
     async def _discard_reload_candidate(
         self,
@@ -1896,30 +1841,16 @@ class MultiAgentManager:
                     )
                 return False
         finally:
-            try:
-                if (
-                    agent_id in self._history_transition_agents
-                    and not candidate_committed
-                ):
-                    # A discarded candidate resumes outgoing writers.
-                    await run_async_to_completion(
-                        run_sync_io(
-                            invalidate_agent_migration,
-                            old_instance.workspace_dir,
-                        ),
-                    )
-            finally:
-                self._history_transition_agents.discard(agent_id)
-                self._driver_preparations.pop(agent_id, None)
-                await handoff.aclose()
-                if candidate_committed:
-                    self._preserved_channel_deadlines.pop(agent_id, None)
-                else:
-                    await self._restore_suspended_channel_config_applies(
-                        agent_id,
-                        old_instance,
-                        generation,
-                    )
+            self._driver_preparations.pop(agent_id, None)
+            await handoff.aclose()
+            if candidate_committed:
+                self._preserved_channel_deadlines.pop(agent_id, None)
+            else:
+                await self._restore_suspended_channel_config_applies(
+                    agent_id,
+                    old_instance,
+                    generation,
+                )
 
         logger.info(
             f"Workspace instance replaced: {sanitize_log_value(agent_id)}",
@@ -1945,8 +1876,6 @@ class MultiAgentManager:
             except BaseException:
                 self._fail_workspace_startup(new_instance)
                 raise
-            finally:
-                await new_instance.start_history_retention()
 
         await run_async_to_completion(finish_handoff())
         return True

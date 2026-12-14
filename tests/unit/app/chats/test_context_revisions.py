@@ -2,7 +2,9 @@
 """Regression tests for context identity at completed turn boundaries."""
 
 import asyncio
+import json
 import sqlite3
+from copy import deepcopy
 from contextlib import closing
 from types import SimpleNamespace
 from typing import Any
@@ -10,11 +12,13 @@ from typing import Any
 import pytest
 from agentscope.state import AgentState
 
+from qwenpaw.app.chats import context_revisions
 from qwenpaw.app.chats.context_revisions import (
     _OBJECT_FETCH_CHUNK,
     _read_context,
     _read_object,
     _write_context,
+    _write_object,
 )
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_schema import initialize_database
@@ -378,3 +382,463 @@ def test_turn_context_exists_matches_read_turn_context(tmp_path):
         )
     finally:
         store.close()
+
+
+def _write_full_agent(connection, agent, **kwargs):
+    return _write_object(connection, value=agent)
+
+
+@pytest.mark.parametrize("legacy_base", [False, True])
+@pytest.mark.parametrize("field", ["config", "scroll", "seen"])
+def test_agent_numeric_keys_survive_append_rebuild_and_fork(
+    tmp_path,
+    monkeypatch,
+    legacy_base,
+    field,
+):
+    path = tmp_path / "numeric.db"
+    states = []
+    with closing(TranscriptStore(path)) as store:
+        for index, values in enumerate(
+            ({2: "two", 10: "ten"}, {10: "changed", 3: "three"}),
+        ):
+            agent = {"config": {}, "scroll": {}, "state": {"context": []}}
+            if field == "seen":
+                agent["state"]["middle_context"] = {
+                    "qwenpaw_auto_memory_turn_state": {"seen": values},
+                }
+            else:
+                agent[field] = {"by_step": values}
+            state = {"agent": agent}
+            states.append(json.loads(json.dumps(state)))
+            store.start_turn(**IDENTITY, turn_id=str(index))
+            with monkeypatch.context() as patch:
+                if legacy_base and index == 0:
+                    patch.setattr(
+                        context_revisions,
+                        "write_agent",
+                        _write_full_agent,
+                    )
+                store.write_runtime_state(
+                    **IDENTITY,
+                    turn_id=str(index),
+                    state=state,
+                )
+            store.finish_turn(
+                session_id="session",
+                turn_id=str(index),
+                status="completed",
+            )
+            store.rebuild_projections()
+            assert store.read_runtime_state(**IDENTITY).state == states[-1]
+            if index == 0:
+                originals = store._conn.execute(
+                    "SELECT * FROM content_objects",
+                ).fetchall()
+        for row in originals:
+            assert (
+                store._conn.execute(
+                    "SELECT * FROM content_objects WHERE content_hash = ?",
+                    (row[0],),
+                ).fetchone()
+                == row
+            )
+        for index, expected in enumerate(states):
+            assert _saved_context(path, str(index)) == expected
+            with closing(TranscriptStore(tmp_path / f"child-{index}.db")) as c:
+                c.fork_completed_turn_from(
+                    source_path=path,
+                    source_session_id="session",
+                    source_chat_id="source",
+                    turn_id=str(index),
+                    target_session_id="session",
+                    target_user_id="user",
+                    target_channel="console",
+                )
+                c.rebuild_projections()
+                assert c.read_runtime_state(**IDENTITY).state == expected
+
+
+@pytest.mark.parametrize("legacy_base", [False, True])
+def test_agent_delta_preserves_each_boundary_and_shares_config(
+    tmp_path,
+    monkeypatch,
+    legacy_base,
+):
+    path = tmp_path / "delta.db"
+    first = {
+        "agent": {
+            "config": {"model": "test"},
+            "scroll": {"seq": {"a": 1}, "ids": ["a", "c"]},
+            "state": {
+                "context": [],
+                "middle_context": {
+                    "qwenpaw_auto_memory_turn_state": {
+                        "seen": {"a": True},
+                        "search": {"turn_marker": "one"},
+                    },
+                },
+                "reply_context": {"reply_id": "one"},
+            },
+        },
+    }
+    second = deepcopy(first)
+    second["agent"]["scroll"] = {
+        "seq": {"a": 2, "b": 3},
+        "ids": ["b", "c"],
+    }
+    memory = second["agent"]["state"]["middle_context"]
+    memory["qwenpaw_auto_memory_turn_state"]["seen"] = {"b": None}
+    memory["qwenpaw_auto_memory_turn_state"]["search"]["turn_marker"] = None
+    del second["agent"]["state"]["reply_context"]["reply_id"]
+    with closing(TranscriptStore(path)) as store:
+        for turn, state in [("one", first), ("two", second)]:
+            store.start_turn(**IDENTITY, turn_id=turn)
+            with monkeypatch.context() as patch:
+                if legacy_base and turn == "one":
+                    patch.setattr(
+                        context_revisions,
+                        "write_agent",
+                        _write_full_agent,
+                    )
+                store.write_runtime_state(
+                    **IDENTITY,
+                    turn_id=turn,
+                    state=state,
+                )
+            store.finish_turn(
+                session_id="session",
+                turn_id=turn,
+                status="completed",
+            )
+        assert _saved_context(path, "one") == first
+        assert _saved_context(path, "two") == second
+        rows = store._conn.execute(
+            "SELECT c.content_hash FROM revision_components c "
+            "JOIN context_revisions r USING(session_id, revision_id) "
+            "WHERE c.component_key = 'agent' ORDER BY r.rowid",
+        ).fetchall()
+        codec, a = _read_object(store._conn, rows[0][0])
+        assert codec == ("json-v1" if legacy_base else "agent-delta-v1")
+        _, b = _read_object(store._conn, rows[1][0])
+        assert b["parent"] == rows[0][0]
+        if not legacy_base:
+            assert a["shared"] == b["shared"]
+        else:
+            assert _read_object(store._conn, rows[0][0]) == (codec, a)
+        store.write_runtime_state(**IDENTITY, state=second)
+        latest = store._conn.execute(
+            "SELECT content_hash FROM revision_components "
+            "JOIN current_context_revision USING(session_id, revision_id) "
+            "WHERE component_key = 'agent'",
+        ).fetchone()[0]
+        assert latest == rows[1][0]
+        changed = deepcopy(second)
+        changed["agent"]["config"]["model"] = "changed"
+        store.write_runtime_state(**IDENTITY, state=changed)
+        store.rebuild_projections()
+        assert store.read_runtime_state(**IDENTITY).state == changed
+        assert _saved_context(path, "one") == first
+        assert _saved_context(path, "two") == second
+
+
+@pytest.mark.parametrize("legacy_base", [False, True])
+def test_agent_delta_linear_append_without_write_replay(
+    tmp_path,
+    monkeypatch,
+    legacy_base,
+):
+    path = tmp_path / "linear.db"
+
+    def no_replay(*args, **kwargs):
+        raise AssertionError("normal write replayed the agent chain")
+
+    with closing(TranscriptStore(path)) as store:
+        if legacy_base:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    context_revisions,
+                    "write_agent",
+                    _write_full_agent,
+                )
+                store.write_runtime_state(
+                    **IDENTITY,
+                    state={"agent": {"scroll": {"ids": []}}},
+                )
+        sizes = []
+        with monkeypatch.context() as patch:
+            patch.setattr(context_revisions, "read_agent", no_replay)
+            for index in range(80):
+                store.write_runtime_state(
+                    **IDENTITY,
+                    state={
+                        "agent": {
+                            "scroll": {
+                                "ids": [f"{n:04}" for n in range(index)],
+                            },
+                        },
+                    },
+                )
+                if index in (39, 79):
+                    sizes.append(
+                        store._conn.execute(
+                            "SELECT SUM(byte_length) FROM content_objects "
+                            "WHERE codec LIKE 'agent-%'",
+                        ).fetchone()[0],
+                    )
+        assert sizes[1] < sizes[0] * 2.2
+        store.rebuild_projections()
+        assert store.read_runtime_state(**IDENTITY).state["agent"] == {
+            "scroll": {"ids": [f"{n:04}" for n in range(79)]},
+        }
+
+
+@pytest.mark.parametrize(
+    "agent",
+    [
+        pytest.param(None),
+        pytest.param({}),
+        pytest.param({"scroll": None}),
+        pytest.param(
+            {
+                "state": {"middle_context": None, "reply_context": []},
+            },
+        ),
+    ],
+)
+@pytest.mark.parametrize("legacy_base", [False, True])
+def test_agent_delta_preserves_absent_and_non_mapping_fields(
+    tmp_path,
+    agent,
+    monkeypatch,
+    legacy_base,
+):
+    with closing(TranscriptStore(tmp_path / "shape.db")) as store:
+        for index, state in enumerate(
+            ({"agent": agent}, {"agent": {}}, {"agent": agent}),
+        ):
+            with monkeypatch.context() as patch:
+                if legacy_base and index == 0:
+                    patch.setattr(
+                        context_revisions,
+                        "write_agent",
+                        _write_full_agent,
+                    )
+                store.write_runtime_state(**IDENTITY, state=state)
+            revision = store._conn.execute(
+                "SELECT revision_id FROM current_context_revision",
+            ).fetchone()[0]
+            assert (
+                context_revisions.read_revision_state(
+                    store._conn,
+                    session_id="session",
+                    revision_id=revision,
+                )
+                == state
+            )
+
+
+@pytest.mark.parametrize("legacy_base", [False, True])
+def test_agent_delta_missing_parent_fails_and_fork_is_independent(
+    tmp_path,
+    monkeypatch,
+    legacy_base,
+):
+    source_path = tmp_path / "source.db"
+    states = [
+        {"agent": {"scroll": {"ids": ["a"]}}},
+        {
+            "agent": {"scroll": {"ids": ["a", "b"]}},
+        },
+    ]
+    with closing(TranscriptStore(source_path)) as source:
+        for index, state in enumerate(states):
+            turn = str(index)
+            source.start_turn(**IDENTITY, turn_id=turn)
+            with monkeypatch.context() as patch:
+                if legacy_base and index == 0:
+                    patch.setattr(
+                        context_revisions,
+                        "write_agent",
+                        _write_full_agent,
+                    )
+                source.write_runtime_state(
+                    **IDENTITY,
+                    turn_id=turn,
+                    state=state,
+                )
+            source.finish_turn(
+                session_id="session",
+                turn_id=turn,
+                status="completed",
+            )
+    child_path = tmp_path / "child.db"
+    with closing(TranscriptStore(child_path)) as child:
+        child.fork_completed_turn_from(
+            source_path=source_path,
+            source_session_id="session",
+            source_chat_id="source",
+            turn_id="1",
+            target_session_id="session",
+            target_user_id="user",
+            target_channel="console",
+        )
+        source_path.unlink()
+        child.rebuild_projections()
+        for index, state in enumerate(states):
+            assert (
+                child.read_turn_context(
+                    **IDENTITY,
+                    turn_id=str(index),
+                ).state
+                == state
+            )
+        child.write_runtime_state(**IDENTITY, state={"agent": {}})
+        root = child._conn.execute(
+            "SELECT c.content_hash FROM revision_components c "
+            "JOIN current_context_revision USING(session_id, revision_id) "
+            "WHERE component_key = 'agent'",
+        ).fetchone()[0]
+        _, descriptor = _read_object(child._conn, root)
+        child._conn.execute(
+            "DELETE FROM content_objects WHERE content_hash = ?",
+            (descriptor["scroll"],),
+        )
+        with pytest.raises(ValueError, match="missing"):
+            child.rebuild_projections()
+
+
+@pytest.mark.parametrize("legacy_base", [False, True])
+def test_agent_delta_corruption_rejects_write_without_runtime_change(
+    tmp_path,
+    monkeypatch,
+    legacy_base,
+):
+    with closing(TranscriptStore(tmp_path / "corrupt.db")) as store:
+        original = {"agent": {"scroll": {"ids": ["a"]}}}
+        with monkeypatch.context() as patch:
+            if legacy_base:
+                patch.setattr(
+                    context_revisions,
+                    "write_agent",
+                    _write_full_agent,
+                )
+            store.write_runtime_state(**IDENTITY, state=original)
+        store._conn.execute(
+            "UPDATE content_objects SET payload = ? " "WHERE codec = ?",
+            (b"{}", "json-v1" if legacy_base else "agent-delta-v1"),
+        )
+        store._conn.commit()
+        with pytest.raises(ValueError, match="hash mismatch"):
+            store.write_runtime_state(**IDENTITY, state={"agent": {}})
+        assert store.read_runtime_state(**IDENTITY).state == original
+        assert (
+            store._conn.execute(
+                "SELECT COUNT(*) FROM context_revisions",
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_full_agent_base_reuse_and_mismatch_roll_back(tmp_path, monkeypatch):
+    path = tmp_path / "full-base.db"
+    state = {"agent": {"scroll": {"ids": ["old"]}}}
+    with closing(TranscriptStore(path)) as store:
+        with monkeypatch.context() as patch:
+            patch.setattr(context_revisions, "write_agent", _write_full_agent)
+            store.write_runtime_state(**IDENTITY, state=state)
+        objects = store._conn.execute(
+            "SELECT * FROM content_objects",
+        ).fetchall()
+        store.write_runtime_state(**IDENTITY, state=state)
+        assert (
+            store._conn.execute(
+                "SELECT * FROM content_objects",
+            ).fetchall()
+            == objects
+        )
+        store.rebuild_projections()
+        assert store.read_runtime_state(**IDENTITY).state == state
+        # Simulate a damaged runtime/current-revision pairing.
+        store._conn.execute("UPDATE session_runtime SET state_json = '{}'")
+        store._conn.commit()
+        revisions = store._conn.execute(
+            "SELECT * FROM context_revisions",
+        ).fetchall()
+        with pytest.raises(ValueError, match="does not match previous"):
+            store.write_runtime_state(**IDENTITY, state=state)
+        assert (
+            store._conn.execute(
+                "SELECT * FROM context_revisions",
+            ).fetchall()
+            == revisions
+        )
+        assert store.read_runtime_state(**IDENTITY).state == {}
+        assert (
+            store._conn.execute(
+                "SELECT * FROM content_objects",
+            ).fetchall()
+            == objects
+        )
+
+
+def test_full_base_writer_lock_and_partial_failure(tmp_path, monkeypatch):
+    path = tmp_path / "locked.db"
+    before = {"agent": {"scroll": {"ids": ["a"]}}}
+    after = {"agent": {"scroll": {"ids": ["a", "b"]}}}
+    with closing(TranscriptStore(path)) as first, closing(
+        TranscriptStore(path),
+    ) as second:
+        second._conn.execute("PRAGMA busy_timeout=0")
+        with monkeypatch.context() as patch:
+            patch.setattr(context_revisions, "write_agent", _write_full_agent)
+            first.write_runtime_state(**IDENTITY, state=before)
+        original_write = context_revisions.write_agent
+        calls = []
+
+        def interrupted(connection, agent, **kwargs):
+            result = original_write(connection, agent, **kwargs)
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                second.write_runtime_state(**IDENTITY, state=after)
+            calls.append(result)
+            raise RuntimeError("interrupted after agent objects")
+
+        objects = first._conn.execute(
+            "SELECT * FROM content_objects",
+        ).fetchall()
+        with monkeypatch.context() as patch:
+            patch.setattr(context_revisions, "write_agent", interrupted)
+            with pytest.raises(RuntimeError, match="interrupted"):
+                first.write_runtime_state(**IDENTITY, state=after)
+        assert calls
+        assert first.read_runtime_state(**IDENTITY).state == before
+        assert (
+            first._conn.execute(
+                "SELECT * FROM content_objects",
+            ).fetchall()
+            == objects
+        )
+        second.write_runtime_state(**IDENTITY, state=after)
+        first.write_runtime_state(**IDENTITY, state=before)
+        first.rebuild_projections()
+        assert first.read_runtime_state(**IDENTITY).state == before
+
+
+def test_agent_root_rejects_other_valid_object_codec(tmp_path):
+    with closing(TranscriptStore(tmp_path / "codec.db")) as store:
+        store.write_runtime_state(**IDENTITY, state={"agent": {}})
+        wrong = _write_object(
+            store._conn,
+            value={},
+            codec="context-item-v1",
+        )
+        store._conn.execute(
+            "UPDATE revision_components SET content_hash = ? "
+            "WHERE component_key = 'agent'",
+            (wrong,),
+        )
+        store._conn.commit()
+        with pytest.raises(ValueError, match="invalid agent object codec"):
+            store.rebuild_projections()
+        with pytest.raises(ValueError, match="invalid agent object codec"):
+            store.write_runtime_state(**IDENTITY, state={"agent": {}})

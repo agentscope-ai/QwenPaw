@@ -36,6 +36,7 @@ from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.types import LogEntry
 from qwenpaw.exceptions import AgentStateError
+from qwenpaw.schemas import Message, TextContent
 
 
 class _StateModule:
@@ -49,6 +50,113 @@ class _StateModule:
 
     def load_state_dict(self, state: dict) -> None:
         self._state = dict(state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("real_revision", [False, True])
+async def test_incomplete_migration_rebuilds_only_imported_data(
+    tmp_path,
+    real_revision,
+):
+    """Discard obsolete import rows, but never discard real runtime data."""
+    legacy = tmp_path / "sessions"
+    legacy.mkdir()
+    state = {"agent": {"state": {"context": []}, "final": True}}
+    (legacy / "session.json").write_text(json.dumps(state))
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="session", user_id="", channel="")
+    catalog.record_legacy_migration(**identity)
+    catalog.import_legacy_messages(
+        **identity,
+        messages=[
+            Message(
+                id="obsolete",
+                role="user",
+                content=[TextContent(text="obsolete import")],
+            ).completed(),
+        ],
+    )
+    with pytest.raises(ValueError, match="migration anchor"):
+        catalog.write_runtime_state(
+            **identity,
+            state={"agent": {"obsolete": True}},
+            migration_anchor=True,
+            turn_id="legacy:2",
+        )
+    if real_revision:
+        catalog.write_runtime_state(**identity, state={"real": True})
+    original = catalog._catalog_row(**identity)["storage_id"]
+    session = DatabaseSession(catalog=catalog, legacy_save_dir=str(legacy))
+    try:
+        if real_revision:
+            with pytest.raises(session_mod.LegacyMigrationError):
+                await session.ensure_legacy_migrated(**identity)
+            assert catalog.read_runtime_state(**identity).state == {
+                "real": True,
+            }
+        else:
+            await asyncio.gather(
+                *(
+                    session.ensure_legacy_migrated(**identity)
+                    for _ in range(3)
+                ),
+            )
+            assert catalog.get_page(**identity).messages == []
+            assert catalog.read_runtime_state(**identity).state == state
+            assert session._migration_complete(**identity)
+            assert catalog._catalog_row(**identity)["storage_id"] == original
+            assert not await session.ensure_legacy_migrated(**identity)
+    finally:
+        catalog.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source",
+    ["missing", "invalid", "history", "binding"],
+)
+async def test_incomplete_migration_preserves_db_with_bad_source(
+    tmp_path,
+    source,
+):
+    """A failed source preflight must not destroy imported evidence."""
+    legacy = tmp_path / "sessions"
+    legacy.mkdir()
+    if source != "missing":
+        (legacy / "session.json").write_text(
+            "broken" if source == "invalid" else '{"agent": {}}',
+        )
+    if source == "history":
+        (tmp_path / "history.db").write_bytes(b"broken sqlite")
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="session", user_id="", channel="")
+    catalog.record_legacy_migration(**identity)
+    if source == "binding":
+        catalog.record_provider_fact(
+            **identity,
+            kind="session_bound",
+            data={"provider": "qoder", "external_session_id": "external"},
+        )
+    path = catalog._store_path(catalog._catalog_row(**identity)["storage_id"])
+    before = path.read_bytes()
+    session = DatabaseSession(catalog=catalog, legacy_save_dir=str(legacy))
+    try:
+        with pytest.raises(session_mod.LegacyMigrationError):
+            await session.ensure_legacy_migrated(**identity)
+        assert path.read_bytes() == before
+        # Failed snapshot tasks must not hide a repaired source on retry.
+        (legacy / "session.json").write_text('{"agent": {"fixed": true}}')
+        (tmp_path / "history.db").unlink(missing_ok=True)
+        if source == "binding":
+            bindings = tmp_path / "harnesses"
+            bindings.mkdir()
+            (bindings / "qoder_sessions.json").write_text(
+                '{"session": "external"}',
+            )
+        await session.ensure_legacy_migrated(**identity)
+        assert session._migration_complete(**identity)
+    finally:
+        catalog.close()
 
 
 @pytest.mark.asyncio
@@ -449,45 +557,48 @@ async def test_concurrent_legacy_imports_return_the_same_state(
         catalog=catalog,
         legacy_save_dir=str(legacy_dir),
     )
-    original_read = catalog.read_runtime_state
-    first_reads = 0
-    first_reads_lock = threading.Lock()
-    first_reads_ready = threading.Barrier(2)
+    identity = dict(session_id="session-1", user_id="u", channel="console")
+    catalog.record_legacy_migration(**identity)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    migrate = session._migrate_legacy_snapshot
+    calls = 0
 
-    def synchronized_read(
-        *,
-        session_id: str,
-        user_id: str,
-        channel: str,
-    ):
-        nonlocal first_reads
-        snapshot = original_read(
-            session_id=session_id,
-            user_id=user_id,
-            channel=channel,
+    async def paused_migration(**kwargs):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await release.wait()
+        return await migrate(**kwargs)
+
+    monkeypatch.setattr(session, "_migrate_legacy_snapshot", paused_migration)
+    first = asyncio.create_task(session.get_session_state_dict(**identity))
+    await asyncio.wait_for(entered.wait(), 5)
+    other = legacy_dir / session_filename("other", "u")
+    other.write_text('{"agent": {"other": true}}')
+    # An unrelated migration must not wait for the paused conversation.
+    monkeypatch.setattr(session, "_migrate_legacy_snapshot", migrate)
+    assert (
+        await asyncio.wait_for(
+            session.get_session_state_dict("other", "u", "console"),
+            5,
         )
-        should_wait = False
-        if snapshot is None:
-            with first_reads_lock:
-                if first_reads < 2:
-                    first_reads += 1
-                    should_wait = True
-        if should_wait:
-            first_reads_ready.wait(timeout=5)
-        return snapshot
-
-    monkeypatch.setattr(catalog, "read_runtime_state", synchronized_read)
-    results = await asyncio.gather(
-        session.get_session_state_dict("session-1", "u", "console"),
-        session.get_session_state_dict("session-1", "u", "console"),
-    )
-
-    expected = {
-        "agent": {"marker": "persisted-context"},
-        "_context_generation": 0,
-    }
-    assert results == [expected, expected]
-    catalog.close()
+    )["agent"] == {"other": True}
+    monkeypatch.setattr(session, "_migrate_legacy_snapshot", paused_migration)
+    second = asyncio.create_task(session.get_session_state_dict(**identity))
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    try:
+        assert await asyncio.wait_for(second, 5) == {
+            "agent": {"marker": "persisted-context"},
+            "_context_generation": 0,
+        }
+        assert calls == 1
+        assert legacy_path.exists()
+    finally:
+        catalog.close()
 
 
 @pytest.mark.asyncio
@@ -1201,4 +1312,78 @@ def test_migration_probe_closes_read_connections(
     finally:
         for connection in connections:
             connection.close()
+        catalog.close()
+
+
+@pytest.mark.asyncio
+async def test_projection_wait_does_not_return_failed_import(
+    tmp_path,
+    monkeypatch,
+):
+    legacy = tmp_path / "sessions"
+    legacy.mkdir()
+    (legacy / "session.json").write_text('{"agent": {}}')
+    identity = dict(session_id="session", user_id="", channel="")
+    catalog = TranscriptCatalog(tmp_path)
+    catalog.record_legacy_migration(**identity)
+    catalog.import_legacy_messages(
+        **identity,
+        messages=[
+            Message(
+                id="stale",
+                role="user",
+                content=[TextContent(text="stale")],
+            ).completed(),
+        ],
+    )
+    session = DatabaseSession(catalog=catalog, legacy_save_dir=str(legacy))
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    migrate = session._migrate_legacy_snapshot
+
+    async def paused(**kwargs):
+        entered.set()
+        await release.wait()
+        return await migrate(**kwargs)
+
+    monkeypatch.setattr(session, "_migrate_legacy_snapshot", paused)
+    task = asyncio.create_task(
+        session.start_legacy_migration(
+            **identity,
+            wait_for_projection=True,
+        ),
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        done, _ = await asyncio.wait({task}, timeout=0.1)
+        assert not done
+    finally:
+        release.set()
+        await task
+        await session.ensure_legacy_migrated(**identity)
+        catalog.close()
+
+
+@pytest.mark.asyncio
+async def test_pending_deletion_blocks_new_migration_until_rollback(tmp_path):
+    legacy = tmp_path / "sessions"
+    legacy.mkdir()
+    (legacy / "session.json").write_text('{"agent": {"final": true}}')
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="session", user_id="", channel="")
+    catalog.record_legacy_migration(**identity)
+    session = DatabaseSession(catalog=catalog, legacy_save_dir=str(legacy))
+    operation = catalog.begin_deletion_operation(["chat"], [identity])
+    try:
+        with pytest.raises(session_mod.LegacyMigrationError) as error:
+            await session.ensure_legacy_migrated(**identity)
+        assert "being deleted" in str(error.value.__cause__)
+        assert not session._migration_tasks
+        assert catalog.has_incomplete_legacy_migration(**identity)
+        catalog.finish_deletion_operation(operation)
+        assert await session.ensure_legacy_migrated(**identity)
+        assert catalog.read_runtime_state(**identity).state == {
+            "agent": {"final": True},
+        }
+    finally:
         catalog.close()
