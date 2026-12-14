@@ -182,8 +182,6 @@ fn path_with_backend_dir(backend_dir: &Path) -> Result<String, String> {
         Some(PathBuf::from("/opt/homebrew/bin")),
         #[cfg(unix)]
         Some(PathBuf::from("/usr/local/bin")),
-        #[cfg(target_os = "linux")]
-        dirs::home_dir().map(|home| home.join(".local/bin")),
         #[cfg(windows)]
         std::env::var_os("ProgramFiles").map(|root| PathBuf::from(root).join(r"WinGet\Links")),
         #[cfg(windows)]
