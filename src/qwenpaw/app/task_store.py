@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 _TASKS_PATH = WORKING_DIR / "background_tasks.json"
 _MAX_TASKS = 2000
-_MAX_PAGE_SIZE = 200
+MAX_TASK_PAGE_SIZE = 200
 _TERMINAL_TTL_SECONDS = 7 * 24 * 3600
 _FILE_LOCK_TIMEOUT = 30.0
 
@@ -229,6 +229,80 @@ def legacy_status(record: dict[str, Any]) -> str:
     )
 
 
+_TASK_VIEW_FIELDS = (
+    "task_id",
+    "client_request_id",
+    "parent_task_id",
+    "root_task_id",
+    "depth",
+    "title",
+    "metadata",
+    "state",
+    "result_summary",
+    "error",
+    "artifacts",
+    "timeout_s",
+    "created_at",
+    "started_at",
+    "finished_at",
+    "cancel_requested_at",
+    "notified_at",
+)
+
+
+def task_view(
+    record: dict[str, Any],
+    *,
+    include_status: bool = True,
+    include_result: bool = False,
+) -> dict[str, Any]:
+    """Project one stored record onto the public API shape.
+
+    ``status`` is the compatibility projection of ``state`` and is only
+    included on the existing detail endpoint. The list endpoint is new and
+    returns ``state`` only.
+    """
+    view = {field: record.get(field) for field in _TASK_VIEW_FIELDS}
+    view["metadata"] = dict(view.get("metadata") or {})
+    view["artifacts"] = list(view.get("artifacts") or [])
+    if include_status:
+        view["status"] = legacy_status(record)
+    if include_result:
+        view["result"] = record.get("result")
+    return view
+
+
+def summarize_result(
+    result: Any,
+    *,
+    limit: int = 280,
+) -> str | None:
+    """Return a short human-readable summary of a task result."""
+    if not isinstance(result, dict):
+        return None
+    if result.get("status") == "failed":
+        error = result.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        text = str(message or "Task failed")
+    else:
+        text = ""
+        output = result.get("output")
+        last = output[-1] if isinstance(output, list) and output else None
+        if isinstance(last, dict):
+            content = last.get("content")
+            if isinstance(content, list):
+                parts = [
+                    str(item.get("text") or "")
+                    for item in content
+                    if isinstance(item, dict) and item.get("type") == "text"
+                ]
+                text = "\n".join(parts).strip()
+        text = text or "Task completed"
+    if len(text) <= limit:
+        return text
+    return f"{text[: limit - 3]}..."
+
+
 async def create_task(
     record: dict[str, Any],
 ) -> tuple[dict[str, Any], bool]:
@@ -363,7 +437,7 @@ async def list_tasks(
         cursor_key = _decode_cursor(cursor)
         tasks = [item for item in tasks if _sort_key(item) < cursor_key]
 
-    page_size = max(0, min(int(limit), _MAX_PAGE_SIZE))
+    page_size = max(0, min(int(limit), MAX_TASK_PAGE_SIZE))
     page = tasks[:page_size]
     next_cursor = (
         _encode_cursor(page[-1])

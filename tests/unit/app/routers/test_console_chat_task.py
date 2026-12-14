@@ -24,6 +24,7 @@ from qwenpaw.agents.fork_project import (
 )
 from qwenpaw.app.routers import console
 from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app import task_runtime, task_store
 
 
 @dataclass(frozen=True)
@@ -133,10 +134,15 @@ class _Workspace:
 
 
 @pytest.fixture(autouse=True)
-def _clear_background_tasks():
-    console._bg_tasks.clear()
+def _isolated_task_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        task_store,
+        "_TASKS_PATH",
+        tmp_path / "background_tasks.json",
+    )
+    task_runtime.clear()
     yield
-    console._bg_tasks.clear()
+    task_runtime.clear()
 
 
 async def _submit_forked_task(
@@ -179,7 +185,7 @@ async def _submit_forked_task(
 
     submitted = await console.post_console_chat_task(payload, None)
     task_id = submitted["task_id"]
-    background_task = console._bg_tasks[task_id].asyncio_task
+    background_task = task_runtime.get(task_id).asyncio_task
     assert background_task is not None
     return task_id, background_task
 

@@ -8,9 +8,7 @@ import json
 import logging
 import math
 import re
-import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Optional, Union
 
@@ -49,6 +47,7 @@ from ..replay_snapshot import ReplayPrefix
 from ..task_tracker import REPLAY_END_SSE, RunUnavailableError
 from ..notification_store import snapshot as notification_snapshot
 from ..utils import check_upload_size
+from .. import task_runtime, task_store
 
 logger = logging.getLogger(__name__)
 
@@ -58,19 +57,11 @@ router = APIRouter(prefix="/console", tags=["console"])
 # ── Background task store ──
 
 
-@dataclass
-class _BackgroundTask:
-    """In-memory state for a background chat task."""
-
-    status: str = "submitted"
-    started_at: Optional[float] = None
-    finished_at: Optional[float] = None
-    result: Optional[Dict[str, Any]] = None
-    asyncio_task: Optional[asyncio.Task] = None
-
-
-_bg_tasks: Dict[str, _BackgroundTask] = {}
-_bg_lock = asyncio.Lock()
+_MAX_TASK_TITLE_CHARS = 200
+_MAX_CLIENT_REQUEST_ID_CHARS = 200
+_MAX_METADATA_BYTES = 16 * 1024
+_MAX_METADATA_KEYS = 64
+_MAX_METADATA_DEPTH = 3
 
 
 class MarkInboxReadRequest(BaseModel):
@@ -81,6 +72,124 @@ class MarkInboxReadRequest(BaseModel):
 
 
 MAX_DEBUG_LOG_LINES = 1000
+
+
+def _validate_task_metadata(raw: Any) -> Dict[str, Any]:
+    """Validate task metadata limits before it reaches the store."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="metadata must be a JSON object",
+        )
+    try:
+        encoded = json.dumps(raw, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="metadata must be JSON-serializable",
+        ) from exc
+    if len(encoded) > _MAX_METADATA_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"metadata exceeds {_MAX_METADATA_BYTES} bytes",
+        )
+
+    keys = 0
+
+    def walk(value: Any, depth: int) -> None:
+        nonlocal keys
+        if isinstance(value, dict):
+            if depth > _MAX_METADATA_DEPTH:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "metadata depth exceeds " f"{_MAX_METADATA_DEPTH}"
+                    ),
+                )
+            keys += len(value)
+            if keys > _MAX_METADATA_KEYS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"metadata exceeds {_MAX_METADATA_KEYS} keys",
+                )
+            for nested in value.values():
+                walk(nested, depth + 1)
+        elif isinstance(value, list):
+            for nested in value:
+                walk(nested, depth)
+
+    walk(raw, 1)
+    return raw
+
+
+def _validate_task_id_field(name: str, raw: Any) -> Optional[str]:
+    """Validate one opaque task identifier supplied by a client."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{name} must be a string",
+        )
+    value = raw.strip()
+    if "\r" in value or "\n" in value:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{name} must not contain newlines",
+        )
+    if len(value) > _MAX_CLIENT_REQUEST_ID_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{name} exceeds {_MAX_CLIENT_REQUEST_ID_CHARS} characters"
+            ),
+        )
+    return value or None
+
+
+def _task_title(name: str) -> str:
+    text = str(name or "").strip()
+    return text[:_MAX_TASK_TITLE_CHARS]
+
+
+async def _resolve_task_lineage(
+    parent_task_id: Optional[str],
+    caller_session_id: str,
+) -> tuple[Optional[str], int]:
+    """Return ``(root_task_id, depth)`` derived from an owned parent."""
+    if not parent_task_id:
+        return None, 0
+    parent = await task_store.get_task(parent_task_id)
+    if parent is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Parent task not found: {parent_task_id}",
+        )
+    if parent.get("caller_session_id") != caller_session_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Parent task belongs to another session",
+        )
+    root_task_id = parent.get("root_task_id") or parent_task_id
+    depth = int(parent.get("depth") or 0) + 1
+    return root_task_id, depth
+
+
+async def _finish_background_task(
+    task_id: str,
+    to_state: str,
+    result: Optional[Dict[str, Any]],
+) -> None:
+    """CAS one task into a terminal state and derive its summary."""
+    await task_store.transition_task(
+        task_id,
+        to_state=to_state,
+        result=result,
+        result_summary=task_store.summarize_result(result),
+        error=(result or {}).get("error"),
+    )
 
 
 def _resolve_effective_stream_task_timeout(
@@ -1174,6 +1283,32 @@ async def post_console_chat_task(
         sender_id=native_payload["sender_id"],
         channel_meta=native_payload["meta"],
     )
+    metadata = _validate_task_metadata(request_data.get("metadata"))
+    client_request_id = _validate_task_id_field(
+        "client_request_id",
+        request_data.get("client_request_id"),
+    )
+    parent_task_id = _validate_task_id_field(
+        "parent_task_id",
+        request_data.get("parent_task_id"),
+    )
+    root_task_id, depth = await _resolve_task_lineage(
+        parent_task_id,
+        session_id,
+    )
+
+    if client_request_id:
+        existing = await task_store.find_by_client_request(
+            caller_session_id=session_id,
+            client_request_id=client_request_id,
+        )
+        if existing is not None:
+            return {
+                "task_id": existing["task_id"],
+                "timeout": existing.get("timeout_s") or effective_timeout,
+                "deduplicated": True,
+            }
+
     name, _ = _extract_placeholder_name(native_payload["content_parts"])
     chat = await workspace.chat_manager.get_or_create_chat(
         session_id,
@@ -1203,10 +1338,6 @@ async def post_console_chat_task(
     # ContextVarsSetupHook (fork override included); the router no
     # longer pre-resolves or injects them.
 
-    bg = _BackgroundTask(
-        status="running",
-        started_at=time.time(),
-    )
     timed_out = False
     producer_error: Exception | None = None
     producer_cancelled = False
@@ -1247,6 +1378,36 @@ async def post_console_chat_task(
                 "finish or use a different session_id."
             ),
         )
+
+    stored, created = await task_store.create_task(
+        task_store.new_task_record(
+            task_id=task_id,
+            client_request_id=client_request_id,
+            parent_task_id=parent_task_id,
+            root_task_id=root_task_id,
+            depth=depth,
+            caller_session_id=session_id,
+            caller_agent_id=workspace.agent_id,
+            caller_user_id=native_payload["sender_id"],
+            caller_channel=native_payload["channel_id"],
+            target_session_id=session_id,
+            target_chat_id=chat.id,
+            target_agent_id=workspace.agent_id,
+            title=_task_title(name),
+            metadata=metadata,
+            timeout_s=effective_timeout,
+        ),
+    )
+    if not created:
+        # A concurrent request won the idempotency key after our early
+        # lookup. Stop the run we just attached and return the winner.
+        await tracker.detach_subscriber(chat.id, queue)
+        await tracker.request_stop(chat.id)
+        return {
+            "task_id": stored["task_id"],
+            "timeout": stored.get("timeout_s") or effective_timeout,
+            "deduplicated": True,
+        }
 
     # pylint: disable-next=too-many-branches
     async def _run() -> None:
@@ -1297,14 +1458,16 @@ async def post_console_chat_task(
                     )
                     finalized = False
                 if not finalized:
-                    bg.status = "finished"
-                    bg.finished_at = time.time()
-                    bg.result = {
-                        "status": "failed",
-                        "error": {
-                            "message": "Failed to finalize fork worktree",
+                    await _finish_background_task(
+                        task_id,
+                        task_store.STATE_FAILED,
+                        {
+                            "status": "failed",
+                            "error": {
+                                "message": "Failed to finalize fork worktree",
+                            },
                         },
-                    }
+                    )
                     return
         except asyncio.CancelledError:
             if is_new_run:
@@ -1313,12 +1476,14 @@ async def post_console_chat_task(
                 timed_out=timed_out,
                 timeout_seconds=effective_timeout,
             )
-            bg.status = "finished"
-            bg.finished_at = time.time()
-            bg.result = {
-                "status": "failed",
-                "error": cancel_error,
-            }
+            await _finish_background_task(
+                task_id,
+                task_store.STATE_CANCELLED,
+                {
+                    "status": "failed",
+                    "error": cancel_error,
+                },
+            )
             # In-flight Git finalize is detached bookkeeping; do not race
             # it with mark_fork_failed or let it flip this result later.
             if not finalize_started:
@@ -1331,12 +1496,14 @@ async def post_console_chat_task(
                 )
             return
         except Exception as exc:
-            bg.status = "finished"
-            bg.finished_at = time.time()
-            bg.result = {
-                "status": "failed",
-                "error": {"message": str(exc)},
-            }
+            await _finish_background_task(
+                task_id,
+                task_store.STATE_FAILED,
+                {
+                    "status": "failed",
+                    "error": {"message": str(exc)},
+                },
+            )
             await _mark_background_fork_failed(
                 fork_project_dir,
                 fork_worktree_branch,
@@ -1346,23 +1513,40 @@ async def post_console_chat_task(
             )
             return
 
-        bg.status = "finished"
-        bg.finished_at = time.time()
         if last_response is not None:
-            bg.result = {
+            result = {
                 "status": "completed",
                 "session_id": session_id,
                 **last_response,
             }
         else:
-            bg.result = {
+            result = {
                 "status": "completed",
                 "session_id": session_id,
                 "output": [],
             }
+        await _finish_background_task(
+            task_id,
+            task_store.STATE_COMPLETED,
+            result,
+        )
 
+    running = task_runtime.RunningTask(
+        task_id=task_id,
+        caller_session_id=session_id,
+        target_session_id=session_id,
+        target_chat_id=chat.id,
+        target_agent_id=workspace.agent_id,
+        parent_task_id=parent_task_id,
+    )
     atask = asyncio.create_task(_run())
-    bg.asyncio_task = atask
+    running.asyncio_task = atask
+    task_runtime.register(running)
+
+    def _unregister(_task: asyncio.Task) -> None:
+        task_runtime.unregister(task_id)
+
+    atask.add_done_callback(_unregister)
 
     async def _timeout_guard() -> None:
         nonlocal timed_out
@@ -1382,9 +1566,6 @@ async def post_console_chat_task(
 
     atask.add_done_callback(_stop_timeout_guard)
 
-    async with _bg_lock:
-        _bg_tasks[task_id] = bg
-
     return {"task_id": task_id, "timeout": effective_timeout}
 
 
@@ -1393,18 +1574,80 @@ async def post_console_chat_task(
     status_code=200,
     summary="Check background chat task status",
 )
-async def get_console_chat_task(task_id: str) -> dict:
-    """Return the current status of a background chat task."""
-    async with _bg_lock:
-        bg = _bg_tasks.get(task_id)
-    if bg is None:
+async def get_console_chat_task(
+    task_id: str,
+    caller_session_id: str | None = None,
+) -> dict:
+    """Return the current status of a background chat task.
+
+    ``caller_session_id`` is optional for compatibility; when provided,
+    the record must belong to that caller.
+    """
+    record = await task_store.get_task(task_id)
+    if record is None:
         raise HTTPException(
             status_code=404,
             detail=f"Task not found: {task_id}",
         )
-    response: Dict[str, Any] = {"status": bg.status}
-    if bg.started_at is not None:
-        response["started_at"] = bg.started_at
-    if bg.status == "finished" and bg.result is not None:
-        response["result"] = bg.result
-    return response
+    if (
+        caller_session_id
+        and record.get("caller_session_id") != caller_session_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Task belongs to another session",
+        )
+    view = task_store.task_view(record, include_status=True)
+    if (
+        record.get("state") in task_store.TERMINAL_STATES
+        and record.get("result") is not None
+    ):
+        view["result"] = record["result"]
+    return view
+
+
+@router.get(
+    "/chat/tasks",
+    status_code=200,
+    summary="List background chat tasks",
+)
+async def list_console_chat_tasks(
+    caller_session_id: str,
+    state: str | None = None,
+    parent_task_id: str | None = None,
+    root_task_id: str | None = None,
+    limit: int = 50,
+    cursor: str | None = None,
+) -> dict:
+    """List the caller's tasks, newest first, with cursor pagination."""
+    if state is not None and state not in task_store.ALL_STATES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown task state: {state}",
+        )
+    if not 0 <= limit <= task_store.MAX_TASK_PAGE_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "limit must be between 0 and "
+                f"{task_store.MAX_TASK_PAGE_SIZE}"
+            ),
+        )
+    try:
+        tasks, next_cursor = await task_store.list_tasks(
+            caller_session_id=caller_session_id,
+            state=state,
+            parent_task_id=parent_task_id,
+            root_task_id=root_task_id,
+            limit=limit,
+            cursor=cursor,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "tasks": [
+            task_store.task_view(record, include_status=False)
+            for record in tasks
+        ],
+        "next_cursor": next_cursor,
+    }

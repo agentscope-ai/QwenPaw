@@ -322,3 +322,64 @@ async def test_trim_keeps_running_and_drops_oldest_terminal(
         "running-1",
         "finished-2",
     }
+
+
+def test_task_view_projects_legacy_status(store_path: Path):
+    running = _record("task-running", metadata={"batch": "b-1"})
+    view = task_store.task_view(running)
+    assert view["state"] == "running"
+    assert view["status"] == "running"
+    assert view["metadata"] == {"batch": "b-1"}
+    assert "result" not in view
+
+    done = _record(
+        "task-done",
+        state=task_store.STATE_COMPLETED,
+        result={"status": "completed", "output": []},
+    )
+    view = task_store.task_view(
+        done,
+        include_status=False,
+        include_result=True,
+    )
+    assert "status" not in view
+    assert view["state"] == "completed"
+    assert view["result"] == {"status": "completed", "output": []}
+    assert task_store.task_view(done)["status"] == "finished"
+
+
+def test_summarize_result_extracts_text_and_error(store_path: Path):
+    assert task_store.summarize_result(None) is None
+    assert (
+        task_store.summarize_result(
+            {
+                "status": "completed",
+                "output": [
+                    {
+                        "content": [
+                            {"type": "text", "text": "first"},
+                            {"type": "text", "text": "second"},
+                        ],
+                    },
+                ],
+            },
+        )
+        == "first\nsecond"
+    )
+    assert (
+        task_store.summarize_result(
+            {"status": "failed", "error": {"message": "boom"}},
+        )
+        == "boom"
+    )
+    assert task_store.summarize_result({"status": "completed"}) == (
+        "Task completed"
+    )
+    long_summary = task_store.summarize_result(
+        {
+            "status": "failed",
+            "error": {"message": "x" * 100},
+        },
+        limit=10,
+    )
+    assert long_summary == "xxxxxxx..."
