@@ -80,7 +80,11 @@ def _plugin(tmp_path, source=SOURCE):
     return root
 
 
-async def test_provider_rejects_inherited_commit_stub_and_closes(tmp_path):
+@pytest.mark.parametrize("close_failure", [None, "raises", "returns_false"])
+async def test_provider_rejects_inherited_commit_stub_and_closes(
+    tmp_path,
+    close_failure,
+):
     # Inherit just the protocol's commit stub; the remaining methods use the
     # fixture's real implementation, so validation must name only commit_turn.
     source = (
@@ -100,6 +104,11 @@ async def test_provider_rejects_inherited_commit_stub_and_closes(tmp_path):
             "        (self.directory / 'closed').touch()",
         )
     )
+    if close_failure == "returns_false":
+        source = source.replace(
+            'raise RuntimeError("close failed")',
+            "return False",
+        )
     async with PluginTestHost(tmp_path / "host") as host:
         await host.load(_plugin(tmp_path, source))
         selection = SessionStorageConfig(
@@ -107,6 +116,22 @@ async def test_provider_rejects_inherited_commit_stub_and_closes(tmp_path):
             options={"directory": str(tmp_path / "external")},
         )
         await prepare_storage(selection)
+        if close_failure:
+            external = tmp_path / "external"
+            external.mkdir()
+            failure_marker = external / "fail-close"
+            failure_marker.touch()
+            with pytest.raises(RuntimeError, match="close"):
+                create_transcript_catalog(
+                    tmp_path / "workspace",
+                    config=selection,
+                )
+            (retained,) = host._loader.registry.session_storages.values()
+            with pytest.raises(SessionStorageInUseError):
+                await host.unload("extension-contract")
+            failure_marker.unlink()
+            retained.close()
+            assert not host._loader.registry.session_storages
         with pytest.raises(
             ConfigurationException,
             match="incomplete API",

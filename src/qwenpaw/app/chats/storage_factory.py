@@ -207,14 +207,6 @@ def create_transcript_catalog(
                 or getattr(method, "__func__", method) is stub
             ):
                 missing.append(name)
-        if missing:
-            close = getattr(backend, "close", None)
-            if callable(close) and not inspect.iscoroutinefunction(close):
-                close()
-            raise ConfigurationException(
-                f"Session storage '{selected.backend}' has an incomplete API: "
-                + ", ".join(sorted(missing)),
-            )
         registry = PluginRegistry()
         managed = PluginSessionStorage(
             backend,
@@ -224,6 +216,14 @@ def create_transcript_catalog(
             registry,
         )
         registry.session_storages[id(managed)] = managed
+        if missing:
+            # Validation also owns cleanup: a failed close must retain the
+            # instance and prevent unloading its provider, just like shutdown.
+            managed.close()
+            raise ConfigurationException(
+                f"Session storage '{selected.backend}' has an incomplete API: "
+                + ", ".join(sorted(missing)),
+            )
         return managed
 
 
