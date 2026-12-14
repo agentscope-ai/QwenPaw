@@ -288,6 +288,7 @@ def _stage_agents(
     staged_dirs: list[Path],
     dst_map: dict[str, Path],
     new_aids: list[str],
+    sqlite_session_exports: list[str] | None = None,
 ) -> None:
     """Stage each requested agent workspace from *zf*."""
     for aid in agent_ids:
@@ -319,7 +320,10 @@ def _stage_agents(
                 validate_session_snapshots,
             )
 
-            manifest = session_manifest(staged_workspace)
+            manifest = session_manifest(
+                staged_workspace,
+                require_bindings=aid in (sqlite_session_exports or []),
+            )
             validate_session_snapshots(
                 staged_workspace,
                 {
@@ -490,6 +494,7 @@ def _stage_all(
             staged_dirs,
             dst_map,
             new_aids,
+            sqlite_session_exports=meta.sqlite_session_exports,
         )
     except BaseException:
         for d in staged_dirs:

@@ -109,7 +109,7 @@ def _export_plugin_sessions(workspace, store, export):
         # Chat metadata belongs to the host. Providers need only export their
         # durable bindings and sessions, without reading the host's index.
         exported_chats.write_bytes(before)
-    manifest = _session_manifest(export)
+    manifest = _session_manifest(export, require_bindings=True)
     _validate_session_snapshots(
         export,
         {str(path): str(path) for path in export.rglob("*.db")},

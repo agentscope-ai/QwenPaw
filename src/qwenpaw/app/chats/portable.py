@@ -9,9 +9,14 @@ from pathlib import Path
 
 from ...utils.sqlite_uri import sqlite_uri
 from ...utils.portable_paths import validate_portable_paths
+from ..._session_request import session_storage_identity
 
 
-def session_manifest(workspace: Path) -> tuple:
+def session_manifest(
+    workspace: Path,
+    *,
+    require_bindings: bool = False,
+) -> tuple:
     """Capture directory metadata so concurrent changes fail the backup."""
     staged = tuple((workspace / "transcripts").glob(".deleting-*.db"))
     if staged:
@@ -58,14 +63,20 @@ def session_manifest(workspace: Path) -> tuple:
     chat_bytes = chats.read_bytes() if chats.exists() else None
     chat_identities = set()
     if chat_bytes is not None:
-        by_identity = {tuple(row[1:]): row[0] for row in rows}
+        by_identity = {
+            session_storage_identity(*row[1:]): row[0] for row in rows
+        }
+        if len(by_identity) != len(rows):
+            raise RuntimeError("duplicate normalized session identity")
         for chat in json.loads(chat_bytes).get("chats", []):
-            identity = (
+            identity = session_storage_identity(
                 chat.get("session_id", ""),
                 chat.get("user_id", ""),
                 chat.get("channel", "console"),
             )
             storage_id = by_identity.get(identity)
+            if require_bindings and storage_id is None:
+                raise RuntimeError("export is missing a durable chat binding")
             if storage_id is not None and chat.get("storage_id") != storage_id:
                 raise RuntimeError("chat directory and catalog disagree")
             chat_identities.add((*identity, chat.get("storage_id")))
