@@ -830,3 +830,92 @@ async def test_failed_target_rollback_dedup_clear_and_double_failure_recovery(
         assert recovered is not None and recovered.config["app_id"] == "v2"
     finally:
         await env.cm.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_failed_full_reload_restores_pending_channel_apply_with_deadline(
+    tmp_path,
+    monkeypatch,
+):
+    """P1-1: Failed full reload restores latest channel apply & original deadline."""
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.manager._CHANNEL_DRAIN_TIMEOUT",
+        0.15,
+    )
+    qq_started = asyncio.Event()
+    qq_release = asyncio.Event()
+
+    async def on_consume(ch: _ControllableChannel, _payload: Any) -> None:
+        if ch.generation == 1:
+            qq_started.set()
+            await qq_release.wait()
+
+    env = _setup_dispatch_env(
+        tmp_path,
+        monkeypatch,
+        _agent_profile(qq_app_id="v1", heartbeat_enabled=False),
+        on_consume=on_consume,
+    )
+    await env.cm.start_all()
+    await eventually(lambda: env.qq.started)
+    try:
+        await env.cm._queue_manager.enqueue(
+            "qq",
+            "qq:s1",
+            20,
+            {"session_id": "qq:s1", "text": "long-reply"},
+        )
+        await qq_started.wait()
+
+        # Save v2 -> enters waiting_drain with original 30s deadline.
+        env.disk_state["profile"] = _agent_profile(
+            qq_app_id="v2",
+            heartbeat_enabled=False,
+        )
+        assert (
+            await env.cm.apply_channel_config(
+                "qq",
+                env.disk_state["profile"],
+                drain_wait_timeout=30.0,
+            )
+            == "scheduled"
+        )
+        orig_deadline = env.cm._config_apply_targets["qq"].deadline
+
+        # Edit heartbeat AND update channel to v3 -> full reload fails
+        # CHANNEL_DRAIN_TIMEOUT on the busy QQ turn; old workspace survives.
+        profile_v3_hb = _agent_profile(qq_app_id="v3", heartbeat_enabled=True)
+        env.disk_state["profile"] = profile_v3_hb
+        ws_cand = _mock_workspace(
+            profile_v3_hb,
+            None,
+            workspace_dir=str(tmp_path),
+        )
+        env.mgr._create_workspace = lambda **_kwargs: ws_cand
+
+        outcome = await env.mgr.apply_agent_config_change(
+            "agent",
+            reason="api",
+        )
+        assert outcome == "failed"
+        assert env.mgr.agents["agent"] is env.ws
+
+        # Pending single-channel apply must be restored for latest v3 with
+        # the original deadline preserved (not reset to a fresh 60s).
+        assert env.cm.has_pending_config_applies()
+        restored_target = env.cm._config_apply_targets["qq"]
+        assert restored_target.target_cfg["app_id"] == "v3"
+        assert restored_target.deadline <= orig_deadline + 0.05
+
+        # Once the long reply finishes, QQ automatically switches to v3.
+        qq_release.set()
+        await eventually(
+            lambda: env.cm.get_config_apply_status("qq")["state"] == "applied",
+            timeout=5.0,
+        )
+        qq_final = await env.cm.get_channel("qq")
+        assert qq_final is not None and qq_final.config["app_id"] == "v3"
+        assert not env.cm.has_pending_config_applies()
+    finally:
+        qq_release.set()
+        await env.cm.stop_all()

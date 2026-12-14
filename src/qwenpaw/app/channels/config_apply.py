@@ -171,7 +171,11 @@ def classify_channel_change(
     """Decide whether a channel config change is a noop, hot-apply, or swap."""
     left = canonicalize_channel_config(applied_cfg)
     right = canonicalize_channel_config(target_cfg)
-    changed = diff_channel_config(left, right)
+    changed = {
+        key
+        for key in (set(left) | set(right))
+        if left.get(key) != right.get(key)
+    }
     target_enabled = bool(right.get("enabled", False))
     applied_enabled = bool(left.get("enabled", False))
     if not changed and is_running == target_enabled:

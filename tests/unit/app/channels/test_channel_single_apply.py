@@ -1063,11 +1063,9 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
 
     restart_task = asyncio.create_task(ws.channel_manager.restart_channel(KEY))
     try:
-        await eventually(
-            lambda: KEY in ws.channel_manager._channel_lifecycle_locks
-            and ws.channel_manager._channel_lifecycle_locks[KEY].locked(),
-            timeout=3.0,
-        )
+        # Let restart_channel enter shared waiting on the active waiting_drain.
+        await asyncio.sleep(0.05)
+        assert not restart_task.done()
         turn_release.set()
         await asyncio.wait_for(login_entered.wait(), timeout=15.0)
 
@@ -1075,10 +1073,10 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
         cfg_a_latest = load_agent_config(ws.agent_id)
         getattr(cfg_a_latest.channels, KEY).bot_prefix = "acct-A:"
         save_agent_config(ws.agent_id, cfg_a_latest)
-        assert await ws.channel_manager.apply_channel_config(
-            KEY,
-            cfg_a_latest,
-        ) in {"noop", "cancelled", "coalesced"}
+        assert (
+            await ws.channel_manager.apply_channel_config(KEY, cfg_a_latest)
+            == "coalesced"
+        )
 
         login_release.set()
         result = await asyncio.wait_for(restart_task, timeout=40.0)
@@ -1172,3 +1170,102 @@ async def test_manual_restart_drain_timeout_preserves_waiting_config_switch(
         assert not ws.channel_manager.has_pending_config_applies()
     finally:
         turn_release.set()
+
+
+@pytest.mark.asyncio
+async def test_waiting_drain_restart_failed_login_attempts_once_and_rolls_back(
+    host,
+    monkeypatch,
+):
+    """P1-2: restart during waiting_drain shares swap & rolls back on fail."""
+    ws = await host.workspace("restart-waiting-drain-fail-rollback")
+    cfg_a = load_agent_config(ws.agent_id)
+    getattr(cfg_a.channels, KEY).bot_prefix = "acct-A:"
+    save_agent_config(ws.agent_id, cfg_a)
+    getattr(ws._config.channels, KEY).bot_prefix = "acct-A:"
+    getattr(
+        ws.channel_manager._workspace_config.channels,
+        KEY,
+    ).bot_prefix = "acct-A:"
+    await host.loader.load_plugin_from_path(host.artifact())
+    _, before = await host.identity(ws)
+    assert before["config"]["bot_prefix"] == "acct-A:"
+
+    start_calls: list[str] = []
+    original_start_one = ws.channel_manager._start_one_unlocked
+
+    async def rejecting_start_one(key, config, **kwargs):
+        if key == KEY:
+            channels_obj = config.channels
+            raw_ch = (
+                channels_obj.get(KEY)
+                if isinstance(channels_obj, dict)
+                else getattr(channels_obj, KEY, None)
+            )
+            prefix = (
+                raw_ch.get("bot_prefix", "")
+                if isinstance(raw_ch, dict)
+                else getattr(raw_ch, "bot_prefix", "")
+            )
+            start_calls.append(prefix)
+            if prefix == "acct-B:":
+                raise RuntimeError("LOGIN_REJECTED")
+        return await original_start_one(key, config, **kwargs)
+
+    monkeypatch.setattr(
+        ws.channel_manager,
+        "_start_one_unlocked",
+        rejecting_start_one,
+    )
+
+    turn_started = asyncio.Event()
+    turn_release = asyncio.Event()
+
+    async def busy_stream(_payload):
+        turn_started.set()
+        await turn_release.wait()
+        yield "data: done\n\n"
+
+    await ws.task_tracker.attach_or_start(
+        "active-reply",
+        None,
+        busy_stream,
+        owner=ws,
+        channel_id=KEY,
+    )
+    await turn_started.wait()
+
+    cfg_b = load_agent_config(ws.agent_id)
+    getattr(cfg_b.channels, KEY).bot_prefix = "acct-B:"
+    save_agent_config(ws.agent_id, cfg_b)
+    assert (
+        await ws.channel_manager.apply_channel_config(
+            KEY,
+            cfg_b,
+            drain_wait_timeout=10.0,
+        )
+        == "scheduled"
+    )
+
+    restart_task = asyncio.create_task(ws.channel_manager.restart_channel(KEY))
+    try:
+        await asyncio.sleep(0.05)
+        assert not restart_task.done()
+        turn_release.set()
+
+        with pytest.raises(RuntimeError, match="LOGIN_REJECTED"):
+            await asyncio.wait_for(restart_task, timeout=30.0)
+
+        # B attempted only once; A rolled back cleanly and disk still holds B.
+        assert start_calls == ["acct-B:", "acct-A:"]
+        _, restored = await host.identity(ws)
+        assert alive(restored["pid"])
+        assert restored["config"]["bot_prefix"] == "acct-A:"
+        status = ws.channel_manager.get_config_apply_status(KEY)
+        assert status["state"] == "failed"
+        assert status["rolled_back"] is True
+        disk_after = load_agent_config(ws.agent_id)
+        assert getattr(disk_after.channels, KEY).bot_prefix == "acct-B:"
+    finally:
+        turn_release.set()
+        await asyncio.gather(restart_task, return_exceptions=True)

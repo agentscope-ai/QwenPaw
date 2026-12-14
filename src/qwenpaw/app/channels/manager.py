@@ -775,12 +775,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         if ingress is not None:
             ingress.attach(channel)
 
-    def _replace_binding(self, key, old, handle):
-        new_channel = (
-            handle.channel if isinstance(handle, ChannelHandle) else None
-        )
-        self._sync_projector_binding(key, old, new_channel)
-
     def _sync_projector_binding(
         self,
         key: str,
@@ -2133,30 +2127,52 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         self,
         channel_name: str,
     ) -> bool:
-        """Wait out an in-flight switching phase before manual restart.
+        """Share an active config-apply task with manual restart.
 
-        Leaves ``waiting_drain`` tasks intact so a manual restart drain
-        timeout never discards an already-saved config switch.
+        Waits up to ``_CHANNEL_DRAIN_TIMEOUT`` while the shared task is in
+        ``waiting_drain`` without cancelling it on timeout, then waits out
+        ``switching`` under the channel lifecycle lock regardless of login
+        duration. Returns ``True`` when a shared task completed.
         """
-        waited_for_switch = False
+        from ...plugins.lifecycle import QuiescenceError
+
+        drain_deadline = time.monotonic() + _CHANNEL_DRAIN_TIMEOUT
+        waited_for_shared = False
         while True:
             existing_task = self._config_apply_tasks.get(channel_name)
             pending = self._config_apply_targets.get(channel_name)
-            if (
-                existing_task is None
-                or existing_task.done()
-                or pending is None
-                or pending.phase != "switching"
-            ):
-                return waited_for_switch
-            waited_for_switch = True
-            lock = self._channel_lifecycle_locks.setdefault(
-                channel_name,
-                asyncio.Lock(),
-            )
-            async with lock:
-                pass
-            await asyncio.sleep(0)
+            if existing_task is None or existing_task.done():
+                return waited_for_shared
+            waited_for_shared = True
+            if pending is not None and pending.phase == "switching":
+                lock = self._channel_lifecycle_locks.setdefault(
+                    channel_name,
+                    asyncio.Lock(),
+                )
+                async with lock:
+                    pass
+                await asyncio.sleep(0)
+                drain_deadline = time.monotonic() + _CHANNEL_DRAIN_TIMEOUT
+                continue
+            remaining = drain_deadline - time.monotonic()
+            if remaining <= 0:
+                channel = self._find_channel(channel_name)
+                receipt = (
+                    self._stop_receipt(channel, False, "CHANNEL_DRAIN_TIMEOUT")
+                    if channel is not None
+                    else StopReceipt(
+                        key=channel_name,
+                        stopped=False,
+                        detail="CHANNEL_DRAIN_TIMEOUT",
+                    )
+                )
+                raise QuiescenceError(
+                    "CHANNEL_DRAIN_TIMEOUT",
+                    receipt=receipt,
+                )
+            if pending is not None:
+                pending.wake.set()
+            await asyncio.sleep(min(0.05, remaining))
 
     async def restart_channel(self, channel_name: str) -> Dict[str, Any]:
         """Replace the current generation through the workspace factory."""
@@ -2191,6 +2207,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             if (
                 status is not None
                 and status.state == "applied"
+                and status.mode != "hot_apply"
                 and self._applied_channel_configs.get(channel_name)
                 == latest_target
             ):
@@ -2360,8 +2377,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 except BaseException:
                     await run_async_to_completion(self._stop_one_unlocked(key))
                     raise
-                handle = self._channel_handle(new_channel)
-                self._replace_binding(key, old, handle)
         if reconcile_cfg is not None:
             await self.apply_channel_config(
                 key,
@@ -2481,6 +2496,15 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         return any(
             not task.done() for task in self._config_apply_tasks.values()
         )
+
+    def snapshot_pending_config_deadlines(self) -> dict[str, float]:
+        """Return monotonic drain deadlines for active pending applies."""
+        return {
+            key: target.deadline
+            for key, target in self._config_apply_targets.items()
+            if (task := self._config_apply_tasks.get(key)) is not None
+            and not task.done()
+        }
 
     async def cancel_pending_config_applies(
         self,
@@ -2779,6 +2803,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             is_running=channel is not None,
         )
         if action == "noop":
+            status = self._config_apply_statuses.get(key)
+            if status is not None and status.state == "waiting_drain":
+                self._config_apply_statuses[key] = ChannelApplyStatus(
+                    state="idle",
+                    mode="none",
+                )
             return "noop"
         if action == "hot_apply" and channel is not None:
             locked_result = await self._try_hot_apply_locked(

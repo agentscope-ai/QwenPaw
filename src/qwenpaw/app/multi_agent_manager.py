@@ -101,6 +101,7 @@ class MultiAgentManager:
         self._applied_non_channel_configs: dict[str, dict[str, Any]] = {}
         self._config_dispatch_locks: dict[str, asyncio.Lock] = {}
         self._inflight_reload_digests: dict[str, bytes] = {}
+        self._preserved_channel_deadlines: dict[str, dict[str, float]] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
         self._channel_delivery_locks: dict[str, asyncio.Lock] = {}
         self._operations: set[asyncio.Task] = set()
@@ -1326,6 +1327,8 @@ class MultiAgentManager:
             return candidate_keys
         has_channel_fn = getattr(cm, "has_channel", None)
         for key in target_channels:
+            if key in candidate_keys:
+                continue
             is_running = (
                 bool(has_channel_fn(key))
                 if callable(has_channel_fn)
@@ -1334,19 +1337,13 @@ class MultiAgentManager:
             desired_enabled = bool(
                 new_channels.get(key, {}).get("enabled", False),
             )
-            if (
-                key in pending_targets
-                or diff_channel_config(
-                    applied_channels.get(key, {}),
-                    new_channels.get(key, {}),
-                )
-                or desired_enabled != is_running
-            ):
+            if desired_enabled != is_running:
                 candidate_keys.add(key)
         return candidate_keys
 
     def _cancel_channel_config_applies_sync(self, agent_id: str) -> None:
         """Cancel pending background single-channel apply tasks immediately."""
+        self._preserved_channel_deadlines.pop(agent_id, None)
         ws = self.agents.get(agent_id)
         cm = getattr(ws, "channel_manager", None)
         tasks = getattr(cm, "_config_apply_tasks", None)
@@ -1361,11 +1358,88 @@ class MultiAgentManager:
 
     async def _cancel_channel_config_applies(self, agent_id: str) -> None:
         """Cancel and await pending single-channel apply tasks for agent."""
+        self._preserved_channel_deadlines.pop(agent_id, None)
         ws = self.agents.get(agent_id)
         cm = getattr(ws, "channel_manager", None)
         cancel_fn = getattr(cm, "cancel_pending_config_applies", None)
         if callable(cancel_fn):
             await cancel_fn()
+
+    async def _suspend_channel_config_applies(
+        self,
+        agent_id: str,
+        cm: Any,
+    ) -> None:
+        """Preserve original drain deadlines before cancelling for reload."""
+        snapshot_fn = getattr(cm, "snapshot_pending_config_deadlines", None)
+        if callable(snapshot_fn):
+            deadlines = snapshot_fn()
+            if deadlines:
+                bucket = self._preserved_channel_deadlines.setdefault(
+                    agent_id,
+                    {},
+                )
+                for key, deadline in deadlines.items():
+                    existing = bucket.get(key)
+                    bucket[key] = (
+                        deadline
+                        if existing is None
+                        else min(existing, deadline)
+                    )
+        cancel_fn = getattr(cm, "cancel_pending_config_applies", None)
+        if callable(cancel_fn):
+            await cancel_fn()
+
+    async def _restore_suspended_channel_config_applies(
+        self,
+        agent_id: str,
+        old_instance: Any,
+        generation: int,
+    ) -> None:
+        """Restore suspended channel applies on old_instance after reload fail."""
+        if agent_id not in self._preserved_channel_deadlines:
+            return
+        if self._can_apply_config(agent_id) is not old_instance:
+            self._preserved_channel_deadlines.pop(agent_id, None)
+            return
+        if self._config_generations.get(agent_id, 0) != generation:
+            # A newer full reload is already queued; hand off deadlines to it.
+            return
+        deadlines = self._preserved_channel_deadlines.pop(agent_id, None)
+        if not deadlines:
+            return
+        old_manager = getattr(old_instance, "channel_manager", None)
+        if old_manager is None:
+            return
+        try:
+            latest_config = await run_sync_io(load_agent_config, agent_id)
+            root_cfg = await run_sync_io(load_config)
+            show_tool_details = getattr(root_cfg, "show_tool_details", None)
+            if self._can_apply_config(agent_id) is not old_instance:
+                return
+            keys = set(deadlines) | self._collect_changed_channel_keys(
+                old_manager,
+                latest_config,
+                None,
+            )
+            now = time.monotonic()
+            for key in sorted(keys):
+                budget = (
+                    max(0.0, deadlines[key] - now)
+                    if key in deadlines
+                    else None
+                )
+                await old_manager.apply_channel_config(
+                    key,
+                    latest_config,
+                    show_tool_details=show_tool_details,
+                    drain_wait_timeout=budget,
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Failed to restore suspended channel config applies for "
+                f"agent={sanitize_log_value(agent_id)}",
+            )
 
     def _reserve_full_reload(self, agent_id: str, digest: bytes) -> None:
         """Mark a full reload as reserved under the dispatch lock."""
@@ -1450,7 +1524,6 @@ class MultiAgentManager:
                 f"(reason={reason}); triggering full reload",
             )
             self._reserve_full_reload(agent_id, digest)
-            await self._cancel_channel_config_applies(agent_id)
             return "reload"
 
         candidate_keys = self._collect_changed_channel_keys(
@@ -1612,8 +1685,6 @@ class MultiAgentManager:
                 return False
             old_instance = self.agents[agent_id]
 
-        await self._cancel_channel_config_applies(agent_id)
-
         logger.info(
             f"Reloading agent (zero-downtime): {sanitize_log_value(agent_id)}",
         )
@@ -1712,6 +1783,11 @@ class MultiAgentManager:
             )
             await handoff.enter_async_context(delivery_lock)
             if old_manager is not None:
+                await self._suspend_channel_config_applies(
+                    agent_id,
+                    old_manager,
+                )
+                old_keys = [ch.channel for ch in old_manager.channels]
                 # The delivery lock drains sends already using the old owner.
                 # Dynamically routed cron runs wait on it and resume against
                 # the committed (or restored) owner; waiting for them here
@@ -1836,6 +1912,14 @@ class MultiAgentManager:
                 self._history_transition_agents.discard(agent_id)
                 self._driver_preparations.pop(agent_id, None)
                 await handoff.aclose()
+                if candidate_committed:
+                    self._preserved_channel_deadlines.pop(agent_id, None)
+                else:
+                    await self._restore_suspended_channel_config_applies(
+                        agent_id,
+                        old_instance,
+                        generation,
+                    )
 
         logger.info(
             f"Workspace instance replaced: {sanitize_log_value(agent_id)}",
