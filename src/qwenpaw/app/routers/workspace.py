@@ -330,9 +330,7 @@ def _list_all_files(workspace_dir: Path) -> list[dict]:
     try:
         for dirpath, dirnames, filenames in os.walk(root, topdown=True):
             # Prune in place — must mutate, not rebind, for os.walk to honor.
-            dirnames[:] = sorted(
-                d for d in dirnames if not _is_skipped_name(d)
-            )
+            dirnames[:] = sorted(d for d in dirnames if not _is_skipped_name(d))
             rel_dir = os.path.relpath(dirpath, root)
             for name in sorted(filenames):
                 if _is_skipped_name(name):
@@ -343,9 +341,7 @@ def _list_all_files(workspace_dir: Path) -> list[dict]:
                 except OSError:
                     continue
                 rel = (
-                    name
-                    if rel_dir == "."
-                    else f"{rel_dir}/{name}".replace(os.sep, "/")
+                    name if rel_dir == "." else f"{rel_dir}/{name}".replace(os.sep, "/")
                 )
                 files.append(
                     {
@@ -608,9 +604,7 @@ async def download_workspace_file(
         target = resolve_workspace_path(files_root, path)
         info = target.stat()
         filename = target.name.replace('"', "")
-        media_type = (
-            mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        )
+        media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
         return target, info, filename, media_type
 
     try:
@@ -1190,11 +1184,7 @@ async def workspace_watch_events(
                 change_name = (
                     "added"
                     if change_type is Change.added
-                    else (
-                        "deleted"
-                        if change_type is Change.deleted
-                        else "modified"
-                    )
+                    else ("deleted" if change_type is Change.deleted else "modified")
                 )
                 events.append(
                     {"change": change_name, "path": rel.as_posix()},
@@ -1441,9 +1431,7 @@ async def get_transcription_provider_type() -> dict:
     """Get transcription provider type setting."""
     config = load_config()
     return {
-        "transcription_provider_type": (
-            config.agents.transcription_provider_type
-        ),
+        "transcription_provider_type": (config.agents.transcription_provider_type),
     }
 
 
@@ -1461,8 +1449,7 @@ async def put_transcription_provider_type(
     body: dict = Body(
         ...,
         description=(
-            "Provider type, e.g. "
-            '{"transcription_provider_type": "whisper_api"}'
+            "Provider type, e.g. " '{"transcription_provider_type": "whisper_api"}'
         ),
     ),
 ) -> dict:
@@ -1669,9 +1656,7 @@ async def post_transcribe_audio(
         ".ogg",
         ".flac",
     }
-    suffix = (
-        os.path.splitext(file.filename or "audio.webm")[1].lower() or ".webm"
-    )
+    suffix = os.path.splitext(file.filename or "audio.webm")[1].lower() or ".webm"
     if suffix not in allowed_extensions:
         raise HTTPException(
             status_code=400,
@@ -2052,8 +2037,7 @@ async def _rollback_embedding_update(
             )
         except Exception:
             logger.exception(
-                "Failed to restore the previous embedding runtime "
-                "for agent '%s'",
+                "Failed to restore the previous embedding runtime " "for agent '%s'",
                 agent_id,
             )
 
@@ -2148,14 +2132,12 @@ async def put_agents_running_config(
                 current_config,
             ) in old_backend_configs.items():
                 if (
-                    stored_backend_id
-                    not in running_config.memory_backend_configs
-                    or memory_registry.get_registration(stored_backend_id)
-                    is None
+                    stored_backend_id not in running_config.memory_backend_configs
+                    or memory_registry.get_registration(stored_backend_id) is None
                 ):
-                    running_config.memory_backend_configs[
-                        stored_backend_id
-                    ] = copy.deepcopy(current_config)
+                    running_config.memory_backend_configs[stored_backend_id] = (
+                        copy.deepcopy(current_config)
+                    )
             for submitted_backend_id, submitted_config in list(
                 running_config.memory_backend_configs.items(),
             ):
@@ -2164,9 +2146,7 @@ async def put_agents_running_config(
                 )
                 if registration is None:
                     if submitted_backend_id not in old_backend_configs:
-                        del running_config.memory_backend_configs[
-                            submitted_backend_id
-                        ]
+                        del running_config.memory_backend_configs[submitted_backend_id]
                     continue
                 secret_fields = list(
                     registration.metadata.get("secret_fields", []),
@@ -2195,12 +2175,11 @@ async def put_agents_running_config(
                                 secret_fields,
                             ),
                         ) from exc
-                    running_config.memory_backend_configs[
-                        submitted_backend_id
-                    ] = validated.model_dump()
+                    running_config.memory_backend_configs[submitted_backend_id] = (
+                        validated.model_dump()
+                    )
             memory_manager_backend_changed = (
-                old_running_config.memory_manager_backend
-                != new_memory_manager_backend
+                old_running_config.memory_manager_backend != new_memory_manager_backend
             )
             old_memory_config = old_running_config.reme_light_memory_config
             old_embedding_config = old_memory_config.embedding_model_config
@@ -2223,9 +2202,7 @@ async def put_agents_running_config(
                 new_memory_config.needs_reindex = (
                     old_memory_config.needs_reindex or vector_space_changed
                 )
-                new_memory_config.pending_reindex_embedding_config = (
-                    indexed_config
-                )
+                new_memory_config.pending_reindex_embedding_config = indexed_config
             if vector_space_changed and not old_memory_config.needs_reindex:
                 new_memory_config.pending_reindex_embedding_config = (
                     old_embedding_config.model_copy(deep=True)
@@ -2325,11 +2302,9 @@ async def put_agents_running_config(
                             # invalidating candidates still being built from
                             # the rejected configuration.
                             try:
-                                runtime_restore_scheduled = (
-                                    schedule_agent_reload(
-                                        request,
-                                        workspace.agent_id,
-                                    )
+                                runtime_restore_scheduled = schedule_agent_reload(
+                                    request,
+                                    workspace.agent_id,
                                 )
                             except Exception:
                                 logger.exception(
@@ -2363,8 +2338,7 @@ async def put_agents_running_config(
                 raise HTTPException(
                     status_code=503,
                     detail=(
-                        "Agent reload could not be scheduled; "
-                        "config rolled back"
+                        "Agent reload could not be scheduled; " "config rolled back"
                     ),
                 )
             lease_handed_off = True

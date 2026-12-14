@@ -115,7 +115,9 @@ def test_running_config_http_response_includes_rotating_reranker_revision(
 
     assert first.status_code == 200
     assert second.status_code == 200
-    assert first_revision == service_fingerprint(reranker.model_copy(update={"api_key": _TEST_KEY}))
+    assert first_revision == service_fingerprint(
+        reranker.model_copy(update={"api_key": _TEST_KEY})
+    )
     assert second.json()["reranker_config_revision"] == service_fingerprint(reranker)
     assert second.json()["reranker_config_revision"] != first_revision
     assert reranker.api_key not in second.json()["reranker_config_revision"]
@@ -441,7 +443,7 @@ def test_history_endpoint_surfaces_read_errors_without_erasing_file(
     from qwenpaw.agents.memory import reranker_history as history_module
 
     history_path = tmp_path / "reranker_history.json"
-    original = b"{\"broken\": \xff}"
+    original = b'{"broken": \xff}'
     history_path.write_bytes(original)
     monkeypatch.setattr(history_module, "_history_path", lambda: history_path)
 

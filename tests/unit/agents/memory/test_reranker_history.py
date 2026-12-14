@@ -161,7 +161,7 @@ def test_read_failure_preserves_the_original_history_file(
     monkeypatch,
 ) -> None:
     path = _point_history_at(tmp_path, monkeypatch)
-    original = b"{\"broken\": \xff}"
+    original = b'{"broken": \xff}'
     path.write_bytes(original)
 
     with pytest.raises(UnicodeDecodeError):
@@ -332,10 +332,7 @@ def test_history_is_capped(tmp_path, monkeypatch) -> None:
     for _ in range(module._MAX_ENTRIES + 5):
         module.append_record(fingerprint, {"ts": 1})
 
-    assert (
-        len(module.get_history(fingerprint, limit=10_000))
-        == module._MAX_ENTRIES
-    )
+    assert len(module.get_history(fingerprint, limit=10_000)) == module._MAX_ENTRIES
 
 
 @pytest.mark.parametrize(
