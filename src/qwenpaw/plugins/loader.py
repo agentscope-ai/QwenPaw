@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import tempfile
+import time
 from contextlib import (
     AsyncExitStack,
     ExitStack,
@@ -44,7 +45,10 @@ from .execution_backend import (
     probes_before_activation,
     registration_scope,
 )
-from .dependency_context import _capture_runtime_selection
+from .dependency_context import (
+    DependencyEnvironmentContext,
+    _capture_runtime_selection,
+)
 from .python_backend import (
     PythonBackend,
     PythonServices,
@@ -77,6 +81,7 @@ from .module_isolation import (
     refresh_import_caches,
     strip_plugin_sys_path,
     sweep_bare_tree_modules,
+    unrelated_module_files,
     unregister_namespace,
 )
 from .channel_adapter import (
@@ -364,6 +369,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 drop_instance=self.lifecycle.drop_instance,
                 unregister_plugin=unregister,
                 dependency_environment=self._dependency_environment,
+                admission_identity=self._admission_identity,
             ),
         )
         self._channel_backend = ChannelBackend(
@@ -532,9 +538,30 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
     def _channel_runtime_for(self, manifest):
         return self._channel_backend.runtime_for(manifest)
 
+    def _desktop_runtime(self):
+        from .channel_bootstrap import resolve_default_channel_runtime
+
+        runtime = self.registry.channel_runtime
+        if runtime is None:
+            runtime = resolve_default_channel_runtime(provision=False)
+        if (
+            runtime.runtime_identity is None
+            or runtime.dependency_install_target is None
+        ):
+            raise ValueError(f"CHANNEL_RUNTIME_MISSING")
+        return runtime
+
+    def _admission_identity(self):
+        """Read marker identity without hashing the installer inventory."""
+        if not _is_frozen():
+            return None
+        return DependencyEnvironmentContext.from_runtime(
+            self._desktop_runtime(),
+            fingerprint=False,
+        ).runtime_identity
+
     def _dependency_environment(self, snapshot=None):
         """Select host installation policy independently of plugin kind."""
-        from .dependency_context import DependencyEnvironmentContext
         from .execution.environment import shared_dependency_paths
 
         # TODO: Install dependency updates into a new directory. New processes
@@ -543,18 +570,9 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         # restart to use an update, and preserve desktop builds and user-managed
         # Python environments when changing this installation policy.
         if _is_frozen():
-            from .channel_bootstrap import resolve_default_channel_runtime
-
-            runtime = self.registry.channel_runtime
-            if runtime is None:
-                runtime = resolve_default_channel_runtime(provision=False)
-            if (
-                runtime.runtime_identity is None
-                or runtime.dependency_install_target is None
-            ):
-                raise ValueError("CHANNEL_RUNTIME_MISSING")
-            context = DependencyEnvironmentContext.from_runtime(runtime)
-            return context
+            return DependencyEnvironmentContext.from_runtime(
+                self._desktop_runtime(),
+            )
         if snapshot is not None:
             return DependencyEnvironmentContext.from_snapshot(snapshot)
         return DependencyEnvironmentContext(
@@ -714,7 +732,13 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             yield
             return
         lock = self._lifecycle_lock_for(plugin_id)
+        started = time.monotonic()
         async with lock:
+            elapsed = time.monotonic() - started
+            if elapsed >= 1:
+                logger.warning(
+                    f"Plugin {plugin_id} lifecycle lock waited {elapsed:.3f}s",
+                )
             if hold_key is None:
                 yield
                 return
@@ -2815,6 +2839,18 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 or manifest.id in exclude
             ):
                 continue
+            selected = (
+                types is None
+                or manifest.plugin_type in types
+                or bool(
+                    set(capabilities or ()).intersection(
+                        (manifest.sdk or {}).get(f"capabilities", ()),
+                    ),
+                )
+            )
+            # Harness discovery also serves disabled and deferred plugins.
+            if not selected and manifest.meta.get(f"harnesses") is None:
+                continue
             async with self.plugin_lifecycle(manifest.id):
                 if manifest.id in self._loaded_plugins:
                     continue
@@ -2835,13 +2871,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     manifest.id,
                     _manifest_as_dict(manifest),
                 )
-                if (
-                    types is not None
-                    and manifest.plugin_type not in types
-                    and not set(capabilities or ()).intersection(
-                        (manifest.sdk or {}).get("capabilities", ()),
-                    )
-                ):
+                if not selected:
                     continue
                 config = configs.get(manifest.id) if configs else None
                 try:
@@ -3196,7 +3226,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             )
         # Callback rejection owns no replacement transaction to recover.
         await _invoke_after_unload(before_unload, plugin_id)
-        old_restore_state = old_binding.capture_restore_state(record)
+        ignored_files = await unrelated_module_files(record.source_path)
+        old_restore_state = old_binding.capture_restore_state(
+            record,
+            ignored_files,
+        )
         swapped: Path | None = None
         activated_new = False
         old_unloaded = False
@@ -3206,6 +3240,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 plugin_id,
                 delete_files=False,
                 mode=UnloadMode.UNLOAD,
+                ignored_files=ignored_files,
             )
             if not unload_report.quiescent:
                 return ReloadReport(
@@ -4842,6 +4877,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         skip_legacy: bool = False,
         interrupt_tasks: bool = False,
         shutdown_channels=None,
+        ignored_files=None,
     ) -> UnloadReport:
         """Unload a plugin and release a failed unload reservation."""
         from qwenpaw.market import market_registry
@@ -4858,6 +4894,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                     instance=instance,
                     skip_legacy=skip_legacy,
                     shutdown_channels=shutdown_channels,
+                    ignored_files=ignored_files,
                 )
             except BaseException:
                 memory_registry.cancel_owner_unload(plugin_id)
@@ -4889,6 +4926,7 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         instance=None,
         skip_legacy: bool = False,
         shutdown_channels=None,
+        ignored_files=None,
     ) -> UnloadReport:
         """Unload a plugin; caller must hold :meth:`plugin_lifecycle`."""
         # pylint: disable=too-many-branches,too-many-statements
@@ -4936,6 +4974,9 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
 
         if mode is not UnloadMode.SHUTDOWN:
             self.registry.assert_memory_backends_not_in_use(plugin_id)
+
+        if ignored_files is None:
+            ignored_files = await unrelated_module_files(record.source_path)
 
         cloudpaw_cleanup = None
         if plugin_id == "cloudpaw":
@@ -5110,7 +5151,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         # ``sys.modules`` — the prefix cleanup above misses them.
         # Sweep by module location (including __file__-less namespace
         # packages) so a reinstall always gets fresh code.
-        sweep_bare_tree_modules(record.source_path)
+        sweep_bare_tree_modules(
+            record.source_path,
+            ignored_files=ignored_files,
+        )
 
         # Drop the import redirection after the sys.modules sweeps, so
         # a concurrent lazy import cannot resolve a plugin submodule

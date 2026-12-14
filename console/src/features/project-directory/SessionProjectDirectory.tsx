@@ -134,6 +134,7 @@ export default function SessionProjectDirectory({
   const scopeKey = filesWorkspaceScopeKey(scope);
   const refreshSeq = useRef(0);
   const [info, setInfo] = useState<EffectiveProjectDirectory | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [draft, setDraft] = useState("");
   const draftRef = useRef("");
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -288,19 +289,32 @@ export default function SessionProjectDirectory({
     ],
   );
 
+  const loadDirectory = useCallback(
+    (preserveEdits = false) => {
+      setLoadFailed(false);
+      const pending = refresh(preserveEdits);
+      const seq = refreshSeq.current;
+      void pending.catch(() => {
+        if (seq === refreshSeq.current) setLoadFailed(true);
+      });
+    },
+    [refresh],
+  );
+
   useEffect(() => {
     const sequence = refreshSeq;
+    setInfo(null);
     const unsubscribe = listenForProjectDirectoryChanges(
       (changedScopeKey, options) => {
-        if (changedScopeKey === scopeKey) void refresh(options.preserveTabs);
+        if (changedScopeKey === scopeKey) loadDirectory(options.preserveTabs);
       },
     );
-    void refresh();
+    loadDirectory();
     return () => {
       unsubscribe();
       sequence.current++;
     };
-  }, [refresh, scopeKey]);
+  }, [loadDirectory, scopeKey]);
 
   useEffect(() => {
     updateSyncAsAgentDefault(false);
@@ -807,6 +821,7 @@ export default function SessionProjectDirectory({
    *  trigger keeps describing what the server has. Agent scope keeps its
    *  typed draft across a dismiss, as it always has. */
   const handleOpenChange = (next: boolean) => {
+    if (next && loadFailed) loadDirectory(true);
     setOpen(next);
     if (next) return;
     if (isListScope) {
@@ -1278,6 +1293,7 @@ export default function SessionProjectDirectory({
         showFullPath ? styles.triggerFullPath : ""
       } ${className ?? ""}`}
       aria-expanded={open}
+      title={loadFailed ? t("common.retry") : undefined}
       aria-label={t(
         isAgentScope
           ? "projectDirectory.agentTitle"
@@ -1285,7 +1301,9 @@ export default function SessionProjectDirectory({
       )}
       onClick={isMobile ? () => handleOpenChange(!open) : undefined}
     >
-      {!info ? (
+      {loadFailed ? (
+        <CircleAlert size={14} />
+      ) : !info ? (
         <LoaderCircle className={styles.spin} size={14} />
       ) : info.exists ? (
         <FolderOpen size={14} />

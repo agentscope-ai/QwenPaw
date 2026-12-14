@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { getApiUrl, clearAuthToken } from "./config";
 import { buildAuthHeaders } from "./authHeaders";
 import { getLoginHref, isLoginPath } from "../utils/navigationMode";
@@ -105,11 +106,55 @@ function waitForRetry(
   });
 }
 
+const startupReads = new Set([
+  "/chats",
+  "/chats/groups",
+  "/chats/thinking-default",
+  "/workspace/project-directory",
+  "/workspace/project-directory/dirs",
+]);
+
+async function waitForDesktopAgent(
+  agentId: string,
+  signal?: AbortSignal | null,
+) {
+  // The agent controller already polls the backend. Share its status and
+  // keep the first request immediate so it can start a lazy workspace.
+  const { useAgentStore } = await import("../stores/agentStore");
+  const initial = useAgentStore.getState();
+  if (initial.selectedAgent !== agentId) return false;
+  // The persisted list may still say "running" from the previous process.
+  // refreshAgents shares the in-flight status request across all callers.
+  const deadline = Date.now() + 180_000;
+  let lastList = initial.agents;
+  let nextRefresh = 0;
+  while (Date.now() < deadline) {
+    const { agents, selectedAgent, refreshAgents } = useAgentStore.getState();
+    if (selectedAgent !== agentId) return false;
+    const status = agents.find((agent) => agent.id === agentId)?.startup_status;
+    if (
+      agents !== initial.agents &&
+      status !== "pending" &&
+      status !== "starting"
+    ) {
+      return status !== "failed" && status !== "disabled";
+    }
+    // Recover even if the first list request failed before polling began.
+    if (Date.now() >= nextRefresh) {
+      if (lastList === agents) void refreshAgents().catch(() => {});
+      lastList = agents;
+      nextRefresh = Date.now() + 5000;
+    }
+    await waitForRetry(1000, signal);
+  }
+  return false;
+}
+
 export async function request<T = unknown>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const url = getApiUrl(path);
+  let url = getApiUrl(path);
   const method = options.method || "GET";
   const headers = buildHeaders(method, options.headers);
   const {
@@ -127,7 +172,8 @@ export async function request<T = unknown>(
 
   let lastError: Error | null = null;
 
-  for (let attempt = 0; attempt <= retries; attempt++) {
+  let attempts = retries + 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     if (callerSignal?.aborted) {
       throw new DOMException("The operation was aborted", "AbortError");
     }
@@ -202,6 +248,24 @@ export async function request<T = unknown>(
         throw error;
       }
 
+      if (
+        attempt === 0 &&
+        options.retries === undefined &&
+        options.timeout === undefined &&
+        method === "GET" &&
+        startupReads.has(path.split("?")[0]) &&
+        (timedOut || isRetryableNetworkError(error)) &&
+        isTauri() &&
+        (await waitForDesktopAgent(
+          headers.get("X-Agent-Id") || "default",
+          callerSignal,
+        ))
+      ) {
+        // A desktop reconnect can publish a different backend port.
+        url = getApiUrl(path);
+        attempts++;
+        continue;
+      }
       if (error instanceof DOMException && error.name === "AbortError") {
         // Timeout-triggered abort
         lastError = new Error(

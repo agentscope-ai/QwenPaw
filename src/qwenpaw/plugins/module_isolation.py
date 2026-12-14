@@ -66,6 +66,8 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from ..utils.io_utils import run_sync_io
+
 
 logger = logging.getLogger(__name__)
 
@@ -312,9 +314,48 @@ def strip_plugin_sys_path(source_path: Any) -> None:
     sys.path[:] = [p for p in sys.path if _keep(p)]
 
 
+async def unrelated_module_files(source_path: Path) -> set[str]:
+    """Exclude host files without resolving every module on the loop.
+
+    Capture only plain absolute origins. Namespace packages, links and
+    any new origins still go through the normal live membership check.
+    """
+    files = set()
+    for module in list(sys.modules.values()):
+        try:
+            origin = getattr(module, f"__file__", None)
+            if isinstance(origin, str) and os.path.isabs(origin):
+                files.add(origin)
+        except Exception:  # Lazy module proxies can reject introspection.
+            continue
+
+    def filter_files():
+        root = _norm(source_path)
+        parents = {}
+        outside = set()
+        for origin in files:
+            parent = os.path.dirname(origin)
+            if parent not in parents:
+                resolved = _norm(parent)
+                parents[parent] = resolved != root and not resolved.startswith(
+                    root + os.sep
+                )
+            if (
+                parents[parent]
+                and origin != root
+                and not os.path.islink(origin)
+            ):
+                outside.add(origin)
+        return outside
+
+    return await run_sync_io(filter_files)
+
+
 def sweep_bare_tree_modules(
     source_path: Any,
     previous_modules: Optional[Mapping[str, Any]] = None,
+    *,
+    ignored_files=(),
 ) -> None:
     """Pop non-namespaced ``sys.modules`` entries rooted in *source_path*.
 
@@ -360,6 +401,8 @@ def sweep_bare_tree_modules(
         try:
             mod_file = getattr(mod, "__file__", None)
             if mod_file is not None:
+                if isinstance(mod_file, str) and mod_file in ignored_files:
+                    continue
                 if _under(mod_file):
                     _remove_or_restore(name, mod, previous)
                 continue
@@ -522,6 +565,7 @@ def plugin_module_name(plugin_id: str, *, probe: bool = False) -> str:
 def snapshot_plugin_import_state(
     plugin_id: str,
     source_path: Path,
+    ignored_files=(),
 ) -> dict[str, Any]:
     """Capture prefix modules, bare tree modules, sys.path, and finder."""
     module_name = plugin_module_name(plugin_id)
@@ -539,6 +583,8 @@ def snapshot_plugin_import_state(
             continue
         origin = getattr(mod, "__file__", None)
         if origin is None:
+            continue
+        if isinstance(origin, str) and origin in ignored_files:
             continue
         resolved = _norm(origin)
         if resolved == root or resolved.startswith(sep):
@@ -622,6 +668,7 @@ def probe_plugin_source(
     module = importlib.util.module_from_spec(spec)
     module.__dict__["__builtins__"] = plugin_builtins
     previous_paths = list(sys.path)
+    previous_modules = dict(sys.modules)
     try:
         sys.modules[probe_name] = module
         module.__package__ = probe_name
@@ -642,7 +689,7 @@ def probe_plugin_source(
             )
     finally:
         try:
-            finish_probe_import(plugin_id, source_path)
+            finish_probe_import(plugin_id, source_path, previous_modules)
         finally:
             root = _norm(source_path)
             current = tuple(sys.path)
@@ -668,11 +715,11 @@ def probe_plugin_source(
                             del sys.path[index]
 
 
-def finish_probe_import(plugin_id: str, source_path: Path) -> None:
+def finish_probe_import(plugin_id, source_path, previous_modules) -> None:
     """Drop the probe namespace so later sweeps are not exempt."""
     probe_name = plugin_module_name(plugin_id, probe=True)
     unregister_namespace(probe_name)
-    sweep_bare_tree_modules(source_path)
+    sweep_bare_tree_modules(source_path, previous_modules)
     prefix = probe_name + "."
     for key in list(sys.modules):
         if key == probe_name or key.startswith(prefix):

@@ -116,6 +116,25 @@ describe("SessionProjectDirectory", () => {
       }),
     );
 
+  it("lets a failed initial directory read recover without a new chat", async () => {
+    mockGetSessionDirectory.mockRejectedValueOnce(new Error("offline"));
+    renderWithProviders(<SessionProjectDirectory scope={scope} />);
+    const button = await screen.findByRole("button", {
+      name: "projectDirectory.agentTitle",
+    });
+    await waitFor(() =>
+      expect(button).toHaveAttribute("title", "common.retry"),
+    );
+    expect(button.querySelector(".lucide-loader-circle")).toBeNull();
+    await userEvent.click(button);
+    await waitFor(() =>
+      expect(mockGetSessionDirectory).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(button).not.toHaveAttribute("title", "common.retry"),
+    );
+  });
+
   it("renders a single icon trigger in compact mode", async () => {
     renderWithProviders(
       <SessionProjectDirectory

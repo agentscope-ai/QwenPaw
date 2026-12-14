@@ -555,7 +555,16 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
     startup_display = AgentStartupDisplay(read_last_api()).start()
 
+    async def _watch_startup_loop():
+        while True:
+            started = time.monotonic()
+            await asyncio.sleep(1)
+            lag = time.monotonic() - started - 1
+            if lag >= 1:
+                logger.warning(f"Startup event loop lag: {lag:.3f}s")
+
     async def _background_startup():  # pylint: disable=too-many-statements
+        watcher = asyncio.create_task(_watch_startup_loop())
         try:
             # ---- Plugin System (phase 1: startup-critical plugins) ----
             # Channels, memory backends and Hubs register before readiness.
@@ -645,6 +654,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             )
             from .mcp_plugin_upgrade import prepare_startup_plugins
 
+            registration_start = time.monotonic()
             await prepare_startup_plugins(
                 plugin_loader,
                 workspace_registry,
@@ -652,6 +662,11 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 startup=mcp_startup,
             )
             startup_plugins_ready.set_result(None)
+            registration_time = time.monotonic() - registration_start
+            logger.info(
+                f"Workspace plugins ready in {registration_time:.3f}s "
+                f"(startup elapsed {time.time() - startup_start_time:.3f}s)",
+            )
             try:
                 seed_errors = await provision_bundled_channels(plugin_loader)
                 for plugin_id, reason in seed_errors.items():
@@ -677,6 +692,10 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 "Phase 1: workspace plugins registered and providers activated",
             )
             app.state.market_ready.set()
+            logger.info(
+                f"Providers ready after "
+                f"{time.time() - startup_start_time:.3f}s",
+            )
 
             def _mark_core_agents_ready(_results: dict[str, bool]) -> None:
                 """Publish readiness after the core agent phase."""
@@ -820,6 +839,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 exc_info=True,
             )
         finally:
+            watcher.cancel()
             if not startup_plugins_ready.done():
                 startup_plugins_ready.set_exception(
                     RuntimeError(
@@ -832,6 +852,8 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             if not app.state.market_ready.is_set():
                 app.state.market_startup_failed = True
                 app.state.market_ready.set()
+            with suppress(asyncio.CancelledError):
+                await watcher
 
     from .community_connection import CommunityConnectionService
 
