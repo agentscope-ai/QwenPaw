@@ -43,6 +43,7 @@ _WS_HEADERS = {
     b"sec-websocket-protocol",
     b"sec-websocket-extensions",
 }
+_WS_ACCEPT_SERVER_HEADERS = {b"date", b"server"}
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,16 @@ def _headers(raw, *, websocket=False):
         _HOP | _INTERNAL | nominated | (_WS_HEADERS if websocket else set())
     )
     return [(key, value) for key, value in raw if key.lower() not in excluded]
+
+
+def _websocket_accept_headers(raw):
+    # Uvicorn supplies these on the client-facing handshake.
+    # A second Date makes websockets reject the upgrade.
+    return [
+        (key, value)
+        for key, value in _headers(raw, websocket=True)
+        if key.lower() not in _WS_ACCEPT_SERVER_HEADERS
+    ]
 
 
 class _HTTPResponse(Response):
@@ -747,16 +758,11 @@ class ChannelIngressService:
             if not self._current(forward.binding, forward.reference):
                 raise _Unavailable()
             forward.websocket = websocket
-            headers = _headers(upstream._response.raw_headers, websocket=True)
             await websocket.accept(
                 subprotocol=upstream.protocol,
-                # Uvicorn supplies these on the client-facing handshake.
-                # A second Date makes websockets reject the upgrade.
-                headers=[
-                    (key, value)
-                    for key, value in headers
-                    if key.lower() not in {b"date", b"server"}
-                ],
+                headers=_websocket_accept_headers(
+                    upstream._response.raw_headers,
+                ),
             )
             forward.pumps = (
                 asyncio.create_task(self._to_child(forward)),

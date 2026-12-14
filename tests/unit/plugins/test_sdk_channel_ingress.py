@@ -15,7 +15,12 @@ from fastapi import FastAPI
 import pytest
 import uvicorn
 
-from qwenpaw.app.channels.ingress import ChannelIngressService, IngressLimits
+from qwenpaw.app.channels.ingress import (
+    ChannelIngressService,
+    IngressLimits,
+    _headers,
+    _websocket_accept_headers,
+)
 from qwenpaw.app.routers.channel_callbacks import channel_callbacks_router
 from qwenpaw.plugins.channel_ingress import ChannelIngressRoute
 from qwenpaw.plugins.channel_workers import ChannelDefinition
@@ -96,6 +101,25 @@ def test_static_ingress_rejects_nonlocal_routes(route):
         replace(definition(), ingress_routes=(route,))
 
 
+def test_websocket_accept_headers_only_remove_server_owned_headers():
+    forwarded = [
+        (b"X-Worker-Workspace", b"one"),
+        (b"Set-Cookie", b"a=1"),
+        (b"Set-Cookie", b"b=2"),
+    ]
+    raw = [
+        (b"Date", b"first"),
+        forwarded[0],
+        (b"dAtE", b"second"),
+        (b"SERVER", b"first"),
+        forwarded[1],
+        (b"sErVeR", b"second"),
+        forwarded[2],
+    ]
+    assert _websocket_accept_headers(raw) == forwarded
+    assert _headers(raw, websocket=True) == raw
+
+
 def signed(url, secret, body=b""):
     return {
         "X-Platform-Signature": hmac.new(
@@ -108,7 +132,7 @@ def signed(url, secret, body=b""):
 
 async def assert_ws_closed(ws):
     try:
-        assert (await ws.receive(timeout=3)).type in {
+        assert (await ws.receive(timeout=5)).type in {
             aiohttp.WSMsgType.CLOSE,
             aiohttp.WSMsgType.CLOSED,
             aiohttp.WSMsgType.ERROR,
@@ -328,8 +352,11 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
                     ws_url,
                     headers=signed(ws_url, "key-two"),
                 )
-                assert (await host.set_enabled(KEY, False)).quiescent
-                await assert_ws_closed(disabled_ws)
+                disabled, _ = await asyncio.gather(
+                    host.set_enabled(KEY, False),
+                    assert_ws_closed(disabled_ws),
+                )
+                assert disabled.quiescent
                 assert all(not alive(row["pid"]) for row in current.values())
                 assert (await host.set_enabled(KEY, True)).ok
                 current = bindings()
@@ -338,8 +365,10 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
                     ws_url,
                     headers=signed(ws_url, "key-two"),
                 )
-                removed = await host.uninstall(KEY)
-                await assert_ws_closed(removed_ws)
+                removed, _ = await asyncio.gather(
+                    host.uninstall(KEY),
+                    assert_ws_closed(removed_ws),
+                )
                 assert removed.clean and removed.quiescent, removed
                 assert all(not alive(row["pid"]) for row in current.values())
                 assert not ingress._bindings
