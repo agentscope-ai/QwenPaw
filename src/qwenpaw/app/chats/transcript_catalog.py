@@ -7,7 +7,7 @@ import json
 import logging
 import sqlite3
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -180,14 +180,24 @@ class TranscriptCatalog:
         return resolve_session_database_path(self._workspace_dir, **identity)
 
     def legacy_migration_complete(self, **identity: Any) -> bool:
-        """Read the durable marker through the session's ownership lease."""
-        with self._lease(create=False, **identity) as handle:
-            return bool(
-                handle
-                and handle.store.legacy_migration_complete(
-                    session_id=identity["session_id"],
-                ),
+        """Read the marker without initializing or recovering import storage."""
+        key = session_storage_identity(**identity)
+        with self._condition:
+            self._wait_for_migration_reset(key)
+            target = resolve_session_database_path(
+                self._workspace_dir,
+                **identity,
             )
+            if target is None:
+                return False
+            with closing(
+                sqlite3.connect(sqlite_uri(target.resolve(), "ro"), uri=True),
+            ) as connection:
+                row = connection.execute(
+                    "SELECT 1 FROM event_log WHERE idempotency_key = ?",
+                    (f"migration:completed:{identity['session_id']}",),
+                ).fetchone()
+            return row is not None
 
     def export_workspace_snapshot(self, destination: Path) -> None:
         """Export the portable SQLite layout using the existing backup rules."""
