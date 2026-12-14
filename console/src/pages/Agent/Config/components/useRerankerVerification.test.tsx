@@ -191,12 +191,14 @@ describe("useRerankerVerification", () => {
       },
       history_error: "Reranker history contains invalid UTF-8",
     });
-    useRerankerVerificationStore.getState().setHistory(
-      "default",
-      getRerankerConfigKey(enabledConfig),
-      [historyRecord],
-      fingerprint,
-    );
+    useRerankerVerificationStore
+      .getState()
+      .setHistory(
+        "default",
+        getRerankerConfigKey(enabledConfig),
+        [historyRecord],
+        fingerprint,
+      );
 
     const { result } = renderVerificationHook();
     await loadHistory(result);

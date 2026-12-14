@@ -80,11 +80,7 @@ export function RerankerModelCenter() {
         ["reme_light_memory_config", "reranker_config", "base_url"],
         ["reme_light_memory_config", "reranker_config", "model_name"],
         ["reme_light_memory_config", "reranker_config", "api_key"],
-        [
-          "reme_light_memory_config",
-          "reranker_config",
-          "candidate_multiplier",
-        ],
+        ["reme_light_memory_config", "reranker_config", "candidate_multiplier"],
         ["reme_light_memory_config", "reranker_config", "timeout"],
         [
           "reme_light_memory_config",
