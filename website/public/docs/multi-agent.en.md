@@ -808,6 +808,71 @@ spawn_subagent(
 # No worktree involved — subagent inherits context and works in-place
 ```
 
+### Background Task Lifecycle
+
+Every `background=True` submission is a task record persisted in
+`WORKING_DIR/background_tasks.json` (newest first, bounded to 2000
+records; terminal records expire after 7 days). Records survive a
+restart. A task that was still running when the process stopped is
+marked `failed` (`process restarted`) on the next startup, because no
+process owns its execution any more.
+
+**States.** A task is `running` until exactly one terminal state is
+written: `completed`, `failed`, `cancelled`, or `timed_out`. The first
+writer wins, so a cancellation racing a completion can only produce one
+outcome, and cancelling twice is idempotent. The detail endpoint keeps
+its existing `status` field (`running` / `finished`); `state` carries
+the precise reason. The list endpoint returns `state` only.
+
+**Ownership.** Each record stores the session, agent, user and channel
+that submitted it (`caller_*`) and the session/chat/agent it runs
+against (`target_*`). Only the submitting session can read, wait on, or
+cancel a task; anyone else gets 403 (existing but foreign) or 404.
+`parent_task_id` forms an ownership tree: when a tool inside a running
+task submits another background task, it attaches to the task that is
+actually executing it, so nested work stays in one caller scope.
+Cancellation and timeout cascade along that tree.
+
+**Managing tasks from tools.**
+
+- `list_agent_tasks(state=None, parent_task_id=None, limit=20,
+  cursor=None)` lists the calling session's tasks, newest first, with
+  cursor pagination.
+- `wait_agent_tasks(task_ids, mode="all", timeout=30)` waits until all
+  (or any) of the given tasks reach a terminal state, up to 60 seconds.
+- `cancel_agent_task(task_id, cascade="request_cancel")` cancels one
+  task. Policies:
+  - `abandon` — stop waiting; the task keeps running.
+  - `request_cancel` (default) — cancel the task and its descendants.
+  - `terminate` — cancel the task and its descendants, and wait for the
+    runner to exit.
+
+`check_agent_task` still polls a single task and now returns the
+rehydrated result for tasks whose result spilled to an artifact.
+
+**HTTP.** The console API exposes `GET /api/console/chat/task` (owned,
+cursor-paginated list), `POST /api/console/chat/tasks/wait`,
+`GET /api/console/chat/task/{task_id}/events` (SSE state stream), and
+`GET /api/console/chat/task/{task_id}/artifact` for large results.
+
+**Large results.** A result above 32 KiB is written to
+`WORKING_DIR/task_artifacts/<task_id>/result.json`; the record keeps a
+short summary. The artifact is only served to the task owner.
+
+**Completion notifications.** When a task reaches a terminal state and
+the submitting chat is idle, the chat is woken with a single
+`<task-notification>` turn that lists each finished task's id, title,
+terminal state and result summary; tasks that finish together share one
+turn. The turn is server-authored (it cannot be supplied from a request
+body) and runs with approval prompts off. If the chat is busy, the
+notification is retried on a later sweep; results always remain
+available through `check_agent_task` and the list endpoint.
+
+**Retention.** Terminal records older than 7 days are purged together
+with their artifacts. Storage is safe for multiple processes, but live
+task control (cancellation, running state) is in-process; the server
+runs a single worker.
+
 ### .worktreeinclude — Auto-copy Config Files into Worktree
 
 When a git worktree is created, files ignored by `.gitignore` (like `.env`)

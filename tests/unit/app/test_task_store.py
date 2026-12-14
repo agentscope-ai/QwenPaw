@@ -10,7 +10,10 @@ retention, and the record cap.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -254,6 +257,69 @@ async def test_transition_task_is_compare_and_set(store_path: Path):
             "task-a",
             to_state=task_store.STATE_RUNNING,
         )
+
+
+@pytest.mark.asyncio
+async def test_completion_and_cancellation_race_has_one_winner(
+    store_path: Path,
+):
+    await task_store.create_task(_record("task-a"))
+
+    completed, cancelled = await asyncio.gather(
+        task_store.transition_task(
+            "task-a",
+            to_state=task_store.STATE_COMPLETED,
+            result={"status": "completed", "output": []},
+        ),
+        task_store.transition_task(
+            "task-a",
+            to_state=task_store.STATE_CANCELLED,
+            result={"status": "failed", "error": {"message": "cancelled"}},
+        ),
+    )
+
+    # Exactly one terminal write wins; the loser sees the winner's record.
+    assert [completed[1], cancelled[1]].count(True) == 1
+    record = await task_store.get_task("task-a")
+    assert record["state"] in {
+        task_store.STATE_COMPLETED,
+        task_store.STATE_CANCELLED,
+    }
+    loser = cancelled[0] if completed[1] else completed[0]
+    assert loser is not None
+    assert loser["state"] == record["state"]
+
+
+@pytest.mark.asyncio
+async def test_mutations_wait_for_another_process_lock(store_path: Path):
+    lock_path = store_path.with_name(store_path.name + ".lock")
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import time\n"
+                "from filelock import FileLock\n"
+                f"lock = FileLock({str(lock_path)!r})\n"
+                "lock.acquire()\n"
+                "print('locked', flush=True)\n"
+                "time.sleep(1.2)\n"
+            ),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        started = time.monotonic()
+        created, is_new = await task_store.create_task(_record("task-a"))
+        assert created["task_id"] == "task-a"
+        assert is_new is True
+        # The writer had to wait for the other process to release.
+        assert time.monotonic() - started >= 0.3
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 @pytest.mark.asyncio
