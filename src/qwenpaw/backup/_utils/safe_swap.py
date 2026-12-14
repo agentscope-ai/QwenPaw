@@ -314,6 +314,10 @@ def _extract_zip_to(
         .casefold()
         .rstrip(" .")
         in {"transcripts", "transcript_catalog.db"}
+        and info.filename[len(prefix) :]
+        .casefold()
+        .rstrip(" .")
+        .endswith(".db")
         and not should_skip_restore_internal_path(info.filename[len(prefix) :])
     )
     for info in zf.infolist():

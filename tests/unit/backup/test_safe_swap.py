@@ -67,14 +67,18 @@ def test_extract_rejects_case_collisions_before_writing(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows aliases trailing dots")
-def test_extract_preserves_ordinary_trailing_dot_files(tmp_path):
+@pytest.mark.parametrize("directory", ["", "transcripts/"])
+def test_extract_preserves_ordinary_trailing_dot_files(tmp_path, directory):
     dst = tmp_path / "workspace"
     with _make_zip(
-        {"workspace/example": "first", "workspace/example.": "second"},
+        {
+            f"workspace/{directory}example": "first",
+            f"workspace/{directory}example.": "second",
+        },
     ) as archive:
         staged = extract_to_tmp(archive, "workspace/", dst)
-    assert (staged / "example").read_text() == "first"
-    assert (staged / "example.").read_text() == "second"
+    assert (staged / directory / "example").read_text() == "first"
+    assert (staged / directory / "example.").read_text() == "second"
 
 
 def _tmp_dir(dst: Path) -> Path:
