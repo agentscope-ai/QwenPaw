@@ -1341,7 +1341,6 @@ def test_host_file_witness_resolves_like_pathlib(tmp_path):
     witness = backend._host_file_witness(
         str(tmp_path / "linked/pkg/alias.py"),
         (str(tmp_path / "linked/pkg"), str(real / "pkg/absent.py")),
-        resolve,
     )
     # A missing location is witnessed through its nearest existing parent.
     assert [item[0] for item in witness] == [
@@ -1352,6 +1351,32 @@ def test_host_file_witness_resolves_like_pathlib(tmp_path):
     assert backend._is_within(str(real / "pkg/mod.py"), real)
     assert backend._is_within(str(real), real)
     assert not backend._is_within(str(tmp_path / "realm/mod.py"), real)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_host_file_witness_follows_switched_parent(tmp_path, monkeypatch):
+    from qwenpaw.plugins import python_backend as backend
+
+    for release in ("v1", "v2"):
+        (tmp_path / release).mkdir()
+        (tmp_path / release / "mod.py").write_text(release)
+    current = tmp_path / "current"
+    current.symlink_to(tmp_path / "v1")
+    origin = str(current / "mod.py")
+    loaded = [("mod", (SimpleNamespace(__file__=origin), ()), origin)]
+
+    def switch_release(*_args):
+        current.unlink()
+        current.symlink_to(tmp_path / "v2")
+        return set()
+
+    monkeypatch.setattr(backend, "_stdlib_modules", switch_release)
+    (fact,) = backend._capture_host_module_facts(
+        tmp_path / "plugin",
+        loaded,
+        {},
+    )
+    assert fact.file_witness == backend._host_file_witness(origin)
 
 
 @pytest.mark.asyncio

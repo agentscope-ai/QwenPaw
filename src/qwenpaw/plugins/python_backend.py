@@ -169,22 +169,18 @@ def _is_within(path, root):
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def _host_file_witness(origin, locations=(), resolve=None):
-    resolve = resolve or _PathResolver()
+def _host_file_witness(origin, locations=()):
     values = []
     for value in dict.fromkeys((origin, *locations)):
-        try:
-            # Loaded modules almost always exist; skip the Path walk then.
-            stat = os.stat(value)
-            path = value
-        except (OSError, ValueError):
-            path = Path(value)
-            while not path.exists() and path.parent != path:
-                path = path.parent
-            stat = path.stat()
+        path = Path(value)
+        while not path.exists() and path.parent != path:
+            path = path.parent
+        # A parent symlink may have changed since module classification.
+        path = path.resolve()
+        stat = path.stat()
         values.append(
             (
-                resolve(path),
+                str(path),
                 stat.st_dev,
                 stat.st_ino,
                 stat.st_size,
@@ -232,7 +228,7 @@ def _capture_host_module_facts(code_root, loaded, known):
             module_id,
             os.path.abspath(origin),
             locations,
-            _host_file_witness(origin, locations, resolve),
+            _host_file_witness(origin, locations),
             namespace=not isinstance(
                 identity[0].__dict__.get("__file__"),
                 str,
@@ -713,13 +709,8 @@ class PythonBackend:
         for token, progress in usage.pending_host_observations():
             try:
                 async with environment_observation(progress.roots):
-                    resolve = _PathResolver()
                     valid = _host_paths(os.getcwd()) == progress.paths and all(
-                        _host_file_witness(
-                            fact.origin,
-                            fact.locations,
-                            resolve,
-                        )
+                        _host_file_witness(fact.origin, fact.locations)
                         == fact.file_witness
                         for fact in progress.facts
                     )
