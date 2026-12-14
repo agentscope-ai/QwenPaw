@@ -485,6 +485,35 @@ async def find_by_client_request(
     return None
 
 
+async def list_notifiable(
+    *,
+    caller_session_id: str | None = None,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    """Return newest-first terminal records that still owe a notification.
+
+    ``notified_at`` is the claim: a record owes exactly one notification
+    once it reaches a terminal state, and the delivery sweep skips any
+    record that already carries it. Records without a caller cannot be
+    woken and are left alone.
+    """
+    tasks = await run_sync_io(_load_tasks)
+    pending = [
+        item
+        for item in tasks
+        if item.get("state") in TERMINAL_STATES
+        and not item.get("notified_at")
+        and item.get("caller_session_id")
+        and item.get("caller_agent_id")
+        and (
+            not caller_session_id
+            or item.get("caller_session_id") == caller_session_id
+        )
+    ]
+    pending.sort(key=_sort_key, reverse=True)
+    return pending[: max(0, min(int(limit), _MAX_TASKS))]
+
+
 async def mark_notified(task_id: str, when: float | None = None) -> bool:
     """Claim the single completion notification for ``task_id``.
 
@@ -578,3 +607,28 @@ async def purge_expired(ttl_seconds: int = _TERMINAL_TTL_SECONDS) -> int:
         {str(item.get("task_id")) for item in remaining},
     )
     return len(removed)
+
+
+PURGE_INTERVAL_SECONDS = 3600.0
+
+
+async def run_purge_loop(
+    interval_seconds: float = PURGE_INTERVAL_SECONDS,
+) -> None:
+    """Periodic retention loop; started by the app lifespan."""
+    while True:
+        try:
+            await asyncio.sleep(interval_seconds)
+            removed = await purge_expired()
+            if removed:
+                logger.info(
+                    "Purged %d expired background task(s)",
+                    removed,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning(
+                "Background task purge failed",
+                exc_info=True,
+            )

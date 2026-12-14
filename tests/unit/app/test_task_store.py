@@ -273,6 +273,53 @@ async def test_mark_notified_is_exactly_once(store_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_list_notifiable_returns_unclaimed_terminal_records(
+    store_path: Path,
+):
+    await task_store.create_task(
+        _record("done", state=task_store.STATE_COMPLETED),
+    )
+    await task_store.create_task(
+        _record("failed", state=task_store.STATE_FAILED),
+    )
+    await task_store.create_task(_record("running"))
+    await task_store.create_task(
+        _record(
+            "claimed",
+            state=task_store.STATE_COMPLETED,
+            notified_at=1.0,
+        ),
+    )
+    await task_store.create_task(
+        _record(
+            "callerless",
+            state=task_store.STATE_COMPLETED,
+            caller_session_id=None,
+        ),
+    )
+    await task_store.create_task(
+        _record(
+            "other",
+            state=task_store.STATE_CANCELLED,
+            caller_session_id="session-2",
+        ),
+    )
+
+    pending = await task_store.list_notifiable()
+    assert [item["task_id"] for item in pending] == [
+        "other",
+        "failed",
+        "done",
+    ]
+
+    scoped = await task_store.list_notifiable(caller_session_id="session-2")
+    assert [item["task_id"] for item in scoped] == ["other"]
+
+    limited = await task_store.list_notifiable(limit=1)
+    assert [item["task_id"] for item in limited] == ["other"]
+
+
+@pytest.mark.asyncio
 async def test_reconcile_running_marks_only_orphans(store_path: Path):
     await task_store.create_task(_record("task-a"))
     await task_store.create_task(
