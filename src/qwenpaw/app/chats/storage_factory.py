@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 import inspect
 from copy import deepcopy
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
-from threading import RLock
+from threading import Condition, RLock
 from typing import Any
 
 from ...config.config import SessionStorageConfig
@@ -17,7 +19,11 @@ from ...plugins.session_storage import (
     SESSION_STORAGE_API_VERSION,
     SessionStorageContext,
 )
-from .storage_contracts import SelectedSessionStorage, SessionStorage
+from .storage_contracts import (
+    SelectedSessionStorage,
+    SessionStorage,
+    SessionStorageError,
+)
 from .transcript_catalog import TranscriptCatalog
 
 
@@ -71,10 +77,43 @@ class PluginSessionStorage:
         self.workspace_dir = Path(workspace_dir).resolve()
         self._registry = registry
         self._close_lock = RLock()
+        self._condition = Condition()
+        self._active = 0
+        self._closing = False
         self._closed = False
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._backend, name)
+        method = getattr(self._backend, name)
+        if not callable(method):
+            return method
+
+        @wraps(method)
+        def invoke(*args, **kwargs):
+            with self._borrow():
+                return method(*args, **kwargs)
+
+        return invoke
+
+    @contextmanager
+    def _borrow(self):
+        """Keep storage and its plugin alive for an admitted operation."""
+        with self._condition:
+            if self._closing:
+                raise SessionStorageError("Session storage is shutting down")
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._active -= 1
+                self._condition.notify_all()
+
+    @contextmanager
+    def recording_lease(self, **identity):
+        """A returned context manager owns its borrow through exit, across threads."""
+        with self._borrow():
+            with self._backend.recording_lease(**identity):
+                yield
 
     @property
     def selection(self) -> SessionStorageConfig:
@@ -85,6 +124,10 @@ class PluginSessionStorage:
         """Retain ownership on failure so shutdown/unload can be retried."""
         with self._close_lock:
             if not self._closed:
+                with self._condition:
+                    self._closing = True
+                    while self._active:
+                        self._condition.wait()
                 result = self._backend.close()
                 if inspect.isawaitable(result):
                     if inspect.iscoroutine(result):

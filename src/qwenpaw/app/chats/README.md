@@ -109,6 +109,10 @@ and reports the names requiring an implementation. This structural check does
 not verify a provider's persistence or transaction semantics.
 
 Calls are synchronous and may arrive from different worker threads. The host
+tracks admitted provider calls and recording leases. Shutdown rejects new calls,
+waits for admitted operations to finish, then closes storage and releases plugin
+ownership. A failed close retains ownership and can be retried.
+The host
 offloads I/O and waits for admitted writes before propagating cancellation.
 The provider owns thread safety, connection management and transactions:
 

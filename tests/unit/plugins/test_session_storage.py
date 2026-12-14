@@ -217,6 +217,71 @@ async def test_secondary_consumers_borrow_live_plugin_and_never_open_another(
     assert not fresh_registry.session_storages
 
 
+async def test_close_drains_stats_read_before_plugin_unload(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.agent_stats.service import AgentStatsService
+    from qwenpaw.plugins.session_storage import SessionStorageError
+
+    entered = threading.Event()
+    release = threading.Event()
+    closing = threading.Event()
+    async with PluginTestHost(tmp_path / "host") as host:
+        await host.load(_plugin(tmp_path))
+        selection = SessionStorageConfig(
+            backend="extension-contract/external",
+            options={"directory": str(tmp_path / "external")},
+        )
+        await prepare_storage(selection)
+        store = create_transcript_catalog(
+            tmp_path / "workspace",
+            config=selection,
+        )
+
+        def read(**_kwargs):
+            entered.set()
+            assert release.wait(5)
+            return []
+
+        wait = store._condition.wait
+
+        def waiting(*args, **kwargs):
+            closing.set()
+            return wait(*args, **kwargs)
+
+        monkeypatch.setattr(store._backend, "session_message_payloads", read)
+        monkeypatch.setattr(store._condition, "wait", waiting)
+        stats = asyncio.create_task(
+            AgentStatsService().get_summary(
+                tmp_path / "workspace",
+                date(2026, 1, 1),
+                date(2026, 1, 1),
+                transcript_catalog=store,
+                backend="qwenpaw",
+                include_token_overlay=False,
+            ),
+        )
+        close = None
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            close = asyncio.create_task(asyncio.to_thread(store.close))
+            assert await asyncio.to_thread(closing.wait, 5)
+            assert not close.done()
+            with pytest.raises(SessionStorageInUseError):
+                await host.unload("extension-contract")
+            with pytest.raises(SessionStorageError, match="shutting down"):
+                store.session_message_payloads(start_date="", end_date="")
+        finally:
+            release.set()
+            await stats
+            if close is not None:
+                await close
+            else:
+                store.close()
+        assert (await host.unload("extension-contract")).clean
+
+
 async def test_stats_resolves_secondary_storage_off_event_loop(
     tmp_path,
     monkeypatch,
