@@ -879,3 +879,103 @@ def test_artifact_download_checks_record_and_owner(client: TestClient):
         params={"caller_session_id": "console:default"},
     )
     assert no_artifact.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
+    app: FastAPI,
+    console_workspace,
+):
+    captured: dict[str, Any] = {}
+    started = asyncio.Event()
+
+    async def _capture(payload):
+        captured["payload"] = payload
+        started.set()
+        for _ in ():
+            yield ""
+
+    console_workspace.console_channel.stream_one = _capture
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(
+                caller_session_id="root-session",
+                caller_agent_id="worker-agent",
+            ),
+        )
+        assert response.status_code == 200, response.text
+        task_id = response.json()["task_id"]
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+
+    record = await task_store.get_task(task_id)
+    assert record is not None
+    assert record["caller_session_id"] == "root-session"
+    assert record["caller_agent_id"] == "worker-agent"
+    # Only ownership moved; the run still targets the resolved session.
+    assert record["target_session_id"] == "console:default"
+    assert record["target_agent_id"] == "default"
+
+    run_context = captured["payload"]["meta"]["request_context"]
+    assert run_context["_background_task_id"] == task_id
+
+
+@pytest.mark.asyncio
+async def test_nested_submission_derives_lineage_from_caller_scope(
+    app: FastAPI,
+    console_workspace,
+):
+    parent = await _seed_async(
+        "task-root",
+        caller_session_id="root-session",
+        state=task_store.STATE_RUNNING,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(
+                caller_session_id="root-session",
+                parent_task_id="task-root",
+            ),
+        )
+        assert response.status_code == 200, response.text
+        child = await task_store.get_task(response.json()["task_id"])
+
+    assert child["caller_session_id"] == "root-session"
+    assert child["parent_task_id"] == "task-root"
+    assert child["root_task_id"] == "task-root"
+    assert child["depth"] == parent["depth"] + 1
+
+
+@pytest.mark.asyncio
+async def test_nested_submission_rejects_foreign_parent_callers(
+    app: FastAPI,
+    console_workspace,
+):
+    await _seed_async(
+        "task-foreign",
+        caller_session_id="other-root",
+        state=task_store.STATE_RUNNING,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(
+                caller_session_id="root-session",
+                parent_task_id="task-foreign",
+            ),
+        )
+
+    assert response.status_code == 403

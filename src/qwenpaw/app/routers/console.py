@@ -1470,14 +1470,31 @@ async def post_console_chat_task(
         "parent_task_id",
         request_data.get("parent_task_id"),
     )
+    # Ownership defaults to the resolved target session. Internal agent
+    # tools send the session that owns their conversation tree instead,
+    # so nested submissions stay in one caller scope.
+    caller_session_id = (
+        _validate_task_id_field(
+            "caller_session_id",
+            request_data.get("caller_session_id"),
+        )
+        or session_id
+    )
+    caller_agent_id = (
+        _validate_task_id_field(
+            "caller_agent_id",
+            request_data.get("caller_agent_id"),
+        )
+        or workspace.agent_id
+    )
     root_task_id, depth = await _resolve_task_lineage(
         parent_task_id,
-        session_id,
+        caller_session_id,
     )
 
     if client_request_id:
         existing = await task_store.find_by_client_request(
-            caller_session_id=session_id,
+            caller_session_id=caller_session_id,
             client_request_id=client_request_id,
         )
         if existing is not None:
@@ -1500,6 +1517,12 @@ async def post_console_chat_task(
         chat,
         native_payload,
     )
+
+    # Expose the task id to the turn itself: tools called inside it use it
+    # as the parent of any nested background submission.
+    run_context = dict(native_payload["meta"].get("request_context") or {})
+    run_context["_background_task_id"] = task_id
+    native_payload["meta"]["request_context"] = run_context
 
     fork_project_dir = ""
     fork_worktree_branch = ""
@@ -1564,8 +1587,8 @@ async def post_console_chat_task(
             parent_task_id=parent_task_id,
             root_task_id=root_task_id,
             depth=depth,
-            caller_session_id=session_id,
-            caller_agent_id=workspace.agent_id,
+            caller_session_id=caller_session_id,
+            caller_agent_id=caller_agent_id,
             caller_user_id=native_payload["sender_id"],
             caller_channel=native_payload["channel_id"],
             target_session_id=session_id,

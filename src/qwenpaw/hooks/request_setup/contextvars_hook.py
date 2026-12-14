@@ -35,6 +35,21 @@ class SessionProjectDirsUnavailable(RuntimeError):
     """
 
 
+def _background_task_id(request_context: Any) -> Optional[str]:
+    """Return the task id that started this turn, if it is a background one.
+
+    ``POST /console/chat/task`` injects ``_background_task_id`` so tools
+    called inside that turn can attach nested submissions to it. Anything
+    else (missing, empty, non-string) means an ordinary interactive turn.
+    """
+    if not isinstance(request_context, dict):
+        return None
+    task_id = request_context.get("_background_task_id")
+    if not isinstance(task_id, str):
+        return None
+    return task_id.strip() or None
+
+
 @dataclass(frozen=True)
 class _ResolvedTurn:
     """What one turn's project-dir resolution produced."""
@@ -71,6 +86,7 @@ class ContextVarsSetupHook(LifecycleHook):
             set_current_channel,
             set_current_root_session_id,
             set_current_session_id as _set_app_session_id,
+            set_current_task_id,
             set_current_user_id,
         )
 
@@ -87,6 +103,9 @@ class ContextVarsSetupHook(LifecycleHook):
         set_current_user_id(ctx.request.user_id)
         set_current_channel(getattr(ctx.request, "channel", None))
         request_context = getattr(ctx.request, "request_context", None)
+        # A background task exposes its own task id so nested tool
+        # submissions can attach themselves to the right parent.
+        set_current_task_id(_background_task_id(request_context))
         if isinstance(request_context, dict) and request_context.get(
             "_spawn_subagent",
         ):
