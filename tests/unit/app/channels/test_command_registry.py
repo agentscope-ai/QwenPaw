@@ -43,7 +43,11 @@ def test_command_with_an_attachment_preserves_message_and_route(
         acl_sender_id="author",
         channel_meta={"thread_id": "thread", "message_id": "event"},
     )
-    parsed, reason = session_command_request(request, session_command(text))
+    parsed, target, reason = session_command_request(
+        request,
+        session_command(text),
+    )
+    assert target is None
     assert reason == error
     assert parsed.input[0].id == "original"
     assert parsed.input[0].content == [
@@ -53,6 +57,17 @@ def test_command_with_an_attachment_preserves_message_and_route(
     assert parsed.acl_sender_id == "author"
     assert parsed.channel_meta == request.channel_meta
     assert request.input[0].content[-1].text == text
+
+
+@pytest.mark.parametrize("body", ["session=", "session=a b", "other=a"])
+def test_stop_rejects_invalid_target(body):
+    text = f"/stop {body}"
+    request = AgentRequest(input=[Message(content=[TextContent(text=text)])])
+    assert session_command_request(request, session_command(text)) == (
+        request,
+        None,
+        "unexpected_stop_arguments",
+    )
 
 
 def test_plugin_cannot_claim_session_command_as_an_alias():

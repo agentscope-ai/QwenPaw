@@ -63,7 +63,6 @@ from ..constant import (
     LOOP_CONTINUATION_MESSAGE_TAG,
     MEDIA_UNSUPPORTED_PLACEHOLDER,
     QWENPAW_MESSAGE_TAG_KEY,
-    SYNTHETIC_USER_MESSAGE_TAGS,
     WORKING_DIR,
 )
 from ..loop.gates import StopAction, StopHandlerResult
@@ -534,19 +533,14 @@ class QwenPawAgent(Agent):
         block_list = drop_empty_text_blocks(list(blocks or []))
         tool_call_extras = collect_transient_tool_call_extras(block_list)
 
-        # Loop gates insert a user message between two steps of the same
-        # SDK reply. Keep the next step after that instruction in history.
+        # AgentScope appends to the latest segment with this reply ID, even
+        # across intervening messages. Continue after any new context instead.
         context = self.state.context
-        if block_list and context and context[-1].role == "user":
-            tag = (context[-1].metadata or {}).get(QWENPAW_MESSAGE_TAG_KEY)
-            if tag in SYNTHETIC_USER_MESSAGE_TAGS and self._get_last_msg():
-                context.append(
-                    AssistantMsg(
-                        id=self.state.reply_id,
-                        name=self.name,
-                        content=[],
-                    ),
-                )
+        reply = self.state.get_reply_message(self.name) if block_list else None
+        if reply is not None and reply is not context[-1]:
+            context.append(
+                AssistantMsg(id=reply.id, name=self.name, content=[]),
+            )
         super()._save_to_context(block_list, usage)
         if tool_call_extras:
             last_msg = self._get_last_msg()

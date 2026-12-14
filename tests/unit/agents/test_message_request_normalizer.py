@@ -6,9 +6,11 @@ from copy import deepcopy
 import json
 
 import pytest
+from agentscope.formatter import OpenAIChatFormatter
 from agentscope.message import (
     Base64Source,
     DataBlock,
+    HintBlock,
     Msg,
     TextBlock,
     ToolCallBlock,
@@ -46,6 +48,28 @@ def _data_block(media_type: str, url: str = "file:///tmp/test") -> DataBlock:
 
 def _is_data_block(block) -> bool:
     return getattr(block, "type", None) == "data"
+
+
+@pytest.mark.parametrize("supports_multimodal", [False, True])
+async def test_steering_media_obeys_the_same_model_capabilities(
+    supports_multimodal,
+):
+    image = _data_block("image/png", "https://example.test/stock.png")
+    content = [TextBlock(text="only technology stocks"), image]
+    for role, blocks in (
+        ("user", content),
+        ("assistant", [HintBlock(source="steering", hint=content)]),
+    ):
+        message = Msg(name=role, role=role, content=blocks)
+        original = message.model_dump()
+        normalized = await normalize_messages_for_model_request_async(
+            [message],
+            supports_multimodal=supports_multimodal,
+        )
+        request = json.dumps(await OpenAIChatFormatter().format(normalized))
+        assert "only technology stocks" in request
+        assert ("image_url" in request) == supports_multimodal
+        assert message.model_dump() == original
 
 
 @pytest.mark.parametrize("strip_audio", [False, True])

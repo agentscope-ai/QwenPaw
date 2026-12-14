@@ -35,6 +35,16 @@ def session_command(query: str) -> tuple[str, str] | None:
 def session_command_request(request, command):
     """Strip the prefix from its text block, preserving authored content and IDs."""
     name, body = command
+    stop_session = None
+    if name == "stop" and body:
+        key, _, value = body.strip().partition("=")
+        if (
+            key != "session"
+            or len(value.split()) != 1
+            or value != value.strip()
+        ):
+            return request, None, "unexpected_stop_arguments"
+        stop_session, body = value, ""
     first, *rest = request.input
     parts = list(first.content)
     for index, part in enumerate(parts):
@@ -51,12 +61,12 @@ def session_command_request(request, command):
         for part in message.content
     )
     if name == "stop" and has_body:
-        return request, "unexpected_stop_arguments"
+        return request, None, "unexpected_stop_arguments"
     if name != "stop" and not has_body:
-        return request, "missing_command_body"
+        return request, None, "missing_command_body"
     request = request.model_copy(update={"input": messages})
     request._channel_command_parsed = True
-    return request, None
+    return request, stop_session, None
 
 
 def session_command_error(command, reason):
@@ -71,7 +81,7 @@ def session_command_error(command, reason):
     if reason == "missing_command_body":
         return f"Usage: /{command[0]} <message>"
     return {
-        "unexpected_stop_arguments": "Usage: /stop",
+        "unexpected_stop_arguments": "Usage: /stop [session=<session_id>]",
         "no_active_run": "There is no active task for this command.",
         "stale_run": "The targeted task has already ended.",
         "run_not_accepting_steering": "This task cannot accept the requested input.",

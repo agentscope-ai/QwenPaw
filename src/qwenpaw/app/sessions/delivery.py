@@ -284,9 +284,20 @@ async def deliver(workspace, envelope, native_request=None):
             start_only=directive.start_only,
         )
         return receipt
+    # An explicit native Stop may address another chat owned by its sender.
+    # Keep the request's original conversation and reply handle for the ACL.
+    targeted_native_stop = (
+        chat.channel != "console"
+        and envelope.intent == "stop"
+        and envelope.expected_run_id is not None
+        and native_request is not None
+        and bool(source.session_user)
+    )
     if (
         source.channel != chat.channel
-        or source.conversation != chat.session_id
+        or (
+            source.conversation != chat.session_id and not targeted_native_stop
+        )
         or (
             source.session_user
             if source.session_user is not None

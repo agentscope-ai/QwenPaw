@@ -1193,6 +1193,20 @@ class TranscriptCatalog:
     def can_fork_turn(self, **kwargs: Any) -> bool:
         return self._write_existing("can_fork_turn", **kwargs)
 
+    def find_steer(
+        self,
+        *,
+        client_message_id: str,
+        **identity: Any,
+    ) -> dict | None:
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.find_steer(
+                session_id=identity["session_id"],
+                client_message_id=client_message_id,
+            )
+
     def accept_steer(self, **kwargs: Any) -> dict:
         return self._write_existing("accept_steer", **kwargs)
 

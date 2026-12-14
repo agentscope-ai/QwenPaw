@@ -88,6 +88,8 @@ class RunRequest:
     cancel_tools: Callable[..., Awaitable[int]] | None = None
     release_channel_slots: Callable[[], None] | None = None
     replayable: bool = True
+    # A host-bound session owner for work that has no authored input.
+    stop_user: str | None = None
 
     @property
     def passive(self) -> bool:
@@ -109,22 +111,49 @@ class RunRequest:
         original = self.envelope
         incoming = work.envelope
         if (
-            not original
-            or not isinstance(original.payload, UserInput)
+            self.owner is not work.owner
+            or not incoming.source.actor
             or not isinstance(incoming.payload, UserInput)
         ):
             return False
+        source = incoming.source
+        stop = incoming.intent == "stop"
+        if original is None:
+            return (
+                stop
+                and self.stop_user is not None
+                and self.channel_id == source.channel
+                and not incoming.route.shares_session_between_senders
+                and self.stop_user == source.session_user == source.sender
+            )
+        same_conversation = original.source.conversation == source.conversation
         return (
-            self.owner is work.owner
-            and bool(incoming.source.actor)
-            and original.source.execution_principal
-            == incoming.source.execution_principal
-            and reply_scope(original.route.fields)
-            == reply_scope(incoming.route.fields)
+            isinstance(original.payload, UserInput)
+            and original.source.channel_principal == source.channel_principal
+            and (
+                # A targeted cross-chat Stop retains the origin's reply route.
+                (stop and not same_conversation)
+                or (
+                    same_conversation
+                    and reply_scope(original.route.fields)
+                    == reply_scope(incoming.route.fields)
+                )
+            )
             and (
                 work.stream is None
                 or self.approval_override == work.approval_override
             )
+        )
+
+    @property
+    def is_waiting_console_input(self) -> bool:
+        """Editable Console work excludes claimed, turn-bound and passive inputs."""
+        return (
+            self.channel_id == "console"
+            and self.envelope.source.channel == "console"
+            and isinstance(self.envelope.payload, UserInput)
+            and not self.envelope.requires_active_run
+            and self.receipt.status == "pending"
         )
 
     def leave_backlog(self):
@@ -523,19 +552,23 @@ class SessionRuntime:
         inbox = self.active.inbox if self.active else None
         waiting = deque()
         for work in self.pending:
-            envelope, receipt = work.envelope, work.receipt
-            if (
-                work.channel_id == "console"
-                and envelope.source.channel == "console"
-                and not envelope.requires_active_run
-                and receipt.status == "pending"
-            ):
+            if work.is_waiting_console_input:
                 if inbox:
-                    inbox.withdraw_offer(receipt)
+                    inbox.withdraw_offer(work.receipt)
                 self.park_console_input(work)
             else:
                 waiting.append(work)
         self.pending = waiting
+
+    def console_inputs(self):
+        """Inbox offers reference the same requests already in pending."""
+        waiting = [
+            work for work in self.pending if work.is_waiting_console_input
+        ]
+        return sorted(
+            [*waiting, *self.paused],
+            key=lambda item: item.receipt.sequence,
+        )
 
     def paused_console_inputs(self) -> list[PausedConsoleInput]:
         # An earlier input may have been resumed, then paused again while the

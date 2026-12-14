@@ -1,14 +1,48 @@
 import { chatExtensions } from "../../plugins/registry/chatExtensions";
 import { ChatList } from "../../plugins/registry/slotKeys";
-import type { QueueAttachment } from "../../stores/messageQueueStore";
+import {
+  queueAttachments,
+  type QueueAttachment,
+  type QueueItemInput,
+} from "../../stores/messageQueueStore";
 import { attachClientMessageId } from "../../utils/clientMessageId";
-import { toStoredName } from "./utils";
+import { formatBlockquote, toStoredName } from "./utils";
 
 export const DEFAULT_USER_ID = "default";
 export const DEFAULT_CHANNEL = "console";
 
+type QueuedMessage = Pick<
+  QueueItemInput,
+  "text" | "quote" | "mentions" | "attachments" | "images" | "bizParams"
+>;
+
+// SDK request cards use query for text, including the selected excerpt.
+export function queuedQuery({ text, quote }: QueuedMessage) {
+  return quote
+    ? [text, formatBlockquote(quote.text)].filter(Boolean).join("\n\n")
+    : text;
+}
+
+// Preserve the structured references for request transforms on both paths.
+export function queuedBizParams({ quote, mentions, bizParams }: QueuedMessage) {
+  if (!quote && !mentions?.length) return bizParams;
+  return {
+    ...bizParams,
+    ...(quote && { quote }),
+    ...(mentions?.length && { mentions }),
+  };
+}
+
+export function queuedContent(item: QueuedMessage) {
+  const query = queuedQuery(item);
+  return [
+    ...(query.trim() ? [{ type: "text", text: query }] : []),
+    ...buildAttachmentContentItems(queueAttachments(item)),
+  ];
+}
+
 /** Encode the same file references for queued requests and their previews. */
-export function buildAttachmentContentItems(
+function buildAttachmentContentItems(
   attachments?: QueueAttachment[],
 ): Array<{ type: string; [key: string]: unknown }> {
   return (attachments ?? []).map(({ url, type, name }) => {

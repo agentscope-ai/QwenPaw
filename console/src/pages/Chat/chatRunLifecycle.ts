@@ -6,6 +6,7 @@ import {
   withSendLock,
   type QueueItem,
 } from "../../stores/messageQueueStore";
+import { toDisplayUrl } from "./utils";
 import type { ChatHistory } from "../../api/types/chat";
 import type { IAgentScopeRuntimeWebUIRunHandle } from "@agentscope-ai/chat";
 
@@ -98,6 +99,43 @@ export function applyHostInputReceipt(
       receipt.reason || errorMessage,
     );
   }
+}
+
+/** Recover accepted inputs missing from local storage. Receipts continue to
+ * track known rows, including those already claimed or settled. */
+export async function restoreHostQueue(
+  chatId: string,
+  agentId: string,
+  queueKey: string,
+  signal?: AbortSignal,
+) {
+  const store = useMessageQueueStore.getState();
+  const before = store.getQueue(queueKey);
+  const rows = await chatApi.getChatQueue(chatId, agentId, signal);
+  if (signal?.aborted || !rows.length) return;
+  store.restoreHostInputs(
+    queueKey,
+    before,
+    rows.map((row) => ({
+      id: "mq-" + row.input_id,
+      clientMessageId: row.input_id,
+      agentId,
+      channel: "console",
+      text: row.text,
+      attachments: row.attachments.map((file) => ({
+        url: toDisplayUrl(file.url),
+        type: file.type ?? undefined,
+        name: file.name ?? undefined,
+      })),
+      requestContext: row.approval_level
+        ? { approval_level: row.approval_level }
+        : undefined,
+      hostInput: row.status,
+      status: "sending",
+      retryCount: 0,
+      createdAt: Date.parse(row.received_at),
+    })),
+  );
 }
 
 export const submittingHostInputs = new Set<string>();
@@ -252,6 +290,9 @@ export async function resumeChatQueue(
   errorMessage: string,
 ) {
   const store = useMessageQueueStore.getState();
+  const visible = new Set(
+    store.getDispatchQueue(queueKey).map((item) => item.id),
+  );
   store.loadFromStorage(queueKey);
   let items = store.getDispatchQueue(queueKey);
   let unconfirmed: QueueItem[] = [];
@@ -272,7 +313,8 @@ export async function resumeChatQueue(
     unconfirmed = items.filter((item) => !receipts.has(item.id));
     items = store.getDispatchQueue(queueKey);
   }
-  if (!items.length) return;
+  // A peer may have appended work while this tab was taking the queue lock.
+  if (!items.length || items.some((item) => !visible.has(item.id))) return;
   const paused = items.filter((item) => item.hostInput === "paused");
   if (
     !paused.length &&
@@ -321,8 +363,16 @@ async function releaseHostInputs(
       head.clientMessageId ?? head.id,
       agentId,
       scope,
+      scope === "queue"
+        ? paused.map((item) => item.clientMessageId ?? item.id)
+        : undefined,
     );
   } catch (error) {
+    if (error instanceof ApiError && error.status === 412) {
+      store.setRunState(queueKey, "paused");
+      await restoreHostQueue(chatId, agentId, queueKey, signal);
+      return;
+    }
     // A lost response can leave the whole queue released on the host.
     store.updateResumedHostInputs(queueKey, ids, "unconfirmed");
     const current = store.getQueue(queueKey).filter((item) => ids.has(item.id));

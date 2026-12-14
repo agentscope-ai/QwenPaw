@@ -159,7 +159,9 @@ class ToolCoordinatorMiddleware(MiddlewareBase):
                 root_session_id=root_session_id,
                 root_agent_id=root_agent_id,
                 run_id=run_id,
-                background_results=request_context.get("background_tool_results"),
+                background_results=request_context.get(
+                    "background_tool_results",
+                ),
                 background_result_processor=self._background_result_processor,
                 allow_offload=not current_script_tool_call.get(),
             ):
