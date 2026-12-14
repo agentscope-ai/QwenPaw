@@ -3896,6 +3896,7 @@
     "decisionCompact_max_concurrency": "决策请求并发数",
     "decisionCompact_max_concurrencyHelp": "一次压缩过程中最多同时执行的决策请求数。",
     "rerankerPrecisionResult": "排序精度 {{correct}}/{{total}}（{{percent}}%）",
+    "rerankerPrecisionIncomplete": "{{count}} 个样本缺少评分",
     "rerankerPrecisionRolling": "近10次均值 {{avg}}%",
     "rerankerPrecisionHistoryOnly": "已有历史记录，点服务验证可测排序精度",
     "rerankerAutoVerifyInterval": "自动验证间隔（小时）",

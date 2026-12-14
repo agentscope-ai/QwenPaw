@@ -36,6 +36,7 @@ export function useAgentConfig(
   const [persistedRerankerConfig, setPersistedRerankerConfig] = useState<{
     agentId: string;
     config: RerankerConfig;
+    revision?: string;
   }>();
   const originalConfigRef = useRef<AgentsRunningConfig | null>(null);
   const latestConfigRequestRef = useRef(0);
@@ -103,6 +104,7 @@ export function useAgentConfig(
       setPersistedRerankerConfig({
         agentId: requestedAgent,
         config: config.reme_light_memory_config.reranker_config,
+        revision: config.reranker_config_revision ?? undefined,
       });
       updateSearchConfig(selectedAgent, config);
       onConfigLoaded?.(config);
@@ -197,6 +199,7 @@ export function useAgentConfig(
           max_iters:
             formValues.loop?.iteration?.max_iterations ?? original.max_iters,
         };
+        delete configToSave.reranker_config_revision;
 
         const savedConfig = automatic
           ? await api.updateAgentRunningConfig(
@@ -210,7 +213,9 @@ export function useAgentConfig(
         setPersistedRerankerConfig({
           agentId: selectedAgent || "default",
           config: savedConfig.reme_light_memory_config.reranker_config,
+          revision: savedConfig.reranker_config_revision ?? undefined,
         });
+        setConfigLoadRevision((revision) => revision + 1);
         updateSearchConfig(selectedAgent, savedConfig);
         onConfigLoaded?.(savedConfig);
         if (!automatic) message.success(t("agentConfig.saveSuccess"));

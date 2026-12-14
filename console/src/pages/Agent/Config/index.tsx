@@ -361,6 +361,7 @@ function AgentConfigPage() {
             rerankerExpanded,
             setRerankerExpanded,
             configLoadRevision,
+            refreshConfig: fetchConfig,
           }}
         >
           <ConfigAutoSaveContext.Provider value={scheduleSave}>

@@ -113,6 +113,27 @@ describe("rerankerVerificationStore", () => {
     });
   });
 
+  it("rejects a different fingerprint for an existing service key", () => {
+    const store = useRerankerVerificationStore.getState();
+    const replacement = {
+      ...historyRecord,
+      precision: 0.1,
+    };
+
+    store.setHistory("agent-1", configKey, [historyRecord], fingerprintA);
+    store.setHistory("agent-1", configKey, [replacement], fingerprintB);
+
+    expect(
+      useRerankerVerificationStore.getState().historyByAgent["agent-1"]?.[
+        configKey
+      ],
+    ).toEqual({
+      configKey,
+      fingerprint: fingerprintA,
+      records: [historyRecord],
+    });
+  });
+
   it("scopes history by service configKey within the same agent", () => {
     const store = useRerankerVerificationStore.getState();
     const otherRecord = {

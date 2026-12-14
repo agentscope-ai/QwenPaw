@@ -74,7 +74,7 @@ async def probe_and_record(
     """
     from .reme_reranker import test_reranker_model
     from .reranker_history import (
-        append_record,
+        append_record_async,
         make_record,
         service_fingerprint,
     )
@@ -88,7 +88,7 @@ async def probe_and_record(
     history_error: str | None = None
     if result.success:
         try:
-            history = append_record(
+            history = await append_record_async(
                 fingerprint,
                 make_record(
                     latency_ms=result.latency_ms,
@@ -125,7 +125,7 @@ async def probe_agent_reranker_if_due(
     failed attempt does not remain due on the next cron tick.
     """
     from .reme_reranker import load_reranker_config
-    from .reranker_history import get_history, service_fingerprint
+    from .reranker_history import get_history_async, service_fingerprint
 
     reranker = await load_reranker_config(agent_id)
     if reranker is None or not (reranker.base_url or "").strip():
@@ -136,7 +136,7 @@ async def probe_agent_reranker_if_due(
 
     fingerprint = service_fingerprint(reranker)
     current_time = time.time() if now is None else now
-    history = get_history(fingerprint, limit=1)
+    history = await get_history_async(fingerprint, limit=1)
     last_history_ts = history[-1].ts / 1000.0 if history else 0.0
     last_attempt_ts = _LAST_ATTEMPT_TS.get(fingerprint, 0.0)
     last_ts = max(last_history_ts, last_attempt_ts)

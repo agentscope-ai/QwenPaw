@@ -109,6 +109,11 @@ function mockHistory(history: (typeof historyRecord)[]) {
   return vi.spyOn(api, "getRerankerHistory").mockResolvedValue({
     fingerprint: `sha256:${"a".repeat(64)}`,
     history,
+    saved_config: {
+      base_url: enabledConfig.base_url,
+      model_name: enabledConfig.model_name,
+      timeout: enabledConfig.timeout,
+    },
   });
 }
 
@@ -559,6 +564,30 @@ describe("RerankerModelCenter manual request identity", () => {
     expect(modalMocks.success).toHaveBeenCalledTimes(1);
     expect(button).not.toBeDisabled();
     expect(screen.queryByText("agentConfig.rerankerVerified")).not.toBeNull();
+  });
+
+  it("shows incomplete samples when no relevance scores are returned", async () => {
+    mockHistory([]);
+    vi.spyOn(api, "testReranker").mockResolvedValue({
+      success: true,
+      latency_ms: 42,
+      message: "ok",
+      total: 5,
+      correct_count: 0,
+      incomplete_count: 5,
+      precision: null,
+      cases: null,
+      fingerprint: `sha256:${"a".repeat(64)}`,
+      history: [],
+    });
+
+    renderWithProviders(<Harness />);
+    await clickTest();
+
+    await waitFor(() => expect(modalMocks.success).toHaveBeenCalledTimes(1));
+    expect(modalMocks.success.mock.calls[0][0].content).toContain(
+      "agentConfig.rerankerPrecisionIncomplete",
+    );
   });
 
   it("surfaces history_error on a successful probe without rendering 0% rolling average", async () => {

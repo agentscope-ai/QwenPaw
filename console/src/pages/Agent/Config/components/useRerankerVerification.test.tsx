@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import type { PropsWithChildren } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/api";
@@ -6,6 +7,7 @@ import type { RerankerTestResponse } from "@/api/modules/agent";
 import type { RerankerConfig } from "@/api/types/agent";
 import { useAgentStore } from "@/stores/agentStore";
 import { useRerankerVerificationStore } from "@/stores/rerankerVerificationStore";
+import { MemoryMaintenanceContext } from "../memoryMaintenanceContext";
 import { getRerankerConfigKey, isRerankerConfigured } from "./rerankerUtils";
 import { useRerankerVerification } from "./useRerankerVerification";
 
@@ -52,16 +54,24 @@ function renderVerificationHook(config = enabledConfig) {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function mockHistory(history = [historyRecord]) {
-  return vi
-    .spyOn(api, "getRerankerHistory")
-    .mockResolvedValue({ fingerprint, history });
+  return vi.spyOn(api, "getRerankerHistory").mockResolvedValue({
+    fingerprint,
+    history,
+    saved_config: {
+      base_url: enabledConfig.base_url,
+      model_name: enabledConfig.model_name,
+      timeout: enabledConfig.timeout,
+    },
+  });
 }
 
 async function probe(
@@ -76,7 +86,10 @@ async function loadHistory(
   result: ReturnType<typeof renderVerificationHook>["result"],
 ) {
   await act(async () => {
-    await result.current.loadHistory(getRerankerConfigKey(enabledConfig));
+    await result.current.loadHistory(
+      getRerankerConfigKey(enabledConfig),
+      enabledConfig,
+    );
   });
 }
 
@@ -167,6 +180,86 @@ describe("useRerankerVerification", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("preserves displayed history when the backend reports a read error", async () => {
+    vi.spyOn(api, "getRerankerHistory").mockResolvedValue({
+      fingerprint,
+      history: [],
+      saved_config: {
+        base_url: enabledConfig.base_url,
+        model_name: enabledConfig.model_name,
+        timeout: enabledConfig.timeout,
+      },
+      history_error: "Reranker history contains invalid UTF-8",
+    });
+    useRerankerVerificationStore.getState().setHistory(
+      "default",
+      getRerankerConfigKey(enabledConfig),
+      [historyRecord],
+      fingerprint,
+    );
+
+    const { result } = renderVerificationHook();
+    await loadHistory(result);
+
+    expect(result.current.history).toEqual([historyRecord]);
+    expect(result.current.historyError).toBe(
+      "Reranker history contains invalid UTF-8",
+    );
+  });
+
+  it("refreshes saved config when only its API-key revision changed", async () => {
+    const nextFingerprint = `sha256:${"c".repeat(64)}`;
+    const refreshConfig = vi.fn(async () => {});
+    vi.spyOn(api, "getRerankerHistory").mockResolvedValue({
+      fingerprint: nextFingerprint,
+      history: [historyRecord],
+      saved_config: {
+        base_url: enabledConfig.base_url,
+        model_name: enabledConfig.model_name,
+        timeout: enabledConfig.timeout,
+      },
+    });
+    const wrapper = ({ children }: PropsWithChildren) => (
+      <MemoryMaintenanceContext.Provider
+        value={{
+          needsReindex: false,
+          setNeedsReindex: vi.fn(),
+          reindexing: false,
+          setReindexing: vi.fn(),
+          openMemorySettings: vi.fn(),
+          runtimeStatus: { type: "unknown" },
+          diagnosticsStatus: { type: "unknown" },
+          checkMemoryStatus: async () => {},
+          rerankerExpanded: false,
+          setRerankerExpanded: vi.fn(),
+          configLoadRevision: 0,
+          refreshConfig,
+        }}
+      >
+        {children}
+      </MemoryMaintenanceContext.Provider>
+    );
+    const { result } = renderHook(
+      () =>
+        useRerankerVerification(
+          enabledConfig,
+          isRerankerConfigured(enabledConfig),
+        ),
+      { wrapper },
+    );
+
+    await act(async () => {
+      await result.current.loadHistory(
+        getRerankerConfigKey(enabledConfig),
+        enabledConfig,
+        fingerprint,
+      );
+    });
+
+    expect(refreshConfig).toHaveBeenCalledOnce();
+    expect(result.current.history).toEqual([]);
+  });
+
   it("associates an unknown fingerprint with saved A rather than unsaved B", async () => {
     mockHistory();
     const { result, rerender } = renderVerificationHook({
@@ -226,7 +319,10 @@ describe("useRerankerVerification", () => {
     const { result } = renderVerificationHook();
     let pending!: Promise<void>;
     await act(async () => {
-      pending = result.current.loadHistory(getRerankerConfigKey(enabledConfig));
+      pending = result.current.loadHistory(
+        getRerankerConfigKey(enabledConfig),
+        enabledConfig,
+      );
     });
     await probe(result);
     const manual =
@@ -239,6 +335,32 @@ describe("useRerankerVerification", () => {
       useRerankerVerificationStore.getState().verificationByAgent.default,
     ).toEqual(manual);
     expect(result.current.history).toEqual([older, newer]);
+  });
+
+  it("drops a stale history read error after a newer load starts", async () => {
+    const response = deferred<{
+      fingerprint: string;
+      history: (typeof historyRecord)[];
+    }>();
+    vi.spyOn(api, "getRerankerHistory").mockReturnValue(response.promise);
+    const { result } = renderVerificationHook();
+
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = result.current.loadHistory(
+        getRerankerConfigKey(enabledConfig),
+        enabledConfig,
+      );
+    });
+    await act(async () => {
+      await result.current.loadHistory("");
+    });
+    response.reject(new Error("old request failed"));
+    await act(async () => {
+      await pending;
+    });
+
+    expect(result.current.historyError).toBeNull();
   });
 
   it.each(["reload", "agent", "unmount"])(
@@ -254,6 +376,7 @@ describe("useRerankerVerification", () => {
       await act(async () => {
         pending = result.current.loadHistory(
           getRerankerConfigKey(enabledConfig),
+          enabledConfig,
         );
       });
       if (change === "reload")

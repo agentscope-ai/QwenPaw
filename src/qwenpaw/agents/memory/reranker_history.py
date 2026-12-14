@@ -23,6 +23,11 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from ...constant import WORKING_DIR
 from ...config.config import RerankerConfig
+from ...utils.io_utils import run_sync_io, write_json_atomic
+from .reme_reranker import (
+    normalize_reranker_base_url,
+    normalize_reranker_model_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,8 +144,8 @@ def service_fingerprint(config: RerankerConfig) -> str:
     canonical_timeout]``, so changing any service field starts a new history
     series while the API key never appears in URLs, access logs, or disk files.
     """
-    base_url = (config.base_url or "").strip().rstrip("/")
-    model_name = (config.model_name or "").strip()
+    base_url = normalize_reranker_base_url(config.base_url)
+    model_name = normalize_reranker_model_name(config.model_name)
     canonical = json.dumps(
         [
             base_url,
@@ -159,6 +164,19 @@ def _history_path() -> Path:
     return Path(WORKING_DIR) / _HISTORY_FILE
 
 
+def format_history_read_error(exc: Exception) -> str:
+    """Return a client-safe description of a history read failure."""
+    if isinstance(exc, FileNotFoundError):
+        return "Reranker history is not available"
+    if isinstance(exc, UnicodeDecodeError):
+        return "Reranker history contains invalid UTF-8"
+    if isinstance(exc, json.JSONDecodeError):
+        return "Reranker history contains invalid JSON"
+    if isinstance(exc, OSError) and exc.strerror:
+        return f"Failed to read reranker history: {exc.strerror.strip()}"
+    return "Failed to read reranker history"
+
+
 def _is_current_key(key: Any) -> bool:
     """Whether *key* is a digest fingerprint, not a legacy plaintext key."""
     if not isinstance(key, str) or not key.startswith(_FINGERPRINT_PREFIX):
@@ -169,14 +187,12 @@ def _is_current_key(key: Any) -> bool:
 
 def _load() -> dict[str, list[RerankerHistoryRecord]]:
     path = _history_path()
-    if not path.exists():
-        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except FileNotFoundError:
         return {}
     if not isinstance(data, dict):
-        return {}
+        raise ValueError("Reranker history must be a JSON object")
 
     # Legacy keys embedded the raw API key as part of the JSON array. They are
     # unreadable by the digest contract anyway, so drop them instead of keeping
@@ -212,22 +228,11 @@ def _load() -> dict[str, list[RerankerHistoryRecord]]:
 
 
 def _write(data: dict[str, list[RerankerHistoryRecord]]) -> None:
-    path = _history_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        serialized = {
-            key: [record.model_dump() for record in series]
-            for key, series in data.items()
-        }
-        tmp.write_text(
-            json.dumps(serialized, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        tmp.replace(path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    serialized = {
+        key: [record.model_dump() for record in series]
+        for key, series in data.items()
+    }
+    write_json_atomic(_history_path(), serialized, indent=None)
 
 
 def append_record(
@@ -259,6 +264,25 @@ def get_history(
         data = _load()
         series = data.get(fingerprint, [])
         return series[-limit:] if limit > 0 else []
+
+
+async def append_record_async(
+    fingerprint: str,
+    record: RerankerHistoryRecord | dict[str, Any],
+    limit: int = _DEFAULT_HISTORY_LIMIT,
+) -> list[RerankerHistoryRecord]:
+    """Append a record without blocking the event loop."""
+    if limit == _DEFAULT_HISTORY_LIMIT:
+        return await run_sync_io(append_record, fingerprint, record)
+    return await run_sync_io(append_record, fingerprint, record, limit)
+
+
+async def get_history_async(
+    fingerprint: str,
+    limit: int = _DEFAULT_HISTORY_LIMIT,
+) -> list[RerankerHistoryRecord]:
+    """Read history without blocking the event loop."""
+    return await run_sync_io(get_history, fingerprint, limit)
 
 
 def make_record(

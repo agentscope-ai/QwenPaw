@@ -41,6 +41,7 @@ export function RerankerModelCenter() {
     testedReranker,
     testedRerankerIsCurrent,
     history,
+    historyError,
     isMounted,
     loadHistory,
     runManualProbe,
@@ -60,8 +61,18 @@ export function RerankerModelCenter() {
     const token = `${agentId}:${configLoadRevision}:${savedConfigKey}`;
     if (loadedHistoryTokenRef.current === token) return;
     loadedHistoryTokenRef.current = token;
-    void loadHistory(savedConfigKey);
-  }, [agentId, savedConfigKey, configLoadRevision, loadHistory]);
+    void loadHistory(
+      savedConfigKey,
+      persistedRerankerConfig?.config,
+      persistedRerankerConfig?.revision,
+    );
+  }, [
+    agentId,
+    savedConfigKey,
+    configLoadRevision,
+    loadHistory,
+    persistedRerankerConfig?.config,
+  ]);
 
   const testReranker = async () => {
     try {
@@ -69,6 +80,17 @@ export function RerankerModelCenter() {
         ["reme_light_memory_config", "reranker_config", "base_url"],
         ["reme_light_memory_config", "reranker_config", "model_name"],
         ["reme_light_memory_config", "reranker_config", "api_key"],
+        [
+          "reme_light_memory_config",
+          "reranker_config",
+          "candidate_multiplier",
+        ],
+        ["reme_light_memory_config", "reranker_config", "timeout"],
+        [
+          "reme_light_memory_config",
+          "reranker_config",
+          "auto_verify_interval_hours",
+        ],
       ]);
     } catch {
       return;
@@ -91,14 +113,20 @@ export function RerankerModelCenter() {
 
     if (outcome.status === "success") {
       const { result } = outcome;
+      const incompleteText =
+        (result.incomplete_count ?? 0) > 0
+          ? ` (${t("agentConfig.rerankerPrecisionIncomplete", {
+              count: result.incomplete_count ?? 0,
+            })})`
+          : "";
       const precisionLine =
         result.precision !== null
-          ? t("agentConfig.rerankerPrecisionResult", {
+          ? `${t("agentConfig.rerankerPrecisionResult", {
               correct: result.correct_count,
               total: result.total,
               percent: Math.round(result.precision * 100),
-            })
-          : t("agentConfig.rerankerRankingUnknown");
+            })}${incompleteText}`
+          : `${t("agentConfig.rerankerRankingUnknown")}${incompleteText}`;
       const detail = `${t("agentConfig.rerankerTestSuccessDetail", {
         latency: result.latency_ms,
       })} ${precisionLine}`;
@@ -208,6 +236,13 @@ export function RerankerModelCenter() {
                     {verifiedReranker.correctCount}/{verifiedReranker.total} ={" "}
                     {Math.round(verifiedReranker.precision * 100)}%
                   </strong>
+                  {verifiedReranker.incompleteCount ? (
+                    <small>
+                      {t("agentConfig.rerankerPrecisionIncomplete", {
+                        count: verifiedReranker.incompleteCount,
+                      })}
+                    </small>
+                  ) : null}
                   {history.some((entry) => entry.precision !== null) && (
                     <small>
                       {t("agentConfig.rerankerPrecisionRolling", {
@@ -226,14 +261,23 @@ export function RerankerModelCenter() {
                         : "agentConfig.rerankerPrecisionHint",
                     )}
                   </small>
+                  {verifiedReranker.incompleteCount ? (
+                    <small>
+                      {t("agentConfig.rerankerPrecisionIncomplete", {
+                        count: verifiedReranker.incompleteCount,
+                      })}
+                    </small>
+                  ) : null}
                 </>
               )}
               <PrecisionSparkline history={history} />
             </>
-          ) : history.length > 0 ? (
+          ) : history.length > 0 || historyError ? (
             <>
               <strong>—</strong>
-              <small>{t("agentConfig.rerankerPrecisionHistoryOnly")}</small>
+              <small>
+                {historyError ?? t("agentConfig.rerankerPrecisionHistoryOnly")}
+              </small>
               <PrecisionSparkline history={history} />
             </>
           ) : (

@@ -4876,6 +4876,7 @@
     },
     "memoryAutoRecordTitle": "Aktifkan memori percakapan",
     "rerankerPrecisionResult": "Presisi peringkat {{correct}}/{{total}} ({{percent}}%)",
+    "rerankerPrecisionIncomplete": "{{count}} belum lengkap",
     "rerankerPrecisionRolling": "Rata-rata 10 lari {{avg}}%",
     "rerankerPrecisionHistoryOnly": "Riwayat tersedia; jalankan verifikasi layanan untuk mengukur presisi",
     "rerankerAutoVerifyInterval": "Interval verifikasi otomatis (jam)",

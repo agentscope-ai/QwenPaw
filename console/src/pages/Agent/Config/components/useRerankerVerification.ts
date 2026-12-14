@@ -8,6 +8,7 @@ import type {
 import type { RerankerConfig } from "@/api/types/agent";
 import { useAgentStore } from "@/stores/agentStore";
 import { useRerankerVerificationStore } from "@/stores/rerankerVerificationStore";
+import { useMemoryMaintenance } from "../memoryMaintenanceContext";
 import { getRerankerConfigKey, isRerankerConfigured } from "./rerankerUtils";
 
 const EMPTY_HISTORY: RerankerHistoryRecord[] = [];
@@ -22,8 +23,10 @@ export function useRerankerVerification(
   configured: boolean,
 ) {
   const { selectedAgent } = useAgentStore();
+  const { refreshConfig } = useMemoryMaintenance();
   const agentId = selectedAgent || "default";
   const [testingReranker, setTestingReranker] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   // Synchronous in-memory identity. No WebCrypto: `crypto.subtle` is missing
   // on a plain-HTTP console served from a non-loopback origin, and history
@@ -77,6 +80,7 @@ export function useRerankerVerification(
     // for the new service.
     requestIdRef.current += 1;
     setTestingReranker(false);
+    setHistoryError(null);
   }, [agentId, configKey, configured]);
   useEffect(() => {
     mountedRef.current = true;
@@ -96,9 +100,14 @@ export function useRerankerVerification(
 
   /** Load history under the saved snapshot's key, never the editable form. */
   const loadHistory = useCallback(
-    async (savedConfigKey: string) => {
+    async (
+      savedConfigKey: string,
+      savedConfig?: RerankerConfig,
+      savedConfigRevision?: string,
+    ) => {
       const loadId = ++historyLoadIdRef.current;
-      if (!savedConfigKey) return;
+      setHistoryError(null);
+      if (!savedConfigKey || !savedConfig) return;
       const requestedAgentId = agentIdRef.current;
       try {
         const res = await api.getRerankerHistory();
@@ -109,7 +118,19 @@ export function useRerankerVerification(
         ) {
           return;
         }
-        if (!res.fingerprint) return;
+        setHistoryError(res.history_error ?? null);
+        if (res.history_error || !res.fingerprint) return;
+        if (
+          (savedConfigRevision && res.fingerprint !== savedConfigRevision) ||
+          (res.saved_config &&
+            (res.saved_config.base_url !== savedConfig.base_url?.trim() ||
+              res.saved_config.model_name !== savedConfig.model_name?.trim() ||
+              res.saved_config.timeout !== savedConfig.timeout))
+        ) {
+          void refreshConfig?.();
+          return;
+        }
+        if (!res.saved_config) return;
         setStoredHistory(
           requestedAgentId,
           savedConfigKey,
@@ -117,10 +138,17 @@ export function useRerankerVerification(
           res.fingerprint,
         );
       } catch {
-        // History is best-effort; a failed fetch must not block the UI.
+        if (
+          !mountedRef.current ||
+          loadId !== historyLoadIdRef.current ||
+          agentIdRef.current !== requestedAgentId
+        ) {
+          return;
+        }
+        setHistoryError("Failed to load reranker history");
       }
     },
-    [setStoredHistory],
+    [refreshConfig, setStoredHistory],
   );
 
   /**
@@ -161,6 +189,7 @@ export function useRerankerVerification(
             precision: result.precision,
             correctCount: result.correct_count,
             total: result.total,
+            incompleteCount: result.incomplete_count ?? 0,
             verifiedAt: Date.now(),
           });
           // Only refresh history when the server returned a series; if history
@@ -215,6 +244,7 @@ export function useRerankerVerification(
     testedReranker: verifiedReranker,
     testedRerankerIsCurrent,
     history,
+    historyError,
     configKey,
     isMounted,
     loadHistory,

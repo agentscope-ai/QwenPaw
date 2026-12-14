@@ -9,6 +9,7 @@ export interface VerifiedReranker {
   precision: number | null;
   correctCount: number;
   total: number;
+  incompleteCount?: number;
   verifiedAt: number;
 }
 
@@ -61,6 +62,13 @@ export const useRerankerVerificationStore = create<RerankerVerificationStore>(
         if (!configKey) return state;
         const agentHistory = state.historyByAgent[agentId] ?? {};
         const existing = agentHistory[configKey];
+        if (
+          existing?.fingerprint &&
+          fingerprint &&
+          existing.fingerprint !== fingerprint
+        ) {
+          return state;
+        }
         const sameService =
           !existing?.fingerprint ||
           !fingerprint ||

@@ -30,6 +30,26 @@ CallReranker = Callable[
 ]
 
 
+def normalize_reranker_base_url(base_url: str) -> str:
+    """Normalize a configured reranker URL without changing its query."""
+    value = (base_url or "").strip()
+    parsed = urlsplit(value)
+    path = parsed.path.rstrip("/")
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
+
+
+def reranker_endpoint_url(base_url: str) -> str:
+    """Build the endpoint URL shared by runtime requests and probes."""
+    parsed = urlsplit(normalize_reranker_base_url(base_url))
+    path = f"{parsed.path}/rerank"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
+
+
+def normalize_reranker_model_name(model_name: str) -> str:
+    """Normalize the model name sent to the reranker service."""
+    return (model_name or "").strip()
+
+
 async def load_reranker_config(agent_id: str) -> RerankerConfig | None:
     """Load the currently enabled reranker configuration."""
     try:
@@ -57,7 +77,7 @@ async def call_reranker_api(
     config: RerankerConfig,
 ) -> list[int] | None:
     """Return document indices ordered by an OpenAI-compatible reranker."""
-    if not config.base_url:
+    if not config.base_url or not config.base_url.strip():
         logger.warning("[rerank] base_url not configured")
         return None
     if not config.api_key.strip():
@@ -66,9 +86,13 @@ async def call_reranker_api(
     if not query or not documents:
         return None
 
-    url = f"{config.base_url.rstrip('/')}/rerank"
+    model_name = normalize_reranker_model_name(config.model_name)
+    if not model_name:
+        logger.warning("[rerank] model_name not configured")
+        return None
+    url = reranker_endpoint_url(config.base_url)
     payload = {
-        "model": config.model_name,
+        "model": model_name,
         "query": query,
         "documents": documents,
     }
@@ -296,7 +320,7 @@ async def _validate_reranker_base_url(
     One target is returned per validated address, letting the probe fall back
     when a dual-stack hostname has only one family listening.
     """
-    base = (base_url or "").strip()
+    base = normalize_reranker_base_url(base_url)
     if not base:
         raise ValueError("Reranker base URL is required")
     try:
@@ -370,7 +394,8 @@ async def _validate_reranker_base_url(
         except UnicodeError:
             sni_hostname = host
 
-    request_path = f"{parsed.path.rstrip('/')}/rerank"
+    request_path = urlsplit(reranker_endpoint_url(base)).path
+    request_query = urlsplit(reranker_endpoint_url(base)).query
     targets: list[_ResolvedTarget] = []
     for value in addresses:
         address = ipaddress.ip_address(value)
@@ -383,7 +408,7 @@ async def _validate_reranker_base_url(
         targets.append(
             _ResolvedTarget(
                 request_url=urlunsplit(
-                    (parsed.scheme, netloc, request_path, "", ""),
+                    (parsed.scheme, netloc, request_path, request_query, ""),
                 ),
                 # Credentials were rejected above, so netloc is host[:port].
                 host_header=parsed.netloc,

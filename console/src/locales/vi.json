@@ -3065,6 +3065,7 @@
     "lightContextTitle": "Quản lý ngữ cảnh",
     "memoryAutoRecordTitle": "Bật bộ nhớ hội thoại",
     "rerankerPrecisionResult": "Độ chính xác xếp hạng {{correct}}/{{total}} ({{percent}}%)",
+    "rerankerPrecisionIncomplete": "{{count}} mẫu chưa đủ điểm",
     "rerankerPrecisionRolling": "Trung bình 10 lần chạy {{avg}}%",
     "rerankerPrecisionHistoryOnly": "Đã có lịch sử; chạy xác minh dịch vụ để đo độ chính xác",
     "rerankerAutoVerifyInterval": "Khoảng thời gian tự xác minh (giờ)",

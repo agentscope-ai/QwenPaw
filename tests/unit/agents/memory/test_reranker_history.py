@@ -156,6 +156,31 @@ def test_load_drops_malformed_series(tmp_path, monkeypatch) -> None:
     assert list(persisted) == ["sha256:" + "b" * 64]
 
 
+def test_read_failure_preserves_the_original_history_file(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    path = _point_history_at(tmp_path, monkeypatch)
+    original = b"{\"broken\": \xff}"
+    path.write_bytes(original)
+
+    with pytest.raises(UnicodeDecodeError):
+        module.get_history(service_fingerprint(_config()))
+
+    assert path.read_bytes() == original
+
+
+def test_invalid_json_is_not_treated_as_empty_history(tmp_path, monkeypatch) -> None:
+    path = _point_history_at(tmp_path, monkeypatch)
+    original = b"{not-json"
+    path.write_bytes(original)
+
+    with pytest.raises(json.JSONDecodeError):
+        module.get_history(service_fingerprint(_config()))
+
+    assert path.read_bytes() == original
+
+
 def test_get_history_skips_malformed_records(tmp_path, monkeypatch) -> None:
     """A null or non-numeric entry keeps the rest of the series usable."""
     path = _point_history_at(tmp_path, monkeypatch)

@@ -185,11 +185,15 @@ describe("useAgentConfig", () => {
       timeout: 10,
       auto_verify_interval_hours: 0,
     };
-    const configWithReranker = (model_name: string) =>
+    const configWithReranker = (
+      model_name: string,
+      reranker_config_revision = `sha256:${model_name}`,
+    ) =>
       makeConfig({
         reme_light_memory_config: {
           reranker_config: { ...reranker, model_name },
         } as Config["reme_light_memory_config"],
+        reranker_config_revision,
       });
     apiMocks.getAgentRunningConfig.mockResolvedValue(
       configWithReranker("saved-a"),
@@ -199,6 +203,7 @@ describe("useAgentConfig", () => {
       expect(result.current.persistedRerankerConfig).toMatchObject({
         agentId: "agent-1",
         config: { model_name: "saved-a" },
+        revision: "sha256:saved-a",
       }),
     );
 
@@ -226,6 +231,7 @@ describe("useAgentConfig", () => {
     expect(result.current.persistedRerankerConfig).toMatchObject({
       agentId: "agent-1",
       config: { model_name: "unsaved-b" },
+      revision: "sha256:unsaved-b",
     });
 
     apiMocks.getAgentRunningConfig.mockResolvedValue(

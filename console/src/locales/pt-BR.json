@@ -3244,6 +3244,7 @@
     },
     "memoryAutoRecordTitle": "Ativar memória de conversas",
     "rerankerPrecisionResult": "Precisão de ranking {{correct}}/{{total}} ({{percent}}%)",
+    "rerankerPrecisionIncomplete": "{{count}} incompletos",
     "rerankerPrecisionRolling": "Média de 10 execuções {{avg}}%",
     "rerankerPrecisionHistoryOnly": "Histórico disponível; execute a verificação do serviço para medir a precisão",
     "rerankerAutoVerifyInterval": "Intervalo de verificação automática (horas)",

@@ -4066,6 +4066,7 @@
     "decisionCompact_max_concurrency": "Concurrent decision requests",
     "decisionCompact_max_concurrencyHelp": "Maximum concurrent requests during one compression pass.",
     "rerankerPrecisionResult": "Ranking precision {{correct}}/{{total}} ({{percent}}%)",
+    "rerankerPrecisionIncomplete": "{{count}} incomplete",
     "rerankerPrecisionRolling": "10-run average {{avg}}%",
     "rerankerPrecisionHistoryOnly": "History available; run service verification to measure precision",
     "rerankerAutoVerifyInterval": "Auto-verify interval (hours)",

@@ -2981,6 +2981,7 @@
     },
     "memoryAutoRecordTitle": "Включить память разговоров",
     "rerankerPrecisionResult": "Точность ранжирования {{correct}}/{{total}} ({{percent}}%)",
+    "rerankerPrecisionIncomplete": "неполных: {{count}}",
     "rerankerPrecisionRolling": "Среднее за 10 прогонов {{avg}}%",
     "rerankerPrecisionHistoryOnly": "История доступна; выполните проверку сервиса для измерения точности",
     "rerankerAutoVerifyInterval": "Интервал автопроверки (часы)",

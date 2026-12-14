@@ -216,6 +216,7 @@ export interface AgentsRunningConfig {
   memory_manager_backend: string;
   memory_backend_configs?: Record<string, Record<string, unknown>>;
   reme_light_memory_config: ReMeLightMemoryConfig;
+  reranker_config_revision?: string | null;
   approval_level?: string;
   auto_title_config: AutoTitleConfig;
 }

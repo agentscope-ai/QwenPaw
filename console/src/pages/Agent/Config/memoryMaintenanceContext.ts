@@ -11,7 +11,11 @@ export interface MemoryMaintenanceState {
   reindexing: boolean;
   setReindexing: (value: boolean) => void;
   persistedEmbeddingFingerprint?: string;
-  persistedRerankerConfig?: { agentId: string; config: RerankerConfig };
+  persistedRerankerConfig?: {
+    agentId: string;
+    config: RerankerConfig;
+    revision?: string;
+  };
   setPersistedEmbeddingFingerprint?: (value: string) => void;
   openMemorySettings: () => void;
   runtimeStatus: ReMeRuntimeStatus;
@@ -21,6 +25,7 @@ export interface MemoryMaintenanceState {
   setRerankerExpanded: (value: boolean) => void;
   /** Increments after every successful config load, including Reset. */
   configLoadRevision: number;
+  refreshConfig?: () => Promise<void>;
 }
 
 export const MemoryMaintenanceContext = createContext<MemoryMaintenanceState>({
@@ -37,6 +42,7 @@ export const MemoryMaintenanceContext = createContext<MemoryMaintenanceState>({
   rerankerExpanded: false,
   setRerankerExpanded: () => {},
   configLoadRevision: 0,
+  refreshConfig: async () => {},
 });
 
 export function useMemoryMaintenance() {

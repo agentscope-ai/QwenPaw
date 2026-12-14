@@ -18,7 +18,11 @@ from qwenpaw.agents.memory.reranker_history import (
 )
 from qwenpaw.app import auth
 from qwenpaw.app.routers import workspace
-from qwenpaw.config.config import RerankerConfig
+from qwenpaw.config.config import (
+    AgentProfileConfig,
+    AgentsRunningConfig,
+    RerankerConfig,
+)
 
 _TEST_BASE_URL = "https://api.example.com/v1"
 _TEST_KEY = f"probe-{secrets.token_hex(12)}"
@@ -79,6 +83,42 @@ def _saved_config() -> RerankerConfig:
         timeout=10,
         auto_verify_interval_hours=24,
     )
+
+
+def test_running_config_http_response_includes_rotating_reranker_revision(
+    monkeypatch,
+) -> None:
+    reranker = _saved_config()
+    running = AgentsRunningConfig()
+    running.reme_light_memory_config.reranker_config = reranker
+    agent_config = AgentProfileConfig(
+        id="default",
+        name="Default",
+        running=running,
+    )
+    monkeypatch.setattr(
+        workspace,
+        "get_agent_for_request",
+        AsyncMock(return_value=SimpleNamespace(agent_id="default")),
+    )
+    monkeypatch.setattr(
+        workspace,
+        "load_agent_config",
+        lambda _agent_id: agent_config,
+    )
+
+    client = _client(monkeypatch)
+    first = client.get("/api/workspace/running-config")
+    first_revision = first.json()["reranker_config_revision"]
+    reranker.api_key = f"{_TEST_KEY}-rotated"
+    second = client.get("/api/workspace/running-config")
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first_revision == service_fingerprint(reranker.model_copy(update={"api_key": _TEST_KEY}))
+    assert second.json()["reranker_config_revision"] == service_fingerprint(reranker)
+    assert second.json()["reranker_config_revision"] != first_revision
+    assert reranker.api_key not in second.json()["reranker_config_revision"]
 
 
 def test_trusted_caller_may_probe_local_endpoint(monkeypatch) -> None:
@@ -376,3 +416,40 @@ def test_history_endpoint_tolerates_malformed_records(
             "total": 0,
         },
     ]
+
+
+def test_history_endpoint_surfaces_read_errors_without_erasing_file(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    monkeypatch.setattr(
+        workspace,
+        "get_agent_for_request",
+        AsyncMock(return_value=SimpleNamespace(agent_id="default")),
+    )
+    monkeypatch.setattr(
+        workspace,
+        "load_reranker_config",
+        AsyncMock(return_value=_saved_config()),
+    )
+    monkeypatch.setattr(
+        workspace,
+        "service_fingerprint",
+        lambda _config: _SAVED_FINGERPRINT,
+    )
+
+    from qwenpaw.agents.memory import reranker_history as history_module
+
+    history_path = tmp_path / "reranker_history.json"
+    original = b"{\"broken\": \xff}"
+    history_path.write_bytes(original)
+    monkeypatch.setattr(history_module, "_history_path", lambda: history_path)
+
+    client = _client(monkeypatch)
+    response = client.get("/api/workspace/reranker/history")
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["history"] == []
+    assert body["history_error"] == "Reranker history contains invalid UTF-8"
+    assert history_path.read_bytes() == original

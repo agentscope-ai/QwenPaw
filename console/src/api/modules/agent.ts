@@ -31,6 +31,19 @@ export interface RerankerHistoryRecord {
   total: number;
 }
 
+export interface RerankerSavedConfigSnapshot {
+  base_url: string;
+  model_name: string;
+  timeout: number;
+}
+
+export interface RerankerHistoryResponse {
+  fingerprint: string;
+  history: RerankerHistoryRecord[];
+  saved_config?: RerankerSavedConfigSnapshot | null;
+  history_error?: string | null;
+}
+
 export interface RerankerTestResponse {
   success: boolean;
   latency_ms: number;
@@ -147,10 +160,9 @@ export const agentApi = {
     }),
 
   getRerankerHistory: () =>
-    request<{ fingerprint: string; history: RerankerHistoryRecord[] }>(
-      "/workspace/reranker/history",
-      { timeout: 15_000 },
-    ),
+    request<RerankerHistoryResponse>("/workspace/reranker/history", {
+      timeout: 15_000,
+    }),
 
   getAgentLanguage: () => request<{ language: string }>("/workspace/language"),
 
