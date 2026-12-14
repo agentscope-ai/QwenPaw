@@ -775,10 +775,14 @@ class GovernancePolicy:
         # and run it without any approval. Sensitive-path findings already
         # had this protection; the same reasoning applies to any CRITICAL
         # detection, including the bundled Office COM rule.
+        # CRITICAL and HIGH findings outrank an ALLOW rule: the docs
+        # promise that CRITICAL or HIGH findings enter the approval flow
+        # even in interactive sessions, so a broad allow rule cannot
+        # silently release a call the guard flagged at either severity.
         critical_findings = [
             finding
             for finding in findings
-            if getattr(finding, "severity", "") == "CRITICAL"
+            if getattr(finding, "severity", "") in {"CRITICAL", "HIGH"}
         ]
 
         # ── Phase 1.5: Shell danger keyword detection ──
@@ -1307,7 +1311,16 @@ def load_governance_policy(
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
-    except Exception:
+    except Exception as exc:
+        # A broken policy.yaml silently reverting to the default would
+        # re-enable tools a deny rule had blocked; surface the failure so
+        # the operator can fix the file.
+        logger.error(
+            "governance: policy.yaml at %s failed to parse (%s); "
+            "falling back to the default policy",
+            path,
+            exc,
+        )
         return _create_default_policy(
             workspace_dir,
             coding_project_dir,
