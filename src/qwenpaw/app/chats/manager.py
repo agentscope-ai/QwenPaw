@@ -22,6 +22,7 @@ from .models import (
     ChatUpdate,
     SOURCE_CHAT_GROUP_IDS,
     SessionSource,
+    session_storage_identity,
 )
 from .repo import BaseChatRepository
 from .storage_factory import register_storage_id
@@ -238,8 +239,8 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 user_id=user_id,
                 channel=channel,
             )
-            spec = spec.model_copy(
-                update={"id": storage_id, "storage_id": storage_id},
+            spec = ChatSpec.model_validate(
+                dict(spec.model_dump(), id=storage_id, storage_id=storage_id),
             )
             logger.debug(f"get_or_create_chat: created spec={spec.id}")
             # Call internal create without lock (already locked)
@@ -262,9 +263,16 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             if spec.session_id:
                 for existing in (await self._repo.load()).chats:
                     if (
-                        existing.session_id == spec.session_id
-                        and existing.user_id == spec.user_id
-                        and existing.channel == spec.channel
+                        session_storage_identity(
+                            existing.session_id,
+                            existing.user_id,
+                            existing.channel,
+                        )
+                        == session_storage_identity(
+                            spec.session_id,
+                            spec.user_id,
+                            spec.channel,
+                        )
                         and existing.id != spec.id
                     ):
                         return existing
@@ -277,7 +285,9 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 channel=spec.channel,
             )
             if storage_id is not None:
-                spec = spec.model_copy(update={"storage_id": storage_id})
+                spec = ChatSpec.model_validate(
+                    dict(spec.model_dump(), storage_id=storage_id),
+                )
             if spec.group_id is None:
                 spec = spec.model_copy(
                     update={"group_id": _default_group_id(spec.source)},

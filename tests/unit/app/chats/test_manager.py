@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 
 from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
@@ -63,6 +64,44 @@ def _make_spec(
 # ---------------------------------------------------------------------------
 # create / get / list
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_invalid_provider_binding_does_not_publish_chat(
+    manager,
+    automatic,
+):
+    existing = await manager.create_chat(_make_spec(name="Keep me"))
+    with patch(
+        "qwenpaw.app.chats.manager.register_storage_id",
+        return_value="db:42",
+    ):
+        with pytest.raises(ValidationError):
+            if automatic:
+                await manager.get_or_create_chat(session_id="new", user_id="u")
+            else:
+                await manager.create_chat(_make_spec(session_id="new"))
+    assert await manager.list_chats() == [existing]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_registration_alias_preserves_existing_title(manager, automatic):
+    original = await manager.create_chat(
+        _make_spec(session_id="session", user_id="", name="Saved title"),
+    )
+    if automatic:
+        registered = await manager.get_or_create_chat(
+            session_id="session",
+            user_id="session",
+        )
+    else:
+        registered = await manager.create_chat(
+            _make_spec(session_id="session", user_id="session"),
+        )
+    assert registered == original
+    assert await manager.list_chats() == [original]
 
 
 @pytest.mark.asyncio
