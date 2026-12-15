@@ -86,7 +86,11 @@ import {
   historyPagingId,
   reconcileHistorySnapshot,
 } from "./chatHistoryRefresh";
-import { rotatePendingComposer, useChatInputDraft } from "./chatInputDraft";
+import {
+  getDraftStorageKey,
+  rotatePendingComposer,
+  useChatInputDraft,
+} from "./chatInputDraft";
 import {
   stopBackgroundQueue,
   setBackgroundAbort,

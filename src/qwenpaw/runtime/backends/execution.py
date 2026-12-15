@@ -203,6 +203,27 @@ class BackendExecution:
                     replacement=consent,
                 )
             return None
+        # JSON imports carry only a thread ID. Match the imported turn on
+        # explicit admission, never when opening the chat or reading history.
+        if (
+            allow_legacy and managed and harness == "codex"
+            and not binding.get("namespace") and not binding.get("cwd")
+            and not state.get("receipt") and not state["diverged"]
+        ):
+            from ...app.chats.provider_migration import recover_codex_boundaries
+
+            try:
+                await recover_codex_boundaries(self._store, identity, self)
+            except (SDKError, OSError, ValueError, RuntimeError) as exc:
+                raise HarnessResumeError(
+                    harness, "The original Codex turn could not be verified.",
+                    replacement=consent,
+                ) from exc
+            state = await run_sync_io(
+                self._store.harness_resume_state, harness=harness, **identity
+            )
+            if state["binding"] != binding or state.get("replacement"):
+                raise HarnessResumeError(harness, "The chat changed. Try again.")
         namespace = binding.get("namespace")
         saved_cwd = binding.get("cwd")
         legacy = bool(allow_legacy and managed and state.get("legacy_codex"))

@@ -539,14 +539,18 @@ class Workspace:  # pylint: disable=too-many-public-methods
         """
         config = await load_agent_config_async(self.agent_id)
         context = dict(getattr(request, "request_context", None) or {})
+        # Channel-less entries (e.g. ACP) keep an empty identity so legacy
+        # session files stay at the sessions/ root; do not substitute a
+        # default like console/acp, which would rewrite past partitions.
+        request_channel = str(getattr(request, "channel", "") or "")
         persistent_console = (
-            request.channel == "console" and not is_ephemeral_request(request)
+            request_channel == "console" and not is_ephemeral_request(request)
         )
         chat = None
         if persistent_console and self.chat_manager:
             chat_id = await self.chat_manager.get_chat_id_by_session(
                 request.session_id,
-                request.channel,
+                request_channel,
                 request.user_id or request.session_id,
             )
             if chat_id:
@@ -617,9 +621,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 "user_id": str(
                     getattr(request, "user_id", "") or request.session_id,
                 ),
-                "channel": str(
-                    getattr(request, "channel", "") or "",
-                ),
+                "channel": request_channel,
             }
             try:
                 if await asyncio.to_thread(
@@ -670,10 +672,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
         failure = None
         lease = None
         lease_entered = False
-        # Channel-less entries (e.g. ACP) keep an empty identity so legacy
-        # session files stay at the sessions/ root; do not substitute a
-        # default like console/acp, which would rewrite past partitions.
-        request_channel = str(getattr(request, "channel", "") or "")
         identity_key = session_storage_identity(
             request.session_id,
             request.user_id,

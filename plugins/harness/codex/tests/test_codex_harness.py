@@ -133,6 +133,24 @@ class CodexProcess:
             },
         )
 
+    @staticmethod
+    def historical_thread():
+        user = {
+            "id": "u",
+            "type": "userMessage",
+            "content": [{"type": "text", "text": "Old prompt"}],
+        }
+        answer = {"id": "a", "type": "agentMessage", "text": "Old answer"}
+        return {
+            "turns": [
+                {
+                    "id": "historical-turn",
+                    "status": "completed",
+                    "items": [user, answer],
+                },
+            ],
+        }
+
     def write(self, data):
         message = json.loads(data)
         if "method" not in message:
@@ -194,23 +212,7 @@ class CodexProcess:
         elif method == "thread/resume":
             response = {"thread": {"id": params["threadId"]}}
         elif method == "thread/read":
-            user = {
-                "id": "u",
-                "type": "userMessage",
-                "content": [{"type": "text", "text": "Old prompt"}],
-            }
-            answer = {"id": "a", "type": "agentMessage", "text": "Old answer"}
-            response = {
-                "thread": {
-                    "turns": [
-                        {
-                            "id": "historical-turn",
-                            "status": "completed",
-                            "items": [user, answer],
-                        },
-                    ],
-                },
-            }
+            response = {"thread": self.historical_thread()}
         elif method == "thread/inject_items" and self.reject_injection:
             self.emit(
                 {"id": message["id"], "error": {"message": "unknown request"}}
@@ -358,6 +360,7 @@ async def make_runtime(tmp_path, monkeypatch):
         call=call,
         backend=backend,
         processes=processes,
+        threads=threads,
         binary=binary,
     )
     for value in backends:
@@ -1077,9 +1080,20 @@ async def test_migrated_session_continues_same_native_thread(
     legacy_backend_continuation,
     channel,
 ):
+    def seed_native(root, native):
+        runtime.threads[native] = {
+            "id": native,
+            "cwd": str(root),
+            **CodexProcess.historical_thread(),
+        }
+
     def verify(native):
         requests = runtime.processes[-1].requests
-        assert ("thread/resume", {"threadId": native}) in requests
+        assert [
+            params["threadId"]
+            for method, params in requests
+            if method == "thread/resume"
+        ] == [native]
         assert not any(method == "thread/start" for method, _ in requests)
         assert (
             next(
@@ -1088,4 +1102,4 @@ async def test_migrated_session_continues_same_native_thread(
             == native
         )
 
-    await legacy_backend_continuation("codex", channel, verify)
+    await legacy_backend_continuation("codex", channel, verify, seed_native)
