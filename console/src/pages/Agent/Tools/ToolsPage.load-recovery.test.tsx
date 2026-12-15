@@ -51,7 +51,10 @@ vi.mock("../../../hooks/useAppMessage", () => ({
 }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: harness.t }),
+  useTranslation: () => ({
+    t: harness.t,
+    i18n: { language: "en", resolvedLanguage: "en" },
+  }),
 }));
 
 // Use the real antd form methods through Vitest's module interop.
@@ -145,8 +148,8 @@ describe("ToolsPage load recovery", () => {
         ).toBeChecked();
       }
       expect(harness.listTools).toHaveBeenCalledTimes(2);
-      expect(harness.listTools).toHaveBeenNthCalledWith(1, "agent-a");
-      expect(harness.listTools).toHaveBeenNthCalledWith(2, "agent-a");
+      expect(harness.listTools).toHaveBeenNthCalledWith(1, "agent-a", "en");
+      expect(harness.listTools).toHaveBeenNthCalledWith(2, "agent-a", "en");
       expect(harness.toggleTool).not.toHaveBeenCalled();
       expect(harness.updateAsyncExecution).not.toHaveBeenCalled();
       expect(harness.updateToolConfig).not.toHaveBeenCalled();
@@ -252,12 +255,12 @@ describe("ToolsPage load recovery", () => {
 
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(screen.queryByText("tools.requiresConfig")).toBeNull();
-    expect(harness.listTools).toHaveBeenNthCalledWith(3, "agent-a");
+    expect(harness.listTools).toHaveBeenNthCalledWith(3, "agent-a", "en");
     expect(harness.updateToolConfig).toHaveBeenCalledTimes(1);
     fireEvent.click(
       screen.getByRole("switch", { name: "common.enable plugin_tool" }),
     );
-    expect(harness.toggleTool).toHaveBeenCalledWith("plugin_tool");
+    expect(harness.toggleTool).toHaveBeenCalledWith("plugin_tool", "en");
     expect(await screen.findByRole("switch")).toBeChecked();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
