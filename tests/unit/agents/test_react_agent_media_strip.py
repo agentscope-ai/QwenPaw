@@ -613,11 +613,15 @@ async def test_payload_rejection_without_safe_retry_raises(
     assert _dump_context(agent.state.context) == original_dump
 
 
-def _error(status: int, message: str) -> httpx.Response:
-    return httpx.Response(
-        status,
-        json={"error": {"message": message, "type": "invalid_request_error"}},
-    )
+def _error(
+    status: int,
+    message: str,
+    code: str | None = None,
+) -> httpx.Response:
+    error = {"message": message, "type": "invalid_request_error"}
+    if code is not None:
+        error["code"] = code
+    return httpx.Response(status, json={"error": error})
 
 
 def _video_account_rejection() -> httpx.Response:
@@ -1073,9 +1077,15 @@ async def test_video_rejection_recovers_and_next_turn_skips_video(
     "rejection",
     [
         _video_account_rejection(),
+        _error(403, _VIDEO_ACCOUNT_REJECTION),
         _error(403, "Video input is not available. Send images instead."),
+        _error(
+            403,
+            "This model does not support video. Send images instead.",
+            "video_not_available",
+        ),
     ],
-    ids=["account-code", "text-with-image-alternative"],
+    ids=["account-code", "account-text", "image-alternative", "video-only"],
 )
 async def test_video_account_rejection_recovers_and_next_turn_skips_video(
     video_session,
@@ -1178,6 +1188,7 @@ async def test_video_account_rejection_cache_expires(
     assert video_counts == [2, 0, 2]
 
 
+@pytest.mark.parametrize("code", [None, "video_not_available"])
 @pytest.mark.parametrize(
     ("message", "learn_global"),
     [
@@ -1195,10 +1206,11 @@ async def test_mixed_media_rejection_uses_media_free_retry(
     video_session,
     message,
     learn_global,
+    code,
 ):
     session = video_session
     before = _dump_context(session.agent.state.context)
-    session.errors.append(_error(400, message))
+    session.errors.append(_error(400, message, code))
     events = [event async for event in session.agent._reasoning()]
 
     assert events[-1].content[0].text == "done"

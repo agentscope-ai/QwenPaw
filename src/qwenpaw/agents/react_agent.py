@@ -107,6 +107,11 @@ _VIDEO_PART_REJECTION_RE = re.compile(
     r"\b(?:unknown|unexpected)\s+(?:variant|field|part|content(?: type)?)"
     r"\s*[:=]?\s*[`'\"]?(?:video_url|input_video)\b",
 )
+_NON_VIDEO_MEDIA_RE = re.compile(
+    r"\b(?:images?|image_url|input_image|audios?|input_audio|"
+    r"files?|input_file|pdf|vision|media|multimodal)\b",
+    re.IGNORECASE,
+)
 _VIDEO_ACCOUNT_REJECTION_RE = re.compile(
     r"\bvideo\s+inputs?\s+(?:isn't|is\s+not|aren't|are\s+not)\s+"
     r"(?:available|enabled|allowed)\b",
@@ -1307,11 +1312,7 @@ class QwenPawAgent(Agent):
         if _VIDEO_PART_REJECTION_RE.search(error_str):
             return True
         # Broader rejections must retain the existing media-free fallback.
-        if re.search(
-            r"\b(?:images?|image_url|input_image|audios?|input_audio|"
-            r"files?|input_file|pdf|vision|media|multimodal)\b",
-            error_str,
-        ):
+        if _NON_VIDEO_MEDIA_RE.search(error_str):
             return False
         return bool(
             _VIDEO_COUNT_LIMIT_RE.search(error_str)
@@ -1337,17 +1338,29 @@ class QwenPawAgent(Agent):
             nested_error = body.get("error")
             if isinstance(nested_error, dict):
                 error_codes.append(nested_error.get("code"))
-        if any(
+        has_account_code = any(
             isinstance(code, str) and code.lower() == "video_not_available"
             for code in error_codes
+        )
+        message = str(exc)
+        if not has_account_code and not _VIDEO_ACCOUNT_REJECTION_RE.search(
+            message,
         ):
-            return True
+            return False
 
-        # A suggestion to send images is compatible with a video restriction.
-        # An explicit model rejection must keep its own fallback instead.
-        return bool(
-            _VIDEO_ACCOUNT_REJECTION_RE.search(str(exc))
-            and not QwenPawAgent._is_explicit_media_capability_error(exc)
+        if not QwenPawAgent._is_explicit_media_capability_error(exc):
+            return True
+        if QwenPawAgent._is_global_media_capability_error(exc):
+            return False
+
+        # A video restriction can accompany a broader rejection. Check
+        # other media in the rejection itself, not in a separate suggestion
+        # such as "Send images instead."
+        return not any(
+            pattern.search(sentence)
+            for sentence in re.split(r"[.!?;\n]", message)
+            if _NON_VIDEO_MEDIA_RE.search(sentence)
+            for pattern in _EXPLICIT_UNSUPPORTED_MEDIA_PATTERNS
         )
 
     @staticmethod
