@@ -25,6 +25,8 @@ from mocks import (
 from pages.chat_page import ChatPage
 
 CHAT_ID = "88888888-8888-4888-8888-888888888888"
+# Match nested endpoints even when a trailing glob only matches one segment.
+CHAT_ROUTES = re.compile(r"/api/chats(?:[/?]|$)")
 
 
 def _register_api_mocks(page: Page) -> None:
@@ -174,7 +176,7 @@ def _register_chat_routes(
         else:
             route.fallback()
 
-    page.route("**/api/chats**", handle)
+    page.route(CHAT_ROUTES, handle)
 
 
 @pytest.mark.ui_smoke
@@ -350,7 +352,7 @@ def _switch_fixture(page: Page, running=False, failures=0):
         else:
             route.fallback()
 
-    page.route("**/api/chats**", handle)
+    page.route(CHAT_ROUTES, handle)
     page.route("**/api/console/chat**", handle)
     page.route(
         "**/api/workspace/project-directory/dirs",
@@ -620,9 +622,11 @@ def test_session_switch_browser_back_releases_submission_lock(page: Page):
     )
     target.click()
     expect(page).to_have_url(re.compile(rf"/chat/{SWITCH_B}$"))
-    expect(
-        page.get_by_text(f"History for {SWITCH_B}", exact=True)
-    ).to_be_visible()
+    # The outgoing and incoming panels can coexist during the transition.
+    visible_history = page.get_by_text(
+        f"History for {SWITCH_B}", exact=True
+    ).and_(page.locator(":visible"))
+    expect(visible_history).to_have_count(1)
     expect(composer).to_be_editable()
 
 

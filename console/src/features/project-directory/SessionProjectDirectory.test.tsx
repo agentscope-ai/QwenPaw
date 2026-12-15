@@ -976,6 +976,48 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
   const getPathInput = async () =>
     screen.findByPlaceholderText("projectDirectory.pathPlaceholder");
 
+  it("blocks edits until a failed session read succeeds in the open panel", async () => {
+    mockGetProjectDirs
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline"));
+    const user = userEvent.setup();
+    renderWithProviders(<SessionProjectDirectory scope={sessionScope} />);
+
+    await user.click(await screen.findByTitle("common.retry"));
+    const retry = await screen.findByRole("button", { name: "common.retry" });
+    expect(
+      screen.queryByPlaceholderText("projectDirectory.pathPlaceholder"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "common.apply" })).toBeNull();
+    await user.click(retry);
+    expect(await screen.findByTitle("/projects/beta")).toHaveTextContent(
+      "/projects/beta",
+    );
+    expect(mockSetProjectDirs).not.toHaveBeenCalled();
+  });
+
+  it("restores bound session directories on retry and keeps them on save", async () => {
+    mockGetProjectDirs.mockRejectedValueOnce(new Error("offline"));
+    const user = userEvent.setup();
+    renderWithProviders(<SessionProjectDirectory scope={sessionScope} />);
+
+    await user.click(await screen.findByTitle("common.retry"));
+    const list = within(await screen.findByRole("list"));
+    expect(list.getAllByRole("listitem")).toHaveLength(2);
+    for (const { path } of boundDirs) {
+      expect(list.getByTitle(path)).toHaveTextContent(path);
+    }
+
+    await user.type(await getPathInput(), "/projects/custom{Enter}");
+    await waitFor(() =>
+      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
+        { path: "/projects/custom", label: null },
+        { path: "/projects/alpha", label: null },
+        { path: "/projects/beta", label: null },
+      ]),
+    );
+  });
+
   it.each(["remove", "make primary", "add"])(
     "keeps an unsaved %s when the first message confirms directories",
     async (edit) => {

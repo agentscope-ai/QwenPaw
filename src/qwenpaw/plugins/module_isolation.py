@@ -338,7 +338,7 @@ async def unrelated_module_files(source_path: Path) -> set[str]:
             if parent not in parents:
                 resolved = _norm(parent)
                 parents[parent] = resolved != root and not resolved.startswith(
-                    root + os.sep
+                    root + os.sep,
                 )
             if (
                 parents[parent]

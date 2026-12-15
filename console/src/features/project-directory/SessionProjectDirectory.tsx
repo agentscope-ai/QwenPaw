@@ -172,10 +172,10 @@ export default function SessionProjectDirectory({
   // List scope binds an ordered list of directories, index 0 = primary.
   // Sessions and the Agent default editor use it; legacy Agent scope keeps
   // the single-path field via `draft`.
-  const [dirs, setDirs] = useState<ProjectDirEntry[]>([]);
   // What the server holds. Restored when the panel closes, so an abandoned
   // edit never leaves the trigger advertising directories that are not bound.
   const [appliedDirs, setAppliedDirs] = useState<ProjectDirEntry[]>([]);
+  const [dirs, setDirs] = useState(appliedDirs);
   const hasDirectoryEditsRef = useRef(false);
   // Applied lists share an array; local edits replace only `dirs`.
   // Read the latest edit state when a confirmation request finishes.
@@ -821,7 +821,7 @@ export default function SessionProjectDirectory({
    *  trigger keeps describing what the server has. Agent scope keeps its
    *  typed draft across a dismiss, as it always has. */
   const handleOpenChange = (next: boolean) => {
-    if (next && loadFailed) loadDirectory(true);
+    if (next && loadFailed) loadDirectory();
     setOpen(next);
     if (next) return;
     if (isListScope) {
@@ -832,7 +832,7 @@ export default function SessionProjectDirectory({
     setListError(null);
   };
 
-  const panel = (
+  const editor = (
     <div
       className={`${styles.panel} ${
         isListScope ? styles.panelWithList : ""
@@ -1283,6 +1283,21 @@ export default function SessionProjectDirectory({
       </div>
     </div>
   );
+
+  // Saving an existing chat replaces all bindings. New chats can still
+  // choose a directory while their agent defaults are loading.
+  const panel =
+    chatId && !info ? (
+      <div className={styles.emptyState}>
+        {loadFailed ? (
+          <Button onClick={() => loadDirectory()}>{t("common.retry")}</Button>
+        ) : (
+          <LoaderCircle className={styles.spin} size={16} />
+        )}
+      </div>
+    ) : (
+      editor
+    );
 
   const triggerButton = (
     <button
