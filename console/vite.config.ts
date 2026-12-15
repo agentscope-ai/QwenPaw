@@ -11,6 +11,10 @@ import {
   chatSubmitGuardOptimizer,
   chatSubmitGuardPlugin,
 } from "./scripts/chat-submit-guard-plugin";
+import {
+  markdownStrikethroughOptimizer,
+  markdownStrikethroughPlugin,
+} from "./scripts/markdown-strikethrough-plugin";
 import { normalizeConsoleBasename } from "./src/utils/consoleBasename";
 
 // Vitest-only plugin: transforms .css imports inside node_modules to empty
@@ -72,6 +76,7 @@ export default defineConfig(({ command, mode }) => {
       } satisfies Plugin,
       chatScrollPolicyPlugin,
       chatSubmitGuardPlugin,
+      markdownStrikethroughPlugin,
       ...(desktop
         ? [
             {
@@ -208,7 +213,11 @@ export default defineConfig(({ command, mode }) => {
     optimizeDeps: {
       include: ["diff"],
       esbuildOptions: {
-        plugins: [chatScrollPolicyOptimizer, chatSubmitGuardOptimizer],
+        plugins: [
+          chatScrollPolicyOptimizer,
+          chatSubmitGuardOptimizer,
+          markdownStrikethroughOptimizer,
+        ],
       },
     },
     build: {
