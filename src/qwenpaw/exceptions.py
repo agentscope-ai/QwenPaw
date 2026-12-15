@@ -276,6 +276,16 @@ class ModelFormatterError(AgentRuntimeErrorException):
         super().__init__("MODEL_FORMATTER_ERROR", message, details)
 
 
+class InvalidSessionMessageError(ModelFormatterError):
+    """A conversation message failed validation during request preparation."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "A message in this conversation could not be read. "
+            "Start a new session and send your request again.",
+        )
+
+
 class SystemCommandException(AgentRuntimeErrorException):
     """Exception raised when there's an error with system command execution."""
 
@@ -717,6 +727,11 @@ def convert_model_exception(  # pylint: disable=too-many-return-statements
     Returns:
         AgentRuntimeErrorException with original details preserved
     """
+    # Keep the recovery hint instead of classifying the validation failure
+    # as a provider error.
+    if isinstance(exc, InvalidSessionMessageError):
+        return exc
+
     # Build details with original exception info
     details = {
         "original_error_type": type(exc).__name__,
