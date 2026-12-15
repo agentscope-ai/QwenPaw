@@ -9,6 +9,7 @@ persisted store, not the agent runtime.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -48,9 +49,19 @@ class _FakeChannel:
 
 
 class _FakeTracker:
-    def __init__(self, *, status: str = "idle", is_new_run: bool = True):
+    def __init__(
+        self,
+        *,
+        status: str = "idle",
+        is_new_run: bool = True,
+        attach_error: Exception | None = None,
+        stream_block: asyncio.Event | None = None,
+    ):
         self.status = status
         self.is_new_run = is_new_run
+        self.attach_error = attach_error
+        self.stream_block = stream_block
+        self.attach_started = asyncio.Event()
         self.attached: tuple | None = None
         self.detached = False
         self.stopped = False
@@ -60,12 +71,17 @@ class _FakeTracker:
 
     async def attach_or_start(self, *args, **_kwargs):
         self.attached = args
+        self.attach_started.set()
+        if self.attach_error is not None:
+            raise self.attach_error
         return SimpleNamespace(), self.is_new_run
 
     async def detach_subscriber(self, _run_key: str, _queue) -> None:
         self.detached = True
 
     async def stream_from_queue(self, _queue, _run_key, **_kwargs):
+        if self.stream_block is not None:
+            await self.stream_block.wait()
         if False:  # pragma: no cover - async generator with no events
             yield ""
 
@@ -93,43 +109,30 @@ class _FakeSession:
 
 
 class _FakeChatManager:
-    def __init__(self, *, existing_chats: list[Any] | None = None):
-        self.existing_chats = existing_chats or []
+    def __init__(self):
         self.get_or_create_calls: list[dict[str, Any]] = []
-
-    async def get_chat_id_by_session(
-        self,
-        session_id: str,
-        channel: str,
-        user_id: str | None = None,
-    ):
-        matches = [
-            chat
-            for chat in self.existing_chats
-            if chat.session_id == session_id
-            and chat.channel == channel
-            and (not user_id or chat.user_id == user_id)
-        ]
-        if not matches:
-            return None
-        return max(matches, key=lambda chat: chat.updated_at).id
-
-    async def get_chat(self, chat_id: str):
-        for chat in self.existing_chats:
-            if chat.id == chat_id:
-                return chat
-        return None
 
     async def get_or_create_chat(self, **kwargs):
         self.get_or_create_calls.append(kwargs)
         return SimpleNamespace(
-            id="chat-1",
+            id=(
+                f"chat:{kwargs.get('session_id')}:" f"{kwargs.get('user_id')}"
+            ),
+            session_id=kwargs.get("session_id"),
             user_id=kwargs.get("user_id") or "user-1",
             channel=kwargs.get("channel") or "console",
         )
 
     async def mark_chat_finished(self, *_args) -> None:
         return None
+
+
+class _ForbiddenLookupChatManager(_FakeChatManager):
+    async def get_chat_id_by_session(self, *_args, **_kwargs):
+        raise AssertionError("notification must not look up chats by user")
+
+    async def get_chat(self, *_args, **_kwargs):
+        raise AssertionError("notification must not look up chats by user")
 
 
 class _FakeChannelManager:
@@ -141,9 +144,9 @@ class _FakeChannelManager:
 
 
 class _FakeWorkspace:
-    def __init__(self, *, tracker, channel):
+    def __init__(self, *, tracker, channel, chat_manager=None):
         self.task_tracker = tracker
-        self.chat_manager = _FakeChatManager()
+        self.chat_manager = chat_manager or _FakeChatManager()
         self.channel_manager = _FakeChannelManager(channel)
         self.session = _FakeSession()
 
@@ -171,8 +174,19 @@ def pushed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 def claimed(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
     records: dict[str, dict] = {}
 
-    async def _list_notifiable(**_kwargs):
-        return [dict(record) for record in records.values()]
+    async def _list_notifiable(*, caller_session_id=None, limit=500):
+        pending = [
+            dict(record)
+            for record in records.values()
+            if not record.get("notified_at")
+            and record.get("caller_agent_id")
+            and record.get("caller_session_id")
+            and (
+                not caller_session_id
+                or record.get("caller_session_id") == caller_session_id
+            )
+        ]
+        return pending[:limit]
 
     async def _mark_notified(task_id: str) -> bool:
         record = records.get(task_id)
@@ -182,7 +196,10 @@ def claimed(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
         return True
 
     async def _release_notification(task_id: str) -> bool:
-        records[task_id]["notified_at"] = None
+        record = records.get(task_id)
+        if record is None:
+            return False
+        record["notified_at"] = None
         return True
 
     monkeypatch.setattr(delivery, "list_notifiable", _list_notifiable)
@@ -193,6 +210,25 @@ def claimed(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
         _release_notification,
     )
     return records
+
+
+async def _drain_scheduled() -> None:
+    loop = asyncio.get_running_loop()
+    tasks = [
+        task
+        for (task_loop, _agent_id, _session_id), task in list(
+            delivery._IN_FLIGHT.items(),
+        )
+        if task_loop is loop and task is not None and not task.done()
+    ]
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await asyncio.sleep(0)
+
+
+def _assert_no_in_flight() -> None:
+    loop = asyncio.get_running_loop()
+    assert not [key for key in delivery._IN_FLIGHT if key[0] is loop]
 
 
 def test_notification_text_names_tasks_but_not_full_results():
@@ -272,6 +308,64 @@ async def test_delivery_wakes_idle_caller_once(pushed, claimed):
     assert claimed["task-a"]["notified_at"] is not None
     assert tracker.attached is not None
     assert pushed == [("session-1", "doc_003 完成，12 条发现")]
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_delivery_uses_exact_caller_chat_identity(claimed):
+    claimed["task-a"] = _record("task-a")
+    tracker = _FakeTracker()
+    chat_manager = _ForbiddenLookupChatManager()
+    workspace = _FakeWorkspace(
+        tracker=tracker,
+        channel=_FakeChannel(),
+        chat_manager=chat_manager,
+    )
+
+    delivered = await delivery.deliver_for_caller(
+        _FakeManager(workspace),
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+
+    assert delivered == 1
+    assert chat_manager.get_or_create_calls == [
+        {
+            "session_id": "session-1",
+            "user_id": "user-1",
+            "channel": "console",
+        },
+    ]
+    assert tracker.attached[0] == "chat:session-1:user-1"
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_delivery_falls_back_to_agent_user_only_when_missing(
+    claimed,
+):
+    claimed["task-a"] = _record("task-a", caller_user_id="")
+    tracker = _FakeTracker()
+    chat_manager = _FakeChatManager()
+    workspace = _FakeWorkspace(
+        tracker=tracker,
+        channel=_FakeChannel(),
+        chat_manager=chat_manager,
+    )
+
+    delivered = await delivery.deliver_for_caller(
+        _FakeManager(workspace),
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="",
+        caller_channel="console",
+    )
+
+    assert delivered == 1
+    assert chat_manager.get_or_create_calls[0]["user_id"] == "agent-1"
+    _assert_no_in_flight()
 
 
 @pytest.mark.asyncio
@@ -286,6 +380,8 @@ async def test_busy_caller_is_left_unclaimed(claimed):
         manager,
         caller_agent_id="agent-1",
         caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
     )
 
     assert delivered == 0
@@ -306,6 +402,8 @@ async def test_workspace_without_channel_manager_is_skipped(claimed):
         _FakeManager(workspace),
         caller_agent_id="agent-1",
         caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
     )
 
     assert delivered == 0
@@ -324,6 +422,8 @@ async def test_lost_start_race_releases_the_claim(claimed):
         manager,
         caller_agent_id="agent-1",
         caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
     )
 
     assert delivered == 0
@@ -332,66 +432,101 @@ async def test_lost_start_race_releases_the_claim(claimed):
 
 
 @pytest.mark.asyncio
-async def test_delivery_reuses_caller_chat_when_recorded_user_is_wrong(
+async def test_build_request_failure_releases_the_claim(
     claimed,
+    monkeypatch,
 ):
-    """A nested task record may carry an agent or default user id.
-
-    The wake turn must still land in the caller's existing session/channel
-    chat instead of creating a duplicate ChatSpec.
-    """
-    claimed["task-a"] = _record("task-a", caller_user_id="agent-2")
+    claimed["task-a"] = _record("task-a")
     tracker = _FakeTracker()
-    workspace = _FakeWorkspace(tracker=tracker, channel=_FakeChannel())
-    existing = SimpleNamespace(
-        id="existing-chat",
-        session_id="session-1",
-        channel="console",
-        user_id="real-user",
-        updated_at=1.0,
-    )
-    workspace.chat_manager = _FakeChatManager(existing_chats=[existing])
-    manager = _FakeManager(workspace)
-
-    delivered = await delivery.deliver_for_caller(
-        manager,
-        caller_agent_id="agent-1",
-        caller_session_id="session-1",
-        caller_user_id="agent-2",
-        caller_channel="console",
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
     )
 
-    assert delivered == 1
-    assert tracker.attached is not None
-    assert tracker.attached[0] == "existing-chat"
-    assert workspace.chat_manager.get_or_create_calls == []
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("cannot build request")
+
+    monkeypatch.setattr(delivery, "_build_request", _boom)
+
+    with pytest.raises(RuntimeError, match="cannot build request"):
+        await delivery.deliver_for_caller(
+            manager,
+            caller_agent_id="agent-1",
+            caller_session_id="session-1",
+            caller_user_id="user-1",
+            caller_channel="console",
+        )
+
+    assert claimed["task-a"]["notified_at"] is None
+    assert tracker.attached is None
+    _assert_no_in_flight()
 
 
 @pytest.mark.asyncio
-async def test_delivery_prefers_user_matched_chat(claimed):
-    claimed["task-a"] = _record("task-a", caller_user_id="user-1")
-    tracker = _FakeTracker()
-    workspace = _FakeWorkspace(tracker=tracker, channel=_FakeChannel())
-    own = SimpleNamespace(
-        id="own-chat",
-        session_id="session-1",
-        channel="console",
-        user_id="user-1",
-        updated_at=1.0,
+async def test_attach_failure_releases_the_claim(claimed):
+    claimed["task-a"] = _record("task-a")
+    tracker = _FakeTracker(attach_error=RuntimeError("attach failed"))
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
     )
-    other = SimpleNamespace(
-        id="other-chat",
-        session_id="session-1",
-        channel="console",
-        user_id="user-2",
-        updated_at=2.0,
+
+    with pytest.raises(RuntimeError, match="attach failed"):
+        await delivery.deliver_for_caller(
+            manager,
+            caller_agent_id="agent-1",
+            caller_session_id="session-1",
+            caller_user_id="user-1",
+            caller_channel="console",
+        )
+
+    assert claimed["task-a"]["notified_at"] is None
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_wake_stops_the_run(claimed):
+    claimed["task-a"] = _record("task-a")
+    block = asyncio.Event()
+    tracker = _FakeTracker(stream_block=block)
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
     )
-    workspace.chat_manager = _FakeChatManager(
-        existing_chats=[own, other],
+
+    task = asyncio.create_task(
+        delivery.deliver_for_caller(
+            manager,
+            caller_agent_id="agent-1",
+            caller_session_id="session-1",
+            caller_user_id="user-1",
+            caller_channel="console",
+        ),
+    )
+    await asyncio.wait_for(tracker.attach_started.wait(), timeout=1.0)
+    await asyncio.sleep(0)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert tracker.stopped is True
+    assert claimed["task-a"]["notified_at"] is not None
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_timeout_stops_the_run_and_keeps_the_claim(
+    claimed,
+    monkeypatch,
+):
+    claimed["task-a"] = _record("task-a")
+    monkeypatch.setattr(delivery, "WAKE_TIMEOUT_SECONDS", 0.01)
+    block = asyncio.Event()
+    tracker = _FakeTracker(stream_block=block)
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
     )
 
     delivered = await delivery.deliver_for_caller(
-        _FakeManager(workspace),
+        manager,
         caller_agent_id="agent-1",
         caller_session_id="session-1",
         caller_user_id="user-1",
@@ -399,49 +534,309 @@ async def test_delivery_prefers_user_matched_chat(claimed):
     )
 
     assert delivered == 1
-    assert tracker.attached is not None
-    assert tracker.attached[0] == "own-chat"
+    assert tracker.stopped is True
+    assert claimed["task-a"]["notified_at"] is not None
+    _assert_no_in_flight()
 
 
 @pytest.mark.asyncio
-async def test_sweep_groups_by_caller_and_skips_claimed(claimed, monkeypatch):
+async def test_deliver_for_caller_rejects_duplicate_in_flight(claimed):
+    claimed["task-a"] = _record("task-a")
+    block = asyncio.Event()
+    tracker = _FakeTracker(stream_block=block)
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
+    )
+
+    first = asyncio.create_task(
+        delivery.deliver_for_caller(
+            manager,
+            caller_agent_id="agent-1",
+            caller_session_id="session-1",
+            caller_user_id="user-1",
+            caller_channel="console",
+        ),
+    )
+    await asyncio.wait_for(tracker.attach_started.wait(), timeout=1.0)
+    second = await delivery.deliver_for_caller(
+        manager,
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+    assert second == 0
+    block.set()
+    assert await first == 1
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_sweep_groups_by_full_caller_identity(
+    claimed,
+    monkeypatch,
+):
     claimed["a1"] = _record("a1")
     claimed["a2"] = _record("a2")
-    claimed["b1"] = _record(
-        "b1",
-        caller_agent_id="agent-2",
-        caller_session_id="session-2",
+    claimed["other-user"] = _record(
+        "other-user",
+        caller_user_id="user-2",
     )
-    claimed["done"] = _record("done", notified_at=1.0)
-    claimed["orphan"] = _record(
-        "orphan",
-        caller_agent_id="",
-        caller_session_id="",
+    claimed["other-channel"] = _record(
+        "other-channel",
+        caller_channel="web",
+    )
+    claimed["other-agent"] = _record(
+        "other-agent",
+        caller_agent_id="agent-2",
+        caller_user_id="user-1",
+    )
+    claimed["same-agent-same-session"] = _record(
+        "same-agent-same-session",
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
     )
 
-    calls: list[tuple[str, str, list[str]]] = []
+    calls: list[tuple[str, str, str, str, list[str]]] = []
 
     async def _deliver(
-        manager,
+        _manager,
         *,
         caller_agent_id,
         caller_session_id,
-        **kwargs,
+        caller_user_id,
+        caller_channel,
+        records=None,
     ):
-        pending = [
-            task_id
-            for task_id, record in claimed.items()
-            if record["caller_agent_id"] == caller_agent_id
-            and record["caller_session_id"] == caller_session_id
-            and not record["notified_at"]
-        ]
-        calls.append((caller_agent_id, caller_session_id, pending))
-        return len(pending)
+        calls.append(
+            (
+                caller_agent_id,
+                caller_session_id,
+                caller_user_id,
+                caller_channel,
+                [record["task_id"] for record in records],
+            ),
+        )
+        for record in records:
+            claimed[record["task_id"]]["notified_at"] = 1.0
+        return len(records)
 
-    monkeypatch.setattr(delivery, "deliver_for_caller", _deliver)
+    monkeypatch.setattr(delivery, "_deliver_caller", _deliver)
 
-    assert await delivery.sweep_once(object()) == 3
-    assert sorted(calls) == [
-        ("agent-1", "session-1", ["a1", "a2"]),
-        ("agent-2", "session-2", ["b1"]),
+    assert await delivery.sweep_once(object()) == 2
+    await _drain_scheduled()
+    assert sorted(calls) == sorted(
+        [
+            (
+                "agent-1",
+                "session-1",
+                "user-1",
+                "console",
+                ["a1", "a2", "same-agent-same-session"],
+            ),
+            (
+                "agent-2",
+                "session-1",
+                "user-1",
+                "console",
+                ["other-agent"],
+            ),
+        ],
+    )
+
+    calls.clear()
+    assert await delivery.sweep_once(object()) == 1
+    await _drain_scheduled()
+    assert calls == [
+        ("agent-1", "session-1", "user-2", "console", ["other-user"]),
     ]
+
+    calls.clear()
+    assert await delivery.sweep_once(object()) == 1
+    await _drain_scheduled()
+    assert calls == [
+        ("agent-1", "session-1", "user-1", "web", ["other-channel"]),
+    ]
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_slow_wake_does_not_block_other_groups(
+    claimed,
+    monkeypatch,
+):
+    claimed["slow"] = _record(
+        "slow",
+        caller_agent_id="slow-agent",
+    )
+    claimed["fast"] = _record(
+        "fast",
+        caller_agent_id="fast-agent",
+    )
+    slow_started = asyncio.Event()
+    release_slow = asyncio.Event()
+    fast_done = asyncio.Event()
+
+    async def _deliver(
+        _manager,
+        *,
+        caller_agent_id,
+        records=None,
+        **_kwargs,
+    ):
+        if caller_agent_id == "slow-agent":
+            slow_started.set()
+            await release_slow.wait()
+        else:
+            fast_done.set()
+        return len(records or [])
+
+    monkeypatch.setattr(delivery, "_deliver_caller", _deliver)
+
+    started = await asyncio.wait_for(
+        delivery.sweep_once(object()),
+        timeout=1.0,
+    )
+    assert started == 2
+    await asyncio.wait_for(slow_started.wait(), timeout=1.0)
+    await asyncio.wait_for(fast_done.wait(), timeout=1.0)
+
+    release_slow.set()
+    await _drain_scheduled()
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_sweep_skips_caller_already_in_flight(
+    claimed,
+    monkeypatch,
+):
+    claimed["slow"] = _record("slow")
+    slow_started = asyncio.Event()
+    fast_done = asyncio.Event()
+    release_slow = asyncio.Event()
+    calls: list[str] = []
+
+    async def _deliver(
+        _manager,
+        *,
+        caller_agent_id,
+        caller_session_id,
+        records=None,
+        **_kwargs,
+    ):
+        calls.append(f"{caller_agent_id}:{caller_session_id}")
+        if caller_agent_id == "agent-1":
+            slow_started.set()
+            await release_slow.wait()
+        else:
+            for record in records or []:
+                claimed[record["task_id"]]["notified_at"] = 1.0
+            fast_done.set()
+        return len(records or [])
+
+    monkeypatch.setattr(delivery, "_deliver_caller", _deliver)
+
+    assert await delivery.sweep_once(object()) == 1
+    await asyncio.wait_for(slow_started.wait(), timeout=1.0)
+
+    claimed["new"] = _record(
+        "new",
+        caller_agent_id="agent-2",
+        caller_session_id="session-2",
+    )
+    assert await delivery.sweep_once(object()) == 1
+    await asyncio.wait_for(fast_done.wait(), timeout=1.0)
+    await asyncio.sleep(0)
+    assert calls == ["agent-1:session-1", "agent-2:session-2"]
+
+    # Only the in-flight slow caller is left; the sweep skips it.
+    assert await delivery.sweep_once(object()) == 0
+    release_slow.set()
+    await _drain_scheduled()
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_sweep_respects_concurrency_cap(claimed, monkeypatch):
+    monkeypatch.setattr(delivery, "MAX_CONCURRENT_WAKES", 1)
+    claimed["a"] = _record("a", caller_agent_id="agent-a")
+    claimed["b"] = _record("b", caller_agent_id="agent-b")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    async def _deliver(_manager, *, caller_agent_id, records=None, **_kwargs):
+        calls.append(caller_agent_id)
+        for record in records or []:
+            claimed[record["task_id"]]["notified_at"] = 1.0
+        started.set()
+        await release.wait()
+        return len(records or [])
+
+    monkeypatch.setattr(delivery, "_deliver_caller", _deliver)
+
+    assert await delivery.sweep_once(object()) == 1
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    assert await delivery.sweep_once(object()) == 0
+
+    release.set()
+    await _drain_scheduled()
+    assert calls == ["agent-a"]
+
+    assert await delivery.sweep_once(object()) == 1
+    await _drain_scheduled()
+    assert calls == ["agent-a", "agent-b"]
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_sweep_schedules_same_session_for_different_agents(
+    claimed,
+    monkeypatch,
+):
+    claimed["a"] = _record("a", caller_agent_id="agent-a")
+    claimed["b"] = _record("b", caller_agent_id="agent-b")
+    calls: list[str] = []
+
+    async def _deliver(_manager, *, caller_agent_id, records=None, **_kwargs):
+        calls.append(f"{caller_agent_id}:{len(records or [])}")
+        return len(records or [])
+
+    monkeypatch.setattr(delivery, "_deliver_caller", _deliver)
+
+    assert await delivery.sweep_once(object()) == 2
+    await _drain_scheduled()
+    assert sorted(calls) == ["agent-a:1", "agent-b:1"]
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_sweep_uses_snapshot_records_without_second_scan(
+    claimed,
+    monkeypatch,
+):
+    claimed["a"] = _record("a")
+    scans = 0
+    original = delivery.list_notifiable
+
+    async def _counting_list(**kwargs):
+        nonlocal scans
+        scans += 1
+        return await original(**kwargs)
+
+    captured: dict[str, Any] = {}
+
+    async def _deliver(_manager, *, records=None, **_kwargs):
+        captured["records"] = records
+        return len(records or [])
+
+    monkeypatch.setattr(delivery, "list_notifiable", _counting_list)
+    monkeypatch.setattr(delivery, "_deliver_caller", _deliver)
+
+    assert await delivery.sweep_once(object()) == 1
+    await _drain_scheduled()
+    assert scans == 1
+    assert [record["task_id"] for record in captured["records"]] == ["a"]
+    _assert_no_in_flight()

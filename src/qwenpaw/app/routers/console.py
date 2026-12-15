@@ -1541,9 +1541,10 @@ async def post_console_chat_task(
         )
         or workspace.agent_id
     )
-    # Nested tool submissions may carry the real user/channel of the turn
-    # that owns them; the target payload's sender can be an agent id or a
-    # defaulted value and would not match the caller's chat.
+    # Nested tool submissions carry the caller chat owner's user/channel
+    # from the executing turn in the current workspace; the target
+    # payload's sender can be an agent id or a defaulted value and would
+    # not match the caller's chat.
     caller_user_id = (
         _validate_task_id_field(
             "caller_user_id",

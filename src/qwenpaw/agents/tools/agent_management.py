@@ -323,7 +323,9 @@ def _task_ownership_fields() -> Dict[str, Any]:
     """Caller identity and parent task for a nested submission.
 
     Reads the running turn's ContextVars instead of asking the model, so a
-    tool can only attach to the task that is actually executing it.
+    tool can only attach to the task that is actually executing it. The
+    user/channel pair is the owner identity of the chat in the current
+    workspace; for a cross-agent call that owner is the calling agent.
     """
     from ...app.agent_context import (
         get_current_channel,
