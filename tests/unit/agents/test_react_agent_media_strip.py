@@ -1069,14 +1069,23 @@ async def test_video_rejection_recovers_and_next_turn_skips_video(
     assert [msg.model_dump() for msg in agent.state.context] == before
 
 
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        _video_account_rejection(),
+        _error(403, "Video input is not available. Send images instead."),
+    ],
+    ids=["account-code", "text-with-image-alternative"],
+)
 async def test_video_account_rejection_recovers_and_next_turn_skips_video(
     video_session,
     caplog,
+    rejection,
 ):
     session = video_session
     agent = session.agent
     before = [msg.model_dump() for msg in agent.state.context]
-    session.errors.append(_video_account_rejection())
+    session.errors.append(rejection)
 
     first = [event async for event in agent._reasoning()]
     second = [event async for event in agent._reasoning()]
@@ -1169,19 +1178,27 @@ async def test_video_account_rejection_cache_expires(
     assert video_counts == [2, 0, 2]
 
 
-@pytest.mark.parametrize("other_type", ["image", "audio"])
+@pytest.mark.parametrize(
+    ("message", "learn_global"),
+    [
+        ("This model does not support video or image input", False),
+        ("This model does not support video or audio input", False),
+        (
+            "Video input is not available. "
+            "This model does not support image or video input.",
+            False,
+        ),
+        ("Video input is not available. This model is text-only.", True),
+    ],
+)
 async def test_mixed_media_rejection_uses_media_free_retry(
     video_session,
-    other_type,
+    message,
+    learn_global,
 ):
     session = video_session
     before = _dump_context(session.agent.state.context)
-    session.errors.append(
-        _error(
-            400,
-            f"This model does not support video or {other_type} input",
-        ),
-    )
+    session.errors.append(_error(400, message))
     events = [event async for event in session.agent._reasoning()]
 
     assert events[-1].content[0].text == "done"
@@ -1190,13 +1207,14 @@ async def test_mixed_media_rejection_uses_media_free_retry(
         for request in session.requests
     ] == [["image_url", "input_audio", "video_url", "video_url"], []]
     assert _dump_context(session.agent.state.context) == before
+    assert session.cache.get("test:video", "rejects_video_account") is None
     assert {
         key: session.cache.get("test:video", key, False)
         for key in ("rejects_video", "rejects_audio", "rejects_media")
     } == {
         "rejects_video": False,
         "rejects_audio": False,
-        "rejects_media": False,
+        "rejects_media": learn_global,
     }
     assert {
         kind: getattr(
@@ -1334,11 +1352,18 @@ def test_video_classifier_distinguishes_capability_from_request_limits(
     } == {"retry": retry, "learn": learn}
 
 
-def test_video_classifier_uses_structured_account_rejection_code():
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Send text or images instead.",
+        "Video input is not available. This model does not support video.",
+    ],
+)
+def test_video_classifier_uses_structured_account_rejection_code(message):
     error = SimpleNamespace(
         code="video_not_available",
         body={
-            "message": "Send text or images instead.",
+            "message": message,
             "type": "permission_error",
             "param": None,
             "code": "video_not_available",

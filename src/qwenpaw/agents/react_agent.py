@@ -1329,8 +1329,6 @@ class QwenPawAgent(Agent):
         """Identify account-level video permission rejections."""
         if QwenPawAgent._is_content_safety_error(exc):
             return False
-        if _VIDEO_ACCOUNT_REJECTION_RE.search(str(exc)):
-            return True
 
         body = getattr(exc, "body", None)
         error_codes = [getattr(exc, "code", None)]
@@ -1339,9 +1337,17 @@ class QwenPawAgent(Agent):
             nested_error = body.get("error")
             if isinstance(nested_error, dict):
                 error_codes.append(nested_error.get("code"))
-        return any(
+        if any(
             isinstance(code, str) and code.lower() == "video_not_available"
             for code in error_codes
+        ):
+            return True
+
+        # A suggestion to send images is compatible with a video restriction.
+        # An explicit model rejection must keep its own fallback instead.
+        return bool(
+            _VIDEO_ACCOUNT_REJECTION_RE.search(str(exc))
+            and not QwenPawAgent._is_explicit_media_capability_error(exc)
         )
 
     @staticmethod
