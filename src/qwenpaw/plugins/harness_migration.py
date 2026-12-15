@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
+import os
 import shutil
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
@@ -40,11 +42,16 @@ _CODEX_RELEASE_FILES = (
 _CODEX_1_0_1_HASH = (
     "181b797f738d1b78d1083bae9c781349e6c1377270d2c68193a26946db4ff268"
 )
+# Last version with the mandatory SDK dependency, from fd7f094d0.
+_CODEX_1_1_1_HASH = (
+    "cb3dd83a1593ac59c2cb7b2f5480d466cf25041ff6b03dea72804a018123d5a8"
+)
 _CODEX_FRONTEND = "frontend/dist/index.js"
+_CODEX_BUNDLE = Path(__file__).resolve().parent / "bundled/optional/codex"
 
 
 def _matches_old_codex(installed: Path) -> bool:
-    """Recognize the supported release without trusting manifest branding."""
+    """Recognize supported releases without trusting manifest branding."""
     if installed.is_symlink() or read_plugin_intent(
         _CODEX_ID, plugins_dir=installed.parent
     ):
@@ -56,19 +63,49 @@ def _matches_old_codex(installed: Path) -> bool:
             return False
         data = path.read_bytes().replace(b"\r\n", b"\n")
         digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
-    return digest.hexdigest() == _CODEX_1_0_1_HASH
+    return digest.hexdigest() in {_CODEX_1_0_1_HASH, _CODEX_1_1_1_HASH}
+
+
+def _codex_package() -> Path:
+    if _CODEX_BUNDLE.is_dir():
+        return _CODEX_BUNDLE
+    src = Path(__file__).resolve().parents[2]
+    if src.name != "src" or not (src.parent / "pyproject.toml").is_file():
+        raise FileNotFoundError("Missing bundled Codex Harness")
+    return src.parent / "plugins/harness/codex"
+
+
+def needs_codex_cli():
+    """Plan the fallback only during explicit install, update or repair."""
+    from ..config.utils import load_config
+
+    settings = load_config().plugins.get(_CODEX_ID) or {}
+    defaults = settings.get("harness_defaults") or {}
+    binary = (defaults.get("codex") or {}).get("binary")
+    # A pinned path must be fixed by the user if it no longer exists.
+    if any(
+        str(value or "").strip() not in {"", "codex"}
+        for value in (binary, os.environ.get("CODEX_BINARY"))
+    ):
+        return False
+
+    # Use only the host's own resolver, never code from an incoming archive
+    # or the user's plugin directory. No plugin registration or CLI launch.
+    path = _codex_package() / "discovery.py"
+    spec = importlib.util.spec_from_file_location("_codex_discovery", path)
+    discovery = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(discovery)
+    return discovery.find_standalone_codex() is None
 
 
 @asynccontextmanager
 async def _bundled_codex_source():
-    package = Path(__file__).resolve().parent / "bundled/optional/codex"
-    if package.is_dir():
-        yield package
+    plugin = _codex_package()
+    if plugin == _CODEX_BUNDLE:
+        yield plugin
         return
 
     # Source installs use the same explicit payload as the release wheel.
-    plugin = Path(__file__).resolve().parents[3] / "plugins/harness/codex"
-
     def stage_files(destination):
         for name in (*_CODEX_RELEASE_FILES, _CODEX_FRONTEND, "README.md"):
             target = destination / name
@@ -93,7 +130,7 @@ async def upgrade_installed_codex(loader, settings) -> bool:
         _, manifest = await run_sync_io(loader.read_source_manifest, source)
         if (
             manifest.id != _CODEX_ID
-            or Version(manifest.version) < Version("1.1.1")
+            or Version(manifest.version) < Version("1.1.2")
             or not await run_sync_io((source / _CODEX_FRONTEND).is_file)
         ):
             raise ValueError("Invalid bundled Codex upgrade package.")

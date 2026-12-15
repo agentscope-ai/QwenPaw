@@ -20,6 +20,8 @@ export interface HarnessStatus {
   installed: boolean;
   authenticated: boolean;
   runtime_path?: string | null;
+  runtime_source?: string | null;
+  runtime_version?: string | null;
   error?: string | null;
   account?: { type?: string; email?: string; username?: string } | null;
   capabilities?: {
@@ -39,6 +41,7 @@ export interface HarnessText {
   binaryHelp: string;
   binaryPlaceholder: string;
   detected: string;
+  runtimeSources?: Record<string, string>;
   notFound: string;
   authHint: string;
   notSupported: string;
@@ -221,6 +224,10 @@ export function Settings({
             <strong className="binaryStatusLabel">
               <Check size={14} aria-hidden="true" focusable="false" />
               {text.detected}
+              {status.runtime_version && ` ${status.runtime_version}`}
+              {status.runtime_source &&
+                text.runtimeSources?.[status.runtime_source] &&
+                ` · ${text.runtimeSources[status.runtime_source]}`}
             </strong>{" "}
             {status.runtime_path && (
               <>

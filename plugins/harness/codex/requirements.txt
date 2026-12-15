@@ -1,1 +1,1 @@
-openai-codex==0.144.4
+# The optional CLI fallback is declared in plugin.json.

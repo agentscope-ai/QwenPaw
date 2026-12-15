@@ -107,7 +107,7 @@ class Plugin:
                         "name": "binary",
                         "type": "text",
                         "label": "Codex executable",
-                        "help": "Optional standalone Codex CLI path.",
+                        "help": "Defaults to a local Codex CLI, then the SDK.",
                     },
                 ),
                 description=(

@@ -1719,7 +1719,7 @@ class DependencyUpgradeManager:
                 and description.manifest.optional_dependencies
             ):
                 requirements.extend(
-                    host_requirements(description.manifest),
+                    await run_sync_io(host_requirements, description.manifest),
                 )
         return requirements
 

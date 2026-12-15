@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager, aclosing
 from uuid import uuid4
 import json
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,11 @@ _TOOL_PROGRESS_METHODS = {
 }
 
 _CODEX_CLI_INSTALL_MESSAGE = CODEX_RUNTIME_NOT_FOUND
+
+
+@dataclass(frozen=True)
+class CodexStatus(HarnessStatus):
+    runtime_version: str | None = None
 
 
 class CodexBackend:
@@ -205,21 +211,23 @@ class CodexBackend:
                     for key in ("type", "email", "planType")
                     if key in account
                 }
-            return HarnessStatus(
+            return CodexStatus(
                 available=True,
                 installed=True,
                 authenticated=bool(account),
                 account=public_account,
                 runtime_path=runtime_path,
                 runtime_source=runtime_source,
+                runtime_version=getattr(self._client, "runtime_version", None),
             )
         except CodexAppServerError as exc:
-            return HarnessStatus(
+            return CodexStatus(
                 available=True,
                 installed=True,
                 error=str(exc),
                 runtime_path=runtime_path,
                 runtime_source=runtime_source,
+                runtime_version=getattr(self._client, "runtime_version", None),
             )
 
     async def start_login(

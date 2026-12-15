@@ -40,7 +40,6 @@ from plugins.harness.codex.app_server import (
     CodexAppServerError,
 )
 from plugins.harness.codex.discovery import (
-    bundled_cli_candidate,
     resolve_codex_binary_info,
 )
 
@@ -145,7 +144,9 @@ class CodexProcess:
         if "id" not in message:
             return
         response = {}
-        if method == "account/read":
+        if method == "initialize":
+            response = {"userAgent": "QwenPaw/0.177.3 (Linux) test"}
+        elif method == "account/read":
             response = {
                 "account": {
                     "type": "chatgpt",
@@ -369,14 +370,52 @@ async def collect(backend, call, prompt="Continue", attachments=()):
         return [event async for event in backend.run_turn(call, request)]
 
 
+def test_codex_auto_discovery_uses_local_cli_before_optional_sdk(
+    tmp_path, monkeypatch
+):
+    from plugins.harness.codex import discovery
+
+    name = "codex.exe" if discovery.sys.platform == "win32" else "codex"
+    local, standalone, sdk = (
+        tmp_path / root / name for root in ("bin", "standalone", "sdk")
+    )
+    for binary in (local, standalone, sdk):
+        binary.parent.mkdir()
+        binary.touch(mode=0o755)
+    lookup = Mock(return_value=sdk)
+    monkeypatch.setattr(discovery, "bundled_cli_candidate", lookup)
+    env = {"PATH": str(local.parent)}
+    options = dict(
+        environ=env,
+        install_candidates=[(standalone, "standalone")],
+    )
+    assert resolve_codex_binary_info(**options).path == local
+    env["CODEX_BINARY"] = str(standalone)
+    assert resolve_codex_binary_info(**options).source == "environment"
+    assert resolve_codex_binary_info(str(local), **options).path == local
+    assert resolve_codex_binary_info(str(tmp_path / "bad"), **options) is None
+    env["CODEX_BINARY"] = str(tmp_path / "bad")
+    assert resolve_codex_binary_info(**options) is None
+    del env["CODEX_BINARY"]
+    local.unlink()
+    assert resolve_codex_binary_info(**options).source == "standalone"
+    lookup.assert_not_called()
+    standalone.unlink()
+    assert resolve_codex_binary_info(**options).source == "python-sdk"
+    lookup.assert_called_once_with()
+    sdk.unlink()
+    assert resolve_codex_binary_info(**options) is None
+
+
 async def test_discovery_accounts_and_models(runtime):
-    assert bundled_cli_candidate().is_file()
     assert (
         resolve_codex_binary_info(str(runtime.binary)).source == "configured"
     )
     backend, call = runtime.backend(), runtime.call()
     status = await backend.status(call)
     assert status.installed and status.authenticated
+    assert status.runtime_version == "0.177.3"
+    assert status.runtime_source == "configured"
     assert status.account == {"type": "chatgpt", "email": "a@example.test"}
     assert (await backend.start_login(call)).data[
         "authUrl"

@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import tempfile
 from collections.abc import AsyncIterator
 from typing import Any, Awaitable, Callable
@@ -99,6 +100,7 @@ class CodexAppServerClient:
     ) -> None:
         self._binary = binary
         self._resolution: CodexBinaryResolution | None = None
+        self.runtime_version: str | None = None
         self._config_overrides = config_overrides
         self._runtime_environment = dict(environment or {})
         self._process: asyncio.subprocess.Process | None = None
@@ -134,6 +136,9 @@ class CodexAppServerClient:
 
     async def resolve(self) -> CodexBinaryResolution | None:
         """Perform bounded discovery only at an actual operation boundary."""
+        if self.connected:
+            return self._resolution
+        self.runtime_version = None
         self._resolution = await run_io(
             resolve_codex_binary_info,
             self._binary,
@@ -185,7 +190,7 @@ class CodexAppServerClient:
                     ) from exc
                 self._reader_task = asyncio.create_task(self._read_stdout())
                 self._stderr_task = asyncio.create_task(self._read_stderr())
-                await self.request(
+                info = await self.request(
                     "initialize",
                     {
                         "clientInfo": {
@@ -195,6 +200,11 @@ class CodexAppServerClient:
                         },
                     },
                 )
+                # The handshake identifies the CLI actually serving this
+                # connection. Do not launch a second binary to get its version.
+                agent = (info or {}).get("userAgent", "")
+                version = re.search(r"/(\d+\.\d+\.\d+[\w.+-]*)", agent or "")
+                self.runtime_version = version[1] if version else None
                 await self.notify("initialized", {})
             except BaseException:
                 if (

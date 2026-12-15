@@ -4,6 +4,9 @@
 import hashlib
 import json
 from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -155,7 +158,7 @@ async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
         bundled = package(tmp_path, plugin_id)
         manifest = bundled / "plugin.json"
         declaration = json.loads(manifest.read_text())
-        declaration["version"] = "1.1.1"
+        declaration["version"] = "1.1.2"
         manifest.write_text(json.dumps(declaration))
         (bundled / "main.py").write_text("raise AssertionError('executed at install')")
         frontend = bundled / migration._CODEX_FRONTEND
@@ -179,7 +182,7 @@ async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
             async def fail_after_swap(*_args, **_kwargs):
                 assert json.loads((installed / "plugin.json").read_text())[
                     "version"
-                ] == "1.1.1"
+                ] == "1.1.2"
                 raise RuntimeError("interrupted while preparing the new record")
 
             monkeypatch.setattr(host._loader, "_inactive_record", fail_after_swap)
@@ -201,7 +204,7 @@ async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
                 host._loader, {"enabled": case != "disabled"}
             ) is (case == "official")
         version = json.loads((installed / "plugin.json").read_text())["version"]
-        assert version == ("1.1.1" if case == "official" else "1.0.0")
+        assert version == ("1.1.2" if case == "official" else "1.0.0")
         assert read_plugin_origin(plugins, plugin_id) == origin_from_platform_url(
             source_url, "plugin", version
         )
@@ -210,3 +213,68 @@ async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
         assert host._loader.get_loaded_plugin(plugin_id) is None
         if case == "official":
             assert not await migration.upgrade_installed_codex(host._loader, {})
+
+
+@pytest.mark.parametrize(
+    "mode, install_sdk",
+    [
+        ("local", False),
+        ("device", False),
+        ("environment", False),
+        ("missing", True),
+        ("embedded", True),
+        ("boot", False),
+    ],
+)
+async def test_codex_only_prepares_fallback_for_missing_cli(
+    tmp_path, monkeypatch, mode, install_sdk
+):
+    import sys
+
+    from qwenpaw.plugins.architecture import PluginManifest
+    from qwenpaw.plugins.dependency_gate import GateDecision
+    from qwenpaw.plugins.python_backend import PythonBackend
+
+    source = Path(__file__).resolve().parents[3] / "plugins/harness/codex"
+    manifest = PluginManifest.model_validate_json(
+        (source / "plugin.json").read_text()
+    )
+    # Keep the install decision independent of the developer's machine.
+    directory = tmp_path / ("Codex.app" if mode == "embedded" else "bin")
+    directory.mkdir()
+    cli = directory / ("codex.exe" if sys.platform == "win32" else "codex")
+    cli.touch(mode=0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv(
+        "PATH", str(directory if mode in {"local", "embedded"} else tmp_path)
+    )
+    monkeypatch.delenv("CODEX_BINARY", raising=False)
+    if mode == "environment":
+        monkeypatch.setenv("CODEX_BINARY", str(cli))
+    settings = {}
+    if mode == "device":
+        settings["harness_defaults"] = {"codex": {"binary": str(cli)}}
+    monkeypatch.setattr(
+        "qwenpaw.config.utils.load_config",
+        lambda: SimpleNamespace(plugins={manifest.id: settings}),
+    )
+    if mode == "boot":
+
+        def no_probe():
+            pytest.fail("boot must not probe local Codex installations")
+
+        monkeypatch.setattr(
+            "qwenpaw.plugins.harness_migration.needs_codex_cli", no_probe
+        )
+    ensure = AsyncMock(return_value=GateDecision(True, True))
+    backend = PythonBackend(SimpleNamespace(ensure_dependencies=ensure))
+    description = backend.describe(source, manifest)
+    assert not description.requirements
+    await backend.prepare(
+        description, allow_install=mode != "boot", probe=False
+    )
+    assert ensure.await_args.kwargs["additional_requirements"] == (
+        ("openai-codex==0.144.4",) if install_sdk else ()
+    )
