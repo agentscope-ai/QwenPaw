@@ -204,6 +204,60 @@ async def _finish_background_task(
     return changed
 
 
+async def _finalize_background_task(
+    task_id: str,
+    to_state: str,
+    result: Optional[Dict[str, Any]],
+) -> bool:
+    """Write a terminal state, degrading to a minimal record on failure.
+
+    If artifact spilling or the store write raises, the record must still
+    leave ``running``; otherwise it stays stranded until a restart
+    reconciles it. A failed completion degrades to ``failed`` rather than
+    claiming success without its result.
+    """
+    try:
+        return await _finish_background_task(task_id, to_state, result)
+    except Exception as exc:
+        logger.exception(
+            "Failed to persist terminal state for task %s",
+            task_id,
+        )
+        if to_state == task_store.STATE_COMPLETED:
+            fallback_state = task_store.STATE_FAILED
+            fallback_result: Dict[str, Any] = {
+                "status": "failed",
+                "error": {
+                    "message": f"Failed to persist task result: {exc}",
+                },
+            }
+        else:
+            fallback_state = to_state
+            fallback_result = (
+                result
+                if isinstance(result, dict)
+                else {
+                    "status": "failed",
+                    "error": {"message": str(exc)},
+                }
+            )
+        try:
+            _, changed = await task_store.transition_task(
+                task_id,
+                to_state=fallback_state,
+                result=fallback_result,
+                result_summary=task_store.summarize_result(fallback_result),
+                error=fallback_result.get("error"),
+            )
+            return changed
+        except Exception:
+            logger.exception(
+                "Failed to persist fallback terminal state for task %s",
+                task_id,
+            )
+            return False
+
+
 _CANCEL_POLICIES = frozenset({"abandon", "request_cancel", "terminate"})
 
 
@@ -1487,6 +1541,23 @@ async def post_console_chat_task(
         )
         or workspace.agent_id
     )
+    # Nested tool submissions may carry the real user/channel of the turn
+    # that owns them; the target payload's sender can be an agent id or a
+    # defaulted value and would not match the caller's chat.
+    caller_user_id = (
+        _validate_task_id_field(
+            "caller_user_id",
+            request_data.get("caller_user_id"),
+        )
+        or native_payload["sender_id"]
+    )
+    caller_channel = (
+        _validate_task_id_field(
+            "caller_channel",
+            request_data.get("caller_channel"),
+        )
+        or native_payload["channel_id"]
+    )
     root_task_id, depth = await _resolve_task_lineage(
         parent_task_id,
         caller_session_id,
@@ -1580,25 +1651,32 @@ async def post_console_chat_task(
             ),
         )
 
-    stored, created = await task_store.create_task(
-        task_store.new_task_record(
-            task_id=task_id,
-            client_request_id=client_request_id,
-            parent_task_id=parent_task_id,
-            root_task_id=root_task_id,
-            depth=depth,
-            caller_session_id=caller_session_id,
-            caller_agent_id=caller_agent_id,
-            caller_user_id=native_payload["sender_id"],
-            caller_channel=native_payload["channel_id"],
-            target_session_id=session_id,
-            target_chat_id=chat.id,
-            target_agent_id=workspace.agent_id,
-            title=_task_title(name),
-            metadata=metadata,
-            timeout_s=effective_timeout,
-        ),
-    )
+    try:
+        stored, created = await task_store.create_task(
+            task_store.new_task_record(
+                task_id=task_id,
+                client_request_id=client_request_id,
+                parent_task_id=parent_task_id,
+                root_task_id=root_task_id,
+                depth=depth,
+                caller_session_id=caller_session_id,
+                caller_agent_id=caller_agent_id,
+                caller_user_id=caller_user_id,
+                caller_channel=caller_channel,
+                target_session_id=session_id,
+                target_chat_id=chat.id,
+                target_agent_id=workspace.agent_id,
+                title=_task_title(name),
+                metadata=metadata,
+                timeout_s=effective_timeout,
+            ),
+        )
+    except BaseException:
+        # The run is already attached; without a task record it would be
+        # an untracked orphan, so stop it before surfacing the error.
+        await tracker.detach_subscriber(chat.id, queue)
+        await tracker.request_stop(chat.id)
+        raise
     if not created:
         # A concurrent request won the idempotency key after our early
         # lookup. Stop the run we just attached and return the winner.
@@ -1609,6 +1687,8 @@ async def post_console_chat_task(
             "timeout": stored.get("timeout_s") or effective_timeout,
             "deduplicated": True,
         }
+
+    guard_task: Optional[asyncio.Task] = None
 
     # pylint: disable-next=too-many-branches
     async def _run() -> None:
@@ -1659,7 +1739,7 @@ async def post_console_chat_task(
                     )
                     finalized = False
                 if not finalized:
-                    await _finish_background_task(
+                    await _finalize_background_task(
                         task_id,
                         task_store.STATE_FAILED,
                         {
@@ -1670,6 +1750,28 @@ async def post_console_chat_task(
                         },
                     )
                     return
+
+            # The result is ready; stop the timeout guard so it cannot
+            # cancel the terminal write below.
+            if guard_task is not None and not guard_task.done():
+                guard_task.cancel()
+            if last_response is not None:
+                result = {
+                    "status": "completed",
+                    "session_id": session_id,
+                    **last_response,
+                }
+            else:
+                result = {
+                    "status": "completed",
+                    "session_id": session_id,
+                    "output": [],
+                }
+            await _finalize_background_task(
+                task_id,
+                task_store.STATE_COMPLETED,
+                result,
+            )
         except asyncio.CancelledError:
             if is_new_run:
                 await tracker.request_stop(chat.id)
@@ -1682,7 +1784,7 @@ async def post_console_chat_task(
                 if timed_out
                 else task_store.STATE_CANCELLED
             )
-            changed = await _finish_background_task(
+            changed = await _finalize_background_task(
                 task_id,
                 terminal_state,
                 {
@@ -1708,7 +1810,7 @@ async def post_console_chat_task(
                 )
             return
         except Exception as exc:
-            await _finish_background_task(
+            await _finalize_background_task(
                 task_id,
                 task_store.STATE_FAILED,
                 {
@@ -1724,24 +1826,6 @@ async def post_console_chat_task(
                 context="task error",
             )
             return
-
-        if last_response is not None:
-            result = {
-                "status": "completed",
-                "session_id": session_id,
-                **last_response,
-            }
-        else:
-            result = {
-                "status": "completed",
-                "session_id": session_id,
-                "output": [],
-            }
-        await _finish_background_task(
-            task_id,
-            task_store.STATE_COMPLETED,
-            result,
-        )
 
     running = task_runtime.RunningTask(
         task_id=task_id,

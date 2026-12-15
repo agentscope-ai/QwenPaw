@@ -530,6 +530,87 @@ async def test_chat_task_stop_through_tracker_reports_cancelled(
     assert error == {"message": "Task cancelled"}
 
 
+async def test_chat_task_completion_persist_failure_degrades_to_failed(
+    app,
+    console_workspace,
+    monkeypatch,
+):
+    """A failed terminal write must not leave the task stuck in running."""
+    message_sse = 'data: {"type":"message","output":[]}\n\n'
+
+    async def _controlled_stream(_payload):
+        yield message_sse
+
+    console_workspace.console_channel.stream_one = _controlled_stream
+
+    async def _boom(_task_id, _result):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(console_mod.task_artifacts, "prepare_result", _boom)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(timeout=3600),
+        )
+        assert response.status_code == 200, response.text
+        task_id = response.json()["task_id"]
+        running = task_runtime.get(task_id)
+        assert running is not None and running.asyncio_task is not None
+        await asyncio.wait_for(running.asyncio_task, timeout=2.0)
+
+    record = await task_store.get_task(task_id)
+    assert record["state"] == task_store.STATE_FAILED, record
+    result = record.get("result") or {}
+    assert result.get("status") == "failed"
+    error = result.get("error") or {}
+    assert "disk full" in error.get("message", "")
+
+
+async def test_chat_task_store_create_failure_stops_attached_run(
+    app,
+    console_workspace,
+    monkeypatch,
+):
+    """The producer must be stopped if the task record cannot be created."""
+    hang = asyncio.Event()
+
+    async def _hanging_stream(_payload):
+        await hang.wait()
+        for _ in ():
+            yield ""
+
+    console_workspace.console_channel.stream_one = _hanging_stream
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr(task_store, "create_task", _boom)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        with pytest.raises(RuntimeError, match="store unavailable"):
+            await ac.post(
+                "/api/console/chat/task",
+                json=_chat_task_body(timeout=3600),
+            )
+
+    tracker = console_workspace.task_tracker
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        if await tracker.get_status("chat-1") == "idle":
+            break
+        await asyncio.sleep(0.02)
+    assert await tracker.get_status("chat-1") == "idle"
+
+
 async def test_chat_task_preserves_tracked_producer_failure(
     app,
     console_workspace,

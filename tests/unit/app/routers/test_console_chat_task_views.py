@@ -190,6 +190,31 @@ def test_submit_persists_owner_target_and_metadata(
     }
 
 
+def test_submit_persists_explicit_caller_identity(
+    client: TestClient,
+    console_workspace,
+):
+    """Nested tools can report the real caller user/channel separately."""
+    response = client.post(
+        "/api/console/chat/task",
+        json=_chat_task_body(
+            caller_session_id="console:real",
+            caller_agent_id="agent-real",
+            caller_user_id="user-real",
+            caller_channel="web",
+        ),
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+
+    record = asyncio.run(task_store.get_task(task_id))
+    assert record is not None
+    assert record["caller_session_id"] == "console:real"
+    assert record["caller_agent_id"] == "agent-real"
+    assert record["caller_user_id"] == "user-real"
+    assert record["caller_channel"] == "web"
+
+
 def test_submit_is_idempotent_by_client_request_id(
     client: TestClient,
     console_workspace,

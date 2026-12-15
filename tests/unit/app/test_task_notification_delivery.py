@@ -93,7 +93,35 @@ class _FakeSession:
 
 
 class _FakeChatManager:
+    def __init__(self, *, existing_chats: list[Any] | None = None):
+        self.existing_chats = existing_chats or []
+        self.get_or_create_calls: list[dict[str, Any]] = []
+
+    async def get_chat_id_by_session(
+        self,
+        session_id: str,
+        channel: str,
+        user_id: str | None = None,
+    ):
+        matches = [
+            chat
+            for chat in self.existing_chats
+            if chat.session_id == session_id
+            and chat.channel == channel
+            and (not user_id or chat.user_id == user_id)
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda chat: chat.updated_at).id
+
+    async def get_chat(self, chat_id: str):
+        for chat in self.existing_chats:
+            if chat.id == chat_id:
+                return chat
+        return None
+
     async def get_or_create_chat(self, **kwargs):
+        self.get_or_create_calls.append(kwargs)
         return SimpleNamespace(
             id="chat-1",
             user_id=kwargs.get("user_id") or "user-1",
@@ -301,6 +329,78 @@ async def test_lost_start_race_releases_the_claim(claimed):
     assert delivered == 0
     assert claimed["task-a"]["notified_at"] is None
     assert tracker.detached is True
+
+
+@pytest.mark.asyncio
+async def test_delivery_reuses_caller_chat_when_recorded_user_is_wrong(
+    claimed,
+):
+    """A nested task record may carry an agent or default user id.
+
+    The wake turn must still land in the caller's existing session/channel
+    chat instead of creating a duplicate ChatSpec.
+    """
+    claimed["task-a"] = _record("task-a", caller_user_id="agent-2")
+    tracker = _FakeTracker()
+    workspace = _FakeWorkspace(tracker=tracker, channel=_FakeChannel())
+    existing = SimpleNamespace(
+        id="existing-chat",
+        session_id="session-1",
+        channel="console",
+        user_id="real-user",
+        updated_at=1.0,
+    )
+    workspace.chat_manager = _FakeChatManager(existing_chats=[existing])
+    manager = _FakeManager(workspace)
+
+    delivered = await delivery.deliver_for_caller(
+        manager,
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="agent-2",
+        caller_channel="console",
+    )
+
+    assert delivered == 1
+    assert tracker.attached is not None
+    assert tracker.attached[0] == "existing-chat"
+    assert workspace.chat_manager.get_or_create_calls == []
+
+
+@pytest.mark.asyncio
+async def test_delivery_prefers_user_matched_chat(claimed):
+    claimed["task-a"] = _record("task-a", caller_user_id="user-1")
+    tracker = _FakeTracker()
+    workspace = _FakeWorkspace(tracker=tracker, channel=_FakeChannel())
+    own = SimpleNamespace(
+        id="own-chat",
+        session_id="session-1",
+        channel="console",
+        user_id="user-1",
+        updated_at=1.0,
+    )
+    other = SimpleNamespace(
+        id="other-chat",
+        session_id="session-1",
+        channel="console",
+        user_id="user-2",
+        updated_at=2.0,
+    )
+    workspace.chat_manager = _FakeChatManager(
+        existing_chats=[own, other],
+    )
+
+    delivered = await delivery.deliver_for_caller(
+        _FakeManager(workspace),
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+
+    assert delivered == 1
+    assert tracker.attached is not None
+    assert tracker.attached[0] == "own-chat"
 
 
 @pytest.mark.asyncio

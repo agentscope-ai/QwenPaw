@@ -2336,6 +2336,8 @@ def _patch_caller(
     leaf_session_id: str | None = None,
     agent_id: str = "bot-a",
     task_id: str | None = None,
+    user_id: str | None = None,
+    channel: str | None = None,
 ):
     from qwenpaw.app import agent_context
 
@@ -2343,6 +2345,16 @@ def _patch_caller(
         agent_context,
         "get_current_root_session_id",
         lambda: session_id,
+    )
+    monkeypatch.setattr(
+        agent_context,
+        "get_current_user_id",
+        lambda: user_id,
+    )
+    monkeypatch.setattr(
+        agent_context,
+        "get_current_channel",
+        lambda: channel,
     )
     monkeypatch.setattr(
         agent_context,
@@ -2555,6 +2567,23 @@ def test_task_ownership_fields_read_the_running_turn(monkeypatch):
     assert agent_management._task_ownership_fields() == {
         "caller_session_id": "root-session",
         "caller_agent_id": "bot-a",
+        "parent_task_id": "task-parent",
+    }
+
+
+def test_task_ownership_fields_include_real_user_and_channel(monkeypatch):
+    _patch_caller(
+        monkeypatch,
+        task_id="task-parent",
+        user_id="user-real",
+        channel="console",
+    )
+
+    assert agent_management._task_ownership_fields() == {
+        "caller_session_id": "root-session",
+        "caller_agent_id": "bot-a",
+        "caller_user_id": "user-real",
+        "caller_channel": "console",
         "parent_task_id": "task-parent",
     }
 

@@ -326,9 +326,11 @@ def _task_ownership_fields() -> Dict[str, Any]:
     tool can only attach to the task that is actually executing it.
     """
     from ...app.agent_context import (
+        get_current_channel,
         get_current_root_session_id,
         get_current_session_id,
         get_current_task_id,
+        get_current_user_id,
         peek_current_agent_id,
     )
 
@@ -339,6 +341,12 @@ def _task_ownership_fields() -> Dict[str, Any]:
     agent_id = peek_current_agent_id()
     if agent_id:
         fields["caller_agent_id"] = agent_id
+    user_id = get_current_user_id()
+    if user_id:
+        fields["caller_user_id"] = user_id
+    channel = get_current_channel()
+    if channel:
+        fields["caller_channel"] = channel
     parent_task_id = get_current_task_id()
     if parent_task_id:
         fields["parent_task_id"] = parent_task_id

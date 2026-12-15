@@ -186,6 +186,55 @@ async def deliver_for_caller(
         )
 
 
+async def _resolve_caller_chat(
+    chat_manager: Any,
+    *,
+    caller_session_id: str,
+    caller_user_id: str,
+    caller_agent_id: str,
+    channel_name: str,
+) -> Any:
+    """Find the caller's existing chat before falling back to creation.
+
+    Task records written by nested submissions may carry an agent id or a
+    defaulted user id instead of the real caller user. Creating a chat
+    from those fields would add a second ChatSpec with the same
+    session/channel, splitting history and racing the busy check. Prefer
+    a user-matched chat, then the session/channel match, and only create
+    when no chat exists.
+    """
+    lookup = getattr(chat_manager, "get_chat_id_by_session", None)
+    get_chat = getattr(chat_manager, "get_chat", None)
+    if callable(lookup) and callable(get_chat):
+        user_filters = (
+            [caller_user_id, None] if caller_user_id else [None]
+        )
+        for user_filter in user_filters:
+            try:
+                chat_id = await lookup(
+                    caller_session_id,
+                    channel_name,
+                    user_id=user_filter,
+                )
+                if not chat_id:
+                    continue
+                chat = await get_chat(chat_id)
+            except Exception:
+                logger.debug(
+                    "task_notification: caller chat lookup failed for %s",
+                    caller_session_id,
+                    exc_info=True,
+                )
+                break
+            if chat is not None:
+                return chat
+    return await chat_manager.get_or_create_chat(
+        session_id=caller_session_id,
+        user_id=caller_user_id or caller_agent_id,
+        channel=channel_name,
+    )
+
+
 async def _deliver_locked(
     multi_agent_manager: Any,
     *,
@@ -226,10 +275,12 @@ async def _deliver_locked(
     if wake_channel is None or not hasattr(wake_channel, "stream_one"):
         return 0
     try:
-        chat = await workspace.chat_manager.get_or_create_chat(
-            session_id=caller_session_id,
-            user_id=caller_user_id or caller_agent_id,
-            channel=channel_name,
+        chat = await _resolve_caller_chat(
+            workspace.chat_manager,
+            caller_session_id=caller_session_id,
+            caller_user_id=caller_user_id,
+            caller_agent_id=caller_agent_id,
+            channel_name=channel_name,
         )
     except Exception:
         logger.debug(
