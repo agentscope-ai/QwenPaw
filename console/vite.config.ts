@@ -249,10 +249,21 @@ export default defineConfig(({ command, mode }) => {
             ) {
               return "d3-vendor";
             }
+            // Sharing the providers and the history snapshot lets lazy chat
+            // components read the same state across ConsoleApp URLs.
+            if (
+              id.endsWith("/src/contexts/AuthStatusContext.tsx") ||
+              id.endsWith("/src/contexts/ApprovalContext.tsx") ||
+              id.endsWith("/src/pages/Chat/historyMessageWindowStore.ts")
+            ) {
+              return "console-context";
+            }
             // React core
             if (
               id.includes("node_modules/react/") ||
               id.includes("node_modules/react-dom/") ||
+              // v7 defines the router context in react-router, not the DOM re-export.
+              id.includes("node_modules/react-router/") ||
               id.includes("node_modules/react-router-dom/") ||
               id.includes("node_modules/scheduler/")
             ) {

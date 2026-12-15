@@ -26,6 +26,16 @@ function loadDeploymentConfig(basename: string | undefined) {
          base: config.base ?? "/",
          html: document.transformIndexHtml("<head></head>"),
          apiBase: config.define.VITE_API_BASE_URL,
+         contextChunks: [
+           "./src/contexts/AuthStatusContext.tsx",
+           "./src/contexts/ApprovalContext.tsx",
+         ].map(id => manualChunks(import.meta.resolve(id))),
+         historyChunk: manualChunks(
+           import.meta.resolve("./src/pages/Chat/historyMessageWindowStore.ts")
+         ),
+         routerChunks: ["react-router-dom", "react-router"].map(id =>
+           manualChunks(import.meta.resolve(id))
+         ),
          chatChunks: [
            "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereMessagesContext.js",
            "use-context-selector",
@@ -42,6 +52,9 @@ function loadDeploymentConfig(basename: string | undefined) {
     html: string;
     apiBase: string;
     chatChunks: string[];
+    routerChunks: string[];
+    contextChunks: string[];
+    historyChunk?: string;
   };
 }
 
@@ -49,6 +62,21 @@ describe("console deployment configuration", () => {
   it("bundles the chat message context and its selector together", () => {
     const { chatChunks } = loadDeploymentConfig(undefined);
     expect(chatChunks).toEqual(["chat-vendor", "chat-vendor"]);
+  });
+
+  it("keeps the router context outside the lazy ConsoleApp chunk", () => {
+    const { routerChunks } = loadDeploymentConfig(undefined);
+    expect(routerChunks).toEqual(["react-vendor", "react-vendor"]);
+  });
+
+  it("keeps chat providers shared across ConsoleApp URLs", () => {
+    const { contextChunks } = loadDeploymentConfig(undefined);
+    expect(contextChunks).toEqual(["console-context", "console-context"]);
+  });
+
+  it("shares the history snapshot between Chat and its lazy window", () => {
+    const { historyChunk } = loadDeploymentConfig(undefined);
+    expect(historyChunk).toBe("console-context");
   });
 
   it.each([undefined, "", " "])(
