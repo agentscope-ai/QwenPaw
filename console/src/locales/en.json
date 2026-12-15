@@ -1442,7 +1442,6 @@
       "disableMailBeforeSwitch": "Disable agent mail before changing its default backend.",
       "waitForSelection": "Wait for the chat backend selection to finish saving.",
       "nextTurnBackend": "Backend for this chat",
-      "followAgent": "Use the agent’s default ({{name}})",
       "switchUnavailable": "Switching unavailable",
       "chatScopedSettings": "Settings for this chat",
       "handoffSending": "Sending context",
@@ -6816,7 +6815,6 @@
     "resourceMaintainer": "Resource Maintainer"
   },
   "harnessSettings": {
-    "followingAgent": "Following {{name}}",
     "returnSettings": "Return to Harness settings",
     "continueSetup": "Continue setting up {{name}}",
     "waitApproval": "You can switch after the approval is resolved.",

@@ -1179,7 +1179,6 @@
       "disableMailBeforeSwitch": "切换默认后端前，请先在智能体设置中关闭邮箱。",
       "waitForSelection": "请等待当前聊天的后端选择保存完成。",
       "nextTurnBackend": "当前聊天使用的后端",
-      "followAgent": "跟随智能体的默认设置（{{name}}）",
       "switchUnavailable": "无法在会话内切换",
       "chatScopedSettings": "当前聊天设置",
       "handoffSending": "正在送达上下文",
@@ -6830,7 +6829,6 @@
     "resourceMaintainer": "资源维护者"
   },
   "harnessSettings": {
-    "followingAgent": "跟随「{{name}}」",
     "returnSettings": "返回 Harness 设置",
     "continueSetup": "继续配置 {{name}}",
     "waitApproval": "处理当前审批后即可切换。",

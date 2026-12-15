@@ -5622,7 +5622,6 @@
     "resourceMaintainer": "Pemelihara Sumber Daya"
   },
   "harnessSettings": {
-    "followingAgent": "Mengikuti {{name}}",
     "returnSettings": "Kembali ke pengaturan Harness",
     "continueSetup": "Lanjutkan pengaturan {{name}}",
     "waitApproval": "Anda dapat beralih setelah persetujuan selesai.",

@@ -1,7 +1,7 @@
 .layout {
   container-type: inline-size;
   display: grid;
-  grid-template-columns: clamp(110px, 24%, 152px) minmax(0, 1fr);
+  grid-template-columns: clamp(142px, 31%, 184px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   min-height: 0;
@@ -114,6 +114,12 @@
     outline-offset: -2px;
   }
 }
+.choiceLabel {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .addChoice {
   margin-top: auto;
   color: var(--app-accent);
@@ -192,6 +198,10 @@
   .models,
   .efforts {
     padding: 6px;
+  }
+  .choices button {
+    padding-inline: 4px;
+    gap: 4px;
   }
   .rail .choices svg:first-child {
     display: none;

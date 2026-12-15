@@ -439,6 +439,9 @@ describe("BackendModelSelector", () => {
           .map((button) => button.textContent),
       ).toEqual(names);
       expect(item("qwenpaw")).toHaveAttribute("aria-pressed", "true");
+      expect(
+        within(dialog).queryByText(/followAgent|followingAgent/),
+      ).toBeNull();
       item("qwenpaw").focus();
       fireEvent.keyDown(item("qwenpaw"), { key: "ArrowDown" });
       expect(item("codex")).toHaveFocus();

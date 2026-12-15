@@ -43,7 +43,6 @@ export function SessionBackendChoices({
   catalog,
   selected,
   agentDefault,
-  agentName,
   disabled,
   saving,
   onSelect,
@@ -55,7 +54,6 @@ export function SessionBackendChoices({
   catalog: HarnessBackendDescriptor[];
   selected: string | null;
   agentDefault: string;
-  agentName?: string;
   disabled: boolean;
   saving: boolean;
   onSelect: (backend: string | null) => void;
@@ -109,8 +107,6 @@ export function SessionBackendChoices({
       window.removeEventListener("focus", check);
     };
   }, [candidate]);
-  const multiple =
-    catalog.filter((row) => row.status === "available").length > 1;
   function choose(id: string | null) {
     if (disabled || saving) return;
     setRequested(id);
@@ -144,15 +140,9 @@ export function SessionBackendChoices({
             >
               <HarnessIcon id={row.id} />
               <span>
-                {row.label}
-                {multiple &&
-                  selected === null &&
-                  row.id === agentDefault &&
-                  agentName && (
-                    <small>
-                      {t("harnessSettings.followingAgent", { name: agentName })}
-                    </small>
-                  )}
+                <span className={styles.choiceLabel} title={row.label}>
+                  {row.label}
+                </span>
                 {row.status !== "available" && (
                   <small>{t(`agent.backend.states.${row.status}`)}</small>
                 )}
@@ -202,10 +192,6 @@ export function SessionBackendChoices({
                 })
               : selected !== null
               ? t("harnessSettings.chatOnly")
-              : multiple && !agentName
-              ? t("agent.backend.followAgent", {
-                  name: defaultRow?.label ?? agentDefault,
-                })
               : null)}
         </span>
         {selected !== null && (

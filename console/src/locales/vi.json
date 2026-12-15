@@ -4925,7 +4925,6 @@
     "resourceMaintainer": "Người bảo trì tài nguyên"
   },
   "harnessSettings": {
-    "followingAgent": "Theo {{name}}",
     "returnSettings": "Quay lại cài đặt Harness",
     "continueSetup": "Tiếp tục thiết lập {{name}}",
     "waitApproval": "Bạn có thể chuyển sau khi xử lý yêu cầu phê duyệt.",

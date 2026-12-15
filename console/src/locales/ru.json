@@ -5870,7 +5870,6 @@
     "resourceMaintainer": "Сопровождающий ресурса"
   },
   "harnessSettings": {
-    "followingAgent": "По настройкам {{name}}",
     "returnSettings": "Вернуться в настройки Harness",
     "continueSetup": "Продолжить настройку {{name}}",
     "waitApproval": "Переключение доступно после обработки запроса разрешения.",

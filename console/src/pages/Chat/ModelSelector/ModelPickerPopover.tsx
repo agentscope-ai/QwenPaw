@@ -107,7 +107,7 @@ export function ModelPickerPopover({
         trigger="click"
         placement={layout.above ? "topLeft" : "bottomLeft"}
         transitionName="qwenpaw-picker-fade"
-        autoAdjustOverflow
+        align={{ overflow: { adjustX: true, adjustY: true, shiftX: true } }}
         classNames={{ root: styles.pickerOverlay }}
         destroyOnHidden
         content={panel}

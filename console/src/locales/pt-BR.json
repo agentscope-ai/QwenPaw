@@ -5905,7 +5905,6 @@
     "resourceMaintainer": "Mantenedor do recurso"
   },
   "harnessSettings": {
-    "followingAgent": "Seguindo {{name}}",
     "returnSettings": "Voltar às configurações de Harness",
     "continueSetup": "Continuar a configurar {{name}}",
     "waitApproval": "Você poderá trocar após resolver a aprovação.",
