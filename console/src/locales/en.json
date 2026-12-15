@@ -274,6 +274,7 @@
     "genericSubTitle": "An unexpected error occurred while rendering this page.",
     "reload": "Reload",
     "reloadFailed": "Could not reload the Console. Try again.",
+    "retry": "Try again",
     "details": "View error details",
     "copy": "Copy error information",
     "copied": "Error information copied",
