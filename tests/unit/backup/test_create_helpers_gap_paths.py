@@ -331,6 +331,43 @@ class TestAddFilesToZip:
             result = ch.add_files_to_zip(zf, meta, valid_agents=agents)
         assert result == ["agent-1"]
 
+    def test_only_counts_workspaces_with_archived_files(self, tmp_path):
+        (tmp_path / "empty").mkdir()
+        workspace = tmp_path / "available"
+        workspace.mkdir()
+        (workspace / "note.md").write_text("saved", encoding="utf-8")
+        agents = [
+            (aid, SimpleNamespace(workspace_dir=tmp_path / aid))
+            for aid in ("missing", "available", "empty")
+        ]
+
+        with _zip(tmp_path) as zf:
+            result = ch.add_files_to_zip(zf, _meta(), valid_agents=agents)
+            assert zf.namelist() == [f"{PREFIX_WORKSPACES}available/note.md"]
+
+        assert result == ["available"]
+
+    def test_no_agents_counted_when_all_files_skipped(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "locked.txt").write_text("locked", encoding="utf-8")
+        monkeypatch.setattr(
+            ch,
+            "stage_workspace_files",
+            lambda *_: ({}, set()),
+        )
+        agents = [("agent-1", SimpleNamespace(workspace_dir=ws))]
+
+        with _zip(tmp_path) as zf:
+            result = ch.add_files_to_zip(zf, _meta(), valid_agents=agents)
+            assert zf.namelist() == []
+
+        assert result == []
+
     def test_cancelled_agents_returns_empty(self, tmp_path):
         ws = tmp_path / "ws"
         ws.mkdir()
