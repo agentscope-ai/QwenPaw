@@ -73,6 +73,29 @@ def test_unqualified_call_is_scoped_to_its_session(client, coordinator):
     assert not entry.ctx.cancel_event.is_set()
 
 
+def test_tool_controls_follow_the_selected_agent(client, coordinator):
+    path = "/tool-calls/session-a/tc-1"
+    for agent, run in (("agent-1", "first"), ("agent-2", "second")):
+        entry = _running_entry()
+        entry.ctx.agent_id = agent
+        entry.ctx.run_id = run
+        coordinator._entries[entry.key] = entry
+    headers = {"X-Agent-Id": "agent-1"}
+    scoped = client.get("/tool-calls/session-a", headers=headers).json()
+    assert [entry["run_id"] for entry in scoped["items"]] == ["first"]
+    assert client.get(path, headers=headers).json()["run_id"] == "first"
+    assert (
+        client.post(
+            f"{path}/cancel?run_id=second",
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    assert not entry.ctx.cancel_event.is_set()
+    assert client.post(f"{path}/cancel", headers=headers).status_code == 202
+    assert not entry.ctx.cancel_event.is_set()
+
+
 def test_run_selects_one_of_two_calls_with_the_same_id(client, coordinator):
     from agentscope.message import TextBlock
     from agentscope.tool import ToolResponse

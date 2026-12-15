@@ -36,6 +36,7 @@ from ..replay_persistence import replay_receipt
 from .events import RunEventStream
 
 if TYPE_CHECKING:
+    from ...runtime.steer import RunInbox
     from ...schemas import AgentRequest
 
 logger = logging.getLogger(__name__)
@@ -124,7 +125,8 @@ class RunRequest:
                 and self.stop_user is not None
                 and self.channel_id == source.channel
                 and not incoming.route.shares_session_between_senders
-                and self.stop_user == source.session_user == source.sender
+                and self.stop_user == source.session_user
+                and self.stop_user in (source.actor, source.sender)
             )
         same_conversation = original.source.conversation == source.conversation
         return (
@@ -177,7 +179,7 @@ class AgentRun:
     events: RunEventStream
     run_id: str = field(default_factory=lambda: uuid4().hex)
     task: asyncio.Future | None = None
-    inbox: Any = None
+    inbox: RunInbox | None = field(default=None, init=False)
     pending_on_stop: Literal[
         "discard",
         "pause_console",
@@ -221,6 +223,16 @@ class AgentRun:
                 error = failure
             self.error = error
             self.events.publish('data: {"type":"delivery_error"}\n\n')
+
+    def begin_stop(self):
+        """Stopping one task preserves independent work unless the queue is closed."""
+        if not self.stopping:
+            self.pending_on_stop = "continue"
+            self.stopping = True
+
+    def stop_work(self, reason):
+        self.begin_stop()
+        return self.stop(reason)
 
     def stop(self, reason, cancel_tools=None):
         """Close output immediately and supervise one foreground cleanup for this run."""
@@ -461,6 +473,7 @@ class SessionRuntime:
                     receipt,
                     run.run_id,
                     work.leave_backlog,
+                    authorize=work.reauthorize,
                 )
             except ValueError as exc:
                 if envelope.requires_active_run:
@@ -505,6 +518,15 @@ class SessionRuntime:
         work.leave_backlog()
         self._archive_receipt(work.envelope)
 
+    def has_user_follow_up(self) -> bool:
+        """Yield automatic continuations only to independently queued user work."""
+        return any(
+            work.receipt.disposition == "followup_queued"
+            and work.receipt.status == "pending"
+            and isinstance(work.envelope.payload, UserInput)
+            for work in self.pending
+        )
+
     def take_next_run(self):
         """Leave passive context with the session until another input wakes it."""
         for index, work in enumerate(self.pending):
@@ -513,6 +535,19 @@ class SessionRuntime:
                 work.leave_backlog()
                 return work
         return None
+
+    def cancel_pending(self, work: RunRequest) -> bool:
+        """Withdraw an unclaimed follow-up using the original submission."""
+        for index, waiting in enumerate(self.pending):
+            if (
+                waiting is work
+                and work.receipt.disposition == "followup_queued"
+            ):
+                del self.pending[index]
+                work.receipt.status = "cancelled"
+                self._release_pending(work)
+                return True
+        return False
 
     def discard_notices(self, owner=None):
         waiting = deque()
@@ -543,6 +578,8 @@ class SessionRuntime:
         """Keep an admitted input editable until the user resumes it."""
         assert work.envelope is not None and work.receipt is not None
         work.receipt.status = "paused"
+        work.receipt.disposition = "followup_queued"
+        work.receipt.run_id = None
         self.paused.append(
             PausedConsoleInput(work.payload, work.envelope, work.receipt),
         )
@@ -629,7 +666,8 @@ class SessionRuntime:
                     receipt.run_id = None
                     continue
                 if (
-                    run.successor is not None
+                    not run.stopping
+                    or run.successor is not None
                     or run.pending_on_stop == "continue"
                 ):
                     continue

@@ -18,13 +18,8 @@ from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...tool_calls._context import CancelReason
 from ..._session_request import session_storage_identity
 from ...runtime.session_input import InputReceipt, InputSource, SessionInput
-from ..replay_snapshot import ReplayPrefix
-from ..replay_store import RECONNECT_REQUIRED_SSE
-from .events import (
-    DEFAULT_SUBSCRIBER_QUEUE_MAX,
-    REPLAY_END_SSE,
-    RunEventStream,
-)
+from .events import DEFAULT_SUBSCRIBER_QUEUE_MAX, RunEventStream
+from ...runtime.turn_context import current_turn_usage
 from .runtime import AgentRun, RunRequest, SessionRuntime
 
 logger = logging.getLogger(__name__)
@@ -52,7 +47,7 @@ async def _release_routes(discarded):
 
 
 class RunUnavailableError(ValueError):
-    """The conversation was removed or is being deleted."""
+    """The caller cannot enter or wait for this conversation."""
 
 
 class _RetainedReplay(NamedTuple):
@@ -96,6 +91,7 @@ class SessionRegistry:
         self._sessions: dict[str, SessionRuntime] = {}
         self._completed_streams = {}
         self._closing_chats = set()
+        self._deletion_epoch = 0
         self.native_fork_lock = asyncio.Lock()
         self._session_tasks = {}
         self._blocked_sessions = set()
@@ -188,6 +184,7 @@ class SessionRegistry:
             prior = self.active_run(key)
             if prior is None:
                 break
+            self.check_wait_target(key)
             await asyncio.wait([prior.task])
         steerable = (
             chat_id is not None
@@ -237,7 +234,7 @@ class SessionRegistry:
                 reader.get_nowait()
                 reader.task_done()
             if not run.task.done():
-                run.stop(CancelReason.AGENT)
+                run.stop_work(CancelReason.AGENT)
                 await run_async_to_completion(run.wait())
             if isinstance(run.error, Exception):
                 raise run.error
@@ -249,6 +246,35 @@ class SessionRegistry:
         session = self._sessions.get(key)
         return session.active if session else None
 
+    def check_wait_target(self, key):
+        """A foreground callback cannot wait for work behind its own turn."""
+        run = self.active_run(key)
+        turn = current_turn_usage.get()
+        if run and (
+            run.task is asyncio.current_task()
+            or (turn and turn.owner is run.request.payload)
+        ):
+            raise RunUnavailableError(
+                "Cannot wait for the current chat from its own execution. "
+                "Use a separate session for dependent work.",
+            )
+
+    def console_control_target(self, session_id, run_id, client_id):
+        """Resolve an exact delegation, even when multiple callers use the same name."""
+        matches = []
+        for session in self._active_sessions():
+            run = session.active
+            envelope = run.request.envelope
+            if (
+                run.request.channel_id == "console"
+                and envelope is not None
+                and envelope.source.conversation == session_id
+                and (run_id is None or run.run_id == run_id)
+                and (client_id is None or envelope.correlation_id == client_id)
+            ):
+                matches.append(session.chat_id)
+        return matches[0] if len(matches) == 1 else None
+
     def _at_run_capacity(self):
         return (
             self.max_runs is not None
@@ -257,6 +283,15 @@ class SessionRegistry:
 
     def _active_sessions(self):
         return [s for s in self._sessions.values() if s.active is not None]
+
+    def _publish_run(self, session: SessionRuntime, run: AgentRun) -> None:
+        """Install the owner and its drain barrier before yielding control."""
+        if session.idle.done():
+            session.idle = asyncio.get_running_loop().create_future()
+        self._forget_replay(session.chat_id)
+        session.active = run
+        self._sessions[session.chat_id] = session
+        self._last_start = datetime.now(timezone.utc)
 
     def _launch(self, session, work, delayed=False):
         run = AgentRun(
@@ -279,16 +314,12 @@ class SessionRegistry:
             coroutine.close()
             run.close("failed")
             raise
-        if session.idle.done():
-            session.idle = asyncio.get_running_loop().create_future()
-        self._forget_replay(session.chat_id)
-        session.active = run
-        self._sessions[session.chat_id] = session
+        self._publish_run(session, run)
         if run.inbox:
+            run.inbox.has_follow_up = session.has_user_follow_up
             for waiting in session.pending:
                 if waiting.passive and waiting.receipt.status == "pending":
                     run.offer_notice(waiting)
-        self._last_start = datetime.now(timezone.utc)
         if delayed:
             work.receipt.status = "claimed"
             work.receipt.run_id = run.run_id
@@ -382,12 +413,26 @@ class SessionRegistry:
             self._sessions.pop(session.chat_id, None)
         session.idle.set_result(None)
 
-    async def _console_input_conflicts(self, work: RunRequest) -> bool:
-        """Keep settled steer IDs reserved after the in-memory retry window."""
+    async def _admission_error(
+        self,
+        work: RunRequest,
+        start_only,
+        resolve_chat,
+        authorize,
+    ):
+        """Complete external reads before the synchronous ownership decision."""
         envelope = work.envelope
+        console_input = (
+            work.channel_id == envelope.source.channel == "console"
+            and (not start_only or envelope.correlation_id is not None)
+        )
         store = getattr(work.owner, "transcript_store", None)
         stored = None
-        if store is not None and self.input_receipt(envelope) is None:
+        if (
+            console_input
+            and store is not None
+            and self.input_receipt(envelope) is None
+        ):
             stored = await run_sync_io(
                 store.find_steer,
                 session_id=work.payload.session_id,
@@ -395,6 +440,21 @@ class SessionRegistry:
                 channel=work.channel_id,
                 client_message_id=envelope.input_id,
             )
+        # Resolve the address before granting control. A concurrent deletion
+        # invalidates the lookup even if it finished while the ACL was read.
+        while True:
+            epoch = self._deletion_epoch
+            if envelope.session_id in self._closing_chats or (
+                resolve_chat
+                and await resolve_chat(envelope.session_id) is None
+            ):
+                return "unknown_session"
+            if authorize and (reason := await authorize()):
+                return reason
+            if not authorize or epoch == self._deletion_epoch:
+                break
+        if not console_input:
+            return None
         run = self.active_run(envelope.session_id)
         if (
             run
@@ -404,22 +464,30 @@ class SessionRegistry:
             # Only a retry of the exact input waits for its durable write.
             async with run.inbox.lock:
                 pass
-        # A live receipt can verify the full submission, including approval
-        # and intent. A transcript alone only proves the ID was used.
-        return stored is not None and self.input_receipt(envelope) is None
+        # Only a live receipt can verify the full submission, including
+        # approval and intent. A transcript alone proves the ID was used.
+        if stored is not None and self.input_receipt(envelope) is None:
+            return "idempotency_conflict"
+        return None
 
-    async def admit(self, work: RunRequest, subscribe=False, start_only=False):
+    async def admit(
+        self,
+        work: RunRequest,
+        subscribe=False,
+        start_only=False,
+        resolve_chat=None,
+        authorize=None,
+    ):
         """Publish an input receipt only after its admission is complete."""
         envelope = work.envelope
-        if (
-            not start_only
-            and work.channel_id == envelope.source.channel == "console"
-            and await self._console_input_conflicts(work)
-        ):
-            return (
-                InputReceipt.for_input(envelope, "idempotency_conflict"),
-                None,
-            )
+        reason = await self._admission_error(
+            work,
+            start_only,
+            resolve_chat,
+            authorize,
+        )
+        if reason:
+            return InputReceipt.for_input(envelope, reason), None
         run = self.active_run(envelope.session_id)
         session = self._sessions.get(envelope.session_id)
         settled = session.take_settled_inputs() if session else []
@@ -534,8 +602,7 @@ class SessionRegistry:
         receipt.status = "pending"
         queue = None
         if receipt.disposition == "stopped":
-            session.active.pending_on_stop = "continue"
-            session.active.stop(CancelReason.USER)
+            session.active.stop_work(CancelReason.USER)
         elif receipt.disposition == "interrupt_accepted":
             self._interrupt(session, work)
         elif work.passive:
@@ -758,6 +825,7 @@ class SessionRegistry:
         owner,
         prepare,
         cancel_tools=None,
+        expected_run_id=None,
     ):
         """Promote an editable input to the same interrupt used by incoming work."""
         receipt = self.console_receipt(chat, input_id)
@@ -771,6 +839,12 @@ class SessionRegistry:
         ):
             return receipt, None
         run = session.active
+        if (
+            run
+            and expected_run_id is not None
+            and run.run_id != expected_run_id
+        ):
+            return receipt, "queue_changed"
         if run and (
             run.request.owner is not owner or run.successor is not None
         ):
@@ -821,8 +895,8 @@ class SessionRegistry:
                 for key in keys
                 if (run := self.active_run(key)) is not None
             ]
-            if any(run.task is asyncio.current_task() for run in runs):
-                raise RuntimeError("A run cannot close its own chat")
+            for key in keys:
+                self.check_wait_target(key)
             for key in keys:
                 session = self._sessions.get(key)
                 if session and session.active:
@@ -840,6 +914,7 @@ class SessionRegistry:
             yield
         finally:
             self._closing_chats.difference_update(keys)
+            self._deletion_epoch += 1
 
     def discard_paused(self, chat_id=None):
         """Release retained Console requests when their chat or workspace closes."""
@@ -937,11 +1012,7 @@ class SessionRegistry:
             task=start(),
             background_results=session.background_results,
         )
-        if session.idle.done():
-            session.idle = asyncio.get_running_loop().create_future()
-        self._forget_replay(session.chat_id)
-        session.active = run
-        self._sessions[run_key] = session
+        self._publish_run(session, run)
 
         def finished(task):
             outcome = (
@@ -956,6 +1027,28 @@ class SessionRegistry:
 
         run.task.add_done_callback(finished)
         return run.task
+
+    async def cancel_work(
+        self,
+        work: RunRequest,
+        reason: CancelReason,
+    ) -> bool:
+        """Cancel only the submitted work, whether waiting or executing."""
+        session = self._sessions.get(work.envelope.session_id)
+        if session is None:
+            return False
+        run = session.active
+        if run and run.request is work:
+            cleanup = run.stop_work(reason)
+            await run.wait()
+            if cleanup is not None:
+                cleanup.result()
+            return True
+        if session.cancel_pending(work):
+            if work.discard:
+                await work.discard("cancelled", work.receipt)
+            return True
+        return False
 
     def start_if_idle(self, key: str, work: RunRequest) -> AgentRun | None:
         """Start one trusted host job without subscribing to its output."""
@@ -1002,8 +1095,10 @@ class SessionRegistry:
         drain=False,
     ):
         snapshot = {}
+        tracked = set()
         for session in self._active_sessions():
             run = session.active
+            tracked.add(run.task)
             work = run.request
             if owner is not None and work.owner is not owner:
                 continue
@@ -1016,7 +1111,6 @@ class SessionRegistry:
                 if drain and run.task is not asyncio.current_task()
                 else run.task
             )
-        tracked = {session.active.task for session in self._active_sessions()}
         for identity, writers in self._session_tasks.items():
             if channel_id is not None and identity[2] != channel_id:
                 continue
@@ -1085,9 +1179,6 @@ class SessionRegistry:
         events = self._output(run_key, expected_run_id)
         return await events.attach_materialized() if events else None
 
-    async def detach_subscriber(self, run_key, queue):
-        queue.stream.queues.discard(queue)
-
     def begin_stop(self, key, expected_run_id=None, pause_followups=False):
         """Pin the target run before its tool cancellation yields control."""
         run = self.active_run(key)
@@ -1095,7 +1186,7 @@ class SessionRegistry:
             expected_run_id is not None and run.run_id != expected_run_id
         ):
             return None
-        run.stopping = True
+        run.begin_stop()
         if pause_followups and run.pending_on_stop != "pause_console":
             run.pending_on_stop = "pause_console"
             if run.request.channel_id == "console":
@@ -1162,35 +1253,3 @@ class SessionRegistry:
             session.discard_notices(owner)
             if session.can_retire:
                 self._sessions.pop(key)
-
-    async def stream_from_queue(
-        self,
-        queue: asyncio.Queue,
-        run_key: str,
-        recover_overflow=False,
-    ):
-        """Observe SSE until closure, releasing the subscription on exit."""
-        try:
-            while (event := await queue.get()) is not None:
-                if recover_overflow and event == RECONNECT_REQUIRED_SSE:
-                    (
-                        prefix,
-                        replacement,
-                    ) = await queue.stream.attach_materialized()
-                    if prefix:
-                        await self.detach_subscriber(run_key, queue)
-                        queue = replacement
-                        if isinstance(prefix, ReplayPrefix):
-                            async for item in prefix:
-                                yield item
-                        else:
-                            for item in prefix:
-                                yield item
-                        yield REPLAY_END_SSE
-                        continue
-                    await self.detach_subscriber(run_key, replacement)
-                yield event
-        except asyncio.CancelledError:
-            return
-        finally:
-            await self.detach_subscriber(run_key, queue)

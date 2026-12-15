@@ -2383,7 +2383,11 @@ async def get_chat(
 
     from ...config.config import load_agent_config_async
 
-    status = await workspace.sessions.get_status(chat_id)
+    # Bind reconnect to the run observed before history I/O. A successor
+    # starting during the read must refresh history before attaching.
+    run = workspace.sessions.active_run(chat_id)
+    status = "running" if run else "idle"
+    run_id = run.run_id if run else None
     config = await load_agent_config_async(workspace.agent_id)
     backend = config.backend
 
@@ -2431,6 +2435,7 @@ async def get_chat(
                     workspace,
                 ),
                 status=status,
+                run_id=run_id,
                 steer_scope=_history_steer_scope(workspace, chat_spec),
                 history=ChatHistoryMetadata(),
                 context_state=context_state,
@@ -2449,6 +2454,7 @@ async def get_chat(
             steer=enriched.steer,
             turn_fork_capabilities=enriched.turn_fork_capabilities,
             status=status,
+            run_id=run_id,
             steer_scope=enriched.steer_scope,
             history=ChatHistoryMetadata(
                 has_more=enriched.has_more,
@@ -2464,6 +2470,7 @@ async def get_chat(
                 return ChatHistory(
                     messages=snapshot.messages,
                     status=status,
+                    run_id=run_id,
                     history=ChatHistoryMetadata(migration_pending=True),
                     context_state=None,
                 )
@@ -2471,6 +2478,7 @@ async def get_chat(
             return ChatHistory(
                 messages=[],
                 status=status,
+                run_id=run_id,
                 history=ChatHistoryMetadata(),
                 context_state=context_state,
             )
@@ -2509,13 +2517,11 @@ async def get_chat(
         else []
     )
     if status == "running" and chat_spec.channel == "console":
-        _append_running_console_input(
-            messages,
-            workspace.sessions.active_run(chat_id),
-        )
+        _append_running_console_input(messages, run)
     return ChatHistory(
         messages=messages,
         status=status,
+        run_id=run_id,
         history=ChatHistoryMetadata(),
         context_state=context_state,
     )

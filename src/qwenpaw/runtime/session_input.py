@@ -101,7 +101,12 @@ class InputRoute(BaseModel):
             for key, value in metadata.items()
             if key in stable and type(value) in (str, bool, int)
         }
-        derived = {"_sdk_sender_id", "_sdk_acl_sender_id", "_sdk_message_ids"}
+        derived = {
+            "_sdk_sender_id",
+            "_sdk_acl_sender_id",
+            "_sdk_message_ids",
+            "_sdk_event_ids",
+        }
         return cls(
             fields=fields,
             requires_live_request=any(
@@ -122,14 +127,6 @@ class ExternalNotice(BaseModel):
     data: JsonValue
 
 
-class WaiterSignal(BaseModel):
-    """A correlated completion for a host-owned waiter."""
-
-    kind: Literal["waiter_signal"] = "waiter_signal"
-    correlation_id: str
-    data: JsonValue
-
-
 class SessionInput(BaseModel):
     """Serializable delivery addressed to a host chat across run lifetimes."""
 
@@ -142,7 +139,7 @@ class SessionInput(BaseModel):
     )
     source: InputSource
     route: InputRoute = Field(default_factory=InputRoute)
-    payload: UserInput | ExternalNotice | WaiterSignal = Field(
+    payload: UserInput | ExternalNotice = Field(
         discriminator="kind",
     )
     intent: Literal["auto", "steer", "follow_up", "interrupt", "stop"] = "auto"
@@ -189,7 +186,9 @@ class SessionInput(BaseModel):
     def from_request(cls, chat_id: str, request: AgentRequest) -> SessionInput:
         """Snapshot the authored input after the transport admits its sender."""
         meta = getattr(request, "channel_meta", None) or {}
-        event_ids = meta.get("_sdk_message_ids") or ()
+        event_ids = (
+            meta.get("_sdk_event_ids") or meta.get("_sdk_message_ids") or ()
+        )
         if not event_ids and meta.get("message_id"):
             event_ids = (meta["message_id"],)
         return cls(

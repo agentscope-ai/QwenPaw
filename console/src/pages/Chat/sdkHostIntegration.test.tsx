@@ -29,7 +29,6 @@ import {
   AgentScopeRuntimeRunStatus,
   type IAgentScopeRuntimeWebUIMessage,
 } from "@agentscope-ai/chat";
-import { LongTextPasteInput } from "./LongTextPaste";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
 import { composer } from "@/plugins/hostSdk/composer";
 import { ApiError } from "@/api/request";
@@ -522,8 +521,6 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
         getRunState: vi.fn(() => "idle"),
         setItemStatus: vi.fn(),
         reconcileHistory: vi.fn(),
-        setCurrentSendingId: vi.fn(),
-        currentSendingId: null,
         remove: vi.fn(),
         loadFromStorage: vi.fn(),
         consumeMigratedTo: vi.fn(() => undefined),
@@ -546,8 +543,6 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
         getRunState: vi.fn(() => "idle"),
         setItemStatus: vi.fn(),
         reconcileHistory: vi.fn(),
-        setCurrentSendingId: vi.fn(),
-        currentSendingId: null,
         remove: vi.fn(),
         loadFromStorage: vi.fn(),
         consumeMigratedTo: vi.fn(() => undefined),
@@ -562,7 +557,6 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
   ),
   MAX_QUEUE_SIZE: 100,
   STORAGE_PREFIX: "chat.queue.",
-  getLatestQueuedSessionIdForAgent: vi.fn(() => undefined),
   recoverLegacyDraftQueue: vi.fn(() => Promise.resolve()),
   withSendLock: vi.fn(async (_key: string, fn: () => any) => fn()),
   holdOwnershipLock: vi.fn((_key: string, cb: (tookOver: boolean) => void) => {
@@ -1364,39 +1358,6 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("renders ChatPage and captures options", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-    expect(capturedOptions).toBeTruthy();
-  });
-
-  it("renders child components", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-    expect(screen.queryByTestId("model-selector")).not.toBeInTheDocument();
-    expect(screen.getByTestId("action-group")).toBeInTheDocument();
-    expect(screen.getByTestId("header-title")).toBeInTheDocument();
-  });
-
-  it("invokes customFetch via captured options", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.fetch) {
-      await capturedOptions.api.fetch({
-        input: [{ role: "user", content: "hello" }],
-        signal: undefined,
-      });
-      expect(fetch).toHaveBeenCalled();
-    }
-  });
-
   it("keeps two steering corrections between the same reply's streamed and saved text", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
@@ -1477,61 +1438,6 @@ describe("ChatPage coverage", () => {
       "assistant",
     ]);
     expect(positions(history[1].cards![0].data.output)).toEqual(expected);
-  });
-
-  it("invokes responseParser via captured options", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          output: [
-            {
-              type: "message",
-              role: "assistant",
-              content: [{ type: "text", text: "answer" }],
-            },
-          ],
-        }),
-      );
-      expect(parsed).toBeTruthy();
-    }
-  });
-
-  it("renders with /chat/new route", async () => {
-    renderWithProviders(<ChatPage />, { initialEntries: ["/chat/new"] });
-    await screen.findByTestId("chat-ui");
-    expect(capturedOptions).toBeTruthy();
-  });
-
-  it("renders with root route", async () => {
-    renderWithProviders(<ChatPage />, { initialEntries: ["/"] });
-    await screen.findByTestId("chat-ui");
-    expect(capturedOptions).toBeTruthy();
-  });
-
-  it("re-fetches multimodal caps on model-switched event", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-    await waitFor(() => expect(mockGetActiveModels).toHaveBeenCalled());
-    const callsBefore = mockGetActiveModels.mock.calls.length;
-
-    act(() => {
-      window.dispatchEvent(new CustomEvent("model-switched"));
-    });
-
-    await waitFor(() =>
-      expect(mockGetActiveModels.mock.calls.length).toBeGreaterThan(
-        callsBefore,
-      ),
-    );
   });
 
   it("parses folded reconnect output with ordered usage, notices and hidden headlines", async () => {
@@ -1627,206 +1533,6 @@ describe("ChatPage coverage", () => {
       // a silent drop and a rendered notice look identical otherwise.
       expect(JSON.stringify(parsed)).toContain("did not reach the model");
       expect(JSON.stringify(parsed)).toContain("provider media limit");
-    }
-  });
-
-  it("handles responseParser with delta", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response.delta",
-          delta: "hello world",
-        }),
-      );
-      expect(parsed).toBeTruthy();
-    }
-  });
-
-  it("handles payload completion detection", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          output: [],
-        }),
-      );
-      expect(parsed.output).toBeDefined();
-    }
-  });
-
-  // ── responseParser: turn_usage → null ──────────────────────────────────
-  it("responseParser returns null for turn_usage payload", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({ type: "turn_usage", tokens: 1234 }),
-      );
-      expect(parsed).toBeNull();
-    }
-  });
-
-  // ── responseParser: replay_end → heartbeat ─────────────────────────────
-  it("responseParser maps replay_end to heartbeat", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({ type: "replay_end" }),
-      );
-      expect(parsed).toBeTruthy();
-      expect(parsed.type).toBe("heartbeat");
-    }
-  });
-
-  // ── responseParser: rate_limited → null ────────────────────────────────
-  it("responseParser handles rate_limited payload", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          type: "rate_limited",
-          alternatives: [
-            {
-              provider_id: "anthropic",
-              provider_name: "Anthropic",
-              model_id: "claude-3",
-              model_name: "Claude 3",
-            },
-          ],
-        }),
-      );
-      expect(parsed).toBeNull();
-    }
-  });
-
-  // ── responseParser: completed with empty output fills trailing delta ───
-  it("responseParser fills empty output with trailing delta on completion", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      // First send some delta content to build up trailing text
-      capturedOptions.api.responseParser(
-        JSON.stringify({ object: "response.delta", delta: "partial text" }),
-      );
-      // Then complete with empty output — should fill from trailing
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          output: [],
-        }),
-      );
-      expect(parsed).toBeTruthy();
-      expect(parsed.output).toBeDefined();
-      expect(Array.isArray(parsed.output)).toBe(true);
-    }
-  });
-
-  // ── responseParser: model fallback events in stream ────────────────────
-  it("responseParser handles model fallback events before completion", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      // Send a fallback event
-      capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response.delta",
-          delta: "hello",
-          metadata: {
-            model_fallback: {
-              type: "model_fallback",
-              from_provider_id: "openai",
-              from_model_id: "gpt-4",
-              to_provider_id: "anthropic",
-              to_model_id: "claude-3",
-              reason_kind: "rate_limited",
-            },
-          },
-        }),
-      );
-      // Complete the response
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          output: [
-            {
-              type: "message",
-              role: "assistant",
-              content: [{ type: "text", text: "answer" }],
-            },
-          ],
-        }),
-      );
-      expect(parsed).toBeTruthy();
-      // Output should have fallback notice prepended
-      expect(Array.isArray(parsed.output)).toBe(true);
-      expect(parsed.output.length).toBeGreaterThanOrEqual(1);
-    }
-  });
-
-  // ── customFetch: no active model → shows model prompt ─────────────────
-  it("customFetch shows model prompt when no active model", async () => {
-    mockGetActiveModels.mockResolvedValueOnce({
-      active_llm: { provider_id: null, model: null },
-    });
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.fetch) {
-      const result = await capturedOptions.api.fetch({
-        input: [{ role: "user", content: "hello" }],
-        signal: undefined,
-      });
-      // Should return a buildModelError response
-      expect(result).toBeTruthy();
-    }
-  });
-
-  // ── customFetch: getActiveModels throws → shows model prompt ──────────
-  it("customFetch shows model prompt when getActiveModels throws", async () => {
-    mockGetActiveModels.mockRejectedValueOnce(new Error("network error"));
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.fetch) {
-      const result = await capturedOptions.api.fetch({
-        input: [{ role: "user", content: "hello" }],
-        signal: undefined,
-      });
-      expect(result).toBeTruthy();
     }
   });
 
@@ -2255,52 +1961,6 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  // ── replaceMediaURL → converts URL ─────────────────────────────────────
-  it("replaceMediaURL converts URL via toDisplayUrl", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.replaceMediaURL) {
-      const result = capturedOptions.api.replaceMediaURL(
-        "http://example.com/file.png",
-      );
-      expect(typeof result).toBe("string");
-    }
-  });
-
-  // ── actions list: copy onClick ─────────────────────────────────────────
-  it("actions list copies only the assistant text message", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    const copyAction = capturedOptions?.actions?.list?.[0];
-    expect(copyAction?.onClick).toBeTypeOf("function");
-
-    await copyAction.onClick({
-      data: {
-        output: [
-          {
-            type: "reasoning",
-            role: "assistant",
-            content: [{ type: "text", text: "private reasoning" }],
-          },
-          {
-            type: "message",
-            role: "assistant",
-            content: [{ type: "text", text: "copyable text" }],
-          },
-        ],
-      },
-    });
-    await waitFor(() => {
-      expect(mockCopyText).toHaveBeenCalledWith("copyable text");
-    });
-  });
-
   // ── actions list: timestamp render ─────────────────────────────────────
   it("actions list timestamp render returns element", async () => {
     renderWithProviders(<ChatPage />, {
@@ -2339,22 +1999,6 @@ describe("ChatPage coverage", () => {
       },
     });
     expect(mockCopyText).toHaveBeenCalledWith("user msg");
-  });
-
-  // ── requestActions: timestamp render ───────────────────────────────────
-  it("requestActions timestamp render returns element", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    const reqActions = capturedOptions?.requestActions?.list;
-    if (reqActions && reqActions.length > 0 && reqActions[0].render) {
-      const element = reqActions[0].render({
-        data: { created_at: 1700000000000 },
-      });
-      expect(element).toBeTruthy();
-    }
   });
 
   // ── SDK 1.2 API and immutable submission snapshot ─────────────────────
@@ -2568,7 +2212,7 @@ describe("ChatPage coverage", () => {
     );
   });
 
-  async function renderBusySdkComposer() {
+  async function renderBusySdkComposer(beforeUI?: React.ReactNode) {
     const chatId = "75590000-0000-4000-8000-000000000006";
     mockSdkInput.loading = true;
     mockGetChatStatus.mockResolvedValue({
@@ -2587,7 +2231,7 @@ describe("ChatPage coverage", () => {
       <AgentScopeRuntimeWebUI
         options={{
           ...capturedOptions,
-          sender: { ...capturedOptions.sender, allowSpeech: false },
+          sender: { ...capturedOptions.sender, beforeUI, allowSpeech: false },
           theme: {
             narrowMode: true,
             rightHeader: capturedOptions.theme.rightHeader,
@@ -2596,6 +2240,24 @@ describe("ChatPage coverage", () => {
       />,
     );
   }
+
+  it("commits a queue edit without submitting the independent draft", async () => {
+    const view = await renderBusySdkComposer(
+      <div data-sender-panel>
+        <textarea data-queue-editor aria-label="Edit pending" />
+      </div>,
+    );
+    const draft = view.container.querySelector(
+      "textarea:not([data-queue-editor])",
+    )!;
+    fireEvent.change(draft, { target: { value: "private draft" } });
+    const editor = view.getByLabelText("Edit pending");
+    editor.focus();
+    fireEvent.keyDown(editor, { key: "Enter", code: "Enter", ctrlKey: true });
+    expect(editor).not.toHaveFocus();
+    expect(mockQueueEnqueue).not.toHaveBeenCalled();
+    expect(draft).toHaveValue("private draft");
+  });
 
   it.each(["Enter", "Send"])(
     "submits busy %s using only the SDK's completed attachments",
@@ -2712,7 +2374,6 @@ describe("ChatPage coverage", () => {
       .useMessageQueueStore;
     vi.mocked(queueStore.getState).mockReturnValueOnce({
       ...queueStore.getState(),
-      currentSendingId: "other-chat-pending-acceptance",
     });
     const textarea = document.createElement("textarea");
     textarea.value = "new chat input";
@@ -2980,52 +2641,6 @@ describe("ChatPage coverage", () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  // ── customFetch: successful fetch with full request body ───────────────
-  it("customFetch sends correct request body and returns response", async () => {
-    const mockResponse = {
-      ok: true,
-      status: 200,
-      body: null,
-      json: () => Promise.resolve({}),
-    };
-    global.fetch = vi.fn().mockResolvedValue(mockResponse) as any;
-
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.fetch) {
-      const result = await capturedOptions.api.fetch({
-        input: [
-          {
-            role: "user",
-            content: [{ type: "text", text: "hello world" }],
-          },
-        ],
-        signal: undefined,
-      });
-      expect(result).toBeTruthy();
-      expect(fetch).toHaveBeenCalledWith(
-        expect.stringContaining("/console/chat"),
-        expect.objectContaining({
-          method: "POST",
-          body: expect.any(String),
-        }),
-      );
-      // Verify the body contains expected fields
-      const callArgs = (fetch as any).mock.calls.find(
-        (c: any) =>
-          c[0]?.includes?.("/console/chat") && c[1]?.method === "POST",
-      );
-      if (callArgs) {
-        const body = JSON.parse(callArgs[1].body);
-        expect(body.stream).toBe(true);
-        expect(body.input).toBeDefined();
-      }
-    }
-  });
-
   it("customFetch sends an attachment-only user turn", async () => {
     const mockResponse = {
       ok: true,
@@ -3148,82 +2763,6 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  // ── customFetch: with biz_params ───────────────────────────────────────
-  it("customFetch merges biz_params into request body", async () => {
-    const mockResponse = { ok: true, status: 200, body: null };
-    global.fetch = vi.fn().mockResolvedValue(mockResponse) as any;
-
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.fetch) {
-      await capturedOptions.api.fetch({
-        input: [{ role: "user", content: "test" }],
-        biz_params: { custom_field: "custom_value" },
-        signal: undefined,
-      });
-      const callArgs = (fetch as any).mock.calls.find(
-        (c: any) =>
-          c[0]?.includes?.("/console/chat") && c[1]?.method === "POST",
-      );
-      if (callArgs) {
-        const body = JSON.parse(callArgs[1].body);
-        expect(body.custom_field).toBe("custom_value");
-      }
-    }
-  });
-
-  // ── responseParser: completed with non-empty output (no trailing fill) ─
-  it("responseParser keeps canonical output when non-empty on completion", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          output: [
-            {
-              type: "message",
-              role: "assistant",
-              content: [{ type: "text", text: "full answer" }],
-            },
-          ],
-        }),
-      );
-      expect(parsed.output).toHaveLength(1);
-      expect(parsed.output[0].content[0].text).toBe("full answer");
-    }
-  });
-
-  // ── responseParser: completed with error and empty output ──────────────
-  it("responseParser uses error message when output is empty on completion", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          output: [],
-          error: { message: "something went wrong" },
-        }),
-      );
-      expect(parsed.output).toBeDefined();
-      // Should contain the error message
-      const textContent = parsed.output?.[0]?.content?.[0]?.text;
-      expect(textContent).toBe("something went wrong");
-    }
-  });
-
   // ── customFetch: non-ok response passthrough ────────────────────────────
   it("customFetch returns a non-ok response", async () => {
     const mockResponse = { ok: false, status: 500, body: null };
@@ -3241,40 +2780,6 @@ describe("ChatPage coverage", () => {
       });
       expect(result.ok).toBe(false);
     }
-  });
-
-  it("uses the host paste adapter without SDK draft conversion or truncation", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    expect(capturedOptions?.sender?.longTextUpload).toBe(false);
-    expect(capturedOptions?.sender?.maxLength).toBeUndefined();
-    expect(capturedOptions?.sender?.components?.input).toBe(LongTextPasteInput);
-  });
-
-  // ── sender placeholder ─────────────────────────────────────────────────
-  it("sender has placeholder text", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    expect(capturedOptions?.sender?.placeholder).toBeTruthy();
-    expect(typeof capturedOptions?.sender?.placeholder).toBe("string");
-  });
-
-  // ── sender suggestions ─────────────────────────────────────────────────
-  it("sender has suggestions array", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    expect(Array.isArray(capturedOptions?.sender?.suggestions)).toBe(true);
-    // Should have at least /new and /clear commands
-    expect(capturedOptions.sender.suggestions.length).toBeGreaterThanOrEqual(2);
   });
 
   // ── session config ─────────────────────────────────────────────────────
@@ -3320,17 +2825,6 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions?.session?.currentSessionId).toBe("first-send-chat");
   });
 
-  // ── welcome config ─────────────────────────────────────────────────────
-  it("welcome config has nick and avatar", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    expect(capturedOptions?.welcome?.nick).toBeTruthy();
-    expect(capturedOptions?.welcome?.avatar).toBeTruthy();
-  });
-
   // ── theme config ───────────────────────────────────────────────────────
   it("theme config has darkMode and rightHeader", async () => {
     renderWithProviders(<ChatPage />, {
@@ -3353,17 +2847,6 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions?.actions?.right).toBe(false);
   });
 
-  // ── customToolRenderConfig ─────────────────────────────────────────────
-  it("customToolRenderConfig is defined", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    expect(capturedOptions?.customToolRenderConfig).toBeTruthy();
-    expect(typeof capturedOptions.customToolRenderConfig).toBe("object");
-  });
-
   // ── request/response extension config ──────────────────────────────────
   it("uses the public request seam and keeps the custom response card", async () => {
     renderWithProviders(<ChatPage />, {
@@ -3378,73 +2861,6 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions?.request?.append).toEqual([]);
     expect(capturedOptions?.cards?.AgentScopeRuntimeResponseCard).toBeTruthy();
     expect(capturedOptions?.cards?.Audios).toBeTruthy();
-  });
-
-  // ── Whisper speech button renders when enabled ─────────────────────────
-  it("renders whisper button when transcription is enabled", async () => {
-    mockGetTranscriptionProviderType.mockResolvedValueOnce({
-      transcription_provider_type: "openai_whisper",
-    });
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-    // Whisper button should appear when enabled
-    await waitFor(() => {
-      expect(screen.getByTestId("whisper-btn")).toBeInTheDocument();
-    });
-  });
-
-  // ── /chat/new route creates fresh session ──────────────────────────────
-  it("/chat/new route renders with correct options", async () => {
-    renderWithProviders(<ChatPage />, { initialEntries: ["/chat/new"] });
-    await screen.findByTestId("chat-ui");
-    expect(capturedOptions).toBeTruthy();
-    expect(capturedOptions?.sender?.placeholder).toBeTruthy();
-  });
-
-  // ── root route redirects behavior ──────────────────────────────────────
-  it("root route renders chat page", async () => {
-    renderWithProviders(<ChatPage />, { initialEntries: ["/"] });
-    await screen.findByTestId("chat-ui");
-    expect(capturedOptions).toBeTruthy();
-  });
-
-  // ── responseParser: invalid JSON handling ──────────────────────────────
-  it("responseParser handles invalid JSON gracefully", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      // This should throw since JSON.parse will fail
-      expect(() => {
-        capturedOptions.api.responseParser("not valid json");
-      }).toThrow();
-    }
-  });
-
-  // ── model-switched event with maxInputLength ───────────────────────────
-  it("model-switched refreshes capabilities for the session model", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    // Dispatch model-switched with maxInputLength detail
-    act(() => {
-      window.dispatchEvent(
-        new CustomEvent("model-switched", {
-          detail: { maxInputLength: 65536 },
-        }),
-      );
-    });
-
-    // Capability refresh uses the session model, without rewriting history.
-    await waitFor(() => {
-      expect(mockGetActiveModels).toHaveBeenCalled();
-    });
   });
 
   it("opens a workspace file preview when a plugin requests it", async () => {
@@ -3475,123 +2891,6 @@ describe("ChatPage coverage", () => {
         trigger: null,
       },
     );
-  });
-
-  // ── responseParser: duplicate fallback events are deduplicated ─────────
-  it("responseParser deduplicates identical fallback events", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const fallbackPayload = {
-        object: "response.delta",
-        delta: "text",
-        metadata: {
-          model_fallback: {
-            type: "model_fallback",
-            from_provider_id: "openai",
-            from_model_id: "gpt-4",
-            to_provider_id: "anthropic",
-            to_model_id: "claude-3",
-            reason_kind: "rate_limited",
-          },
-        },
-      };
-      // Send same fallback twice — should be deduplicated
-      capturedOptions.api.responseParser(JSON.stringify(fallbackPayload));
-      capturedOptions.api.responseParser(JSON.stringify(fallbackPayload));
-      // Complete
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          output: [
-            {
-              type: "message",
-              role: "assistant",
-              content: [{ type: "text", text: "answer" }],
-            },
-          ],
-        }),
-      );
-      expect(parsed).toBeTruthy();
-      // Output should have at least the original content
-      expect(Array.isArray(parsed.output)).toBe(true);
-      expect(parsed.output.length).toBeGreaterThanOrEqual(1);
-    }
-  });
-
-  // ── Trigger rate limit banner via responseParser ───────────────────────
-  it("renders rate limit banner when rate_limited payload received", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      // Send rate_limited payload to set rateLimitAlternatives
-      capturedOptions.api.responseParser(
-        JSON.stringify({
-          type: "rate_limited",
-          alternatives: [
-            {
-              provider_id: "anthropic",
-              provider_name: "Anthropic",
-              model_id: "claude-3",
-              model_name: "Claude 3",
-            },
-            {
-              provider_id: "google",
-              provider_name: "Google",
-              model_id: "gemini-pro",
-              model_name: "Gemini Pro",
-            },
-          ],
-        }),
-      );
-      // Component should re-render with rate limit banner
-      await waitFor(() => {
-        expect(capturedOptions).toBeTruthy();
-      });
-    }
-  });
-
-  // ── Trigger model prompt modal via customFetch ─────────────────────────
-  it("renders model prompt modal when no active model", async () => {
-    mockGetActiveModels.mockResolvedValueOnce({
-      active_llm: { provider_id: null, model: null },
-    });
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.fetch) {
-      await capturedOptions.api.fetch({
-        input: [{ role: "user", content: "hello" }],
-        signal: undefined,
-      });
-      // Component should re-render with model prompt modal
-      await waitFor(() => {
-        expect(capturedOptions).toBeTruthy();
-      });
-    }
-  });
-
-  // ── Cancel callback with no resolved chat ID ───────────────────────────
-  it("cancel callback rejects missing chat ID for SDK cleanup", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.cancel) {
-      await expect(
-        capturedOptions.api.cancel({ session_id: "" }),
-      ).rejects.toThrow("Missing chat identity for cancellation");
-    }
   });
 
   // ── Reconnect callback with signal ─────────────────────────────────────
@@ -3965,69 +3264,6 @@ describe("ChatPage coverage", () => {
       localStorage.getItem(getDraftStorageKey("default", "1710000000000-ab12")),
     ).toBeNull();
     localStorage.clear();
-  });
-
-  // ── customFetch with session in input ──────────────────────────────────
-  it("customFetch extracts session from input", async () => {
-    const mockResponse = { ok: true, status: 200, body: null };
-    global.fetch = vi.fn().mockResolvedValue(mockResponse) as any;
-
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.fetch) {
-      const result = await capturedOptions.api.fetch({
-        input: [
-          {
-            role: "user",
-            content: "test",
-            session: { session_id: "custom-session", user_id: "custom-user" },
-          },
-        ],
-        signal: undefined,
-      });
-      expect(result).toBeTruthy();
-      const callArgs = (fetch as any).mock.calls.find(
-        (c: any) =>
-          c[0]?.includes?.("/console/chat") && c[1]?.method === "POST",
-      );
-      if (callArgs) {
-        const body = JSON.parse(callArgs[1].body);
-        expect(body.session_id).toBeDefined();
-      }
-    }
-  });
-
-  // ── responseParser with non-object payload ─────────────────────────────
-  it("responseParser handles non-object payload gracefully", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      // Send a string payload (not an object); should not crash
-      expect(() =>
-        capturedOptions.api.responseParser(JSON.stringify("just a string")),
-      ).not.toThrow();
-    }
-  });
-
-  // ── responseParser with null payload ───────────────────────────────────
-  it("responseParser handles null-like payload", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      // null payload causes parseModelFallbackEvents to throw (accessing .metadata on null)
-      expect(() => {
-        capturedOptions.api.responseParser(JSON.stringify(null));
-      }).toThrow();
-    }
   });
 
   it("reports a preview URL and completion when attaching a document", async () => {

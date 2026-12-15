@@ -661,8 +661,11 @@ def _chat_workspace(*, agent_id: str = "agent-x", status: str = "idle"):
     return SimpleNamespace(
         agent_id=agent_id,
         sessions=SimpleNamespace(
-            get_status=AsyncMock(return_value=status),
-            active_run=lambda _: None,
+            active_run=lambda _: (
+                SimpleNamespace(run_id="run-a", used_route=False)
+                if status == "running"
+                else None
+            ),
         ),
         backend_runtime=SimpleNamespace(hydrate_session=AsyncMock()),
     )
@@ -704,7 +707,7 @@ async def test_get_chat_projects_context_messages(chat_config_loader) -> None:
         "u",
         "console",
     )
-    assert history.status == "running"
+    assert (history.status, history.run_id) == ("running", "run-a")
     assert len(history.messages) == 1
     assert history.messages[0].role.value == "user"
     chat_config_loader.assert_awaited_once_with(workspace.agent_id)

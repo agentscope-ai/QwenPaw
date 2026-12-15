@@ -444,11 +444,6 @@ async def _ask_user_approval(
 
     svc = get_approval_service()
     tool_call_id = str(ctx.get("tool_call_id") or "")
-    if session_id and tool_call_id:
-        await svc.cancel_stale_pending_for_tool_call(
-            session_id,
-            tool_call_id,
-        )
 
     pending = await svc.create_pending(
         session_id=session_id,
@@ -484,13 +479,10 @@ async def _ask_user_approval(
     )
 
     try:
-        decision = await svc.wait_for_approval(
-            pending,
-            TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS,
-        )
+        decision = await svc.wait_for_owned_approval(pending)
     except Exception as exc:
         logger.error(
-            "GuardedFunctionTool: wait_for_approval crashed (%s); denying",
+            "GuardedFunctionTool: approval wait failed (%s); denying",
             exc,
             exc_info=True,
         )

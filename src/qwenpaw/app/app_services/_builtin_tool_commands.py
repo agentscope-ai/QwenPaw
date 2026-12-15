@@ -27,8 +27,10 @@ async def _handle_tools(
     from agentscope.message import Msg
     from agentscope.message._block import TextBlock
 
-    root_sid = ctx.root_session_id or ctx.session_id
-    active = coordinator.list_entries(session_id=root_sid)
+    active = coordinator.list_entries(
+        session_id=ctx.root_session_id or ctx.session_id,
+        agent_id=ctx.root_agent_id or ctx.agent_id,
+    )
     if not active:
         text = "No active tool calls."
     else:
@@ -84,6 +86,7 @@ async def _handle_tool_bg(
     ok = await coordinator.request_offload(
         call_id,
         session_id=ctx.root_session_id or ctx.session_id,
+        agent_id=ctx.root_agent_id or ctx.agent_id,
         run_id=run[0] if run else None,
         reason=OffloadReason.USER,
     )
@@ -126,6 +129,7 @@ async def _handle_tool_cancel(
     ok = await coordinator.cancel(
         call_id,
         session_id=ctx.root_session_id or ctx.session_id,
+        agent_id=ctx.root_agent_id or ctx.agent_id,
         run_id=run[0] if run else None,
         reason=CancelReason.USER,
     )

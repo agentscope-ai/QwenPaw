@@ -386,10 +386,12 @@ export function stopBackgroundWatchersNotInSession(
  */
 export async function hydrateBackgroundTasksForSession(
   backendSessionId: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!backendSessionId) return;
   try {
     const { items } = await toolCallsApi.list(backendSessionId);
+    if (signal?.aborted) return;
     for (const item of items) {
       if (item.status !== "offloaded") continue;
       const elapsedMs = Math.max(0, Math.round((item.elapsed || 0) * 1000));

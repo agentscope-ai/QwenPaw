@@ -139,9 +139,7 @@ vi.mock("./MessageQueuePanel", async () => {
       h.queuePanelProps.push(props);
       return React.createElement("div", {
         "data-testid": "queue-panel",
-        "data-run-state": String(props.runState),
         "data-item-count": String((props.items as unknown[]).length),
-        "data-embedded": String(props.embedded),
       });
     },
   };
@@ -162,7 +160,6 @@ function task(over: Record<string, unknown> = {}) {
     status: "running",
     liveOutput: "",
     result: null,
-    hintVisible: false,
     ...over,
   };
 }
@@ -584,9 +581,8 @@ describe("ChatSenderTabsPanel prop forwarding", () => {
     h.runState = "paused";
     renderPanel();
     const panel = screen.getByTestId("queue-panel");
-    expect(panel.dataset.runState).toBe("paused");
+    expect(screen.queryByText("Paused")).not.toBeNull();
     expect(panel.dataset.itemCount).toBe("2");
-    expect(panel.dataset.embedded).toBe("true");
     const last = h.queuePanelProps[h.queuePanelProps.length - 1];
     expect(last.items).toBe(items);
   });

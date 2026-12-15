@@ -295,13 +295,11 @@ def _chat() -> ChatSpec:
 
 
 def _workspace(store) -> SimpleNamespace:
-    tracker = SessionRegistry()
-    tracker.get_status = AsyncMock(return_value="running")
     return SimpleNamespace(
         agent_id="test-transcript-api",
         transcript_store=store,
         config=SimpleNamespace(backend="qwenpaw"),
-        sessions=tracker,
+        sessions=SessionRegistry(),
     )
 
 

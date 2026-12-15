@@ -17,6 +17,7 @@ Emissions:
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 import logging
 from typing import Any
 
@@ -142,21 +143,18 @@ def patch_agent_runner() -> None:
         schedule_emit_pet_event("query.running", text="Thinking", **meta)
 
         try:
-            async for envelope in _ORIGINAL_STREAM_QUERY(
-                self,
-                request,
-                *args,
-                **kwargs,
-            ):
-                event, text = _classify_event(envelope, seen_first_text)
-                if event == "query.first_token":
-                    seen_first_text = True
+            stream = _ORIGINAL_STREAM_QUERY(self, request, *args, **kwargs)
+            async with aclosing(stream):
+                async for envelope in stream:
+                    event, text = _classify_event(envelope, seen_first_text)
+                    if event == "query.first_token":
+                        seen_first_text = True
 
-                if event and event != last_event:
-                    schedule_emit_pet_event(event, text=text, **meta)
-                    last_event = event
+                    if event and event != last_event:
+                        schedule_emit_pet_event(event, text=text, **meta)
+                        last_event = event
 
-                yield envelope
+                    yield envelope
 
             await asyncio.to_thread(
                 emit_pet_event,
@@ -165,7 +163,7 @@ def patch_agent_runner() -> None:
                 **meta,
             )
 
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
             schedule_emit_pet_event(
                 "query.cancelled",
                 text="Interrupted",

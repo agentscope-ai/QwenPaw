@@ -294,6 +294,7 @@ class ChatHistory(BaseModel):
         default="idle",
         description="Conversation status: idle or running",
     )
+    run_id: str | None = None
     steer_scope: Optional[str] = None
     steer: dict | None = None
     turn_fork_capabilities: dict[str, bool] = Field(default_factory=dict)

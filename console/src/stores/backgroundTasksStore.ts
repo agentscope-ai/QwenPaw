@@ -26,36 +26,25 @@ export interface BackgroundTask extends BackgroundTaskRef {
   liveOutput: string;
   /** Final result text after completion. */
   result: string | null;
-  /** Show purple system-hint strip in the panel. */
-  hintVisible: boolean;
 }
 
 interface BackgroundTasksState {
   tasks: BackgroundTask[];
   addTask: (
-    task: Omit<
-      BackgroundTask,
-      "status" | "liveOutput" | "result" | "hintVisible" | "endTime"
-    >,
+    task: Omit<BackgroundTask, "status" | "liveOutput" | "result" | "endTime">,
   ) => void;
   updateTask: (
     taskKey: string,
     updates: Partial<
       Pick<
         BackgroundTask,
-        | "status"
-        | "liveOutput"
-        | "result"
-        | "hintVisible"
-        | "toolName"
-        | "endTime"
+        "status" | "liveOutput" | "result" | "toolName" | "endTime"
       >
     >,
   ) => void;
   appendLiveOutput: (taskKey: string, chunk: string) => void;
   removeTask: (taskKey: string) => void;
   removeTasks: (taskKeys: string[]) => void;
-  dismissHint: (taskKey: string) => void;
 }
 
 const OUTPUT_MAX = 80_000;
@@ -86,7 +75,6 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>((set) => ({
             endTime: null,
             liveOutput: "",
             result: null,
-            hintVisible: false,
           },
         ],
       };
@@ -131,13 +119,6 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>((set) => ({
         tasks: state.tasks.filter((t) => !drop.has(backgroundTaskKey(t))),
       };
     }),
-
-  dismissHint: (taskKey) =>
-    set((state) => ({
-      tasks: state.tasks.map((t) =>
-        backgroundTaskKey(t) === taskKey ? { ...t, hintVisible: false } : t,
-      ),
-    })),
 }));
 
 export function selectTasksForSession(

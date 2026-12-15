@@ -1846,6 +1846,49 @@ async def test_approved_uids_replay_once_and_restart_does_not_repeat(
     assert handled == [101, 102]
 
 
+async def test_approved_replay_stops_after_possible_side_effect(
+    tmp_path,
+    recorder,
+):
+    from qwenpaw.schemas import AgentResponse
+
+    service, workspace = _service(tmp_path, mode="rules_only")
+    store = service._mail_acl_store
+    store.add_pending(
+        "test-agent",
+        "alice@example.com",
+        subject="once",
+        uid=101,
+    )
+    store.approve_many("test-agent", [("alice@example.com", "")])
+    calls = []
+
+    async def partial(_req):
+        calls.append("sent")
+        yield Message(
+            type="function_call_output",
+            role="assistant",
+            status="completed",
+            content=[
+                {"type": "data", "data": {"name": "send", "output": "ok"}},
+            ],
+        )
+        yield AgentResponse(
+            object="response",
+            status="failed",
+            error={"message": "offline"},
+        )
+
+    workspace.stream_query = partial
+    service._loop = asyncio.get_running_loop()
+    assert service.schedule_approved_replay()
+    await asyncio.wait_for(service._approved_replay_task, timeout=2)
+    assert calls == ["sent"]
+    assert recorder.events[-1]["status"] == "error"
+    assert recorder.events[-1]["payload"]["delivery_status"] == "needs_review"
+    assert not store.get_approved_replay("test-agent")
+
+
 async def test_failed_approved_replay_retries_until_success(tmp_path):
     service, _ = _service(tmp_path, mode="rules_only")
     store = service._mail_acl_store
@@ -2926,10 +2969,19 @@ async def test_auto_handled_body_falls_back_to_tool_result(
             ],
         },
         _tool_result_msg("t1", "first result"),
-        _tool_result_msg("t1", "last result"),
+        {
+            "role": "assistant",
+            "type": "plugin_call_output",
+            "content": [
+                {
+                    "type": "data",
+                    "data": {"call_id": "t1", "output": '[{"uid":1024}]'},
+                },
+            ],
+        },
     ]
     await _run_pipeline(service, FakeImapConn())
-    assert recorder.events[1]["body"] == "last result"
+    assert recorder.events[1]["body"] == '[{"uid":1024}]'
 
 
 async def test_auto_handled_body_falls_back_hardcoded(

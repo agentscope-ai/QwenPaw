@@ -11,6 +11,7 @@ import math
 import re
 import time
 import uuid
+from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Literal, Optional, Union
@@ -62,8 +63,6 @@ from ..approvals.display import approval_display_fields
 from ..chats.models import ChatUpdate
 from ..chats.resolver import is_app_owned_chat
 from ..chats.title_generator import generate_and_update_title
-from ..replay_snapshot import ReplayPrefix
-from ..sessions.events import REPLAY_END_SSE
 from ..notification_store import snapshot as notification_snapshot
 from ..utils import check_upload_size
 
@@ -396,20 +395,6 @@ def _is_reconnect_request(request_data: Union[AgentRequest, dict]) -> bool:
     return getattr(request_data, "reconnect", None) is True
 
 
-async def _attach_reconnect(
-    sessions: Any,
-    chat_id: str,
-    expected_run_id: str | None = None,
-) -> tuple[list[str] | ReplayPrefix, asyncio.Queue | None]:
-    """Attach with standard envelope events, including durable replay."""
-    attached = await sessions.attach_materialized(chat_id, expected_run_id)
-    if attached is None:
-        return [], None
-    replay_prefix, queue = attached
-    replay_prefix.append(REPLAY_END_SSE)
-    return replay_prefix, queue
-
-
 def _chat_registration_fields(native_payload: dict[str, Any]) -> dict:
     """Return first-class subagent fields from an internal request."""
     request_context = native_payload["meta"].get("request_context")
@@ -449,6 +434,11 @@ def _empty_sse_response() -> StreamingResponse:
 
 
 def _raise_chat_start_error(receipt: InputReceipt) -> None:
+    if (
+        receipt.disposition != "rejected"
+        or receipt.reason == "idempotency_conflict"
+    ):
+        raise HTTPException(status_code=409, detail="Input ID already used")
     if receipt.reason == "capacity":
         raise HTTPException(
             status_code=503,
@@ -534,13 +524,38 @@ async def post_console_chat(
     name, first_text = _extract_placeholder_name(
         native_payload["content_parts"],
     )
-    chat = await workspace.chat_manager.get_or_create_chat(
-        session_id,
-        native_payload["sender_id"],
-        native_payload["channel_id"],
-        name=name,
-        **_chat_registration_fields(native_payload),
+    manager = workspace.chat_manager
+    expected_chat_id = (
+        request_data.get("expected_chat_id")
+        if isinstance(request_data, dict)
+        else getattr(request_data, "expected_chat_id", None)
     )
+    sender, channel = native_payload["sender_id"], native_payload["channel_id"]
+    if expected_chat_id:
+        chat = await manager.get_chat(expected_chat_id)
+        if chat is None or (chat.session_id, chat.user_id, chat.channel) != (
+            session_id,
+            sender,
+            channel,
+        ):
+            raise HTTPException(status_code=404, detail="Chat not found")
+    elif is_reconnect:
+        chat_id = await manager.get_chat_id_by_session(
+            session_id,
+            channel,
+            sender,
+        )
+        chat = await manager.get_chat(chat_id) if chat_id else None
+        if chat is None:
+            return _empty_sse_response()
+    else:
+        chat = await manager.get_or_create_chat(
+            session_id,
+            sender,
+            channel,
+            name=name,
+            **_chat_registration_fields(native_payload),
+        )
     sessions = workspace.sessions
     response_headers = {
         "Cache-Control": "no-cache",
@@ -548,20 +563,16 @@ async def post_console_chat(
         "X-Accel-Buffering": "no",
     }
 
-    replay_prefix: list[str] | ReplayPrefix = []
+    replay_prefix = None
     if is_reconnect:
         run = sessions.active_run(chat.id)
-        replay_prefix, queue = await _attach_reconnect(
-            sessions,
+        attached = await sessions.attach_materialized(
             chat.id,
             request.query_params.get("expected_run_id"),
         )
-        if queue is None:
-            # The run finished (or never existed): reply with an
-            # immediately-terminated SSE stream so the client's reader
-            # completes normally and falls back to the persisted
-            # history. Returning a JSON null here left the chat blank.
+        if attached is None:
             return _empty_sse_response()
+        replay_prefix, queue = attached
         if run is not None:
             response_headers["X-QwenPaw-Run-Id"] = run.run_id
     else:
@@ -609,6 +620,8 @@ async def post_console_chat(
                 )
         envelope = SessionInput.from_request(chat.id, agent_request)
         if isinstance(message_id, str) and message_id:
+            # A browser may retry an unconfirmed submission on either endpoint.
+            envelope.input_id = message_id
             envelope.correlation_id = message_id
         receipt, queue = await receive_channel(
             workspace,
@@ -647,34 +660,22 @@ async def post_console_chat(
 
     relay_run = request.headers.get("X-QwenPaw-Relay-Run")
     if relay_run:
-        active = await sessions.snapshot_active_tasks()
-        request.app.state.relay_runs.track(relay_run, active.get(chat.id))
+        # A successor may have started while the snapshot was materialized.
+        active = sessions.active_run(chat.id)
+        task = (
+            active.task if active and active.events is queue.stream else None
+        )
+        request.app.state.relay_runs.track(relay_run, task)
 
     async def event_generator() -> AsyncGenerator[str, None]:
-        # Hold iterator so finally can aclose(); guarantees stream_from_queue's
-        # finally (detach_subscriber) on client abort / generator teardown.
-        stream_it = sessions.stream_from_queue(
-            queue,
-            chat.id,
-            recover_overflow=True,
-        )
+        events = queue.events(replay_prefix, recover_overflow=True)
         try:
-            try:
-                if hasattr(replay_prefix, "__aiter__"):
-                    async for event_data in replay_prefix:
-                        yield event_data
-                else:
-                    for event_data in replay_prefix:
-                        yield event_data
-                async for event_data in stream_it:
+            async with aclosing(events):
+                async for event_data in events:
                     yield event_data
-            except Exception as e:
-                logger.exception("Console chat stream error")
-                yield f"data: {json.dumps({'error': str(e)})}\n\n"
-        finally:
-            await stream_it.aclose()
-            # Prefix reads can fail before stream_it starts its own finally.
-            await sessions.detach_subscriber(chat.id, queue)
+        except Exception as e:
+            logger.exception("Console chat stream error")
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
 
     return StreamingResponse(
         event_generator(),
@@ -887,6 +888,7 @@ async def resume_console_queue(
     request: Request,
     scope: Literal["queue", "next", "input"] = "queue",
     expected_ids: list[str] | None = None,
+    expected_run_id: str | None = None,
 ):
     """Resume all paused inputs (queue), resume one in order (next), or
     interrupt the current reply to send the selected input now (input).
@@ -894,6 +896,10 @@ async def resume_console_queue(
     workspace, chat = await _get_console_input_chat(request, chat_id)
     if not await workspace_accepts_input(workspace):
         raise HTTPException(status_code=503, detail="Workspace unavailable")
+    sessions = workspace.sessions
+    if scope == "input" and expected_run_id is None:
+        active = sessions.active_run(chat.id)
+        expected_run_id = active.run_id if active else ""
     channel = await workspace.channel_manager.get_channel("console")
     if channel is None:
         raise HTTPException(
@@ -904,7 +910,6 @@ async def resume_console_queue(
     def prepare(envelope, payload):
         return prepare_channel_run(workspace, channel, envelope, payload)
 
-    sessions = workspace.sessions
     if scope != "input":
         receipt, reason = sessions.resume_console_queue(
             chat,
@@ -925,6 +930,7 @@ async def resume_console_queue(
                 workspace,
                 chat.session_id,
             ),
+            expected_run_id=expected_run_id,
         )
     if reason:
         status = {
@@ -967,10 +973,22 @@ async def post_console_chat_stop(
     if chat_manager:
         chat = await chat_manager.get_chat(chat_id)
         if chat is None:
-            candidate = await chat_manager.get_chat_id_by_session(
-                session_id=chat_id,
-                channel="console",
-            )
+            if (
+                expected_run_id is not None
+                or expected_client_message_id is not None
+            ):
+                candidate = workspace.sessions.console_control_target(
+                    chat_id,
+                    expected_run_id,
+                    expected_client_message_id,
+                )
+                if not candidate:
+                    return {"stopped": False}
+            else:
+                candidate = await chat_manager.get_chat_id_by_session(
+                    session_id=chat_id,
+                    channel="console",
+                )
             if candidate:
                 resolved_chat_id = candidate
                 chat = await chat_manager.get_chat(candidate)

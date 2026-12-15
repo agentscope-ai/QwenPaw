@@ -333,6 +333,27 @@ def test_persist_new_records_seq_and_headline_leaf(store: HistoryStore):
     assert a.id in mgr._seq_by_id
 
 
+def test_reply_segments_survive_split_and_checkpoint(store):
+    mgr = make_manager(store)
+    first = assistant("before")
+    last = assistant("after")
+    last.id = first.id
+    agent = FakeAgent([first, assistant("notification"), last])
+    mgr._persist_new(agent)
+    restored = make_manager(store)
+    restored.load_state(mgr.to_dict())
+    tail = [msg.model_copy(deep=True) for msg in agent.state.context]
+    restored._persist_new(FakeAgent(tail))
+    assert (
+        restored._restore_full_tail_messages(agent, tail)
+        == agent.state.context
+    )
+    rows = store._conn.execute(
+        "SELECT content FROM conversation_history ORDER BY seq",
+    )
+    assert [row[0] for row in rows] == ["before", "notification", "after"]
+
+
 def test_persist_new_refreshes_late_tool_call_metadata(store: HistoryStore):
     """A streamed assistant row must gain metadata when its tool call lands."""
     mgr = make_manager(store)

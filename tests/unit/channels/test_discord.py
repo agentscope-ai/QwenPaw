@@ -120,7 +120,8 @@ async def test_native_dm_group_and_thread_keep_exact_reply_channel(
     driver, peer, identity, client, _ = discord
     event, channel = await receive(discord, kind)
     assert event["content_parts"] == [{"type": "text", "text": "hello"}]
-    assert event["acl_sender_id"] == "42" and event["sender_id"] == "Human"
+    assert event["acl_sender_id"] == event["sender_id"] == "42"
+    assert event["sender_name"] == "Human"
     assert event["conversation"]["type"] == ("dm" if kind == "dm" else "group")
     assert event["conversation"]["id"] == str(channel.id)
     assert event["conversation"]["thread_id"] == (

@@ -477,14 +477,22 @@ describe("bound session history owner epochs", () => {
 
     sessionApi.setActiveAgent("B");
     sessionApi.setActiveAgent("A");
-    history.mockResolvedValue({ messages: [], status: "running" });
+    history.mockResolvedValue({
+      messages: [],
+      status: "running",
+      run_id: "run-a",
+    });
     const currentObserver = vi.fn();
     const currentAdapter = createSdkSessionAdapter(
       sessionApi.bindToOwner(),
       currentObserver,
     );
     const current = await currentAdapter.api.getSession(chatId);
-    expect(current).toMatchObject({ id: chatId, generating: true });
+    expect(current).toMatchObject({
+      id: chatId,
+      generating: true,
+      runId: "run-a",
+    });
     expect(currentAdapter.isReady(chatId)).toBe(true);
     expect(currentObserver).toHaveBeenCalledExactlyOnceWith(chatId, current);
 

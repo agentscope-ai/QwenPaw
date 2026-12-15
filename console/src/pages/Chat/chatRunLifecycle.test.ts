@@ -19,6 +19,7 @@ import {
   recoverSendingQueueHead,
   waitForChatStatusIdle,
   refreshHostInputs,
+  restoreHostQueue,
   resumeChatQueue,
 } from "./chatRunLifecycle";
 import {
@@ -56,7 +57,6 @@ beforeEach(() => {
   useMessageQueueStore.setState({
     queues: {},
     runStates: {},
-    currentSendingId: null,
   });
   vi.mocked(request).mockReset();
 });
@@ -357,12 +357,14 @@ describe("background queue transport handoff", () => {
     await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledTimes(2));
     expect(
       fetchFixture.mock.calls.map(([, init]) => {
-        const { session_id, input } = JSON.parse(String(init?.body));
-        return [session_id, input[0].content[0].text];
+        const { expected_chat_id, session_id, input } = JSON.parse(
+          String(init?.body),
+        );
+        return [expected_chat_id, session_id, input[0].content[0].text];
       }),
     ).toEqual([
-      ["runtime-a", "first"],
-      ["runtime-a", "second"],
+      [key, "runtime-a", "first"],
+      [key, "runtime-a", "second"],
     ]);
     await expectReleased();
     expect(useMessageQueueStore.getState().getQueue(key)).toEqual([]);
@@ -718,3 +720,44 @@ describe("persisted sending recovery", () => {
     );
   });
 });
+
+it.each(["paused", "pending"] as const)(
+  "reconciles a missing receipt with a %s host input before retry",
+  async (status) => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "follow-up",
+      hostInput: "submitting",
+      agentId: "agent-a",
+      backendSessionId: "s",
+    })!;
+    const serverRow = {
+      input_id: item.clientMessageId,
+      status,
+      text: item.text,
+      received_at: new Date().toISOString(),
+      attachments: [],
+    };
+    vi.mocked(request).mockImplementation(async (path) => {
+      if (path.endsWith("/receipts")) return [null];
+      if (path.endsWith("/queue/" + key)) return [serverRow];
+      if (path.includes("/resume"))
+        return { status: "claimed", disposition: "started" };
+      return { status: "idle", messages: [] };
+    });
+    await refreshHostInputs(key, undefined, "agent-a", key, [item], "failed");
+    expect(store.getRunState(key)).toBe("error");
+    await restoreHostQueue(key, "agent-a", key);
+    expect(store.getQueue(key)).toMatchObject([
+      { id: item.id, hostInput: status },
+    ]);
+    expect(store.getRunState(key)).toBe(
+      status === "paused" ? "paused" : "idle",
+    );
+    if (status === "pending") return;
+    await resumeChatQueue(key, key, "agent-a", "failed");
+    expect(store.getQueue(key)).toMatchObject([
+      { id: item.id, hostInput: "claimed" },
+    ]);
+  },
+);

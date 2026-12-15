@@ -33,11 +33,23 @@ from .steering_history import authored_corrections, restore_authored_correction
 logger = logging.getLogger(__name__)
 
 
+async def _authorization_error(authorize):
+    """Recheck a revocable grant before consuming the input."""
+    if authorize is None:
+        return None
+    try:
+        return None if await authorize() else "authorization_changed"
+    except Exception:
+        logger.exception("Could not authorize run input")
+        return "authorization_unavailable"
+
+
 @dataclass
 class PendingInput:
     messages: list[Message]
     receipt: InputReceipt
     on_settled: Callable[[], None] | None
+    authorize: Callable[[], Awaitable[bool]] | None = None
 
     def settle(self, status, reason=None):
         self.receipt.status = status
@@ -157,6 +169,7 @@ class RunInbox(SteeringSource):
 
     def __init__(self, recorder=None):
         self.recorder = recorder
+        self.has_follow_up: Callable[[], bool] | None = None
         self.scope = ""
         self.lock = asyncio.Lock()
         self.agent = None
@@ -178,6 +191,7 @@ class RunInbox(SteeringSource):
         receipt: InputReceipt,
         run_id,
         on_settled=None,
+        authorize=None,
     ):
         """Hold an admitted user input until the SDK claims it."""
         if self.closed:
@@ -213,6 +227,7 @@ class RunInbox(SteeringSource):
             ],
             receipt,
             on_settled,
+            authorize,
         )
 
     def offer_notice(self, envelope, receipt, run_id, authorize):
@@ -249,13 +264,7 @@ class RunInbox(SteeringSource):
             return []
         authorized = []
         for key, notice in tuple(self._notices.items()):
-            try:
-                allowed = await notice.authorize()
-            except Exception:
-                logger.exception("Could not authorize external notice")
-                reason = "authorization_unavailable"
-            else:
-                reason = None if allowed else "authorization_changed"
+            reason = await _authorization_error(notice.authorize)
             if self.closed:
                 return []
             if reason:
@@ -281,6 +290,7 @@ class RunInbox(SteeringSource):
                 entry.receipt.status = "pending"
         self.pending.clear()
         self._notices.clear()
+        self.has_follow_up = None
         self.agent = None
         self.envelope = None
 
@@ -372,15 +382,37 @@ class RunInbox(SteeringSource):
             batch = list(self.pending.items())
             for _, entry in batch:
                 entry.receipt.status = "claimed"
-        inputs = []
+        prepared = []
         for item_id, entry in batch:
+            # Check before opening attachments. A slow read can outlive the
+            # grant of any input in this batch, including earlier text.
+            if any(
+                part.type != "text"
+                for m in entry.messages
+                for part in m.content
+            ):
+                reason = await _authorization_error(entry.authorize)
+                if self.closed:
+                    return []
+                if reason:
+                    await self._reject_input(item_id, reason)
+                    continue
             try:
                 messages = await _context_messages(entry.messages, self.agent)
             except (ValueError, OSError):
                 await self._reject_input(item_id, "unsupported_content")
             else:
-                inputs.append(SteeringInput(item_id, messages))
-        return inputs if not self.closed else []
+                prepared.append((entry, SteeringInput(item_id, messages)))
+        inputs = []
+        for entry, item in prepared:
+            reason = await _authorization_error(entry.authorize)
+            if self.closed:
+                return []
+            if reason:
+                await self._reject_input(item.id, reason)
+            else:
+                inputs.append(item)
+        return inputs
 
     async def acknowledge(self, session_id, reply_id, inputs):
         """Commit the authored transcript once the SDK has appended the hints."""

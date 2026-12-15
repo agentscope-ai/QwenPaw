@@ -520,8 +520,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 *identity,
             ):
                 return False
-            manager = self.chat_manager
-            return manager is None or await manager.can_start_session(identity)
+            return True
 
         guard = self.sessions.session_execution(
             identity,

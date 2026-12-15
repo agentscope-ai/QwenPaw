@@ -104,8 +104,13 @@ class CancelCleanupHook(LifecycleHook):
             from ...app.approvals import get_approval_service
 
             svc = get_approval_service()
-            await svc.cancel_all_pending_by_root_session(
+            await svc.cancel_pending_for_owner(
                 ctx.root_session_id or ctx.session_id,
+                ctx.root_agent_id or ctx.agent_id,
+                session_id=ctx.session_id,
+                run_id=getattr(ctx.request, "_run_id", None),
+                user_id=getattr(ctx.request, "user_id", None),
+                channel=getattr(ctx.request, "channel", None),
             )
         except Exception:
             logger.debug(

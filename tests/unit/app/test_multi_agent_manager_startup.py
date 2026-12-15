@@ -532,10 +532,7 @@ async def test_reload_keeps_sessions_for_active_stream_reconnect(
     release.set()
     assert await reconnect_queue.get() == "data: live\n\n"
     assert await reconnect_queue.get() is None
-    async for _ in old_workspace.sessions.stream_from_queue(
-        original_queue,
-        "chat-1",
-    ):
+    async for _ in original_queue.events():
         pass
     await asyncio.wait_for(
         asyncio.gather(*cleanup_tasks),
