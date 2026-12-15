@@ -1315,25 +1315,15 @@ class MultiAgentManager:
         agent_id: str,
         cm: Any,
     ) -> None:
-        """Preserve original drain deadlines before cancelling for reload."""
+        """Preserve the original deadlines of tasks still waiting to drain."""
         snapshot_fn = getattr(cm, "snapshot_pending_config_deadlines", None)
-        if callable(snapshot_fn):
-            deadlines = snapshot_fn()
-            if deadlines:
-                bucket = self._preserved_channel_deadlines.setdefault(
-                    agent_id,
-                    {},
-                )
-                for key, deadline in deadlines.items():
-                    existing = bucket.get(key)
-                    bucket[key] = (
-                        deadline
-                        if existing is None
-                        else min(existing, deadline)
-                    )
-        cancel_fn = getattr(cm, "cancel_pending_config_applies", None)
-        if callable(cancel_fn):
-            await cancel_fn()
+        deadlines = snapshot_fn() if callable(snapshot_fn) else {}
+        if not deadlines:
+            return
+        bucket = self._preserved_channel_deadlines.setdefault(agent_id, {})
+        for key, deadline in deadlines.items():
+            bucket[key] = min(bucket.get(key, deadline), deadline)
+        await cm.cancel_pending_config_applies(deadlines.keys())
 
     async def _restore_suspended_channel_config_applies(
         self,
@@ -1659,6 +1649,9 @@ class MultiAgentManager:
             bind_workspace_usage,
         )
 
+        old_manager = getattr(old_instance, "channel_manager", None)
+        # A switch may finish while the candidate is being built.
+        observed = set(getattr(old_manager, "_config_apply_targets", ()))
         usage = await capture_workspace_usage(
             agent_id,
             agent_ref.workspace_dir,
@@ -1673,7 +1666,6 @@ class MultiAgentManager:
         # candidate and must stop it on every exit path.
         candidate_committed = False
         old_channels_stopped = False
-        old_manager = getattr(old_instance, "channel_manager", None)
         old_keys: list[str] = []
         handoff = AsyncExitStack()
         prepared_driver = None
@@ -1708,23 +1700,43 @@ class MultiAgentManager:
                 )
                 prepared_driver = driver
 
-            if (
-                self.agents.get(agent_id) is not old_instance
-                or self._config_generations.get(agent_id, 0) != generation
-                or self.is_agent_restoring(agent_id)
-            ):
+            delivery_lock = self._channel_delivery_locks.setdefault(
+                agent_id,
+                asyncio.Lock(),
+            )
+            switching = getattr(old_manager, "switching_channels", set)
+            while owns_preparation():
+                # Let sibling deliveries proceed during login and rollback.
+                active = switching()
+                if active:
+                    observed.update(active)
+                    for key in active:
+                        await old_manager.wait_for_channel_switch(key)
+                    continue
+                await handoff.enter_async_context(delivery_lock)
+                # A drain may have finished while waiting for delivery.
+                if not switching():
+                    break
+                await handoff.aclose()
+
+            if not owns_preparation():
+                await handoff.aclose()
                 await self._discard_reload_candidate(
                     new_instance,
                     agent_id,
                     f"stale",
                 )
                 return False
-            delivery_lock = self._channel_delivery_locks.setdefault(
-                agent_id,
-                asyncio.Lock(),
-            )
-            await handoff.enter_async_context(delivery_lock)
             if old_manager is not None:
+                for key in observed:
+                    if old_manager.failed_channel_target(
+                        key,
+                        new_instance._config,
+                    ):
+                        await handoff.aclose()
+                        raise RuntimeError(
+                            f"Channel '{key}' already failed during reload",
+                        )
                 await self._suspend_channel_config_applies(
                     agent_id,
                     old_manager,

@@ -833,6 +833,108 @@ async def test_failed_target_rollback_dedup_clear_and_double_failure_recovery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reject, busy",
+    [(True, True), (True, False), (False, True)],
+)
+async def test_reload_during_channel_login_keeps_the_settled_account(
+    tmp_path,
+    monkeypatch,
+    reject,
+    busy,
+):
+    """Reload must let a switch commit or roll back before taking delivery."""
+    monkeypatch.setattr(
+        "qwenpaw.app.channels.manager._CHANNEL_DRAIN_TIMEOUT",
+        0.15,
+    )
+    env = _setup_dispatch_env(tmp_path, monkeypatch, _agent_profile())
+    login, release, prepared = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+    finish_reply = asyncio.Event()
+    starts = []
+    start = _ControllableChannel.start
+
+    async def gated_start(channel):
+        if channel.channel == "qq":
+            account = channel.config["app_id"]
+            starts.append(account)
+            if account == "v2":
+                login.set()
+                await release.wait()
+                if reject:
+                    raise RuntimeError("LOGIN_REJECTED")
+        await start(channel)
+
+    async def reply(_payload):
+        await finish_reply.wait()
+        yield "data: done\n\n"
+
+    monkeypatch.setattr(_ControllableChannel, "start", gated_start)
+    console = _ControllableChannel("console", {}, _dummy_process)
+    console.send_content_parts = AsyncMock()
+    env.cm.channels.append(console)
+    await env.cm.start_all()
+    await eventually(lambda: env.qq.started and console.started)
+    reload_task = None
+    try:
+        if busy:
+            await env.ws.task_tracker.attach_or_start(
+                "reply",
+                None,
+                reply,
+                owner=env.ws,
+                channel_id="console",
+            )
+        env.disk_state["profile"] = _agent_profile(qq_app_id="v2")
+        await env.mgr.apply_agent_config_change("agent")
+        await asyncio.wait_for(login.wait(), timeout=3.0)
+
+        profile = _agent_profile(qq_app_id="v2", heartbeat_enabled=True)
+        env.disk_state["profile"] = profile
+        candidate = _mock_workspace(profile, None, workspace_dir=str(tmp_path))
+        env.mgr._create_workspace = lambda **_kw: candidate
+        env.mgr._setup_workspace_plugins = AsyncMock(
+            side_effect=lambda *_: prepared.set(),
+        )
+        reload_task = asyncio.create_task(
+            env.mgr.apply_agent_config_change("agent"),
+        )
+        await asyncio.wait_for(prepared.wait(), timeout=3.0)
+        async with asyncio.timeout(1.0):
+            async with env.mgr.channel_delivery("agent") as channels:
+                await channels.send_text(
+                    channel="console",
+                    user_id="u",
+                    session_id="s",
+                    text="ok",
+                )
+        console.send_content_parts.assert_awaited_once()
+        release.set()
+        assert await asyncio.wait_for(reload_task, timeout=3.0) == "failed"
+        await eventually(lambda: not env.cm.has_pending_config_applies())
+        assert env.mgr.agents["agent"] is env.ws
+        candidate.stop.assert_awaited_once()
+        assert starts == (["v1", "v2", "v1"] if reject else ["v1", "v2"])
+        current = await env.cm.get_channel("qq")
+        assert current is not None and current.started and not current.stopped
+        assert current.config["app_id"] == ("v1" if reject else "v2")
+        status = env.cm.get_config_apply_status("qq")
+        assert status["state"] == ("failed" if reject else "applied")
+        assert status["rolled_back"] is reject
+        assert env.disk_state["profile"].channels.qq.app_id == "v2"
+    finally:
+        release.set()
+        finish_reply.set()
+        if reload_task is not None:
+            await asyncio.gather(reload_task, return_exceptions=True)
+        await env.cm.stop_all()
+
+
+@pytest.mark.asyncio
 async def test_failed_full_reload_restores_pending_channel_apply_with_deadline(
     tmp_path,
     monkeypatch,

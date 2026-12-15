@@ -2123,6 +2123,27 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 "detail": str(exc),
             }
 
+    async def wait_for_channel_switch(self, key: str) -> None:
+        """Wait until the current replacement or rollback releases its lock."""
+        lock = self._channel_lifecycle_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            pass
+
+    def switching_channels(self) -> set[str]:
+        """Return channels whose coordinator has entered a replacement."""
+        return {
+            key
+            for key, target in self._config_apply_targets.items()
+            if target.phase == "switching"
+        }
+
+    def failed_channel_target(self, key: str, workspace_config: Any) -> bool:
+        """Check whether the candidate would retry a failed channel target."""
+        failed = self._failed_target_configs.get(key)
+        return failed is not None and failed == canonicalize_channel_config(
+            channel_cfg_for_key(workspace_config, key),
+        )
+
     async def _settle_pending_config_apply_for_restart(
         self,
         channel_name: str,
@@ -2145,12 +2166,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 return waited_for_shared
             waited_for_shared = True
             if pending is not None and pending.phase == "switching":
-                lock = self._channel_lifecycle_locks.setdefault(
-                    channel_name,
-                    asyncio.Lock(),
-                )
-                async with lock:
-                    pass
+                await self.wait_for_channel_switch(channel_name)
                 await asyncio.sleep(0)
                 drain_deadline = time.monotonic() + _CHANNEL_DRAIN_TIMEOUT
                 continue
@@ -2318,6 +2334,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             old = self._find_channel(key)
             if old is not None and self._pending_channel_starts(old):
                 raise RuntimeError(f"Channel '{key}' is still starting")
+            config = (
+                await run_sync_io(config_loader)
+                if config_loader is not None
+                else (workspace_config or self._workspace_config)
+            )
             if old is not None:
                 receipt = await run_async_to_completion(
                     self._stop_one_unlocked(key),
@@ -2327,12 +2348,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     and await self._retire_reaped_channel(old, receipt)
                 ):
                     raise QuiescenceError(receipt.detail, receipt=receipt)
-            config = (
-                await run_sync_io(config_loader)
-                if config_loader is not None
-                else (workspace_config or self._workspace_config)
-            )
             if isinstance(new_channel, str):
+                # A save during drain can supersede the pre-stop snapshot.
+                pending = self._config_apply_targets.get(key)
+                if config_loader is not None and pending is not None:
+                    config = pending.workspace_config
                 cfg = channel_cfg_for_key(config, key)
                 applied: dict[str, Any] | None = None
                 if cfg is None or not channel_enabled(cfg):
@@ -2498,11 +2518,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         )
 
     def snapshot_pending_config_deadlines(self) -> dict[str, float]:
-        """Return monotonic drain deadlines for active pending applies."""
+        """Return monotonic deadlines for tasks still waiting to drain."""
         return {
             key: target.deadline
             for key, target in self._config_apply_targets.items()
-            if (task := self._config_apply_tasks.get(key)) is not None
+            if target.phase == "waiting_drain"
+            and (task := self._config_apply_tasks.get(key)) is not None
             and not task.done()
         }
 

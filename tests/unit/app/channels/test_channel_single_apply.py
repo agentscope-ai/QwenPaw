@@ -22,8 +22,9 @@ from qwenpaw.app.channels.manager import ChannelManager, _ChannelStartContext
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.config.config import load_agent_config, save_agent_config
+from qwenpaw.exceptions import ConfigurationException
 from qwenpaw.plugins.lifecycle import QuiescenceError
-from tests.channel_support.host import Host, KEY
+from tests.channel_support.host import Host, KEY, rows
 from tests.channel_support.process import alive, eventually
 
 
@@ -907,6 +908,53 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
         if restart_fail_task is not None:
             pending.append(restart_fail_task)
         await asyncio.gather(*pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_manual_restart_keeps_worker_on_invalid_config(host):
+    """Keep the current worker online until restart can read its config."""
+    ws = await host.workspace("restart-invalid-config")
+    await host.loader.load_plugin_from_path(host.artifact())
+    channel, before = await host.identity(ws)
+    path = ws.workspace_dir / "agent.json"
+    original = path.read_bytes()
+    try:
+        path.write_bytes(b"{")
+        with pytest.raises(ConfigurationException, match="invalid JSON"):
+            await ws.channel_manager.restart_channel(KEY)
+
+        assert await ws.channel_manager.get_channel(KEY) is channel
+        _, current = await host.identity(ws)
+        assert current["pid"] == before["pid"]
+    finally:
+        path.write_bytes(original)
+
+    await ws.channel_manager.restart_channel(KEY)
+    _, after = await host.identity(ws)
+    assert after["pid"] != before["pid"]
+
+
+@pytest.mark.asyncio
+async def test_manual_restart_uses_config_saved_during_stop(host, monkeypatch):
+    """Use the saved account without reconnecting to the old one first."""
+    ws = await host.workspace("alpha")
+    await host.loader.load_plugin_from_path(host.artifact())
+    manager = ws.channel_manager
+    channel, _ = await host.identity(ws)
+    stop = channel.stop
+    updated = load_agent_config(ws.agent_id)
+    getattr(updated.channels, KEY).app_id = "beta"
+
+    async def save_during_stop():
+        save_agent_config(ws.agent_id, updated)
+        await manager.apply_channel_config(KEY, updated)
+        return await stop()
+
+    monkeypatch.setattr(channel, "stop", save_during_stop)
+    await manager.restart_channel(KEY)
+    await eventually(lambda: not manager.has_pending_config_applies())
+    logins = rows(host.ledger, "connected")
+    assert [row["config"]["app_id"] for row in logins] == ["alpha", "beta"]
 
 
 @pytest.mark.asyncio
