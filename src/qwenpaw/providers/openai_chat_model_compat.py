@@ -11,7 +11,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable
 
-from agentscope.message import TextBlock, ToolCallBlock
+from agentscope.message import TextBlock, ThinkingBlock, ToolCallBlock
 from agentscope.model import OpenAIChatModel
 from agentscope.model._model_response import ChatResponse
 
@@ -990,6 +990,14 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         candidates: list[tuple[str, str]] = []
         tool_seen = False
         native_seen = False
+        # Original identity for synthetic chunks (#9052 review): the base
+        # stream accumulator adopts every non-last chunk's id, so a fresh
+        # id on a synthesized chunk would overwrite the real response id;
+        # finalize blocks reuse the source block ids so accumulation
+        # appends the held tails to the original blocks.
+        last_response_id: str | None = None
+        last_thinking_block_id: str | None = None
+        last_text_block_id: str | None = None
 
         async for parsed in super()._parse_stream_response(
             start_datetime=start_datetime,
@@ -1072,12 +1080,16 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
             # only when the provider never signalled native tool calls.
             # ``text_parser`` / ``think_parser`` are streaming state
             # machines that hold partial markup tails between deltas.
+            last_response_id = getattr(parsed, "id", None) or last_response_id
             native_seen = native_seen or has_tool_use
             new_content: list | None = None
 
             for i, block in enumerate(parsed.content):
                 btype = _battr(block, "type")
                 if btype == "thinking":
+                    last_thinking_block_id = (
+                        getattr(block, "id", None) or last_thinking_block_id
+                    )
                     events = think_parser.feed(
                         _battr(block, "thinking") or "",
                     )
@@ -1090,6 +1102,9 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                             delivered += event.text
                     _bset(block, "thinking", delivered)
                 elif btype == "text":
+                    last_text_block_id = (
+                        getattr(block, "id", None) or last_text_block_id
+                    )
                     text = _battr(block, "text") or ""
                     events = text_parser.feed(text)
                     delivered = ""
@@ -1112,26 +1127,22 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
 
             yield parsed
 
-        # The stream is complete: commit recovered candidates as one extra
-        # incremental chunk (the base __call__ accumulates it into the
-        # final response). Candidates commit only when no native tool call
-        # appeared anywhere in the response, so a markup tail after a
-        # native call cannot duplicate it; invalid bodies are dropped,
-        # never executed. An unterminated call never became a candidate.
-        # The stream is complete: deliver held ordinary text, then commit
-        # recovered candidates in stream order. Candidates commit only when
-        # no native tool call appeared anywhere in the response, so a
-        # markup tail after a native call cannot duplicate it. Each
-        # candidate validates independently; invalid ones are dropped,
-        # never executed. finalize text after a recovered call stays
-        # suppressed, and an unterminated call never became a candidate.
-        finalize_events = [
-            *think_parser.finalize(),
-            *text_parser.finalize(),
-        ]
-        finalize_text = "".join(
+        # The stream is complete. Each recovered candidate validates once,
+        # independently, and commits in stream order as one extra chunk —
+        # but only when the provider never emitted a native tool call, so
+        # a markup tail after a native call cannot duplicate it. Invalid
+        # bodies are dropped, never executed; an unterminated call never
+        # became a candidate. Synthetic chunks reuse the original response
+        # id: the base stream accumulator adopts every non-last chunk's
+        # id, so a fresh id here would overwrite the real response id.
+        think_tail = "".join(
             event.text
-            for event in finalize_events
+            for event in think_parser.finalize()
+            if event.kind == "text" and not tool_seen
+        )
+        text_tail = "".join(
+            event.text
+            for event in text_parser.finalize()
             if event.kind == "text" and not tool_seen
         )
         if not native_seen:
@@ -1169,12 +1180,34 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     next_text_tool_call_id += 1
                 recovered_tool_calls.append(block)
             if recovered_tool_calls:
-                yield ChatResponse(
+                recovered_response = ChatResponse(
                     content=recovered_tool_calls,
                     is_last=False,
                 )
-        if finalize_text:
-            yield ChatResponse(
-                content=[TextBlock(text=finalize_text)],
+                if last_response_id:
+                    recovered_response.id = last_response_id
+                yield recovered_response
+        # Deliver each parser's held tail as its own block of the original
+        # content type (#9052 review): a thinking tail stays a thinking
+        # block instead of being merged into the user-visible reply, and
+        # reusing the source block id makes AgentScope accumulation append
+        # the tail to the block it was held from.
+        finalize_blocks: list[TextBlock | ThinkingBlock] = []
+        if think_tail:
+            think_tail_block = ThinkingBlock(thinking=think_tail)
+            if last_thinking_block_id:
+                think_tail_block.id = last_thinking_block_id
+            finalize_blocks.append(think_tail_block)
+        if text_tail:
+            text_tail_block = TextBlock(text=text_tail)
+            if last_text_block_id:
+                text_tail_block.id = last_text_block_id
+            finalize_blocks.append(text_tail_block)
+        if finalize_blocks:
+            finalize_response = ChatResponse(
+                content=finalize_blocks,
                 is_last=False,
             )
+            if last_response_id:
+                finalize_response.id = last_response_id
+            yield finalize_response

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from agentscope.credential import OpenAICredential
-from agentscope.message import ToolCallBlock
+from agentscope.message import TextBlock, ThinkingBlock, ToolCallBlock
 from agentscope.model._model_response import ChatResponse
 
 from qwenpaw.providers.openai_chat_model_compat import (
@@ -429,6 +429,122 @@ async def test_multiple_tagged_tool_calls_have_unique_ids() -> None:
     ]
     assert [block.name for block in tool_blocks] == ["first", "second"]
     assert len({block.id for block in tool_blocks}) == 2
+
+
+async def test_invalid_block_does_not_consume_its_neighbours() -> None:
+    """Boundary detection is structural: an invalid block ends at its own
+    close tag, so its neighbours still recover independently (#9052)."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    stream_body = (
+        '<tool_call>{"name":"first","arguments":{}}</tool_call>'
+        "<tool_call>{}</tool_call>"
+        '<tool_call>{"name":"third","arguments":{}}</tool_call>'
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream([_make_chunk(content=stream_body)]),
+    )
+
+    tool_blocks = [
+        block
+        for response in responses
+        for block in response.content
+        if isinstance(block, ToolCallBlock)
+    ]
+    assert [block.name for block in tool_blocks] == ["first", "third"]
+    assert len({block.id for block in tool_blocks}) == 2
+
+
+async def test_quoted_tool_call_example_in_arguments_is_not_executed() -> None:
+    """A ``</tool_call>`` quoted inside a JSON string never ends the block,
+    so an example inside the arguments cannot execute as a tool call."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    tool_args = {
+        "content": (
+            'example: <tool_call>{"name": "inner", "arguments": {"x": 1}}'
+            "</tool_call> done"
+        ),
+    }
+    body = json.dumps({"name": "write_note", "arguments": tool_args})
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [_make_chunk(content=f"<tool_call>{body}</tool_call>")],
+        ),
+    )
+
+    tool_blocks = [
+        block
+        for response in responses
+        for block in response.content
+        if isinstance(block, ToolCallBlock)
+    ]
+    assert len(tool_blocks) == 1
+    assert tool_blocks[0].name == "write_note"
+    arguments = json.loads(tool_blocks[0].input)
+    assert '<tool_call>{"name": "inner"' in arguments["content"]
+    assert arguments["content"].endswith("done")
+
+
+async def test_finalize_preserves_content_ownership_and_ids() -> None:
+    """A held thinking tail stays thinking and appends to its own block;
+    synthetic chunks keep the original response id (#9052 review)."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.call_stream_for_test(
+        FakeAsyncStream(
+            [
+                _make_chunk(reasoning_content="why x <"),
+                _make_chunk(content="Answer."),
+            ],
+        ),
+    )
+
+    # Synthetic finalize chunks reuse the original response id.
+    assert responses
+    assert len({getattr(response, "id", None) for response in responses}) == 1
+
+    # The stream ends with the base SDK's accumulated response; its id
+    # is adopted from the last non-last chunk, so a synthetic chunk with
+    # a fresh id would have replaced the original one.
+    finals = [response for response in responses if response.is_last]
+    assert len(finals) == 1
+    final = finals[0]
+    assert final.id == responses[0].id
+
+    thinking_blocks = [
+        block for block in final.content if isinstance(block, ThinkingBlock)
+    ]
+    text_blocks = [
+        block for block in final.content if isinstance(block, TextBlock)
+    ]
+    # The held "<" is appended to the original thinking block by id —
+    # never merged into the user-visible text reply.
+    assert [block.thinking for block in thinking_blocks] == ["why x <"]
+    assert [block.text for block in text_blocks] == ["Answer."]
 
 
 # ---------------------------------------------------------------------------

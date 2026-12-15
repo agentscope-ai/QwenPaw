@@ -415,18 +415,53 @@ class StreamingToolCallParser:
 
     feed consumes one delta and may emit several events while retaining
     incomplete tails internally: a trailing partial opening tag is held
-    until the next feed resolves it, and everything between an opening and
-    its closing tag is held until a *valid* close arrives. finalize
-    runs once at stream end and distinguishes ordinary partial text
-    (flushed as a text event, so a reply may legitimately end with <)
-    from an unterminated tool call (dropped — incomplete calls must not
-    execute).
+    until the next feed resolves it, and everything between an opening
+    and its closing tag is held until the *structural* close arrives.
+    Boundary detection is independent of payload validity (#9052
+    review): a ``</tool_call>`` terminates the block exactly when it
+    sits outside a quoted JSON string of the body, so an invalid block
+    can never swallow its neighbours and a tool-call example quoted
+    inside the arguments can never end the block early. Every completed
+    body is emitted unvalidated — callers validate each candidate once,
+    independently. finalize runs once at stream end and distinguishes
+    ordinary partial text (flushed as a text event, so a reply may
+    legitimately end with <) from an unterminated tool call (dropped —
+    incomplete calls must not execute).
     """
 
     def __init__(self) -> None:
         self._buffer = ""
         self._in_tool = False
         self._scan_from = 0
+        # JSON string tracking over the buffered body: a ``"`` toggles
+        # string state and a backslash escapes the next character. The
+        # tracker folds characters a few positions at a time as the
+        # close-tag search advances, so only a close tag outside any
+        # quoted string can end the block.
+        self._json_pos = 0
+        self._json_in_string = False
+        self._json_escaped = False
+
+    def _advance_json_state(self, upto: int) -> None:
+        """Fold body characters in ``[self._json_pos, upto)`` into the
+        JSON string state."""
+        for ch in self._buffer[self._json_pos : upto]:
+            if self._json_in_string:
+                if self._json_escaped:
+                    self._json_escaped = False
+                elif ch == "\\":
+                    self._json_escaped = True
+                elif ch == '"':
+                    self._json_in_string = False
+            elif ch == '"':
+                self._json_in_string = True
+        self._json_pos = max(self._json_pos, upto)
+
+    def _reset_body_state(self) -> None:
+        self._scan_from = 0
+        self._json_pos = 0
+        self._json_in_string = False
+        self._json_escaped = False
 
     def feed(self, chunk: str) -> list[StreamingToolCallEvent]:
         events: list[StreamingToolCallEvent] = []
@@ -463,32 +498,39 @@ class StreamingToolCallParser:
                     )
                 self._buffer = self._buffer[start + len(TOOL_CALL_START) :]
                 self._in_tool = True
-                self._scan_from = 0
+                self._reset_body_state()
             else:
+                # A close tag terminates the block exactly when it lies
+                # outside a quoted JSON string of the body; payload
+                # validity is the caller's independent concern.
                 end = self._buffer.find(TOOL_CALL_END, self._scan_from)
                 while end != -1:
-                    body = self._buffer[:end]
-                    # Structural validation decides whether this close tag
-                    # terminates the block: a literal "</tool_call>" inside
-                    # a JSON string fails the check and stays in the body.
-                    if _is_parseable_tool_call_body(body):
-                        events.append(
-                            StreamingToolCallEvent(
-                                kind="tool_call",
-                                body=body,
-                            ),
-                        )
-                        self._buffer = self._buffer[end + len(TOOL_CALL_END) :]
-                        self._in_tool = False
-                        self._scan_from = 0
-                        # A single delta can carry several complete calls;
-                        # keep consuming the remainder.
-                        break
-                    self._scan_from = end + len(TOOL_CALL_END)
-                    end = self._buffer.find(TOOL_CALL_END, self._scan_from)
+                    self._advance_json_state(end)
+                    if self._json_in_string:
+                        # Literal markup quoted inside the arguments: the
+                        # close tag is body content, keep scanning.
+                        self._advance_json_state(end + len(TOOL_CALL_END))
+                        self._scan_from = end + len(TOOL_CALL_END)
+                        end = self._buffer.find(TOOL_CALL_END, self._scan_from)
+                        continue
+                    events.append(
+                        StreamingToolCallEvent(
+                            kind="tool_call",
+                            body=self._buffer[:end],
+                        ),
+                    )
+                    self._buffer = self._buffer[end + len(TOOL_CALL_END) :]
+                    self._in_tool = False
+                    self._reset_body_state()
+                    # A single delta can carry several complete calls;
+                    # keep consuming the remainder.
+                    break
                 else:
-                    # No candidate consumed: retain the tail (the real
-                    # close tag may not have arrived yet).
+                    # No candidate consumed: fold the tail into the JSON
+                    # state (close-tag and partial-tag characters cannot
+                    # flip it) and retain it — the real close tag may not
+                    # have arrived yet.
+                    self._advance_json_state(len(self._buffer))
                     break
                 continue
         return events
@@ -502,19 +544,7 @@ class StreamingToolCallParser:
         self._buffer = ""
         self._in_tool = False
         self._scan_from = 0
+        self._json_pos = 0
+        self._json_in_string = False
+        self._json_escaped = False
         return events
-
-
-def _is_parseable_tool_call_body(body: str) -> bool:
-    """Whether *body* is a structurally valid tool-call body.
-
-    Used by :class:`StreamingToolCallParser` to tell a real closing tag
-    apart from a literal ``</tool_call>`` inside the body (for example a
-    shell command in the arguments): a close tag whose preceding body does
-    not validate is treated as body content. Validation errors are
-    contained here so garbage bodies can never break the stream.
-    """
-    try:
-        return _parse_single_tool_call(body) is not None
-    except Exception:  # noqa: BLE001 — garbage bodies must not break streaming
-        return False
