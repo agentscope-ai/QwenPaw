@@ -1968,6 +1968,22 @@ class TranscriptCatalog:
             for row in rows
         ]
 
+    def pending_fork_for(
+        self,
+        parent_chat_id: str,
+        turn_id: str,
+    ) -> PendingFork | None:
+        """Find an unfinished fork for one parent turn."""
+        return next(
+            (
+                pending
+                for pending in self.pending_forks()
+                if pending["chat"].get("parent_chat_id") == parent_chat_id
+                and pending["chat"].get("fork_turn_id") == turn_id
+            ),
+            None,
+        )
+
     def close(self) -> None:
         """Close all per-session stores and the catalog."""
         with self._condition:

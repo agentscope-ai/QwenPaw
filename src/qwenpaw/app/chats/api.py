@@ -1468,19 +1468,6 @@ async def fork_chat_at_turn(
         )
 
 
-def _pending_fork_for(store, parent_chat_id: str, turn_id: str):
-    """Select a retry's durable owner without requiring a provider query."""
-    return next(
-        (
-            pending
-            for pending in store.pending_forks()
-            if pending["chat"].get("parent_chat_id") == parent_chat_id
-            and pending["chat"].get("fork_turn_id") == turn_id
-        ),
-        None,
-    )
-
-
 async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
     """Create an independent conversation at a verified turn boundary."""
     parent = await mgr.get_chat(chat_id)
@@ -1503,16 +1490,14 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
     boundary = None
     if backend != "qwenpaw":
         pending = await run_sync_io(
-            _pending_fork_for,
-            store,
+            store.pending_fork_for,
             parent.id,
             payload.turn_id,
         )
         if pending is not None:
             await _recover_pending_forks(workspace, pending["child_chat_id"])
             still_pending = await run_sync_io(
-                _pending_fork_for,
-                store,
+                store.pending_fork_for,
                 parent.id,
                 payload.turn_id,
             )

@@ -273,6 +273,7 @@ class JsonStorage:
     mark_pending_fork_bound = _unsupported
     finish_pending_fork = _unsupported
     pending_forks = _unsupported
+    pending_fork_for = _unsupported
 
 
 class Plugin:

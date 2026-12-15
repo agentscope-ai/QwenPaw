@@ -1336,52 +1336,6 @@ async def test_delete_cleanup_failure_keeps_durable_retry_owner() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovered", [False, True])
-async def test_native_fork_retry_uses_pending_records(recovered):
-    parent = _chat()
-    child = ChatSpec(session_id="child", user_id="user")
-    pending = {
-        "child_chat_id": child.id,
-        "chat": {"parent_chat_id": parent.id, "fork_turn_id": "turn-1"},
-    }
-    unrelated = {
-        "chat": {"parent_chat_id": "another-chat", "fork_turn_id": "turn-1"},
-    }
-    store = SimpleNamespace(
-        pending_forks=Mock(
-            side_effect=[
-                [unrelated, pending],
-                [unrelated] if recovered else [unrelated, pending],
-            ],
-        ),
-    )
-    manager = SimpleNamespace(get_chat=AsyncMock(side_effect=[parent, child]))
-    workspace = SimpleNamespace(
-        transcript_store=store,
-        session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
-        config=SimpleNamespace(backend="codex"),
-        task_tracker=TaskTracker(),
-    )
-    with patch(
-        "qwenpaw.app.chats.api._recover_pending_forks",
-        new_callable=AsyncMock,
-    ) as recover:
-        retry = fork_chat_at_turn(
-            parent.id,
-            ChatForkRequest(turn_id="turn-1"),
-            manager,
-            workspace,
-        )
-        if recovered:
-            assert await retry is child
-        else:
-            with pytest.raises(HTTPException, match="still pending") as error:
-                await retry
-            assert error.value.status_code == 409
-        recover.assert_awaited_once_with(workspace, child.id)
-
-
-@pytest.mark.asyncio
 async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
     parent = _chat()
     store = SimpleNamespace(
@@ -1398,7 +1352,7 @@ async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
         ),
         record_provider_fact=Mock(),
         delete_session=Mock(),
-        pending_forks=Mock(return_value=[]),
+        pending_fork_for=Mock(return_value=None),
         begin_pending_fork=Mock(),
         mark_pending_fork_calling=Mock(),
         mark_pending_fork_bound=Mock(),

@@ -767,6 +767,13 @@ class SessionStorage(TranscriptReader, TranscriptWriter, Protocol):
     def pending_forks(self) -> list[PendingFork]:
         """Return pending native forks without changing their phase."""
 
+    def pending_fork_for(
+        self,
+        parent_chat_id: str,
+        turn_id: str,
+    ) -> PendingFork | None:
+        """Find an unfinished fork for one parent turn."""
+
     def close(self) -> None:
         """Close all per-session stores and the catalog."""
 
