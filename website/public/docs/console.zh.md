@@ -65,6 +65,10 @@ example.com {
 重定向到此地址。也可以通过 `/qwenpaw/console/` 打开控制台，或通过
 `/qwenpaw/console/chat` 直接进入聊天页。配置前缀之外的请求返回 404。
 
+插件 SDK 为本地媒体生成的 `Attachment.preview_url` 已包含当前挂载前缀。
+按上述配置，预览链接以 `/qwenpaw/api/files/preview/` 开头，可直接使用，无需再拼接前缀。
+更改前缀并重启服务后，SDK 从历史消息中恢复这些附件时会使用新前缀，原文件位置不变。
+
 本机 CLI 命令（如 `qwenpaw chats list`）、Agent 工具和 Chrome Bridge 设置程序
 会使用独立服务为当前主机和端口记录的挂载路径。保存新前缀后，即使新开进程，
 它们仍会连接当前路径（包括根路径 `/`），直到服务重启。

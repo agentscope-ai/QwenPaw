@@ -69,6 +69,12 @@ trailing slash to this URL. You can also open the Console at `/qwenpaw/console/`
 or go directly to chat at `/qwenpaw/console/chat`. Requests outside the
 configured prefix return 404.
 
+The plugin SDK includes the active prefix in `Attachment.preview_url` for local
+media files. With this configuration, preview links start with
+`/qwenpaw/api/files/preview/`. Use the link directly without adding the prefix again.
+After you change the prefix and restart the server, the SDK uses the new prefix
+when restoring these attachments from message history. The files stay in place.
+
 Local CLI commands such as `qwenpaw chats list`, Agent tools, and Chrome Bridge
 setup use the mount recorded by the standalone server for its host and port.
 After you save a new prefix, even newly launched clients keep using the current
