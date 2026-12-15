@@ -118,6 +118,28 @@ def _stub_model(monkeypatch, responses: list[str]) -> list[str]:
     return calls
 
 
+def _project_with_element(
+    creation,
+    *,
+    project=None,
+    timeline_id="t",
+    element_id="e",
+    **element_fields,
+):
+    return {
+        **(project or {}),
+        "timelines": {
+            "items": {
+                timeline_id: {
+                    "elements_by_id": {
+                        element_id: {**element_fields, "creation": creation},
+                    },
+                },
+            },
+        },
+    }
+
+
 def _r2v_contract_project(
     *,
     storyboard_prompt: str,
@@ -126,27 +148,17 @@ def _r2v_contract_project(
     character_refs: tuple[str, ...] = (),
     scene_ref: str | None = None,
 ) -> dict:
-    return {
-        "settings": {"aspect_ratio": "16:9", "language": "zh-CN"},
-        "timelines": {
-            "items": {
-                "t": {
-                    "elements_by_id": {
-                        "e": {
-                            "creation": {
-                                "type": "r2v",
-                                "character_refs": list(character_refs),
-                                "scene_ref": scene_ref,
-                                "narrative": "。".join(dialogues),
-                                "storyboard_prompt": storyboard_prompt,
-                                "video_prompt": video_prompt,
-                            },
-                        },
-                    },
-                },
-            },
+    return _project_with_element(
+        {
+            "type": "r2v",
+            "character_refs": list(character_refs),
+            "scene_ref": scene_ref,
+            "narrative": "。".join(dialogues),
+            "storyboard_prompt": storyboard_prompt,
+            "video_prompt": video_prompt,
         },
-    }
+        project={"settings": {"aspect_ratio": "16:9", "language": "zh-CN"}},
+    )
 
 
 def test_sync_review_lifecycle_rounds_dedup_cap_and_reset(
@@ -273,25 +285,15 @@ def test_script_timeout_keeps_completed_appeal_and_reports_partial(
         "services.run_review.script_review.run_script_check",
         slow_script,
     )
-    project = {
-        **PROJECT_JSON,
-        "timelines": {
-            "items": {
-                "t": {
-                    "elements_by_id": {
-                        "e": {
-                            "creation": {
-                                "type": "r2v",
-                                "narrative": "小猫迈出脚步",
-                                "storyboard_prompt": "画出迈步过程",
-                                "video_prompt": "缓缓迈步",
-                            },
-                        },
-                    },
-                },
-            },
+    project = _project_with_element(
+        {
+            "type": "r2v",
+            "narrative": "小猫迈出脚步",
+            "storyboard_prompt": "画出迈步过程",
+            "video_prompt": "缓缓迈步",
         },
-    }
+        project=PROJECT_JSON,
+    )
     # Exercise parent-pointer expansion and the shared two-call budget.
     result = maybe_sync_review(
         project_id="project-run-review",
@@ -342,22 +344,10 @@ def test_mixed_strategy_and_shots_commit_still_runs_script_check(
         "services.run_review.script_review.run_script_check",
         fake_script_check,
     )
-    project = {
-        **PROJECT_JSON,
-        "timelines": {
-            "items": {
-                "t": {
-                    "elements_by_id": {
-                        "e": {
-                            "creation": {
-                                "narrative": "猫看向窗外",
-                            },
-                        },
-                    },
-                },
-            },
-        },
-    }
+    project = _project_with_element(
+        {"narrative": "猫看向窗外"},
+        project=PROJECT_JSON,
+    )
     result = maybe_sync_review(
         project_id="project-run-review",
         project_root=tmp_path,
@@ -393,22 +383,10 @@ def test_mixed_pointer_groups_review_concurrently(
         return _advisory_payload(weak_concept=False)
 
     monkeypatch.setattr(text_model, "chat_completion", fake_chat_completion)
-    project = {
-        **PROJECT_JSON,
-        "timelines": {
-            "items": {
-                "t": {
-                    "elements_by_id": {
-                        "e": {
-                            "creation": {
-                                "video_prompt": "纸船穿过晨光倒影",
-                            },
-                        },
-                    },
-                },
-            },
-        },
-    }
+    project = _project_with_element(
+        {"video_prompt": "纸船穿过晨光倒影"},
+        project=PROJECT_JSON,
+    )
     result = maybe_sync_review(
         project_id="project-run-review",
         project_root=tmp_path,
@@ -436,17 +414,7 @@ def test_generation_text_blocker_survives_repair_turn_but_not_hard_cap(
         return maybe_sync_review(
             project_id="project-run-review",
             project_root=tmp_path,
-            project_json={
-                "timelines": {
-                    "items": {
-                        "t": {
-                            "elements_by_id": {
-                                "e": {"creation": {"video_prompt": prompt}},
-                            },
-                        },
-                    },
-                },
-            },
+            project_json=_project_with_element({"video_prompt": prompt}),
             changed_pointers=[pointer],
             transaction_id=txn,
             gate_token=f"gate-{txn}",
@@ -462,25 +430,17 @@ def test_generation_text_blocker_survives_repair_turn_but_not_hard_cap(
 
 
 def test_whole_element_create_expands_nested_generation_text() -> None:
-    project = {
-        "timelines": {
-            "items": {
-                "timeline:main": {
-                    "elements_by_id": {
-                        "elem:one": {
-                            "creation": {
-                                "type": "r2v",
-                                "intent": "纸船驶向晨雾",
-                                "narrative": "纸船随涟漪前进",
-                                "storyboard_prompt": "晨雾湖面与白色纸船",
-                                "video_prompt": "纸船缓慢向前漂移",
-                            },
-                        },
-                    },
-                },
-            },
+    project = _project_with_element(
+        {
+            "type": "r2v",
+            "intent": "纸船驶向晨雾",
+            "narrative": "纸船随涟漪前进",
+            "storyboard_prompt": "晨雾湖面与白色纸船",
+            "video_prompt": "纸船缓慢向前漂移",
         },
-    }
+        timeline_id="timeline:main",
+        element_id="elem:one",
+    )
     root = "/timelines/items/timeline:main/elements_by_id/elem:one"
     snapshot_id = "snapshot:timeline:main:1"
     snapshot_root = f"/timelines/items/{snapshot_id}"
@@ -536,28 +496,18 @@ def test_empty_r2v_prompt_is_reported_without_calling_review_model(
         "/timelines/items/timeline:main/elements_by_id/elem:one/"
         "creation/video_prompt"
     )
-    project = {
-        "settings": {"aspect_ratio": "16:9", "language": "zh-CN"},
-        "timelines": {
-            "items": {
-                "timeline:main": {
-                    "elements_by_id": {
-                        "elem:one": {
-                            "enabled": True,
-                            "creation": {
-                                "type": "r2v",
-                                "narrative": "我们出发。",
-                                "storyboard_prompt": (
-                                    "16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"
-                                ),
-                                "video_prompt": "",
-                            },
-                        },
-                    },
-                },
-            },
+    project = _project_with_element(
+        {
+            "type": "r2v",
+            "narrative": "我们出发。",
+            "storyboard_prompt": ("16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"),
+            "video_prompt": "",
         },
-    }
+        enabled=True,
+        timeline_id="timeline:main",
+        element_id="elem:one",
+        project={"settings": {"aspect_ratio": "16:9", "language": "zh-CN"}},
+    )
 
     result = maybe_sync_review(
         project_id="project-run-review",
@@ -594,30 +544,18 @@ def test_clean_r2v_prompt_repair_releases_contract_blocker(
     monkeypatch.setattr(model_config, "get_video_backend", lambda: "wan")
     _stub_model(monkeypatch, [_advisory_payload(weak_concept=False)])
     base = "/timelines/items/timeline:main/elements_by_id/elem:one"
-    project = {
-        "settings": {"aspect_ratio": "16:9", "language": "zh-CN"},
-        "timelines": {
-            "items": {
-                "timeline:main": {
-                    "elements_by_id": {
-                        "elem:one": {
-                            "enabled": True,
-                            "creation": {
-                                "type": "r2v",
-                                "narrative": "我们出发。",
-                                "storyboard_prompt": (
-                                    "16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"
-                                ),
-                                "video_prompt": (
-                                    "[Image 1] 仅提供分镜动作顺序。" "角色坚定地说：‘我们出发。’"
-                                ),
-                            },
-                        },
-                    },
-                },
-            },
+    project = _project_with_element(
+        {
+            "type": "r2v",
+            "narrative": "我们出发。",
+            "storyboard_prompt": ("16:9 故事板，1 个分镜格；" "每一个分镜格内部均为 16:9。"),
+            "video_prompt": ("[Image 1] 仅提供分镜动作顺序。" "角色坚定地说：‘我们出发。’"),
         },
-    }
+        enabled=True,
+        timeline_id="timeline:main",
+        element_id="elem:one",
+        project={"settings": {"aspect_ratio": "16:9", "language": "zh-CN"}},
+    )
     reports_root = tmp_path / "runtime" / "run-review"
     admission.hold_sync_blocker(
         reports_root,
@@ -898,6 +836,65 @@ def test_explicit_reference_order_still_catches_a_real_swap(
         "VIDEO_REFERENCE_ROLE_MISMATCH",
     ]
     assert "实际是 prop" in report["findings"][0]["message"]
+
+
+@pytest.mark.parametrize("swap_roles", [False, True])
+def test_pending_implicit_scene_keeps_its_reference_position(
+    tmp_path,
+    monkeypatch,
+    swap_roles,
+):
+    monkeypatch.setattr(
+        model_config,
+        "get_video_model_name",
+        lambda: "wan3.0-video-prime",
+    )
+    monkeypatch.setattr(model_config, "get_video_backend", lambda: "wan")
+    first, second = ("prop", "scene") if swap_roles else ("scene", "prop")
+    project = _explicit_order_project(
+        f"[Image 1] is the storyboard. [Image 2] is the character. "
+        f"[Image 3] is the {first}. [Image 4] is the {second}.",
+    )
+    element = project["timelines"]["items"]["t"]["elements_by_id"]["e"]
+    element["creation"].update(
+        generation_plan={"method": "r2v", "use_storyboard": True},
+        video_reference_version_ids=[],
+    )
+    scene = project["visual"]["entities"]["items"]["scene:room"]["variants"][
+        "items"
+    ]["default"]
+    scene["selected_artifact_version_id"] = None
+    pointer = "/timelines/items/t/elements_by_id/e/creation/video_prompt"
+    assert (
+        check_changed_r2v_prompt_contracts(
+            project,
+            [pointer],
+        )["passed"]
+        is not swap_roles
+    )
+
+    # Model a role-only advisory written before the selection was available.
+    reports_root = tmp_path / "run-review"
+    admission.hold_sync_blocker(
+        reports_root,
+        project_id=project["project_id"],
+        pointer_group="generation_content",
+        reviewed_pointers=[pointer],
+        round_number=1,
+        reference_order_generation=project["generation"],
+    )
+    assert text_review.active_sync_review_gates(
+        reports_root,
+        Project.model_validate(project),
+    )
+
+    scene["selected_artifact_version_id"] = "artifact-version-scene"
+    project["generation"] += 1
+    gates = text_review.active_sync_review_gates(
+        reports_root,
+        Project.model_validate(project),
+    )
+    assert bool(gates) is swap_roles
 
 
 @pytest.mark.parametrize("storyboard_state", ["absent", "unselected"])
@@ -1255,6 +1252,42 @@ def test_narrative_speech_must_reach_video_prompt_but_sign_text_need_not():
     assert check_changed_r2v_prompt_contracts(project, [pointer])["passed"]
 
 
+@pytest.mark.parametrize(
+    ("video_prompt", "passed"),
+    [
+        (
+            "陈默旁白继续：“还有七天以后。”停顿一秒，旁白说出最后一句：“他们全部倒下。”",
+            True,
+        ),
+        ("旁白：“还有七天以后，他们全部倒下。”", True),
+        ("旁白：“还有七天以后。”", False),
+        ("旁白：“他们全部倒下。”停顿，旁白：“还有七天以后。”", False),
+        ("旁白：“还有七天以后。”屏幕写着“他们全部倒下。”", False),
+        ("旁白：“还有七天以后。”角色没有说“他们全部倒下。”", False),
+        ("旁白：“还有七天以后。”旁白：“他们全部活下来。”", False),
+    ],
+)
+def test_narration_can_span_spoken_segments_without_losing_words(
+    video_prompt,
+    passed,
+):
+    project = _r2v_contract_project(
+        storyboard_prompt="16:9 故事板，1 个分镜格，每格 16:9。",
+        video_prompt=f"[Image 1]提供分镜顺序。{video_prompt}",
+        dialogues=("陈默旁白（画外）：‘还有七天以后，他们全部倒下。’",),
+    )
+    report = check_changed_r2v_prompt_contracts(
+        project,
+        ["/timelines/items/t/elements_by_id/e"],
+    )
+    assert report["passed"] is passed
+    if not passed:
+        assert any(
+            item["code"] == "VIDEO_DIALOGUE_MISSING"
+            for item in report["findings"]
+        )
+
+
 def test_keyframe_count_is_independent_of_shots(monkeypatch) -> None:
     monkeypatch.setattr(
         model_config,
@@ -1386,4 +1419,28 @@ def test_positional_provider_reference_roles_follow_runtime_order(
     assert [item["code"] for item in report["findings"]] == [
         "VIDEO_REFERENCE_ROLE_MISMATCH",
         "VIDEO_REFERENCE_ROLE_MISMATCH",
+    ]
+
+
+def test_extension_prompt_contract_checks_only_media_that_the_plan_sends():
+    pointer = "/timelines/items/t/elements_by_id/e/creation"
+    project = _r2v_contract_project(
+        storyboard_prompt="",
+        video_prompt="延长所选视频，保持人物动作。",
+    )
+    creation = project["timelines"]["items"]["t"]["elements_by_id"]["e"][
+        "creation"
+    ]
+    creation["generation_plan"] = {
+        "method": "video_extend",
+        "use_storyboard": False,
+        "predecessor_element_id": "earlier",
+    }
+    assert check_changed_r2v_prompt_contracts(project, [pointer])["passed"]
+    creation["video_prompt"] += "同时参照 [Image 1]。"
+    findings = check_changed_r2v_prompt_contracts(project, [pointer])[
+        "findings"
+    ]
+    assert [item["code"] for item in findings] == [
+        "VIDEO_REFERENCE_SYNTAX_INVALID",
     ]

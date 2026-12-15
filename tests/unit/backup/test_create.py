@@ -61,9 +61,24 @@ def test_workspace_cancel_is_checked_between_files(tmp_path):
     written: list[str] = []
 
     class RecordingZip:
-        def write(self, _path, arcname):
-            written.append(arcname)
-            stop_event.set()
+        compression = zipfile.ZIP_DEFLATED
+
+        def open(self, info, mode):
+            # One recorded entry per completed member, matching the old
+            # zf.write-per-file seam.
+            class _Sink:
+                def __enter__(self):
+                    return self
+
+                def write(self, _data):
+                    pass
+
+                def __exit__(self, *_exc):
+                    written.append(info.filename)
+                    stop_event.set()
+                    return False
+
+            return _Sink()
 
     completed = add_agent_workspaces(
         RecordingZip(),

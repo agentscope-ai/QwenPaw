@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from contextlib import asynccontextmanager
 
+from .channel_workers import ChannelDeliveryError
 from .channels import (
     ChannelContext,
     ChannelMessage,
@@ -19,7 +20,7 @@ from .channels import (
     ChannelHealth,
     OutgoingMessage,
 )
-from .errors import SDKError, StaleContextError
+from .errors import SDKAccessError, SDKError, StaleContextError
 from .storage import PluginConfig, PluginStorage, MediaStore
 from ._events import _content, chat_event
 
@@ -123,9 +124,8 @@ def register(plugin, spec):
             # together.
             # pylint: disable-next=too-many-branches,too-many-statements
             async def produce(request):
-                from ._events import _observing
-                from ..agents.context.overflow_recovery import _stream_observer
-                from .sdk import _RunStreams, _stream_tasks
+                from ..runtime.turn_context import current_run_streams
+                from .sdk import _RunStreams
 
                 async with (
                     self._owned_call(),
@@ -134,10 +134,8 @@ def register(plugin, spec):
                         session_id=request.session_id,
                     ),
                 ):
-                    token = _observing.set(True)
                     owned = _RunStreams()
-                    owner_token = _stream_tasks.set(owned)
-                    observer_token = _stream_observer.set(owned.retain)
+                    owner_token = current_run_streams.set(owned)
                     source = None
                     status = "completed"
                     try:
@@ -172,9 +170,7 @@ def register(plugin, spec):
                             )
 
                             owned.closing = True
-                            _stream_observer.reset(observer_token)
-                            _stream_tasks.reset(owner_token)
-                            _observing.reset(token)
+                            current_run_streams.reset(owner_token)
                             # Host model wrappers can finish before their SDK
                             # producer does. This channel run retains custody
                             # of
@@ -458,6 +454,7 @@ def register(plugin, spec):
                     base.storage._root / "channels" / spec.name,
                     plugin._storage_guard,
                     _admission=plugin._storage_admission,
+                    _legacy_sources=base.storage._legacy_sources,
                 )
                 media_root = base.media._storage._root / "channels" / spec.name
                 self._sdk_context = replace(
@@ -694,7 +691,9 @@ def register(plugin, spec):
         def _set_run_status(self, request, status):
             state = self._run_states.get(id(request))
             if state is not None:
-                state["status"] = status
+                if status == f"completed" and state.get(f"delivery_failed"):
+                    return
+                state[f"status"] = status
 
         def _retain_terminal(self, task):
             self._terminal_notifications.add(task)
@@ -845,6 +844,35 @@ def register(plugin, spec):
                     # Scheduling failed before any delivery could start.
                     state.pop("ending", None)
 
+        def _mark_hook_delivery(self, request, send_meta, has_content):
+            # SDK adapter marks delivery only after backend call succeeds.
+            return None
+
+        @staticmethod
+        def _is_unknown_outcome(exc):
+            return (
+                isinstance(exc, asyncio.CancelledError)
+                or getattr(exc, f"side_effect_possible", None) is not False
+            )
+
+        def _mark_turn_unknown(self, request, meta):
+            for target in self._delivery_meta_targets(request, meta):
+                target[f"_reply_unknown"] = True
+
+        def _record_delivery_failure(self, request, send_meta, stage, exc):
+            state = self._run_states.get(id(request))
+            if state is not None:
+                state[f"delivery_failed"] = True
+                if state.get(f"status") != f"cancelled":
+                    state[f"status"] = f"failed"
+            targets = self._delivery_meta_targets(request, send_meta)
+            unknown = any(t.get(f"_reply_unknown") for t in targets) or (
+                not isinstance(exc, (StaleContextError, SDKAccessError))
+                and self._is_unknown_outcome(exc)
+            )
+            if unknown:
+                self._mark_turn_unknown(request, send_meta)
+
         async def _on_consume_error(self, request, to_handle, err_text):
             self._set_run_status(request, "failed")
             await super()._on_consume_error(request, to_handle, err_text)
@@ -860,6 +888,22 @@ def register(plugin, spec):
 
         async def send_content_parts(self, to_handle, parts, meta=None):
             self._guard()
+            active = (
+                None
+                if isinstance(meta, dict) and meta.get(f"_api_send")
+                else self._active_delivery_hook()
+            )
+            if active is not None:
+                targets = self._delivery_meta_targets(active[0], active[1])
+                if isinstance(meta, dict) and all(
+                    meta is not t for t in targets
+                ):
+                    targets.append(meta)
+                if any(t.get(f"_reply_unknown") for t in targets):
+                    raise ChannelDeliveryError(
+                        f"PLATFORM_RESULT_UNKNOWN",
+                        side_effect_possible=True,
+                    )
             async with (
                 self._owned_call(),
                 plugin._invocation(
@@ -874,17 +918,29 @@ def register(plugin, spec):
                     deadline=base.deadline,
                     _is_cancelled=base._is_cancelled,
                 )
-                await plugin._call(
-                    self._backend.send,
-                    context,
-                    OutgoingMessage(
-                        to_handle,
-                        tuple(_content(part) for part in parts),
-                        _metadata(meta),
-                        (meta or {}).get("_sdk_run_id", ""),
-                        bool((meta or {}).get("_api_send", False)),
-                    ),
-                )
+                try:
+                    with self._suspend_delivery_hook():
+                        await plugin._call(
+                            self._backend.send,
+                            context,
+                            OutgoingMessage(
+                                to_handle,
+                                tuple(_content(part) for part in parts),
+                                _metadata(meta),
+                                (meta or {}).get("_sdk_run_id", ""),
+                                bool((meta or {}).get("_api_send", False)),
+                            ),
+                        )
+                except BaseException as exc:
+                    if active is not None and self._is_unknown_outcome(exc):
+                        self._mark_turn_unknown(active[0], active[1])
+                        if isinstance(meta, dict):
+                            meta[f"_reply_unknown"] = True
+                    raise
+                if active is not None and self._has_content_parts(parts):
+                    self._mark_reply_delivered(active[0], active[1])
+                    if isinstance(meta, dict):
+                        meta[f"_reply_delivered"] = True
 
         async def send(self, to_handle, text, meta=None):
             await self.send_content_parts(
@@ -939,6 +995,17 @@ def register(plugin, spec):
             key = (id(request), stream_type)
             if key in self._stream_ends:
                 return
+            if any(
+                t.get(f"_reply_unknown")
+                for t in self._delivery_meta_targets(request, meta)
+            ):
+                if phase == f"end":
+                    self._stream_contexts.pop(key, None)
+                    return
+                raise ChannelDeliveryError(
+                    f"PLATFORM_RESULT_UNKNOWN",
+                    side_effect_possible=True,
+                )
             if phase == "end":
                 state = self._stream_contexts.get(key)
                 if state is None:
@@ -957,25 +1024,33 @@ def register(plugin, spec):
                 ):
                     if phase != "end":
                         self._stream_contexts[key] = state
-                    await plugin._call(
-                        self._backend.on_stream,
-                        replace(
-                            self._sdk_context,
-                            resources=base.resources,
-                            session_id=base.session_id,
-                            deadline=base.deadline,
-                            _is_cancelled=base._is_cancelled,
-                        ),
-                        ChannelStreamEvent(
-                            phase,
-                            target,
-                            chat_event(event),
-                            stream_type,
-                            text,
-                            _metadata(meta),
-                            meta.get("_sdk_run_id", ""),
-                        ),
-                    )
+                    try:
+                        with self._suspend_delivery_hook():
+                            await plugin._call(
+                                self._backend.on_stream,
+                                replace(
+                                    self._sdk_context,
+                                    resources=base.resources,
+                                    session_id=base.session_id,
+                                    deadline=base.deadline,
+                                    _is_cancelled=base._is_cancelled,
+                                ),
+                                ChannelStreamEvent(
+                                    phase,
+                                    target,
+                                    chat_event(event),
+                                    stream_type,
+                                    text,
+                                    _metadata(meta),
+                                    meta.get("_sdk_run_id", ""),
+                                ),
+                            )
+                    except BaseException as exc:
+                        if self._is_unknown_outcome(exc):
+                            self._mark_turn_unknown(request, meta)
+                        raise
+                    if phase != f"start" and str(text or f"").strip():
+                        self._mark_reply_delivered(request, meta)
 
             if phase != "end":
                 await deliver()
@@ -1009,24 +1084,43 @@ def register(plugin, spec):
         async def _finish_streams(self, owner_request, status):
             from .custody import stop_task
 
-            for (_, kind), (request, target, meta, text) in tuple(
+            for key, (request, target, meta, text) in tuple(
                 self._stream_contexts.items(),
             ):
                 if request is not owner_request:
                     continue
+                _, kind = key
                 for flush in meta.get("_stream_flush", {}).values():
                     task = flush.get("task")
                     if task is not None and task is not asyncio.current_task():
-                        await stop_task(task, f"channel:{spec.name}:flush")
-                await self._stream(
-                    "end",
-                    request,
-                    target,
-                    {"object": "response", "status": status, "output": []},
-                    meta,
-                    kind,
-                    text,
-                )
+                        try:
+                            await stop_task(task, f"channel:{spec.name}:flush")
+                        except Exception as exc:
+                            self._handle_delivery_error(
+                                request,
+                                meta,
+                                f"streaming_flush",
+                                exc,
+                            )
+                try:
+                    await self._stream(
+                        "end",
+                        request,
+                        target,
+                        {"object": "response", "status": status, "output": []},
+                        meta,
+                        kind,
+                        text,
+                    )
+                except Exception as exc:
+                    self._handle_delivery_error(
+                        request,
+                        meta,
+                        f"streaming_end",
+                        exc,
+                    )
+                    if key not in self._stream_ends:
+                        self._stream_contexts.pop(key, None)
 
         async def on_event_response(self, request, event):
             status = getattr(event, "status", None)

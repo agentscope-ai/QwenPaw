@@ -318,13 +318,13 @@ class TestEnvironmentIdentity:
             ):
                 fresh.state_root()
             return
-        expected = (
-            override
-            if selection == "explicit"
-            else (passwd_home if selection == "passwd" else home)
-            / ".qwenpaw"
-            / "dependency-environments"
-        )
+        # The ``.qwenpaw`` suffix belongs to the home branches only: an
+        # explicit ``QWENPAW_DEPENDENCY_STATE_DIR`` names the coordination
+        # root itself and is used verbatim, without a suffix appended.
+        expected = override
+        if selection != "explicit":
+            selected_home = passwd_home if selection == "passwd" else home
+            expected = selected_home / ".qwenpaw" / "dependency-environments"
         try:
             assert fresh.state_root() == expected.resolve()
             monkeypatch.setenv("HOME", str(tmp_path / "changed-home"))
@@ -345,6 +345,357 @@ class TestEnvironmentIdentity:
         finally:
             fresh._close_readers()
 
+    @pytest.mark.skipif(_WINDOWS, reason="POSIX passwd home selection")
+    def test_state_root_is_shared_by_processes_with_different_homes(
+        self,
+        tmp_path,
+    ):
+        """Processes sharing an environment must not split on ``HOME``.
+
+        ``LocalProvisioner.runtime_environment()`` points ``HOME`` at each
+        runtime's working directory, so a host process and a hub runtime
+        process on one account see different ``HOME`` values. If selection
+        ever preferred ``HOME``, they would coordinate under two roots and
+        the gates, markers and leases below them would stop excluding each
+        other. The property is asserted across two real interpreters, not
+        inside one patched module.
+        """
+        import subprocess
+        import sys
+
+        from qwenpaw.plugins import dependency_maintenance as maintenance
+
+        passwd_home = tmp_path / "passwd-home"
+        passwd_home.mkdir()
+        script = (
+            "import importlib.util, pwd, sys\n"
+            "from types import SimpleNamespace\n"
+            "spec = importlib.util.spec_from_file_location("
+            "'child_dependency_maintenance', sys.argv[1])\n"
+            "fresh = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(fresh)\n"
+            "pwd.getpwuid = lambda _uid: SimpleNamespace(pw_dir=sys.argv[2])\n"
+            "sys.stdout.write(str(fresh.state_root()) + '\\n')\n"
+        )
+
+        def selected(home):
+            environment = {
+                key: value
+                for key, value in os.environ.items()
+                if key != maintenance._STATE_ENV
+            }
+            environment["HOME"] = str(home)
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    script,
+                    maintenance.__file__,
+                    str(passwd_home),
+                ],
+                capture_output=True,
+                check=True,
+                env=environment,
+                text=True,
+                timeout=120,
+            )
+            return completed.stdout.strip()
+
+        expected = (
+            passwd_home / ".qwenpaw" / "dependency-environments"
+        ).resolve()
+        first = selected(tmp_path / "host-home")
+        second = selected(tmp_path / "runtime-home")
+        assert Path(first) == expected
+        assert Path(second) == expected
+
+    @pytest.mark.skipif(_WINDOWS, reason="POSIX passwd home selection")
+    def test_state_root_reports_an_unusable_passwd_home(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """A passwd home that cannot host the root fails during selection.
+
+        Managed hosts advertise one the account may not write, and sometimes
+        one that is not a directory at all (issue #8515). Leaving that to the
+        first ``mkdir`` aborts startup inside the lock helper with a bare
+        ``PermissionError`` and nothing for the operator to act on.
+        """
+        import importlib.util
+        import pwd
+        from types import SimpleNamespace
+
+        from qwenpaw.plugins import dependency_maintenance as maintenance
+
+        spec = importlib.util.spec_from_file_location(
+            "fresh_dependency_maintenance_unusable",
+            maintenance.__file__,
+        )
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        home = tmp_path / "app-home"
+        home.mkdir()
+        blocker = tmp_path / "not-a-directory"
+        blocker.write_text("blocks every path underneath", encoding="utf-8")
+        monkeypatch.delenv(fresh._STATE_ENV, raising=False)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(
+            pwd,
+            "getpwuid",
+            lambda _uid: SimpleNamespace(pw_dir=str(blocker / "passwd-home")),
+        )
+        with pytest.raises(RuntimeError) as raised:
+            fresh.state_root()
+        message = str(raised.value)
+        assert "DEPENDENCY_STATE_ROOT_UNAVAILABLE" in message
+        assert fresh._STATE_ENV in message
+        assert "not a directory" in message
+        # The explicit override stays authoritative and is never probed.
+        monkeypatch.setenv(fresh._STATE_ENV, str(tmp_path / "state"))
+        assert fresh.state_root() == (tmp_path / "state").resolve()
+
+    @pytest.mark.skipif(_WINDOWS, reason="POSIX passwd home selection")
+    def test_state_root_reports_a_dangling_coordination_directory(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """A dangling link at the coordination directory is reported too.
+
+        canonical() refuses dangling links and re-raises FileNotFoundError,
+        which would otherwise abort the import without the context added
+        during selection.
+        """
+        import importlib.util
+        import pwd
+        from types import SimpleNamespace
+
+        from qwenpaw.plugins import dependency_maintenance as maintenance
+
+        spec = importlib.util.spec_from_file_location(
+            "fresh_dependency_maintenance_dangling",
+            maintenance.__file__,
+        )
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        home = tmp_path / "app-home"
+        coordination = home / ".qwenpaw"
+        coordination.mkdir(parents=True)
+        (coordination / "dependency-environments").symlink_to(
+            tmp_path / "nowhere",
+        )
+        monkeypatch.delenv(fresh._STATE_ENV, raising=False)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(
+            pwd,
+            "getpwuid",
+            lambda _uid: SimpleNamespace(pw_dir=str(home)),
+        )
+        with pytest.raises(RuntimeError) as raised:
+            fresh.state_root()
+        message = str(raised.value)
+        assert "DEPENDENCY_STATE_ROOT_UNAVAILABLE" in message
+        assert "dangling" in message
+
+    @pytest.mark.skipif(_WINDOWS, reason="POSIX passwd home selection")
+    @pytest.mark.skipif(
+        not hasattr(os, "geteuid") or os.geteuid() == 0,
+        reason="root ignores directory permission bits",
+    )
+    def test_state_root_reports_a_read_only_home(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """A home the account may not write is reported, not discovered later."""
+        import importlib.util
+        import pwd
+        from types import SimpleNamespace
+
+        from qwenpaw.plugins import dependency_maintenance as maintenance
+
+        spec = importlib.util.spec_from_file_location(
+            "fresh_dependency_maintenance_read_only",
+            maintenance.__file__,
+        )
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        read_only = tmp_path / "read-only-home"
+        read_only.mkdir()
+        read_only.chmod(0o500)
+        monkeypatch.delenv(fresh._STATE_ENV, raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "app-home"))
+        monkeypatch.setattr(
+            pwd,
+            "getpwuid",
+            lambda _uid: SimpleNamespace(pw_dir=str(read_only)),
+        )
+        try:
+            with pytest.raises(RuntimeError) as raised:
+                fresh.state_root()
+            message = str(raised.value)
+            assert "DEPENDENCY_STATE_ROOT_UNAVAILABLE" in message
+            assert "not writable" in message
+        finally:
+            read_only.chmod(0o755)
+
+    @pytest.mark.skipif(_WINDOWS, reason="POSIX passwd home selection")
+    @pytest.mark.skipif(
+        not hasattr(os, "geteuid") or os.geteuid() == 0,
+        reason="root ignores directory permission bits",
+    )
+    def test_state_root_accepts_a_prepared_root_under_a_read_only_home(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """A prepared, writable coordination directory still works.
+
+        Read-only images commonly mount writable storage at
+        ``~/.qwenpaw/dependency-environments`` while the home itself stays
+        read-only. Selection must not reject what it can already use.
+        """
+        import importlib.util
+        import pwd
+        from types import SimpleNamespace
+
+        from qwenpaw.plugins import dependency_maintenance as maintenance
+
+        spec = importlib.util.spec_from_file_location(
+            "fresh_dependency_maintenance_prepared",
+            maintenance.__file__,
+        )
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        home = tmp_path / "read-only-home"
+        prepared = home / ".qwenpaw" / "dependency-environments"
+        prepared.mkdir(parents=True)
+        home.chmod(0o500)
+        monkeypatch.delenv(fresh._STATE_ENV, raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "app-home"))
+        monkeypatch.setattr(
+            pwd,
+            "getpwuid",
+            lambda _uid: SimpleNamespace(pw_dir=str(home)),
+        )
+        try:
+            assert fresh.state_root() == prepared.resolve()
+        finally:
+            home.chmod(0o755)
+
+    @pytest.mark.skipif(_WINDOWS, reason="POSIX permission bits")
+    @pytest.mark.skipif(
+        not hasattr(os, "geteuid") or os.geteuid() == 0,
+        reason="root ignores directory permission bits",
+    )
+    def test_state_root_accepts_a_read_only_root_with_prepared_environments(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """A read-only coordination root still works with writable env dirs.
+
+        Lease files and maintenance markers are created inside the prepared
+        per-environment subdirectories, so the coordination root itself need
+        not be writable. The selection probe must not reject this working
+        configuration just because the root directory denies W_OK.
+        """
+        import hashlib
+        import importlib.util
+        import pwd
+        from types import SimpleNamespace
+
+        from qwenpaw.plugins import dependency_maintenance as maintenance
+
+        spec = importlib.util.spec_from_file_location(
+            "fresh_dependency_maintenance_read_only_root",
+            maintenance.__file__,
+        )
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        home = tmp_path / "home"
+        root = home / ".qwenpaw" / "dependency-environments"
+        site = tmp_path / "site"
+        site.mkdir()
+        root.mkdir(parents=True)
+        identity = hashlib.sha256(
+            os.fsencode(str(fresh.canonical(site))),
+        ).hexdigest()
+        environment = root / identity
+        environment.mkdir()
+        root.chmod(0o555)
+        monkeypatch.delenv(fresh._STATE_ENV, raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "app-home"))
+        monkeypatch.setattr(
+            pwd,
+            "getpwuid",
+            lambda _uid: SimpleNamespace(pw_dir=str(home)),
+        )
+        try:
+            assert fresh.state_root() == root.resolve()
+            fresh.lease_environment([site])
+            assert fresh.live_readers([site])
+            fresh._close_readers()
+            with fresh.maintenance([site], "read-only-root", "token"):
+                assert fresh.marker(site).exists()
+            fresh.clear_maintenance([site], "read-only-root")
+        finally:
+            fresh._close_readers()
+            root.chmod(0o755)
+
+    @pytest.mark.skipif(_WINDOWS, reason="POSIX permission bits")
+    @pytest.mark.skipif(
+        not hasattr(os, "geteuid") or os.geteuid() == 0,
+        reason="root ignores directory permission bits",
+    )
+    def test_state_root_defers_an_unusable_root_to_the_actual_operation(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        """Selection must not reject a root it cannot fully validate.
+
+        With a read-only root and no prepared per-environment directories,
+        selection cannot know which subdirectories a process will need. It
+        must not reject on the root W_OK bit; the failure then comes from the
+        actual filesystem operation with its original OSError type, so the
+        existing InstallLockError handling in install_lock.py still applies.
+        """
+        import importlib.util
+        import pwd
+        from types import SimpleNamespace
+
+        from qwenpaw.plugins import dependency_maintenance as maintenance
+
+        spec = importlib.util.spec_from_file_location(
+            "fresh_dependency_maintenance_deferred",
+            maintenance.__file__,
+        )
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        home = tmp_path / "home"
+        root = home / ".qwenpaw" / "dependency-environments"
+        site = tmp_path / "site"
+        site.mkdir()
+        root.mkdir(parents=True)
+        root.chmod(0o555)
+        monkeypatch.delenv(fresh._STATE_ENV, raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "app-home"))
+        monkeypatch.setattr(
+            pwd,
+            "getpwuid",
+            lambda _uid: SimpleNamespace(pw_dir=str(home)),
+        )
+        try:
+            assert fresh.state_root() == root.resolve()
+            with pytest.raises(PermissionError) as raised:
+                fresh.lease_environment([site])
+            assert "DEPENDENCY_STATE_ROOT_UNAVAILABLE" not in str(raised.value)
+        finally:
+            root.chmod(0o755)
+
     @pytest.mark.parametrize("alias_kind", ["symlink", "case", "distinct"])
     @pytest.mark.parametrize("owner", ["reader", "writer"])
     def test_site_aliases_share_one_cross_process_lock(
@@ -364,7 +715,12 @@ class TestEnvironmentIdentity:
         alias = tmp_path / "caseparent" / "casesite"
         if alias_kind == "symlink":
             alias = tmp_path / "alias"
-            alias.symlink_to(site, target_is_directory=True)
+            try:
+                alias.symlink_to(site, target_is_directory=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 1314:
+                    raise  # 1314: needs admin or Developer Mode on Windows
+                pytest.skip("requires symlink creation privilege")
         elif alias_kind == "case":
             if not alias.exists() or not alias.samefile(site):
                 pytest.skip("requires a case-insensitive filesystem")
@@ -433,16 +789,18 @@ async def test_reader_admission_waits_for_publication(tmp_path, outcome):
     import sys
 
     from qwenpaw.plugins import dependency_maintenance as maintenance
+    from .timing import WAIT_TIMEOUT
 
     site = tmp_path / "site"
     site.mkdir()
-    source = str(Path(lock_mod.__file__).resolve().parents[2])
-    script = (
-        f"import sys\nsys.path.insert(0, {source!r})\n"
-        + """
+    script = """import importlib.util
+import os
+import sys
 from pathlib import Path
-from qwenpaw.plugins import dependency_maintenance as m
-site = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('maintenance', sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+site = Path(sys.argv[2])
 original = m._try_lock
 attempts = 0
 def observed(fd):
@@ -456,21 +814,25 @@ def observed(fd):
 m._try_lock = observed
 try:
     m.lease_environment([site])
-    print('admitted', flush=True)
+    print('admitted', os.getpid(), flush=True)
     sys.stdin.readline()
 except RuntimeError as exc:
     print(str(exc).split(':')[0], flush=True)
 finally:
     m._close_readers()
 """
-    )
     peer = None
     repair = maintenance.repair_marker(site)
     barrier = maintenance.marker(site)
 
     async def line():
         return (
-            (await asyncio.wait_for(peer.stdout.readline(), 5))
+            (
+                await asyncio.wait_for(
+                    peer.stdout.readline(),
+                    WAIT_TIMEOUT,
+                )
+            )
             .decode()
             .strip()
         )
@@ -493,6 +855,7 @@ finally:
                 "-I",
                 "-c",
                 script,
+                maintenance.__file__,
                 str(site),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -524,14 +887,24 @@ finally:
                 if outcome == "success"
                 else "DEPENDENCY_REPAIR_REQUIRED"
             )
-            assert await line() == expected
+            last_line = await line()
             readers = maintenance.live_readers([site])
-            assert [row["pid"] for row in readers] == (
-                [peer.pid] if outcome == "success" else []
-            )
+            if outcome == "success":
+                # The lease records the interpreter's os.getpid(), which is
+                # not peer.pid on a Windows venv (launcher process), so the
+                # child reports the pid that owns its lease.
+                assert last_line.startswith("admitted "), last_line
+                lease_pid = int(last_line.split()[1])
+                assert [row["pid"] for row in readers] == [lease_pid]
+            else:
+                assert last_line == expected
+                assert readers == []
             if outcome == "success":
                 await resume()
-        _stdout, stderr = await asyncio.wait_for(peer.communicate(), 5)
+        _stdout, stderr = await asyncio.wait_for(
+            peer.communicate(),
+            WAIT_TIMEOUT,
+        )
         assert peer.returncode == 0, stderr.decode()
         assert not maintenance.live_readers([site])
     finally:
@@ -650,13 +1023,14 @@ async def test_observation_child_custody_is_temporary(
     sites = [site, other]
     script = """
 import importlib.util
+import os
 import sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location('maintenance', sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 m.lease_environment([Path(sys.argv[2])], parent_pid=int(sys.argv[3]) or None)
-sys.stdout.buffer.write(b'READY\\n')
+sys.stdout.buffer.write(("READY %d" % os.getpid()).encode() + b"\\n")
 sys.stdout.buffer.flush()
 sys.stdin.readline()
 m._close_readers()
@@ -699,16 +1073,20 @@ m._close_readers()
                         ),
                     },
                 )
-                assert (
+                ready_line = (
                     await asyncio.wait_for(
                         peer.stdout.readline(),
                         WAIT_TIMEOUT,
                     )
-                    == b"READY\n"
-                )
+                ).decode()
+                assert ready_line.startswith("READY "), ready_line
+                # The lease records the interpreter's os.getpid(), which is
+                # not peer.pid on a Windows venv (launcher process), so the
+                # child reports the pid that owns its lease.
+                child_pid = int(ready_line.split()[1])
                 assert sorted(
                     row["pid"] for row in maintenance.live_readers([site])
-                ) == sorted([os.getpid(), peer.pid])
+                ) == sorted([os.getpid(), child_pid])
                 peer.stdin.write(b"RELEASE\n")
                 await peer.stdin.drain()
                 _, error = await asyncio.wait_for(

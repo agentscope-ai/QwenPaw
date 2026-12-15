@@ -29,6 +29,7 @@ from ...constant import (
 from ...utils.io_utils import run_sync_io
 from .models import ChatSpec
 from .session import session_filename, sanitize_filename
+from .search_transcript import read_transcript_messages
 from .utils import clean_display_text
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,7 @@ class SearchCorpus:
     messages: dict[str, list[TranscriptText]] = field(default_factory=dict)
     snapshot_ids: dict[str, set[str]] = field(default_factory=dict)
     partial: bool = False
+    transcript_ids: set[str] = field(default_factory=set)
 
     def search(self, query: str) -> list[ChatSearchResult]:
         """Return one evidence excerpt per conversation, newest first."""
@@ -265,6 +267,8 @@ def _session_path(root: Path, chat: ChatSpec) -> Path | None:
 
 def _read_snapshots(corpus: SearchCorpus, root: Path, budget: _ScanBudget):
     for chat in corpus.chats:
+        if chat.id in corpus.transcript_ids:
+            continue
         if budget.exhausted():
             corpus.partial = True
             break
@@ -306,7 +310,8 @@ def _read_history(  # pylint: disable=too-many-branches,too-many-statements
         return
     by_session: dict[str, list[str]] = {}
     for chat in corpus.chats:
-        by_session.setdefault(chat.session_id, []).append(chat.id)
+        if chat.id not in corpus.transcript_ids:
+            by_session.setdefault(chat.session_id, []).append(chat.id)
     conn = None
     older: dict[str, list[TranscriptText]] = {}
     try:
@@ -418,9 +423,26 @@ async def load_search_corpus(workspace, chats: list[ChatSpec]) -> SearchCorpus:
             ),
         )
         budget = _ScanBudget()
+        transcripts, partial = read_transcript_messages(
+            workspace.workspace_dir,
+            corpus.chats,
+            budget,
+            MAX_SESSION_BYTES,
+        )
+        corpus.partial |= partial
+        corpus.transcript_ids.update(transcripts)
+        for chat_id, messages in transcripts.items():
+            corpus.messages[chat_id] = [
+                item
+                for message in messages
+                if (item := visible_text(message)) is not None
+            ]
+        save_dir = getattr(workspace.session, "save_dir", None)
         _read_snapshots(
             corpus,
-            Path(workspace.session.save_dir).resolve(),
+            Path(
+                save_dir or Path(workspace.workspace_dir) / "sessions",
+            ).resolve(),
             budget,
         )
         config = workspace.config

@@ -877,7 +877,6 @@ async def put_channel(
                 scope.workspace_id,
                 apply_channel,
             )
-            schedule_agent_reload(request, scope.workspace_id)
             return saved.channels.model_dump(mode="json")[channel_name]
 
         try:
@@ -886,6 +885,10 @@ async def put_channel(
                 token,
                 channel_config,
                 persist,
+                on_saved=lambda: schedule_agent_reload(
+                    request,
+                    scope.workspace_id,
+                ),
             )
         except ManagementError as error:
             raise _management_http_error(error) from None
@@ -956,6 +959,10 @@ async def put_acp_config(
     agent = await get_agent_for_request(request)
     agent.config.acp = acp_config
     save_agent_config(agent.agent_id, agent.config)
+    if any(runner.enabled for runner in acp_config.agents.values()):
+        from ..mcp.feature_gate import prepare_mcp_for_request
+
+        await prepare_mcp_for_request(request, agent.agent_id)
     schedule_agent_reload(request, agent.agent_id)
     return agent.config.acp
 
@@ -1076,6 +1083,10 @@ async def put_acp_agent_config(
 
     agent.config.acp.agents[agent_name] = acp_agent_config
     save_agent_config(agent.agent_id, agent.config)
+    if acp_agent_config.enabled:
+        from ..mcp.feature_gate import prepare_mcp_for_request
+
+        await prepare_mcp_for_request(request, agent.agent_id)
     schedule_agent_reload(request, agent.agent_id)
     return agent.config.acp.agents[agent_name]
 
@@ -1146,28 +1157,10 @@ async def put_heartbeat(
 )
 async def run_heartbeat_now(request: Request) -> Any:
     """Trigger one heartbeat run in background for quick testing."""
-    import logging
+    from ..crons.api import get_cron_manager
 
-    from ..agent_context import get_agent_for_request
-    from ..crons.heartbeat import run_heartbeat_once
-
-    workspace = await get_agent_for_request(request)
-
-    async def _run_once_bg() -> None:
-        try:
-            await run_heartbeat_once(
-                workspace=workspace,
-                channel_manager=workspace.channel_manager,
-                agent_id=workspace.agent_id,
-                workspace_dir=workspace.workspace_dir,
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            logging.getLogger(__name__).exception(
-                "manual heartbeat run failed: %s",
-                e,
-            )
-
-    asyncio.create_task(_run_once_bg())
+    manager = await get_cron_manager(request)
+    manager.run_heartbeat_now()
     return {"started": True}
 
 

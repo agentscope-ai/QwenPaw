@@ -8,7 +8,7 @@ import math
 import os
 from pathlib import Path
 from typing import Any, Callable, Mapping
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 
 from .execution_backend import (
     DefinitionResult,
@@ -25,9 +25,9 @@ from ..channel_protocol.outbound_budget import (
 from ..channel_protocol.requirements import canonicalize_requirements
 from ..channel_protocol.shared import (
     SharedChannelDescriptor,
-    _read_requirements,
 )
 from .architecture import PluginManifest, PluginType
+from ..shutdown import CHANNEL_SHUTDOWN_SECONDS
 
 CHANNEL_RUNTIME_NOT_INTEGRATED = "channel_runtime_not_integrated"
 
@@ -60,7 +60,7 @@ class ChannelRuntimeSettings:
     dependency_paths: tuple[Path, ...] = ()
     # Includes dependency-origin validation and the platform SDK's import.
     startup_timeout: float = 10.0
-    shutdown_timeout: float = 2.0
+    shutdown_timeout: float = CHANNEL_SHUTDOWN_SECONDS
     admission_timeout: float = 30.0
     dependency_install_target: Path | None = None
     runtime_identity: Mapping[str, Any] | None = None
@@ -120,7 +120,7 @@ class ChannelDescription:
     descriptor: SharedChannelDescriptor
     descriptor_path: Path
     code_root: Path
-    requirements_path: Path
+    requirements_path: Path | None
     requirements: tuple[str, ...]
     source_revision: str
     name: str
@@ -218,11 +218,12 @@ class ChannelDescription:
         dependency_paths: tuple[Path, ...] = (),
         runtime_identity=None,
         workspace_dir: Path | None = None,
+        workspace_id: str | None = None,
         on_reply_sent=None,
         display_config=None,
         no_text_debounce: bool = True,
         startup_timeout: float = 5.0,
-        shutdown_timeout: float = 2.0,
+        shutdown_timeout: float = CHANNEL_SHUTDOWN_SECONDS,
         config_source: str = "config",
         connection_timeout: float | None = None,
         send_timeout: float = DEFAULT_SEND_TIMEOUT,
@@ -236,6 +237,19 @@ class ChannelDescription:
             raise ValueError("CHANNEL_PREPARATION_STALE")
         values = prepared_config.config
         environment = prepared_config.private_env
+        from ..constant import WORKING_DIR, DEFAULT_MEDIA_DIR
+        import hashlib
+
+        scope_id = (
+            str(Path(workspace_dir).resolve())
+            if workspace_dir is not None
+            else None
+        )
+        workspace_id = workspace_id or scope_id
+        workspace_key = hashlib.sha256(
+            (workspace_id or "").encode(),
+        ).hexdigest()
+        data_suffix = Path(self.plugin_id) / "workspaces" / workspace_key
         spec = LaunchSpec(
             python_executable=python_executable,
             support_root=Path(support_root),
@@ -257,11 +271,10 @@ class ChannelDescription:
             send_timeout=send_timeout,
             private_env=environment,
             plugin_id=self.plugin_id,
-            workspace_id=(
-                str(Path(workspace_dir).resolve())
-                if workspace_dir is not None
-                else None
-            ),
+            workspace_id=scope_id,
+            sdk_workspace_id=workspace_id,
+            sdk_storage_root=WORKING_DIR / "plugin-data" / data_suffix,
+            sdk_media_root=DEFAULT_MEDIA_DIR / "plugins" / data_suffix,
         )
         return IsolatedChannelProxy(
             process,
@@ -277,6 +290,8 @@ class ChannelDescription:
 def describe_channel(
     source_path: Path,
     manifest: PluginManifest,
+    *,
+    include_revision: bool = True,
 ) -> ChannelDescription:
     """Validate source metadata without loading implementation code."""
     if (
@@ -312,17 +327,25 @@ def describe_channel(
             f"Channel descriptor owner '{manifest.id}' must use "
             f"channel '{official['channel_key']}'",
         )
-    requirements_path = _contained_file(
-        root,
-        (descriptor_path.parent / descriptor.requirements_file)
-        .relative_to(root)
-        .as_posix(),
-    )
-    if requirements_path != root / "requirements.txt":
-        raise ValueError("Channel requirements must live at the plugin root")
-    requirements = _read_requirements(requirements_path)
+    requirements_path = None
+    if descriptor.requirements_file is not None:
+        requirements_path = _contained_file(
+            root,
+            (descriptor_path.parent / descriptor.requirements_file)
+            .relative_to(root)
+            .as_posix(),
+        )
+        if requirements_path != root / "requirements.txt":
+            raise ValueError(
+                "Channel requirements must live at the plugin root",
+            )
+    requirements = descriptor.read_requirements(root, descriptor_path)
+    # Without a public Python entry, manifest dependencies are the legacy
+    # mirror of the driver's file. A public entry owns its own dependencies.
     if (
-        manifest.dependencies
+        requirements_path is not None
+        and not manifest.entry.backend
+        and manifest.dependencies
         and canonicalize_requirements(manifest.dependencies) != requirements
     ):
         raise ValueError("Manifest dependencies differ from requirements.txt")
@@ -334,7 +357,7 @@ def describe_channel(
         code_root=root,
         requirements_path=requirements_path,
         requirements=requirements,
-        source_revision=code_root_digest(root),
+        source_revision=code_root_digest(root) if include_revision else "",
         name=manifest.name,
         description=manifest.description,
     )
@@ -342,7 +365,7 @@ def describe_channel(
 
 @dataclass(frozen=True)
 class StaticChannelDefinition:
-    """Register metadata under the same lifecycle ledger as Python plugins."""
+    """Register channel metadata without importing or starting its driver."""
 
     description: ChannelDescription
     runtime_settings: ChannelRuntimeSettings | None = None
@@ -381,6 +404,173 @@ class ChannelBackend:
     def __init__(self, services: ChannelServices):
         self.services = services
         self._prepared = {}
+        self._preparation_scopes = {}
+
+    @asynccontextmanager
+    async def preparation_scope(self, plugin_id):
+        """One task/operation owns reusable checks and their continuous readers."""
+        import asyncio
+
+        task = (asyncio.current_task(), plugin_id)
+        if task in self._preparation_scopes:
+            yield
+            return
+        async with AsyncExitStack() as stack:
+            self._preparation_scopes[task] = (stack, {})
+            try:
+                yield
+            finally:
+                del self._preparation_scopes[task]
+
+    async def _probe_once(self, description, inspect):
+        import asyncio
+        import sys
+        from ..utils.io_utils import run_sync_io
+        from .dependency_maintenance import observation_readers
+        from .execution.dependencies import dependency_sites
+        from .install_lock import async_lock, environment_observation
+
+        scope = self._preparation_scopes.get(
+            (asyncio.current_task(), description.manifest.id),
+        )
+        if scope is None:
+            return await inspect()
+        prepared = await self.prepare_dependency_targets(description)
+        settings = self.runtime_for(description)
+        roots = tuple(prepared.targets)
+        if settings.python_executable == sys.executable:
+            roots = tuple(
+                dict.fromkeys(
+                    (
+                        *roots,
+                        *await run_sync_io(
+                            dependency_sites,
+                            tuple(sys.path),
+                        ),
+                    ),
+                ),
+            )
+        key = (
+            description.manifest.id,
+            description.source_identity,
+            description.requirements,
+        )
+
+        def witness(snapshot=None):
+            from importlib.metadata import Distribution
+
+            paths = set(map(Path, roots))
+            if snapshot is not None:
+                for name in snapshot.versions:
+                    for distribution in Distribution.discover(
+                        name=name,
+                        path=list(map(str, roots)),
+                    ):
+                        info = Path(distribution._path)
+                        paths.add(info)
+                        paths.update(
+                            path
+                            for path in (info / "METADATA", info / "PKG-INFO")
+                            if path.exists()
+                        )
+            return tuple(
+                (
+                    str(path),
+                    path.stat().st_dev,
+                    path.stat().st_ino,
+                    path.stat().st_mtime_ns,
+                    path.stat().st_ctime_ns,
+                )
+                for path in sorted(paths)
+            )
+
+        async with environment_observation(roots):
+            prepared.validate()
+            cached = scope[1].get(key)
+            current = await run_sync_io(
+                witness,
+                cached[1] if cached is not None else None,
+            )
+            if cached is not None and cached[0] == current:
+                # Source identity must still be current after registration or rebase.
+                fresh = await run_sync_io(
+                    self.describe,
+                    description.source_path,
+                    description.manifest,
+                )
+                if (
+                    fresh.dependency_declaration()
+                    == description.dependency_declaration()
+                ):
+                    return cached[1]
+            before_roots = await run_sync_io(witness)
+            observed = await inspect()
+            snapshot = getattr(observed, "snapshot", observed)
+            prepared.validate()
+            after = await run_sync_io(witness)
+            if before_roots != after:
+                raise RuntimeError("DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED")
+            from .dependency_gate import (
+                GateDecision,
+                SharedDependencyError,
+                _canonical_dependency_roots,
+            )
+            from .execution.dependencies import (
+                DependencyReadEvidence,
+                read_dependency_inventory,
+            )
+            from .execution.errors import ProtocolValidationError
+
+            if not isinstance(snapshot, DependencyReadEvidence):
+                return observed
+            metadata_before = await run_sync_io(witness, snapshot)
+            try:
+                view, relevant = await run_sync_io(
+                    read_dependency_inventory,
+                    description.source_path,
+                    snapshot.sites,
+                    description.requirements,
+                    marker_environment=snapshot.marker_environment,
+                )
+            except ProtocolValidationError as exc:
+                if any(
+                    version is None for version in snapshot.versions.values()
+                ):
+                    # Unknown bundled/native modules may only be inspectable by
+                    # the selected interpreter. Reprobe instead of caching.
+                    return observed
+                raise SharedDependencyError(
+                    GateDecision(
+                        False,
+                        False,
+                        missing=(
+                            [str(exc)]
+                            if exc.reason_code == "DEPENDENCY_UNSATISFIED"
+                            else []
+                        ),
+                        reason=f"{exc.reason_code}: {description.manifest.id}: {exc}",
+                        reason_code=exc.reason_code,
+                    ),
+                ) from exc
+            metadata_after = await run_sync_io(witness, snapshot)
+            versions = {
+                name: view.distributions.get(name, {}).get("version")
+                for name in relevant
+            }
+            if (
+                metadata_before != metadata_after
+                or versions != snapshot.versions
+                or set(view.warnings) != set(snapshot.warnings)
+            ):
+                raise RuntimeError("DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED")
+            if _canonical_dependency_roots(
+                snapshot.dependency_sites or (),
+            ) <= _canonical_dependency_roots(roots):
+                await scope[0].enter_async_context(
+                    async_lock(observation_readers(roots)),
+                )
+                scope[1][key] = (metadata_after, snapshot)
+            return observed
 
     def runtime_for(self, candidate):
         """Select by trusted routing identity, independently of plugin ID."""
@@ -422,15 +612,32 @@ class ChannelBackend:
         settings = self.runtime_for(description)
         if settings is None:
             return PreparedDependencyTargets((), validate)
-        return PreparedDependencyTargets(
-            (
-                *settings.dependency_paths,
-                *(
-                    (settings.dependency_install_target,)
-                    if settings.dependency_install_target
-                    else ()
-                ),
+        import sys
+        from ..utils.io_utils import run_sync_io
+        from .execution.dependencies import dependency_sites
+
+        roots = (
+            *settings.dependency_paths,
+            *(
+                (settings.dependency_install_target,)
+                if settings.dependency_install_target
+                else ()
             ),
+        )
+        if settings.python_executable == sys.executable:
+            roots = tuple(
+                dict.fromkeys(
+                    (
+                        *roots,
+                        *await run_sync_io(
+                            dependency_sites,
+                            tuple(sys.path),
+                        ),
+                    ),
+                ),
+            )
+        return PreparedDependencyTargets(
+            tuple(Path(root) for root in roots),
             validate,
         )
 
@@ -453,6 +660,17 @@ class ChannelBackend:
                 CHANNEL_RUNTIME_NOT_INTEGRATED,
             )
 
+    def _registration_runtime(self, description):
+        """Require a driver runtime only for plugins without a public entry.
+
+        Public capabilities can run while the channel remains catalogued.
+        Driver preparation and execution still require a selected runtime.
+        """
+        settings = self.runtime_for(description)
+        if settings is None and not description.manifest.entry.backend:
+            self.require_selection(description)
+        return settings
+
     def describe(self, source_path, manifest):
         payload = describe_channel(source_path, manifest)
         return PluginDescription(
@@ -464,6 +682,22 @@ class ChannelBackend:
                 source_path,
                 ignored_paths=(".qwenpaw-pawport.json",),
             ),
+            requirements=payload.requirements,
+        )
+
+    def describe_candidate(self, source_path, manifest):
+        """Static declaration/selection only; strong witnesses follow resolution."""
+        payload = describe_channel(
+            source_path,
+            manifest,
+            include_revision=False,
+        )
+        return PluginDescription(
+            manifest,
+            Path(source_path),
+            payload.requirements_path,
+            payload,
+            requirements=payload.requirements,
         )
 
     def registration_scope(self, description):
@@ -482,13 +716,33 @@ class ChannelBackend:
         # Static discovery must not inspect/import an unselected platform SDK.
         if not allow_install and not probe:
             return
+        if (
+            not allow_install
+            and self._registration_runtime(description) is None
+        ):
+            return
         self.require_selection(description)
-        prepared = await self.services.prepare_candidate(
-            description.payload,
-            allow_install=allow_install and owns_dependency_env,
-            probe=probe,
-            wheels=wheels if owns_dependency_env else (),
-        )
+
+        async def inspect():
+            return await self.services.prepare_candidate(
+                description.payload,
+                allow_install=allow_install and owns_dependency_env,
+                probe=probe,
+                wheels=wheels if owns_dependency_env else (),
+            )
+
+        if not wheels and (not allow_install or not description.requirements):
+            # Empty declarations have no installation work, even on explicit install.
+            async def read():
+                return await self.services.prepare_candidate(
+                    description.payload,
+                    allow_install=False,
+                    probe=probe,
+                )
+
+            prepared = await self._probe_once(description, read)
+        else:
+            prepared = await inspect()
         snapshot = getattr(prepared, "snapshot", prepared)
         self._prepared[description.manifest.id] = (description, snapshot)
         record = self.services.record(description.manifest.id)
@@ -515,7 +769,6 @@ class ChannelBackend:
     ):
         from .settings import is_plugin_enabled
 
-        del saved_definition
         settings = self.runtime_for(description)
         enabled = is_plugin_enabled(config)
         diagnostics = () if settings else (CHANNEL_RUNTIME_NOT_INTEGRATED,)
@@ -529,16 +782,47 @@ class ChannelBackend:
             self._prepared.pop(description.manifest.id)
             snapshot = prepared[1]
             diagnostics += ("channel_validation_passed",)
+            from .execution.dependencies import (
+                DependencyReadEvidence,
+                _dependency_closure,
+            )
+
+            if isinstance(snapshot, DependencyReadEvidence):
+                diagnostics += tuple(
+                    f"Dependency warning: {warning}"
+                    for warning in snapshot.warnings
+                )
+            else:
+                for name, requirement in _dependency_closure(
+                    description.requirements,
+                    snapshot.distributions,
+                    snapshot.marker_environment,
+                    verify_sources=False,
+                ):
+                    row = snapshot.distributions.get(name)
+                    version = row["version"] if row is not None else None
+                    if version is None or not requirement.specifier.contains(
+                        version,
+                        prereleases=True,
+                    ):
+                        diagnostics += (
+                            f"Dependency warning: {requirement}; installed {version or 'unknown'}; attempting load",
+                        )
         if not enabled:
             diagnostics += ("channel_validation_pending",)
         return DefinitionResult(
-            StaticChannelDefinition(description.payload, settings, enabled),
-            enabled=settings is not None and enabled,
+            StaticChannelDefinition(
+                description.payload,
+                settings,
+                enabled,
+            ),
+            enabled=enabled
+            and bool(settings or description.manifest.entry.backend),
             status=(
                 "inactive"
                 if not enabled
                 else "registered"
-                if settings
+                if settings or description.manifest.entry.backend
                 else "catalogued"
             ),
             diagnostics=diagnostics,
@@ -567,7 +851,8 @@ class ChannelBackend:
         from .api import channel_passes_gates
 
         plugin_id = description.manifest.id
-        self.require_selection(description)
+        if self._registration_runtime(description) is None:
+            return
         record = self.services.record(plugin_id)
         if record is None or not record.enabled:
             return
@@ -636,7 +921,7 @@ class ChannelBackend:
                 f"'{old_payload.descriptor.channel_key}' to "
                 f"'{candidate_payload.descriptor.channel_key}'",
             )
-        self.require_selection(candidate)
+        self._registration_runtime(candidate)
         if in_place:
             raise RuntimeError(
                 "Channel in-place source update is not supported",
@@ -645,7 +930,7 @@ class ChannelBackend:
     def validate_config_update(self, description, config):
         """Reject unintegrated mutations without probing disabled plugins."""
         del config
-        self.require_selection(description)
+        self._registration_runtime(description)
 
     def capture_restore_state(self, record):
         """Static definitions require no host import snapshot."""
@@ -731,9 +1016,20 @@ class ChannelBackend:
     ):
         from .dependency_gate import admit_shared_dependencies
 
+        if self._registration_runtime(description) is None:
+            usage.refine(token, None)
+            return None
         prepared = await self.prepare_dependency_targets(description)
+
+        async def inspect_existing():
+            async with self._dependency_inspection(
+                description.payload,
+            ) as values:
+                process, spec, _token, _usage = values
+                return (await process.probe(spec)).snapshot
+
         return await admit_shared_dependencies(
-            lambda: self.audit_dependencies(description),
+            lambda: self._probe_once(description, inspect_existing),
             plugin_id=description.manifest.id,
             requirements_file=None,
             usage_registry=usage,
@@ -773,57 +1069,65 @@ class ChannelBackend:
         )
         from .dependency_usage import current_admission_token
 
-        await self.services.stop_preparation(description.plugin_id)
-        async with self._dependency_inspection(description) as values:
-            process, spec, token, usage = values
-            admission = current_admission_token(
-                usage,
-                description.plugin_id,
-                description.code_root,
-            )
-            settings = self.services.runtime_settings()
-            try:
-                snapshot = await prepare_shared_dependencies(
-                    process,
-                    spec,
-                    plugin_id=description.plugin_id,
-                    requirements_file=description.requirements_path,
-                    usage_registry=usage,
-                    admission_token=admission or token,
-                    install_target=settings.dependency_install_target,
-                    targets=settings.dependency_paths,
-                    wheels=wheels,
-                )
-            except SharedDependencyError as exc:
-                if (
-                    not allow_install
-                    or wheels
-                    or exc.decision.require_restart
-                    or exc.decision.unsupported
-                ):
-                    raise
-                snapshot = (await process.audit(spec)).snapshot
-                target = settings.dependency_install_target
-                if target is None:
-                    raise RuntimeError(
-                        "DEPENDENCY_INSTALL_TARGET_REQUIRED",
-                    ) from exc
-                await self.services.acquire_wheels(
-                    process,
-                    spec,
-                    snapshot,
-                    target,
+        from .dependency_requirements import requirements_file
+
+        with requirements_file(
+            description.requirements,
+            description.requirements_path,
+        ) as requirements_path:
+            await self.services.stop_preparation(description.plugin_id)
+            async with self._dependency_inspection(description) as values:
+                process, spec, token, usage = values
+                admission = current_admission_token(
+                    usage,
                     description.plugin_id,
-                    description.requirements_path,
+                    description.code_root,
                 )
-                snapshot = await prepare_shared_dependencies(
-                    process,
-                    spec,
-                    plugin_id=description.plugin_id,
-                    requirements_file=description.requirements_path,
-                    usage_registry=usage,
-                    admission_token=admission or token,
-                    install_target=settings.dependency_install_target,
-                    targets=settings.dependency_paths,
-                )
-            return await process.probe(spec) if probe else snapshot
+                settings = self.services.runtime_settings()
+                if not allow_install and not wheels:
+                    return await process.probe(spec)
+                try:
+                    snapshot = await prepare_shared_dependencies(
+                        process,
+                        spec,
+                        plugin_id=description.plugin_id,
+                        requirements_file=requirements_path,
+                        usage_registry=usage,
+                        admission_token=admission or token,
+                        install_target=settings.dependency_install_target,
+                        targets=settings.dependency_paths,
+                        wheels=wheels,
+                    )
+                except SharedDependencyError as exc:
+                    if (
+                        not allow_install
+                        or wheels
+                        or exc.decision.require_restart
+                        or exc.decision.unsupported
+                    ):
+                        raise
+                    snapshot = (await process.audit(spec)).snapshot
+                    target = settings.dependency_install_target
+                    if target is None:
+                        raise RuntimeError(
+                            "DEPENDENCY_INSTALL_TARGET_REQUIRED",
+                        ) from exc
+                    await self.services.acquire_wheels(
+                        process,
+                        spec,
+                        snapshot,
+                        target,
+                        description.plugin_id,
+                        requirements_path,
+                    )
+                    snapshot = await prepare_shared_dependencies(
+                        process,
+                        spec,
+                        plugin_id=description.plugin_id,
+                        requirements_file=requirements_path,
+                        usage_registry=usage,
+                        admission_token=admission or token,
+                        install_target=settings.dependency_install_target,
+                        targets=settings.dependency_paths,
+                    )
+                return await process.probe(spec) if probe else snapshot

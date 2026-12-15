@@ -25,9 +25,11 @@
 }
 
 .sidebar {
+  /* SidebarSessionList reserves 38px per row, including the 2px gap. */
+  height: 36px;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 2px 10px;
   border-radius: 8px;
   margin-bottom: 2px;
 
@@ -77,6 +79,14 @@
   gap: 6px;
   border-radius: 6px;
 
+  // Use the positioned row as the click target, including its padding.
+  &[role="button"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+
   &:focus-visible {
     outline: 2px solid var(--app-focus-ring);
     outline-offset: 1px;
@@ -84,6 +94,12 @@
 }
 
 /* ── Content area ─────────────────────────────────────────────────────── */
+
+.opening {
+  flex: none;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+}
 
 .content {
   flex: 1;
@@ -264,6 +280,7 @@
 /* ── More button ─────────────────────────────────────────────────────── */
 
 .moreBtn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;

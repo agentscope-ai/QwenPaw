@@ -8,8 +8,12 @@ Base Channel: bound to AgentRequest/AgentResponse, unified by process.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+import inspect
 import json
 import logging
+import re
 import time
 from abc import ABC
 from pathlib import Path
@@ -42,7 +46,6 @@ from .renderer import ChannelDisplayConfig, MessageRenderer, RenderStyle
 from .schema import ChannelType
 from .access_control import get_access_control_store
 from ...config.utils import load_config
-from ...utils.logging import sanitize_log_value
 
 # Optional callback to enqueue payload (set by manager)
 EnqueueCallback = Optional[Callable[[Any], None]]
@@ -57,6 +60,19 @@ _TOOL_OUTPUT_MESSAGE_TYPES = {
     MessageType.FUNCTION_CALL_OUTPUT,
     MessageType.PLUGIN_CALL_OUTPUT,
     MessageType.MCP_TOOL_CALL_OUTPUT,
+}
+
+_REASON_CODE_RE = re.compile(rf"[A-Z][A-Z0-9_]{{0,63}}", re.ASCII)
+_DELIVERY_HOOK_FAILED = object()
+_ACTIVE_DELIVERY_HOOK: ContextVar = ContextVar(
+    f"qwenpaw_base_active_delivery_hook",
+    default=None,
+)
+_MEDIA_PART_TYPES = {
+    ContentType.IMAGE,
+    ContentType.VIDEO,
+    ContentType.AUDIO,
+    ContentType.FILE,
 }
 
 if TYPE_CHECKING:
@@ -327,8 +343,7 @@ class BaseChannel(ABC):
                 [],
             ).extend(content_parts)
             logger.debug(
-                "channel debounce: no text, buffered session_id=%s",
-                session_id[:24] if session_id else "",
+                f"{self.channel} buffered {len(content_parts)} non-text parts",
             )
             return (False, [])
         pending = self._pending_content_by_session.pop(session_id, [])
@@ -462,18 +477,13 @@ class BaseChannel(ABC):
                 [TextContent(type=ContentType.TEXT, text=deny_msg)],
                 meta,
             )
-        except Exception:
+        except Exception as exc:
             logger.debug(
-                "%s access control: failed to send deny to %s",
-                self.channel,
-                sender_id[:20] if sender_id else "?",
+                f"{self.channel} access denial notice could not be sent "
+                f"({type(exc).__name__})",
             )
 
-        logger.info(
-            "%s access control blocked: sender=%s",
-            self.channel,
-            sender_id,
-        )
+        logger.info(f"{self.channel} access control blocked a sender")
         return True
 
     def _check_group_mention(
@@ -545,8 +555,7 @@ class BaseChannel(ABC):
             return "New Chat"
         except Exception as e:
             logger.warning(
-                f"Failed to extract chat name from payload: {e}",
-                exc_info=True,
+                f"Failed to extract channel chat name ({type(e).__name__})",
             )
             return "New Chat"
 
@@ -577,8 +586,7 @@ class BaseChannel(ABC):
         )
 
         logger.info(
-            f"_consume_with_tracker: chat_id={chat.id} "
-            f"session={sanitize_log_value(session_id[:30])}",
+            f"{self.channel} consuming tracked chat: chat_id={chat.id}",
         )
 
         # Refresh updated_at so the session list surfaces this chat as the
@@ -586,11 +594,10 @@ class BaseChannel(ABC):
         # existing chat unchanged, so without this the timestamp stays stale.
         try:
             await self._workspace.chat_manager.touch_chat(chat.id)
-        except Exception:  # pylint: disable=broad-except
+        except Exception as exc:  # pylint: disable=broad-except
             logger.debug(
-                "failed to touch chat updated_at: chat_id=%s",
-                chat.id,
-                exc_info=True,
+                f"Failed to touch chat updated_at: chat_id={chat.id} "
+                f"({type(exc).__name__})",
             )
 
         queue, is_new = await self._workspace.task_tracker.attach_or_start(
@@ -600,6 +607,9 @@ class BaseChannel(ABC):
             owner=self._workspace,
             channel_id=self.channel,
             on_finished=self._workspace.chat_manager.mark_chat_finished,
+            can_start=lambda: self._workspace.chat_manager.can_start_run(
+                chat.id,
+            ),
         )
 
         if is_new:
@@ -612,16 +622,13 @@ class BaseChannel(ABC):
                     pass
             except asyncio.CancelledError:
                 logger.info(
-                    f"Task cancelled: chat_id={chat.id} "
-                    f"session={sanitize_log_value(session_id[:30])}",
+                    f"{self.channel} task cancelled: chat_id={chat.id}",
                 )
                 raise
         else:
             logger.warning(
                 f"Message ignored (task already running): "
-                f"chat_id={chat.id} "
-                f"session={sanitize_log_value(session_id[:30])}. "
-                f"This should not happen with UnifiedQueueManager.",
+                f"channel={self.channel} chat_id={chat.id}",
             )
 
     _STREAMABLE_TYPES = {"reasoning", "message"}
@@ -690,6 +697,183 @@ class BaseChannel(ABC):
             )
         return False
 
+    @staticmethod
+    def _safe_reason_code(value: Any) -> Optional[str]:
+        """Return value only when it matches a safe ASCII reason code."""
+        if isinstance(value, str) and _REASON_CODE_RE.fullmatch(value):
+            return value
+        return None
+
+    @classmethod
+    def _delivery_error_detail(cls, exc: Exception) -> str:
+        """Build a privacy-safe diagnostic label for a delivery failure."""
+        code = cls._safe_reason_code(getattr(exc, f"reason_code", None))
+        if code:
+            return f"{type(exc).__name__}({code})"
+        if isinstance(exc, RuntimeError) and exc.args == (
+            f"CHANNEL_NOT_CONNECTED",
+        ):
+            return f"RuntimeError(CHANNEL_NOT_CONNECTED)"
+        data = getattr(exc, f"data", None)
+        if isinstance(data, dict):
+            rpc_code = cls._safe_reason_code(data.get(f"reason_code"))
+            if rpc_code:
+                return f"{type(exc).__name__}({rpc_code})"
+        return f"{type(exc).__name__}"
+
+    @staticmethod
+    def _has_content_parts(parts: Any) -> bool:
+        """Return True when parts carry non-empty user-visible content."""
+        for part in parts or ():
+            is_dict = isinstance(part, dict)
+            ptype = (
+                part.get(f"type") if is_dict else getattr(part, f"type", None)
+            )
+            if ptype in _MEDIA_PART_TYPES:
+                return True
+            field = (
+                f"text"
+                if ptype == ContentType.TEXT
+                else (f"refusal" if ptype == ContentType.REFUSAL else None)
+            )
+            if field:
+                val = part.get(field) if is_dict else getattr(part, field, f"")
+                if str(val or f"").strip():
+                    return True
+        return False
+
+    def _delivery_meta_targets(
+        self,
+        request: Any,
+        send_meta: Optional[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Return deduplicated metadata dicts belonging to the current turn."""
+        req_meta = (
+            getattr(request, f"channel_meta", None)
+            if request is not None
+            else None
+        )
+        targets: List[Dict[str, Any]] = []
+        for item in (send_meta, req_meta):
+            if isinstance(item, dict) and all(item is not t for t in targets):
+                targets.append(item)
+        return targets
+
+    def _mark_reply_delivered(
+        self,
+        request: Any,
+        send_meta: Optional[Dict[str, Any]],
+    ) -> None:
+        """Record that contentful reply output was handed to the driver."""
+        for target in self._delivery_meta_targets(request, send_meta):
+            target[f"_reply_delivered"] = True
+
+    def _active_delivery_hook(self) -> Optional[tuple[Any, Dict[str, Any]]]:
+        """Return (request, send_meta) if inside an automatic reply hook."""
+        active = _ACTIVE_DELIVERY_HOOK.get()
+        if active is not None and active[0] is self:
+            return active[1], active[2]
+        return None
+
+    @staticmethod
+    @contextmanager
+    def _suspend_delivery_hook():
+        """Temporarily clear active reply hook context for driver calls."""
+        token = _ACTIVE_DELIVERY_HOOK.set(None)
+        try:
+            yield
+        finally:
+            _ACTIVE_DELIVERY_HOOK.reset(token)
+
+    def _mark_hook_delivery(
+        self,
+        request: Any,
+        send_meta: Optional[Dict[str, Any]],
+        has_content: bool,
+    ) -> None:
+        """Mark contentful delivery for simple BaseChannel subclasses."""
+        active = self._active_delivery_hook() if has_content else None
+        if active is None:
+            return
+        target_req = request if request is not None else active[0]
+        target_meta = send_meta if isinstance(send_meta, dict) else active[1]
+        self._mark_reply_delivered(target_req, target_meta)
+        if target_req is not active[0] or target_meta is not active[1]:
+            self._mark_reply_delivered(active[0], active[1])
+
+    @contextmanager
+    def _delivery_hook_context(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+    ):
+        """Context active only while awaiting one automatic reply hook."""
+        token = _ACTIVE_DELIVERY_HOOK.set((self, request, send_meta))
+        try:
+            yield
+        finally:
+            _ACTIVE_DELIVERY_HOOK.reset(token)
+
+    async def _finalize_reply_delivery(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+    ) -> None:
+        """Flush any deferred reply buffers before on_reply_sent checks."""
+
+    def _should_notify_reply_sent(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+    ) -> bool:
+        """Return True if last_dispatch may be updated for this turn."""
+        targets = self._delivery_meta_targets(request, send_meta)
+        failed = any(
+            t.get(f"_reply_failed") or t.get(f"_reply_unknown")
+            for t in targets
+        )
+        return not failed or any(t.get(f"_reply_delivered") for t in targets)
+
+    def _record_delivery_failure(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+        stage: str,
+        exc: Exception,
+    ) -> None:
+        """Hook for subclasses to record turn-scoped delivery failures."""
+
+    def _handle_delivery_error(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+        stage: str,
+        exc: Exception,
+    ) -> None:
+        """Log and record a channel delivery error without failing runtime."""
+        for target in self._delivery_meta_targets(request, send_meta):
+            target[f"_reply_failed"] = True
+        detail = self._delivery_error_detail(exc)
+        logger.warning(f"{self.channel} delivery failed at {stage}: {detail}")
+        self._record_delivery_failure(request, send_meta, stage, exc)
+
+    async def _run_delivery_hook(
+        self,
+        request: Any,
+        send_meta: Dict[str, Any],
+        stage: str,
+        awaitable: Awaitable[Any],
+        *,
+        default: Any = None,
+    ) -> Any:
+        """Await one channel delivery hook while isolating delivery errors."""
+        try:
+            with self._delivery_hook_context(request, send_meta):
+                return await awaitable
+        except Exception as exc:
+            self._handle_delivery_error(request, send_meta, stage, exc)
+            return default
+
     async def _on_stream_msg_start(
         self,
         request: "AgentRequest",
@@ -710,14 +894,19 @@ class BaseChannel(ABC):
             and not self._display_config.show_thinking
         ):
             return True
-        streaming_buffers[stream_type] = ""
-        await self.on_streaming_start(
+        streaming_buffers[stream_type] = f""
+        await self._run_delivery_hook(
             request,
-            to_handle,
-            event,
             send_meta,
-            stream_type,
-            accumulated_text="",
+            f"streaming_start",
+            self.on_streaming_start(
+                request,
+                to_handle,
+                event,
+                send_meta,
+                stream_type,
+                accumulated_text=f"",
+            ),
         )
         return True
 
@@ -749,7 +938,7 @@ class BaseChannel(ABC):
         ):
             return True
 
-        # Detect content index change → split into a new streaming box
+        # Detect content index change -> split into a new streaming box
         content_index = getattr(event, "index", 0) or 0
         index_key = f"_stream_last_index_{stream_type}"
         last_index = send_meta.get(index_key, 0)
@@ -758,25 +947,43 @@ class BaseChannel(ABC):
             "",
         ):
             # Finalize current streaming box before starting a new one
-            await self._await_stream_flush(send_meta, stream_type)
-            accumulated = streaming_buffers.pop(stream_type, "")
-            await self.on_streaming_end(
+            await self._run_delivery_hook(
                 request,
-                to_handle,
-                event,
                 send_meta,
-                stream_type,
-                accumulated_text=accumulated,
+                f"streaming_flush",
+                self._await_stream_flush(send_meta, stream_type),
             )
-            # Start a new streaming box
-            streaming_buffers[stream_type] = ""
-            await self.on_streaming_start(
+            accumulated = streaming_buffers.pop(stream_type, f"")
+            end_result = await self._run_delivery_hook(
                 request,
-                to_handle,
-                event,
                 send_meta,
-                stream_type,
-                accumulated_text="",
+                f"streaming_end",
+                self.on_streaming_end(
+                    request,
+                    to_handle,
+                    event,
+                    send_meta,
+                    stream_type,
+                    accumulated_text=accumulated,
+                ),
+                default=_DELIVERY_HOOK_FAILED,
+            )
+            if end_result is not _DELIVERY_HOOK_FAILED and accumulated.strip():
+                self._mark_hook_delivery(request, send_meta, True)
+            # Start a new streaming box
+            streaming_buffers[stream_type] = f""
+            await self._run_delivery_hook(
+                request,
+                send_meta,
+                f"streaming_start",
+                self.on_streaming_start(
+                    request,
+                    to_handle,
+                    event,
+                    send_meta,
+                    stream_type,
+                    accumulated_text=f"",
+                ),
             )
         send_meta[index_key] = content_index
 
@@ -794,7 +1001,19 @@ class BaseChannel(ABC):
         if task and not task.done():
             return True
         if task:
-            task.result()
+            flush_meta[f"task"] = None
+            try:
+                task.result()
+            except Exception as exc:
+                self._handle_delivery_error(
+                    request,
+                    send_meta,
+                    f"streaming_delta",
+                    exc,
+                )
+
+        if send_meta.get(f"_reply_unknown"):
+            return True
 
         # Guard 2: minimum interval not elapsed
         if self._STREAM_DELTA_MIN_INTERVAL_S > 0:
@@ -855,21 +1074,34 @@ class BaseChannel(ABC):
                 return True
 
             # Await pending flush to ensure ordering before finalize
-            await self._await_stream_flush(send_meta, stream_type)
+            await self._run_delivery_hook(
+                request,
+                send_meta,
+                f"streaming_flush",
+                self._await_stream_flush(send_meta, stream_type),
+            )
 
-            buf = streaming_buffers.pop(stream_type, "")
+            buf = streaming_buffers.pop(stream_type, f"")
             accumulated = self._extract_text_from_event(event) or buf
             from qwenpaw.agents.context.scroll.serialize import strip_headline
 
-            accumulated = strip_headline(accumulated) or ""
-            await self.on_streaming_end(
+            accumulated = strip_headline(accumulated) or f""
+            end_result = await self._run_delivery_hook(
                 request,
-                to_handle,
-                event,
                 send_meta,
-                stream_type,
-                accumulated_text=accumulated,
+                f"streaming_end",
+                self.on_streaming_end(
+                    request,
+                    to_handle,
+                    event,
+                    send_meta,
+                    stream_type,
+                    accumulated_text=accumulated,
+                ),
+                default=_DELIVERY_HOOK_FAILED,
             )
+            if end_result is not _DELIVERY_HOOK_FAILED and accumulated.strip():
+                self._mark_hook_delivery(request, send_meta, True)
         return True
 
     @staticmethod
@@ -884,6 +1116,16 @@ class BaseChannel(ABC):
             if text:
                 parts.append(text)
         return "".join(parts)
+
+    def _with_bot_prefix(self, send_meta: Dict[str, Any]) -> Dict[str, Any]:
+        bot_prefix = getattr(self, "bot_prefix", None) or getattr(
+            self,
+            "_bot_prefix",
+            "",
+        )
+        if bot_prefix and "bot_prefix" not in send_meta:
+            return {**send_meta, "bot_prefix": bot_prefix}
+        return send_meta
 
     async def _stream_with_tracker(
         self,
@@ -904,19 +1146,29 @@ class BaseChannel(ABC):
         else:
             send_meta = getattr(request, "channel_meta", None) or {}
 
-        bot_prefix = getattr(self, "bot_prefix", None) or getattr(
-            self,
-            "_bot_prefix",
-            "",
-        )
-        if bot_prefix and "bot_prefix" not in send_meta:
-            send_meta = {**send_meta, "bot_prefix": bot_prefix}
+        send_meta = self._with_bot_prefix(send_meta)
 
         to_handle = self.get_to_handle_from_request(request)
         session_id = getattr(request, "session_id", "") or ""
         self._clear_session_turn_usage(session_id)
 
-        await self._before_consume_process(request)
+        async def _guard(
+            stage: str,
+            coro: Awaitable[Any],
+            default: Any = None,
+        ) -> Any:
+            return await self._run_delivery_hook(
+                request,
+                send_meta,
+                stage,
+                coro,
+                default=default,
+            )
+
+        await _guard(
+            f"before_consume_process",
+            self._before_consume_process(request),
+        )
 
         last_response = None
         process_iterator = None
@@ -925,6 +1177,7 @@ class BaseChannel(ABC):
         msg_id_to_stream_type: Dict[str, str] = {}
         streaming_buffers: Dict[str, str] = {}
         headline_stream_states: dict[str, Any] = {}
+        notice_dispatch: Dict[str, Any] = {}
         try:
             process_iterator = self._process(request)
             async for event in process_iterator:
@@ -957,42 +1210,66 @@ class BaseChannel(ABC):
                 # --- streaming path ---
                 handled_by_streaming = False
                 if self.streaming_enabled:
-                    handled_by_streaming = (
-                        await self._dispatch_streaming_event(
-                            request,
-                            to_handle,
-                            event,
-                            send_meta,
-                            msg_id_to_stream_type,
-                            streaming_buffers,
-                        )
+                    stream_fallback = (
+                        obj == f"message"
+                        and status == RunStatus.Completed
+                        and self._resolve_stream_type(event)
+                        in self._STREAMABLE_TYPES
+                    )
+                    handled_by_streaming = bool(
+                        await _guard(
+                            f"streaming_event",
+                            self._dispatch_streaming_event(
+                                request,
+                                to_handle,
+                                event,
+                                send_meta,
+                                msg_id_to_stream_type,
+                                streaming_buffers,
+                            ),
+                            default=stream_fallback,
+                        ),
                     )
 
                 # --- non-streaming / fallback path ---
                 if obj == "content":
-                    if await self.on_event_content(
-                        request,
-                        to_handle,
-                        event,
-                        send_meta,
-                    ):
-                        continue
-                if obj == "message" and status == RunStatus.Completed:
-                    if not handled_by_streaming:
-                        await self.on_event_message_completed(
+                    if await _guard(
+                        f"event_content",
+                        self.on_event_content(
                             request,
                             to_handle,
                             event,
                             send_meta,
+                        ),
+                        default=False,
+                    ):
+                        continue
+                if obj == "message" and status == RunStatus.Completed:
+                    if not handled_by_streaming:
+                        await _guard(
+                            f"message_completed",
+                            self.on_event_message_completed(
+                                request,
+                                to_handle,
+                                event,
+                                send_meta,
+                            ),
                         )
-                    await self._send_model_fallback_notice(
-                        to_handle,
-                        event,
-                        send_meta,
+                    await _guard(
+                        f"model_fallback_notice",
+                        self._send_model_fallback_notice(
+                            to_handle,
+                            event,
+                            send_meta,
+                            dispatched=notice_dispatch,
+                        ),
                     )
                 elif obj == "response":
                     last_response = event
-                    await self.on_event_response(request, event)
+                    await _guard(
+                        f"event_response",
+                        self.on_event_response(request, event),
+                    )
 
             for pending_data in self._flush_headline_stream_states(
                 headline_stream_states,
@@ -1003,18 +1280,23 @@ class BaseChannel(ABC):
             if err_msg:
                 self._clear_session_turn_usage(session_id)
                 flush_cleanup_attempted = True
-                await self._stop_stream_flushes(send_meta)
+                await _guard(
+                    f"stop_stream_flushes",
+                    self._stop_stream_flushes(send_meta),
+                )
                 flush_cleanup_complete = True
-                await self._on_consume_error(
-                    request,
-                    to_handle,
-                    f"Error: {err_msg}",
+                await _guard(
+                    f"consume_error",
+                    self._on_consume_error(
+                        request,
+                        to_handle,
+                        f"Error: {err_msg}",
+                    ),
                 )
             else:
-                await self._on_process_completed(
-                    request,
-                    to_handle,
-                    send_meta,
+                await _guard(
+                    f"process_completed",
+                    self._on_process_completed(request, to_handle, send_meta),
                 )
                 for sse in await self._commit_turn_usage(
                     request,
@@ -1023,24 +1305,26 @@ class BaseChannel(ABC):
                 ):
                     yield sse
 
-            if self._on_reply_sent:
+            await _guard(
+                f"finalize_reply_delivery",
+                self._finalize_reply_delivery(request, send_meta),
+            )
+            if self._on_reply_sent and self._should_notify_reply_sent(
+                request,
+                send_meta,
+            ):
                 args = self.get_on_reply_sent_args(request, to_handle)
                 await self._on_reply_sent(self.channel, *args)
 
         except asyncio.CancelledError:
-            raw_session = getattr(request, "session_id", "")
-            logger.info(
-                "channel task cancelled: session="
-                f"{sanitize_log_value(raw_session)[:34]}",
-            )
+            logger.debug(f"{self.channel} tracked channel stream cancelled")
             self._clear_session_turn_usage(session_id)
             raise
 
         except Exception as e:
-            logger.exception(
-                f"channel _stream_with_tracker failed: {e}, "
-                f"session={getattr(request, 'session_id', 'N/A')[:30]}, "
-                f"agent={to_handle}",
+            logger.error(
+                f"{self.channel} _stream_with_tracker failed: "
+                f"{type(e).__name__}",
             )
             self._clear_session_turn_usage(session_id)
             if not flush_cleanup_attempted:
@@ -1052,10 +1336,9 @@ class BaseChannel(ABC):
                 flush_cleanup_complete = True
             if not flush_cleanup_complete:
                 raise
-            await self._on_consume_error(
-                request,
-                to_handle,
-                "Internal error",
+            await _guard(
+                f"consume_error",
+                self._on_consume_error(request, to_handle, f"Internal error"),
             )
             raise
         finally:
@@ -1206,8 +1489,8 @@ class BaseChannel(ABC):
 
         except Exception as err:
             logger.warning(
-                "Event JSON serialization failed; using safe fallback: %s",
-                err,
+                f"Event JSON serialization failed ({type(err).__name__}); "
+                f"using fallback",
             )
             try:
                 if hasattr(event, "model_dump"):
@@ -1221,8 +1504,8 @@ class BaseChannel(ABC):
                 return json.dumps(payload, ensure_ascii=True, default=str)
             except Exception as fallback_err:
                 logger.error(
-                    "Fallback event serialization failed: %s",
-                    fallback_err,
+                    f"Fallback event serialization failed "
+                    f"({type(fallback_err).__name__})",
                 )
                 return json.dumps(
                     {
@@ -1517,7 +1800,7 @@ class BaseChannel(ABC):
         if self._workspace is not None and self._command_registry is not None:
             query_text = self._extract_query_from_payload(payload)
             logger.debug(
-                f"base _consume_one_request: query={query_text[:50]}",
+                f"Channel request: query_chars={len(query_text)}",
             )
             is_control = self._command_registry.is_control_command(
                 query_text,
@@ -1551,7 +1834,15 @@ class BaseChannel(ABC):
     ) -> None:
         """Run an admitted direct request, including response preparation."""
         to_handle = self.get_to_handle_from_request(request)
-        await self._before_consume_process(request)
+        prepare_meta = getattr(request, f"channel_meta", None)
+        if not isinstance(prepare_meta, dict):
+            prepare_meta = {}
+        await self._run_delivery_hook(
+            request,
+            prepare_meta,
+            f"before_consume_process",
+            self._before_consume_process(request),
+        )
         # Prefer meta built from payload so session_webhook is present when
         # request.channel_meta is missing (AgentRequest may not have the attr).
         if isinstance(payload, dict):
@@ -1560,13 +1851,11 @@ class BaseChannel(ABC):
                 send_meta["session_webhook"] = payload["session_webhook"]
         else:
             send_meta = getattr(request, "channel_meta", None) or {}
-        bot_prefix = getattr(self, "bot_prefix", None) or getattr(
-            self,
-            "_bot_prefix",
-            "",
-        )
-        if bot_prefix and "bot_prefix" not in send_meta:
-            send_meta = {**send_meta, "bot_prefix": bot_prefix}
+        if prepare_meta.get(f"_reply_failed"):
+            send_meta[f"_reply_failed"] = True
+        if prepare_meta.get(f"_reply_unknown"):
+            send_meta[f"_reply_unknown"] = True
+        send_meta = self._with_bot_prefix(send_meta)
         logger.info(
             "base _consume_one_request: send_meta has_session_webhook=%s",
             bool((send_meta or {}).get("session_webhook")),
@@ -1585,70 +1874,111 @@ class BaseChannel(ABC):
         """
         last_response = None
         session_id = getattr(request, "session_id", "") or ""
+        notice_dispatch: Dict[str, Any] = {}
         self._clear_session_turn_usage(session_id)
+
+        async def _guard(
+            stage: str,
+            coro: Awaitable[Any],
+            default: Any = None,
+        ) -> Any:
+            return await self._run_delivery_hook(
+                request,
+                send_meta,
+                stage,
+                coro,
+                default=default,
+            )
+
         try:
             async for event in self._process(request):
                 obj = getattr(event, "object", None)
                 status = getattr(event, "status", None)
                 if obj == "content":
-                    if await self.on_event_content(
-                        request,
-                        to_handle,
-                        event,
-                        send_meta,
+                    if await _guard(
+                        f"event_content",
+                        self.on_event_content(
+                            request,
+                            to_handle,
+                            event,
+                            send_meta,
+                        ),
+                        default=False,
                     ):
                         continue
                 if obj == "message" and status == RunStatus.Completed:
-                    await self.on_event_message_completed(
-                        request,
-                        to_handle,
-                        event,
-                        send_meta,
+                    await _guard(
+                        f"message_completed",
+                        self.on_event_message_completed(
+                            request,
+                            to_handle,
+                            event,
+                            send_meta,
+                        ),
                     )
-                    await self._send_model_fallback_notice(
-                        to_handle,
-                        event,
-                        send_meta,
+                    await _guard(
+                        f"model_fallback_notice",
+                        self._send_model_fallback_notice(
+                            to_handle,
+                            event,
+                            send_meta,
+                            dispatched=notice_dispatch,
+                        ),
                     )
                 elif obj == "response":
                     last_response = event
-                    await self.on_event_response(request, event)
+                    await _guard(
+                        f"event_response",
+                        self.on_event_response(request, event),
+                    )
             err_msg = self._get_response_error_message(last_response)
             if err_msg:
                 self._clear_session_turn_usage(session_id)
-                await self._on_consume_error(
-                    request,
-                    to_handle,
-                    f"Error: {err_msg}",
+                await _guard(
+                    f"consume_error",
+                    self._on_consume_error(
+                        request,
+                        to_handle,
+                        f"Error: {err_msg}",
+                    ),
                 )
             else:
-                await self._on_process_completed(
-                    request,
-                    to_handle,
-                    send_meta,
+                await _guard(
+                    f"process_completed",
+                    self._on_process_completed(request, to_handle, send_meta),
                 )
                 await self._commit_turn_usage(
                     request,
                     session_id,
                     emit_sse=False,
                 )
-            if self._on_reply_sent:
+            await _guard(
+                f"finalize_reply_delivery",
+                self._finalize_reply_delivery(request, send_meta),
+            )
+            if self._on_reply_sent and self._should_notify_reply_sent(
+                request,
+                send_meta,
+            ):
                 args = self.get_on_reply_sent_args(request, to_handle)
                 await self._on_reply_sent(self.channel, *args)
         except asyncio.CancelledError:
-            logger.info(
-                "channel task cancelled: session=%s",
-                getattr(request, "session_id", "")[:30],
-            )
+            logger.info(f"{self.channel} direct channel task cancelled")
             self._clear_session_turn_usage(session_id)
             raise
-        except Exception:
-            logger.exception("channel consume_one failed")
+        except Exception as exc:
+            logger.error(
+                f"{self.channel} channel consume_one failed "
+                f"({type(exc).__name__})",
+            )
             self._clear_session_turn_usage(session_id)
-            await self._on_consume_error(
-                request,
-                to_handle,
-                "An error occurred while processing your request.",
+            await _guard(
+                f"consume_error",
+                self._on_consume_error(
+                    request,
+                    to_handle,
+                    f"An error occurred while processing your request.",
+                ),
             )
         finally:
             await self._finish_response_cycle(session_id)
@@ -1720,7 +2050,10 @@ class BaseChannel(ABC):
     def _stream_flush_done(self, task: asyncio.Task[None]) -> None:
         self._stream_flush_tasks.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            logger.warning("streaming delta failed", exc_info=task.exception())
+            logger.warning(
+                f"{self.channel} streaming delta failed "
+                f"({type(task.exception()).__name__})",
+            )
 
     async def _await_stream_flush(self, send_meta, stream_type) -> None:
         from ...plugins.custody import TASK_STOP_SECONDS
@@ -1822,14 +2155,17 @@ class BaseChannel(ABC):
             else None
         )
         try:
-            await self.on_streaming_delta(
-                request,
-                to_handle,
-                event,
-                send_meta,
-                stream_type,
-                accumulated_text=accumulated_text,
-            )
+            with self._delivery_hook_context(request, send_meta):
+                await self.on_streaming_delta(
+                    request,
+                    to_handle,
+                    event,
+                    send_meta,
+                    stream_type,
+                    accumulated_text=accumulated_text,
+                )
+            if accumulated_text.strip():
+                self._mark_hook_delivery(request, send_meta, True)
         except asyncio.CancelledError as exc:
             if exc.args == (expiry,) and task.uncancel() == 0:
                 raise TimeoutError(
@@ -1958,27 +2294,85 @@ class BaseChannel(ABC):
             f"({event['reason_kind']})."
         )
 
+    @staticmethod
+    def _media_omitted_notice(event: Any) -> str:
+        """Return a one-line notice when media was left out of the request.
+
+        Media that exceeds a provider limit is replaced with a text
+        placeholder before the request is sent, so the model answers as if
+        the file had never been attached. Without this line the user has no
+        way to tell the difference between "the model ignored my image" and
+        "the image never reached the model".
+        """
+        metadata = getattr(event, "metadata", None)
+        if not isinstance(metadata, dict):
+            message = getattr(event, "message", None)
+            metadata = getattr(message, "metadata", None)
+        if not isinstance(metadata, dict):
+            return ""
+        nested_metadata = metadata.get("metadata")
+        event_source = (
+            nested_metadata if isinstance(nested_metadata, dict) else metadata
+        )
+        raw_notice = event_source.get("qwenpaw_media_omitted")
+        if not isinstance(raw_notice, dict):
+            return ""
+        count = raw_notice.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            return ""
+        reason = raw_notice.get("reason")
+        suffix = (
+            f" ({reason})"
+            if isinstance(reason, str) and reason.strip()
+            else ""
+        )
+        return (
+            f"{count} media item(s) did not reach the model{suffix}. "
+            "The original files are still available."
+        )
+
     async def _send_model_fallback_notice(
         self,
         to_handle: str,
         event: Any,
         send_meta: Dict[str, Any],
+        *,
+        dispatched: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Send fallback metadata to channels without Console rendering."""
+        """Send fallback and media-omission notices to non-Console channels.
+
+        ``dispatched`` is the per-turn delivery state. One reply can emit
+        two completed messages — a thinking block and the final text — and
+        both carry the same omission metadata. The notice describes the
+        turn, so it must be sent once.
+        """
         if self.channel == "console":
             return
-        fallback_events = self._model_fallback_events(event)
-        if not fallback_events:
-            return
-        notice = "\n".join(
+        notices = [
             self._format_model_fallback_notice(item)
-            for item in fallback_events
-        )
+            for item in self._model_fallback_events(event)
+        ]
+        omitted_notice = self._media_omitted_notice(event)
+        if omitted_notice and dispatched is not None:
+            if dispatched.get("media_omission_sent"):
+                omitted_notice = ""
+            else:
+                dispatched["media_omission_sent"] = True
+        if omitted_notice:
+            notices.append(omitted_notice)
+        if not notices:
+            return
         await self.send_content_parts(
             to_handle,
-            [TextContent(type=ContentType.TEXT, text=notice)],
+            [
+                TextContent(
+                    type=ContentType.TEXT,
+                    text="\n".join(notices),
+                ),
+            ],
             send_meta,
         )
+        self._mark_hook_delivery(None, send_meta, True)
 
     async def on_event_response(
         self,
@@ -2014,22 +2408,18 @@ class BaseChannel(ABC):
                 session_id,
             )
         # Intentional boundary: provider cleanup cannot fail a channel reply.
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "browser response-cycle cleanup failed for session=%s",
-                session_id[:30],
-                exc_info=True,
+                f"{self.channel} browser response-cycle cleanup failed "
+                f"({type(exc).__name__})",
             )
 
     @staticmethod
     def _clear_session_turn_usage(session_id: str) -> None:
         """Drop any staged per-session usage (turn start / cancel / error)."""
-        if not session_id:
-            return
-        import importlib
+        from ...token_usage.turn_usage import discard_turn_usage
 
-        mod = importlib.import_module("qwenpaw.token_usage.model_wrapper")
-        mod.TokenRecordingModelWrapper.pop_usage_for_session(session_id)
+        discard_turn_usage(session_id)
 
     async def _commit_turn_usage(
         self,
@@ -2038,7 +2428,7 @@ class BaseChannel(ABC):
         *,
         emit_sse: bool = True,
     ) -> List[str]:
-        """Resolve, persist, and optionally emit a ``turn_usage`` SSE."""
+        """Finalize workspace usage and optionally emit its SSE view."""
         if not session_id:
             return []
         try:
@@ -2047,49 +2437,40 @@ class BaseChannel(ABC):
             turn_usage = importlib.import_module(
                 "qwenpaw.token_usage.turn_usage",
             )
-            token_usage = importlib.import_module("qwenpaw.token_usage")
-
             workspace = self._workspace
-            session = (
-                getattr(workspace, "session", None)
-                if workspace is not None
-                else None
+            finalizer = getattr(
+                workspace,
+                "finalize_turn_usage",
+                None,
             )
-            agent_id = (
-                getattr(workspace, "agent_id", "default")
-                if workspace is not None
-                else "default"
-            )
-            user_id = getattr(request, "user_id", "") or ""
-            channel = getattr(request, "channel", "") or self.channel
-            turn, ctx, agent_state = await turn_usage.resolve_turn_usage(
-                session_id=session_id,
-                agent_id=agent_id,
-                session=session,
-                user_id=user_id,
-                channel=channel,
-            )
+            if inspect.iscoroutinefunction(finalizer):
+                turn, ctx = await finalizer(  # pylint: disable=not-callable
+                    request,
+                )
+            else:
+                turn, ctx, _ = await turn_usage.resolve_turn_usage(
+                    session_id=session_id,
+                    agent_id=(
+                        getattr(workspace, "agent_id", "default")
+                        if workspace is not None
+                        else "default"
+                    ),
+                    session=None,
+                    user_id=getattr(request, "user_id", "") or "",
+                    channel=(getattr(request, "channel", "") or self.channel),
+                )
             if turn is None and ctx is None:
                 return []
             self._on_turn_usage_ready(turn, ctx)
             if turn:
-                logger.info("Usage for session %s: %s", session_id, turn)
-            if session is not None:
-                try:
-                    await token_usage.persist_turn_usage(
-                        session=session,
-                        session_id=session_id,
-                        user_id=user_id,
-                        channel=channel,
-                        turn=turn,
-                        ctx=ctx,
-                        agent_state=agent_state,
-                    )
-                except Exception:
-                    logger.warning(
-                        "turn usage persist skipped",
-                        exc_info=True,
-                    )
+                logger.info(
+                    "%s turn usage: prompt_tokens=%s "
+                    "completion_tokens=%s total_tokens=%s",
+                    self.channel,
+                    turn.get("prompt_tokens", 0),
+                    turn.get("completion_tokens", 0),
+                    turn.get("total_tokens", 0),
+                )
             if not emit_sse:
                 return []
             payload: Dict[str, Any] = {
@@ -2101,8 +2482,8 @@ class BaseChannel(ABC):
             return [
                 f"data: {json.dumps(payload, ensure_ascii=False)}\n\n",
             ]
-        except Exception:
-            logger.warning("turn usage commit skipped", exc_info=True)
+        except Exception as exc:
+            logger.warning(f"Turn usage commit skipped ({type(exc).__name__})")
             return []
 
     def _on_turn_usage_ready(
@@ -2125,10 +2506,16 @@ class BaseChannel(ABC):
         send err_text via send_content_parts. Override to send via channel
         API (e.g. imessage _send_sync).
         """
+        meta = getattr(request, f"channel_meta", None) or {}
         await self.send_content_parts(
             to_handle,
             [TextContent(type=ContentType.TEXT, text=err_text)],
-            getattr(request, "channel_meta", None) or {},
+            meta,
+        )
+        self._mark_hook_delivery(
+            request,
+            meta,
+            bool(err_text and err_text.strip()),
         )
 
     async def send_response(
@@ -2171,17 +2558,15 @@ class BaseChannel(ABC):
         """
         parts = self._message_to_content_parts(message)
         if not parts:
-            logger.debug(
-                f"channel send_message_content: no parts for to_handle="
-                f"{to_handle}, skip send",
-            )
+            logger.debug(f"{self.channel} skipping send without content parts")
             return
         logger.debug(
-            f"channel send_message_content: to_handle={to_handle} "
+            f"{self.channel} sending message content: "
             f"parts_count={len(parts)} "
             f"part_types={[getattr(p, 'type', None) for p in parts]}",
         )
         await self.send_content_parts(to_handle, parts, meta)
+        self._mark_hook_delivery(None, meta, self._has_content_parts(parts))
 
     def _truncate_stream_tool_chunk(
         self,
@@ -2212,6 +2597,7 @@ class BaseChannel(ABC):
         tool_name = data.get("name") or "tool"
         chunks: List[str] = []
         seen_chunks: set[str] = set()
+        used = 0
         for block in output:
             if not isinstance(block, dict):
                 continue
@@ -2219,15 +2605,27 @@ class BaseChannel(ABC):
             raw_text = ""
             if block_type == "text":
                 raw_text = str(block.get("text") or "")
-            elif block_type == "thinking":
+            elif (
+                block_type == "thinking" and self._display_config.show_thinking
+            ):
                 raw_text = str(block.get("thinking") or "")
             if not raw_text.strip():
                 continue
-            preview = self._truncate_stream_tool_chunk(raw_text)
+            if not self._display_config.show_tool_details:
+                return f"⌛️ **{tool_name}**:\n`...`"
+            configured_limit = self._display_config.tool_result_max_length
+            remaining = configured_limit - used
+            if configured_limit and remaining <= 0:
+                break
+            preview = self._truncate_stream_tool_chunk(
+                raw_text,
+                min(72, remaining) if configured_limit else 72,
+            )
             if not preview or preview in seen_chunks:
                 continue
             seen_chunks.add(preview)
             chunks.append(preview)
+            used += len(preview)
         if not chunks:
             return None
         return f"⌛️ **{tool_name}**:\n" + "\n".join(
@@ -2279,13 +2677,14 @@ class BaseChannel(ABC):
                 body += "\n[Audio]"
         if body.strip():
             logger.debug(
-                f"channel send_content_parts: to_handle={to_handle} "
-                f"body_len={len(body)} preview="
-                f"{body[:120] + '...' if len(body) > 120 else body}",
+                f"{self.channel} send_content_parts: "
+                f"body_len={len(body)} media_parts={len(media_parts)}",
             )
             await self.send(to_handle, body.strip(), meta)
+            self._mark_hook_delivery(None, meta, True)
         for m in media_parts:
             await self.send_media(to_handle, m, meta)
+            self._mark_hook_delivery(None, meta, True)
 
     async def send_media(
         self,
@@ -2411,11 +2810,18 @@ class BaseChannel(ABC):
         session_id: str,
         event: "Event",
         meta: Optional[Dict[str, Any]] = None,
+        dispatched: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Send a runner Event to this channel (non-stream).
 
         We only send when event is a completed message, then reuse
         send_message_content().
+
+        ``dispatched`` is the turn-scoped delivery state. Direct dispatch
+        has no process loop of its own, and one reply emits two completed
+        messages (a thinking block and the final text), so a caller that
+        walks a whole turn must hand the same mapping to every event of that
+        turn — otherwise the media-omission notice is sent twice.
         """
         # Delay import to avoid hard dependency at module import time
 
@@ -2430,7 +2836,12 @@ class BaseChannel(ABC):
             session_id=session_id,
         )
         await self.send_message_content(to_handle, event, meta)
-        await self._send_model_fallback_notice(to_handle, event, meta or {})
+        await self._send_model_fallback_notice(
+            to_handle,
+            event,
+            meta or {},
+            dispatched=dispatched,
+        )
 
     async def send_approval_notification(
         self,
@@ -2458,13 +2869,7 @@ class BaseChannel(ABC):
         send_meta: Dict[str, Any] = dict(channel_meta or {})
         send_meta.setdefault("session_id", session_id)
         send_meta.setdefault("user_id", user_id)
-        bot_prefix = getattr(self, "bot_prefix", None) or getattr(
-            self,
-            "_bot_prefix",
-            "",
-        )
-        if bot_prefix and "bot_prefix" not in send_meta:
-            send_meta["bot_prefix"] = bot_prefix
+        send_meta = self._with_bot_prefix(send_meta)
 
         event = Event(
             object="message",

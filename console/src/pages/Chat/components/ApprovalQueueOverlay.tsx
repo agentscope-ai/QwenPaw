@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { IconButton } from "@agentscope-ai/design";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -10,11 +10,15 @@ interface ApprovalQueueItem {
 interface ApprovalQueueOverlayProps<T extends ApprovalQueueItem> {
   items: readonly T[];
   renderItem: (item: T) => ReactNode;
+  focusedRequestId?: string | null;
+  focusKey?: string;
 }
 
 export default function ApprovalQueueOverlay<T extends ApprovalQueueItem>({
   items,
   renderItem,
+  focusedRequestId,
+  focusKey,
 }: ApprovalQueueOverlayProps<T>) {
   const { t } = useTranslation();
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
@@ -30,6 +34,11 @@ export default function ApprovalQueueOverlay<T extends ApprovalQueueItem>({
       ? requestedIndex
       : Math.min(positionIndex, Math.max(items.length - 1, 0));
   const activeItem = items[activeIndex];
+  const cardRef = useRef<HTMLDivElement>(null);
+  const handledFocus = useRef<{
+    requestId: string;
+    key?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (items.length === 0) {
@@ -52,6 +61,23 @@ export default function ApprovalQueueOverlay<T extends ApprovalQueueItem>({
     requestedIndex,
   ]);
 
+  useEffect(() => {
+    if (
+      !focusedRequestId ||
+      !items.some((item) => item.requestId === focusedRequestId) ||
+      (handledFocus.current?.requestId === focusedRequestId &&
+        handledFocus.current.key === focusKey)
+    ) {
+      return;
+    }
+    if (activeItem?.requestId !== focusedRequestId) {
+      setActiveRequestId(focusedRequestId);
+      return;
+    }
+    cardRef.current?.focus({ preventScroll: true });
+    handledFocus.current = { requestId: focusedRequestId, key: focusKey };
+  }, [activeItem, focusedRequestId, focusKey, items]);
+
   if (!activeItem) return null;
 
   const positionLabel = t("approval.queue.position", {
@@ -71,6 +97,8 @@ export default function ApprovalQueueOverlay<T extends ApprovalQueueItem>({
         display: "flex",
         width: "calc(100vw - 48px)",
         maxWidth: 480,
+        maxHeight: "calc(100dvh - 112px)",
+        overflowY: "auto",
         flexDirection: "column",
         gap: 8,
       }}
@@ -121,9 +149,31 @@ export default function ApprovalQueueOverlay<T extends ApprovalQueueItem>({
           }
         />
       </div>
-      <div data-approval-id={activeItem.requestId}>
-        {renderItem(activeItem)}
-      </div>
+      {/* Keep every queued card mounted so switching cards preserves each
+          card's in-flight lock and submission outcome. */}
+      {items.map((item) => {
+        const isActive = item.requestId === activeItem.requestId;
+        return (
+          <div
+            key={item.requestId}
+            ref={isActive ? cardRef : undefined}
+            hidden={!isActive}
+            tabIndex={-1}
+            data-approval-id={item.requestId}
+            style={
+              item.requestId === focusedRequestId
+                ? {
+                    outline: "2px solid var(--app-focus-ring)",
+                    outlineOffset: 4,
+                    borderRadius: 12,
+                  }
+                : undefined
+            }
+          >
+            {renderItem(item)}
+          </div>
+        );
+      })}
     </section>
   );
 }

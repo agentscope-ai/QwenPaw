@@ -375,3 +375,149 @@ def test_interrupted_history_scan_keeps_retrieved_matches(
     search._read_history(corpus, path, "agent-one", search._ScanBudget())
     assert corpus.partial
     assert corpus.search("retrieved")[0].message_id == "old-message"
+
+
+def write_transcript(workspace, chat, texts):
+    """Persist through the same per-session catalog used by the runtime."""
+    from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+    from qwenpaw.schemas import Message, TextContent
+
+    store = TranscriptCatalog(workspace.workspace_dir, recover_on_open=False)
+    try:
+        for index, text in enumerate(texts):
+            turn_id = f"turn-{index}"
+            store.start_turn(
+                session_id=chat.session_id,
+                user_id=chat.user_id,
+                channel=chat.channel,
+                turn_id=turn_id,
+            )
+            store.upsert_message(
+                session_id=chat.session_id,
+                turn_id=turn_id,
+                message=Message(
+                    id=f"current-{index}",
+                    role="user",
+                    content=[TextContent(text=text)],
+                ).completed(),
+                ordinal=0,
+            )
+            store.finish_turn(
+                session_id=chat.session_id,
+                turn_id=turn_id,
+                status="completed",
+            )
+    finally:
+        store.close()
+
+
+async def test_search_current_transcripts_without_session_save_dir(tmp_path):
+    workspace = make_workspace(tmp_path)
+    chat = make_chat()
+    write_snapshot(
+        workspace,
+        chat,
+        [
+            {"id": "stale", "role": "user", "content": "deleted-needle"},
+        ],
+    )
+    write_transcript(workspace, chat, ["older modern-needle", "newer turn"])
+    workspace.session = SimpleNamespace()
+    files_before = {
+        path: path.stat().st_mtime_ns
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    }
+    corpus = await load_search_corpus(workspace, [chat])
+    hit = corpus.search("modern-needle")
+    assert len(hit) == 1
+    assert hit[0].message_id == "current-0"
+    assert corpus.search("deleted-needle") == []
+    assert corpus.partial is False
+    assert all(
+        path.stat().st_mtime_ns == modified
+        for path, modified in files_before.items()
+    )
+
+
+async def test_current_transcript_identity_and_scan_budget(
+    tmp_path,
+    monkeypatch,
+):
+    workspace = make_workspace(tmp_path)
+    chat = make_chat()
+    write_transcript(workspace, chat, ["current transcript needle"])
+    other = chat.model_copy(update={"id": "wrong", "user_id": "other-user"})
+    corpus = await load_search_corpus(workspace, [other])
+    assert corpus.search("needle") == []
+    monkeypatch.setattr(search, "MAX_SESSION_BYTES", 10)
+    corpus = await load_search_corpus(workspace, [chat])
+    assert corpus.partial
+    assert corpus.search("needle") == []
+
+
+async def test_current_transcript_filters_hidden_and_superseded_messages(
+    tmp_path,
+):
+    from qwenpaw.app.chats.transcript_catalog import (
+        resolve_session_database_path,
+    )
+
+    workspace = make_workspace(tmp_path)
+    chat = make_chat()
+    write_transcript(workspace, chat, ["superseded needle", "visible needle"])
+    path = resolve_session_database_path(
+        workspace.workspace_dir,
+        session_id=chat.session_id,
+        user_id=chat.user_id,
+        channel=chat.channel,
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE transcript_messages SET superseded_at = 'now' "
+            "WHERE message_id = 'current-0'",
+        )
+        connection.execute(
+            "UPDATE transcript_turns SET status = 'running' "
+            "WHERE turn_id = 'turn-1'",
+        )
+        connection.execute(
+            "UPDATE transcript_messages SET role = 'assistant', "
+            "envelope_json = json_set(envelope_json, '$.role', 'assistant') "
+            "WHERE message_id = 'current-1'",
+        )
+    corpus = await load_search_corpus(workspace, [chat])
+    assert corpus.search("needle") == []
+    assert corpus.partial is False
+
+
+async def test_current_transcript_catalog_cannot_escape_workspace(tmp_path):
+    workspace = make_workspace(tmp_path)
+    chat = make_chat()
+    write_transcript(workspace, chat, ["private needle"])
+    write_snapshot(
+        workspace,
+        chat,
+        [{"id": "stale", "role": "user", "content": "private needle"}],
+    )
+    with sqlite3.connect(tmp_path / "transcript_catalog.db") as connection:
+        connection.execute(
+            "UPDATE transcript_files SET storage_id = '../outside'",
+        )
+    corpus = await load_search_corpus(workspace, [chat])
+    assert corpus.search("private needle") == []
+    assert corpus.partial
+
+
+async def test_unreadable_catalog_does_not_restore_stale_snapshot(tmp_path):
+    workspace = make_workspace(tmp_path)
+    chat = make_chat()
+    write_snapshot(
+        workspace,
+        chat,
+        [{"id": "stale", "role": "user", "content": "deleted needle"}],
+    )
+    (tmp_path / "transcript_catalog.db").write_bytes(b"invalid database")
+    corpus = await load_search_corpus(workspace, [chat])
+    assert corpus.search("deleted needle") == []
+    assert corpus.partial

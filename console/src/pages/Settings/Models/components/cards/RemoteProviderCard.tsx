@@ -47,8 +47,9 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
       className: styles.modelConfirmModal,
       title: t("models.deleteProvider"),
       content: t("models.deleteProviderConfirm", { name: provider.name }),
-      okText: t("common.delete"),
+      okText: t("confirmation.deleteProvider"),
       okButtonProps: { danger: true },
+      autoFocusButton: "cancel",
       cancelText: t("models.cancel"),
       onOk: async () => {
         try {
@@ -136,6 +137,7 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
         <button
           type="button"
           className={styles.selectedModelsLink}
+          data-settings-target="models.manageModels"
           onClick={() => onOpenModels(provider)}
         >
           <span>

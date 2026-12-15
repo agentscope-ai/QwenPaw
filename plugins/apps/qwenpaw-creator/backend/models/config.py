@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlsplit
 
 from models.model_capability_cache import get_capability_cache
 from services.runtime_files.errors import LockTimeoutError
@@ -740,6 +741,50 @@ def get_vlm_model_name() -> str:
     )
 
 
+def _section_protocol(tool_name: str, section_key: str, env_name: str) -> str:
+    """Saved protocol label for one model section, request-scoped first."""
+
+    tool_config = get_request_tool_config(tool_name)
+    if tool_config:
+        return str(tool_config.get("protocol") or "").strip()
+    section = _get_user_config().get(section_key)
+    if isinstance(section, dict) and section.get("protocol"):
+        return str(section["protocol"]).strip()
+    return os.environ.get(env_name, "").strip()
+
+
+def get_image_protocol() -> str:
+    return _section_protocol(
+        CREATOR_IMAGE_CONFIG_TOOL,
+        "image",
+        "IMAGE_PROTOCOL",
+    )
+
+
+def get_asr_protocol() -> str:
+    return _section_protocol(
+        CREATOR_ASR_CONFIG_TOOL,
+        "asr",
+        "ASR_PROTOCOL",
+    )
+
+
+def get_tts_protocol() -> str:
+    return _section_protocol(
+        CREATOR_TTS_CONFIG_TOOL,
+        "tts",
+        "TTS_PROTOCOL",
+    )
+
+
+def get_video_protocol() -> str:
+    return _section_protocol(
+        CREATOR_VIDEO_CONFIG_TOOL,
+        "video",
+        "VIDEO_PROTOCOL",
+    )
+
+
 def get_vlm_protocol() -> str:
     if _vlm_use_llm():
         return get_text_protocol()
@@ -778,6 +823,101 @@ def protocol_requires_api_key(protocol: str) -> bool:
     gateways may expose free keyless models (e.g. OpenCode Zen ``*-free``).
     """
     return is_anthropic_protocol(protocol) or is_gemini_protocol(protocol)
+
+
+# MaaS hosts serve the Bailian/DashScope API, including the model-bound
+# temporary upload that local media travels through, so they belong with
+# DashScope rather than with the generic gateways.
+_MAAS_HOST = "maas.aliyuncs.com"
+
+
+def is_maas_endpoint(base_url: str) -> bool:
+    """True when *base_url*'s host is maas.aliyuncs.com or a subdomain.
+
+    Hostname parsing (instead of substring matching) keeps lookalike
+    URLs such as ``https://evil.example/.maas.aliyuncs.com`` from
+    selecting the DashScope transport, which would carry the bearer key
+    to whoever owns that host.
+    """
+    candidate = base_url if "://" in base_url else f"//{base_url}"
+    try:
+        hostname = (urlsplit(candidate).hostname or "").casefold()
+    except ValueError:
+        return False
+    return hostname == _MAAS_HOST or hostname.endswith(f".{_MAAS_HOST}")
+
+
+def is_token_plan_protocol(protocol: str) -> bool:
+    """True when *protocol* names the Aliyun Token Plan credential surface.
+
+    Token Plan speaks the DashScope wire format on a ``maas.aliyuncs.com``
+    host, so neither the host nor the API shape separates it from a Bailian
+    deployment. Its key, though, is refused by the model-bound temporary
+    upload API (``GET /api/v1/uploads?action=getPolicy`` answers 401), which
+    is exactly why media bound for it has to stay on the inline Base64
+    budget. Several call sites decide on that difference, so the label match
+    lives here once instead of being spelled out per module.
+    """
+    lowered = (protocol or "").casefold()
+    return "token plan" in lowered or "tokenplan" in lowered
+
+
+def is_token_plan_endpoint(base_url: str) -> bool:
+    """True when *base_url* names the Token Plan gateway host.
+
+    A Token Plan key (``sk-sp-``) is scoped to its own gateway: the public
+    ``dashscope.aliyuncs.com`` refuses it (401) and the token-plan host
+    serves no ``/api/v1/uploads`` at all (404, both measured), so local
+    media bound for it must inline as Base64 instead of riding the
+    model-bound temporary upload. Hostname parsing (not a substring match)
+    mirrors ``is_maas_endpoint`` so a lookalike path cannot select it, and
+    every section decides through here rather than a private copy.
+    """
+    candidate = base_url if "://" in base_url else f"//{base_url}"
+    try:
+        hostname = (urlsplit(candidate).hostname or "").casefold()
+    except ValueError:
+        return False
+    return hostname == "token-plan" or hostname.startswith("token-plan.")
+
+
+AGENTSCOPE_PLATFORM_HOST = "agentscope.io"
+
+
+def is_agentscope_protocol(protocol: str) -> bool:
+    """True when *protocol* names the AgentScope model-proxy gateway."""
+    return "agentscope" in (protocol or "").casefold()
+
+
+def is_agentscope_endpoint(base_url: str) -> bool:
+    """True when *base_url*'s host is the AgentScope platform or its proxy.
+
+    Hostname parsing rather than substring matching, mirroring
+    ``is_maas_endpoint``: a lookalike URL path must not select a different
+    media transport.
+    """
+    candidate = base_url if "://" in base_url else f"//{base_url}"
+    try:
+        hostname = (urlsplit(candidate).hostname or "").casefold()
+    except ValueError:
+        return False
+    return hostname == AGENTSCOPE_PLATFORM_HOST or hostname.endswith(
+        f".{AGENTSCOPE_PLATFORM_HOST}",
+    )
+
+
+def is_agentscope_gateway(protocol: str = "", base_url: str = "") -> bool:
+    """True when this section talks to the AgentScope model proxy.
+
+    The proxy carries the DashScope wire format but is not DashScope. Its
+    key has no identity on the Bailian temporary-upload API (measured:
+    ``GET /api/v1/uploads?action=getPolicy`` answers ``401 InvalidApiKey``),
+    so no ``oss://`` reference can ever be minted for it; local reference
+    media must leave through the proxy's own ``POST /v1/media/uploads``,
+    which returns an anonymously readable public URL that the proxy fetches
+    server-side.
+    """
+    return is_agentscope_protocol(protocol) or is_agentscope_endpoint(base_url)
 
 
 # Gateways that reject any explicit ``temperature`` for a model. The seed
@@ -1085,6 +1225,29 @@ def get_web_grounding_model_name() -> str:
     return _grounding_explicit(
         "model",
         ("WEB_GROUNDING_LLM_MODEL_NAME", "WEB_GROUNDING_VLM_MODEL_NAME"),
+    )
+
+
+def get_web_grounding_model_protocol() -> str:
+    """Protocol label of the credential the grounding verifier borrows.
+
+    The verifier overrides the key, the base URL and the model, and nothing
+    named the protocol, so a grounding section pointed at the LLM's Token
+    Plan credential was judged by the VLM section's protocol: the crop was
+    routed to the model-bound temporary upload that the borrowed key cannot
+    use (``getPolicy`` answers 401), and the request itself was assembled for
+    a wire format the endpoint may not speak. The upload identity and the
+    wire format both belong to the credential, so this reads the protocol
+    from the same source as the other three fields.
+    """
+    source = get_web_grounding_validation_source()
+    if source == "llm":
+        return get_text_protocol()
+    if source == "vlm":
+        return get_vlm_protocol()
+    return _grounding_explicit(
+        "protocol",
+        ("WEB_GROUNDING_LLM_PROTOCOL", "WEB_GROUNDING_VLM_PROTOCOL"),
     )
 
 
@@ -1635,6 +1798,27 @@ def get_image_translate_model_name() -> str:
     )
 
 
+def video_reuse_llm_key_applies(protocol: str = "") -> bool:
+    """Whether the text-model credential is valid for the video channel.
+
+    The settings panel used to re-derive this from its own protocol regex
+    while the runtime asked ``get_video_backend()``, and the two disagreed
+    for a custom endpoint: the backend falls back to wan, the regex does
+    not match. One rule, one place, and reported to the panel as a
+    capability instead of guessed there.
+
+    An empty ``protocol`` resolves from the saved configuration, which is
+    what the runtime itself sees. A non-empty draft label resolves through
+    the same mapping the save path binds into ``_video_backend`` (custom
+    labels fall back to wan there), never through the previously saved
+    channel the draft may be replacing.
+    """
+    if protocol:
+        resolved = video_backend_for_protocol(protocol) or "wan"
+        return resolved == "wan"
+    return get_video_backend() == "wan"
+
+
 def get_video_api_key() -> str:
     """Video credential: explicit value first, else optionally reuse LLM.
 
@@ -1652,16 +1836,16 @@ def get_video_api_key() -> str:
     )
     if configured:
         return configured
-    # Reuse only applies to the DashScope (wan/happyhorse) backend: a
-    # Volcano Engine deployment has its own credential namespace.
-    if get_video_backend() != "wan":
-        return ""
     section = _get_user_config().get("video", {})
     reuse = not isinstance(section, dict) or section.get(
         "reuse_llm_key",
         True,
     )
-    return get_text_api_key() if reuse else ""
+    # Reuse only applies when the resolved target is the DashScope family;
+    # a Volcano Engine deployment has its own credential namespace.
+    if not reuse or not video_reuse_llm_key_applies():
+        return ""
+    return get_text_api_key()
 
 
 def get_video_base_url() -> str:
@@ -1818,7 +2002,12 @@ def video_backend_for_protocol(protocol: str) -> str | None:
     if not protocol:
         return None
     lowered = protocol.casefold()
-    if "token plan" in lowered or "tokenplan" in lowered:
+    if is_token_plan_protocol(protocol):
+        return "wan"
+    # The AgentScope proxy hosts Wan/HappyHorse on the same DashScope async
+    # transport; it is distinguished from Bailian by media transport, not by
+    # the video protocol (see ``is_agentscope_gateway``).
+    if "agentscope" in lowered:
         return "wan"
     if "dashscope" in lowered or "百炼" in protocol:
         return "wan"

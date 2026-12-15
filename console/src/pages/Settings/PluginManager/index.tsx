@@ -16,6 +16,7 @@ import { reloadFrontendPlugin } from "@/plugins/usePluginLoader";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { useAgentStore } from "@/stores/agentStore";
 import { resumePendingPluginInstalls } from "./dependencyUpgrade";
+import { openExternalLink } from "@/utils/openExternalLink";
 
 export default function PluginManagerPage() {
   const { t } = useTranslation();
@@ -23,6 +24,7 @@ export default function PluginManagerPage() {
   const selectedAgent = useAgentStore((state) => state.selectedAgent);
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get("view");
+  const targetPlugin = searchParams.get("plugin") ?? "";
   const activeTab =
     viewParam === "official" || viewParam === "market"
       ? viewParam
@@ -35,6 +37,10 @@ export default function PluginManagerPage() {
     refreshUpdates,
     uninstallingId,
     handleUninstall,
+    enablingId,
+    enableOne,
+    repairOne,
+    disableOne,
     updates,
     updatesLoading,
     updatingId,
@@ -84,11 +90,17 @@ export default function PluginManagerPage() {
       ),
       children: (
         <InstalledPluginList
+          key={targetPlugin}
+          initialSearch={targetPlugin}
           plugins={plugins}
           loading={loading}
           uninstallingId={uninstallingId}
           onRefresh={refreshUpdates}
           onUninstall={handleUninstall}
+          enablingId={enablingId}
+          onEnable={enableOne}
+          onRepair={repairOne}
+          onDisable={disableOne}
           updates={updates}
           updatesLoading={updatesLoading}
           updatingId={updatingId}
@@ -101,13 +113,24 @@ export default function PluginManagerPage() {
     {
       key: "official",
       label: t("pluginManager.officialTitle"),
-      children: <OfficialPluginList onInstalled={handleInstalled} />,
+      children: (
+        <OfficialPluginList
+          key={targetPlugin}
+          initialSearch={targetPlugin}
+          onInstalled={handleInstalled}
+          installedPlugins={plugins ?? []}
+          uninstallingId={uninstallingId}
+          onUninstall={handleUninstall}
+        />
+      ),
     },
     {
       key: "market",
       label: t("pluginManager.marketTitle"),
       children: (
         <MarketPluginList
+          key={targetPlugin}
+          initialSearch={targetPlugin}
           onInstalled={handleInstalled}
           installedPlugins={plugins ?? []}
         />
@@ -124,7 +147,7 @@ export default function PluginManagerPage() {
             <Button
               icon={<ExternalLink size={16} />}
               onClick={() =>
-                window.open("https://platform.agentscope.io/plugins", "_blank")
+                openExternalLink("https://platform.agentscope.io/plugins")
               }
             >
               {t("pluginManager.publishBtn")}

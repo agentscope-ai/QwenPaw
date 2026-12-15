@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """Search persisted conversation content through the real HTTP app."""
 
-import json
 from pathlib import Path
 
 import pytest
 
-from qwenpaw.app.chats.session import session_filename
+from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.schemas import Message, TextContent
 
 
 @pytest.mark.integration
@@ -38,34 +38,38 @@ def test_chat_search_content_pagination_and_agent_scope(app_server):
                 assert response.status_code == 200, app_server.logs_tail()
                 chat = response.json()
                 chats.append((agent_id, chat["id"]))
-                snapshot = workspace / "sessions" / "console"
-                snapshot.mkdir(parents=True, exist_ok=True)
-                path = snapshot / session_filename(
-                    chat["session_id"],
-                    chat["user_id"],
+                with_catalog = TranscriptCatalog(
+                    workspace,
+                    recover_on_open=False,
                 )
-                path.write_text(
-                    json.dumps(
-                        {
-                            "agent": {
-                                "state": {
-                                    "context": [
-                                        {
-                                            "id": f"message-{index}",
-                                            "name": "user",
-                                            "role": "user",
-                                            "content": (
-                                                "部署记录: retry-needle-731"
-                                            ),
-                                        },
-                                    ],
-                                },
-                            },
-                        },
-                        ensure_ascii=False,
-                    ),
-                    encoding="utf-8",
-                )
+                try:
+                    with_catalog.start_turn(
+                        session_id=chat["session_id"],
+                        user_id=chat["user_id"],
+                        channel=chat["channel"],
+                        turn_id=f"turn-{index}",
+                    )
+                    with_catalog.upsert_message(
+                        session_id=chat["session_id"],
+                        turn_id=f"turn-{index}",
+                        message=Message(
+                            id=f"message-{index}",
+                            role="user",
+                            content=[
+                                TextContent(
+                                    text="部署记录: retry-needle-731",
+                                ),
+                            ],
+                        ).completed(),
+                        ordinal=0,
+                    )
+                    with_catalog.finish_turn(
+                        session_id=chat["session_id"],
+                        turn_id=f"turn-{index}",
+                        status="completed",
+                    )
+                finally:
+                    with_catalog.close()
 
         alpha_ids = {
             chat_id for owner, chat_id in chats if owner == agent_ids[0]

@@ -4,7 +4,6 @@
 Provides RESTful API for managing multiple agent instances.
 """
 
-import json
 import logging
 import re
 import shutil
@@ -45,7 +44,6 @@ from ...config.config import (
     ModelSlotConfig,
     load_agent_config,
     mutate_agent_config,
-    save_agent_mail_credentials,
     save_agent_config,
     update_agent_config_async,
     generate_short_agent_id,
@@ -54,21 +52,36 @@ from ...config.config import (
 )
 from ...config.utils import load_config, mutate_config
 from ...agents.utils import (
-    copy_workspace_md_files,
     ensure_workspace_md_file,
     normalize_agent_language,
 )
-from ...agents.skill_system import SkillPoolService, get_workspace_skills_dir
-from ...harnesses.registry import ProviderCatalogItem, get_provider
+from ...agents.skill_system import (
+    get_workspace_skills_dir,
+    is_installer_owned_skills_entry,
+)
+from ...plugins._harness_http import backend_catalog
+from ...plugins.registry import PluginRegistry
 from ..agent_startup import AgentStartupStatus
 from ..multi_agent_manager import MultiAgentManager
+from ...services.agent_setup import (
+    initialize_agent_workspace as _initialize_agent_workspace,
+    normalized_agent_order as _normalized_agent_order,
+    register_agent,
+)
 from ...constant import WORKING_DIR
-from ...utils.io_utils import run_sync_io, write_json_atomic
+from ...utils.io_utils import read_json_async, run_sync_io
 from ...utils.logging import sanitize_log_value
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agents", tags=["agents"])
+
+
+@router.get("/backends")
+async def list_backends(request: Request) -> dict:
+    """Describe registered backends using metadata only."""
+    registry = getattr(request.app.state, "plugin_registry", None)
+    return {"backends": backend_catalog(registry or PluginRegistry())}
 
 
 @router.get("/memory/backends")
@@ -91,6 +104,13 @@ class AgentSummary(BaseModel):
     startup_status: AgentStartupStatus
     backend: str = "qwenpaw"
     backend_capabilities: dict[str, Any] = Field(default_factory=dict)
+    backend_status: Literal[
+        "available",
+        "missing",
+        "disabled",
+        "failed",
+    ] = "available"
+    backend_plugin_id: str | None = None
     backend_model: str | None = None
     backend_reasoning_effort: str | None = None
     active_model: ModelSlotConfig | None = None
@@ -381,20 +401,40 @@ _COPYABLE_MD_FILES = (
 )
 
 
+def _backend_metadata(backend: str) -> dict[str, Any]:
+    """Read the existing declaration snapshot without probing vendors."""
+    return next(
+        (
+            row
+            for row in backend_catalog(PluginRegistry())
+            if row["id"] == backend
+        ),
+        {
+            "id": backend,
+            "status": "missing",
+            "plugin_id": None,
+            "capabilities": {},
+        },
+    )
+
+
 def _get_available_third_party_provider(
     backend: str,
-) -> ProviderCatalogItem:
-    """Resolve an available third-party backend for API mutations."""
-    try:
-        provider = get_provider(backend)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if provider.coming_soon:
+    *,
+    snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Require a live SDK contribution when selecting a new backend."""
+    row = _backend_metadata(backend) if snapshot is None else snapshot
+    if row["status"] != "available":
         raise HTTPException(
             status_code=409,
-            detail=f"{provider.name} is not available yet",
+            detail={
+                "code": "backend_unavailable",
+                "backend_id": backend,
+                "status": row["status"],
+            },
         )
-    return provider
+    return row
 
 
 def _get_multi_agent_manager(request: Request) -> MultiAgentManager:
@@ -405,22 +445,6 @@ def _get_multi_agent_manager(request: Request) -> MultiAgentManager:
             detail="MultiAgentManager not initialized",
         )
     return request.app.state.multi_agent_manager
-
-
-def _normalized_agent_order(config) -> list[str]:
-    """Return a deduplicated agent order covering every configured agent."""
-    profile_ids = list(config.agents.profiles.keys())
-    ordered_ids: list[str] = []
-
-    for agent_id in config.agents.agent_order:
-        if agent_id in config.agents.profiles and agent_id not in ordered_ids:
-            ordered_ids.append(agent_id)
-
-    for agent_id in profile_ids:
-        if agent_id not in ordered_ids:
-            ordered_ids.append(agent_id)
-
-    return ordered_ids
 
 
 def _group_agent_order(config, ordered_ids: list[str]) -> list[str]:
@@ -531,15 +555,12 @@ async def list_agents(request: Request = None) -> AgentListResponse:
                 if template_id.startswith("pawapp:")
                 else None
             )
-            if agent_config.backend == "qwenpaw":
-                backend_capabilities = {"workspace_ui": True}
-            else:
-                try:
-                    backend_capabilities = get_provider(
-                        agent_config.backend,
-                    ).capabilities.model_dump()
-                except ValueError:
-                    backend_capabilities = {}
+            backend_metadata = _backend_metadata(agent_config.backend)
+            backend_capabilities = (
+                {"workspace_ui": True}
+                if agent_config.backend == "qwenpaw"
+                else backend_metadata["capabilities"]
+            )
 
             agents.append(
                 AgentSummary(
@@ -552,6 +573,8 @@ async def list_agents(request: Request = None) -> AgentListResponse:
                     startup_status=startup_status,
                     backend=agent_config.backend,
                     backend_capabilities=backend_capabilities,
+                    backend_status=backend_metadata["status"],
+                    backend_plugin_id=backend_metadata["plugin_id"],
                     backend_model=agent_config.backend_settings.get("model"),
                     backend_reasoning_effort=(
                         agent_config.backend_settings.get(
@@ -690,15 +713,15 @@ async def update_backend_settings(
                 status_code=409,
                 detail="QwenPaw models use the native model configuration",
             )
-        provider = _get_available_third_party_provider(agent_config.backend)
+        capabilities = _backend_metadata(agent_config.backend)["capabilities"]
         settings = dict(agent_config.backend_settings)
-        if provider.capabilities.model_selection and "model" in values:
+        if capabilities.get("model_selection") and "model" in values:
             if values["model"]:
                 settings["model"] = values["model"]
             else:
                 settings.pop("model", None)
         if (
-            provider.capabilities.reasoning_effort
+            capabilities.get("reasoning_effort")
             and "reasoning_effort" in values
         ):
             if values["reasoning_effort"]:
@@ -958,6 +981,10 @@ async def create_agent(
     )
 
     if http_request is not None:
+        if agent_config.mail is not None:
+            from ..mcp.feature_gate import prepare_mcp_for_request
+
+            await prepare_mcp_for_request(http_request, new_id)
         manager = _get_multi_agent_manager(http_request)
         manager.schedule_agent_startup(new_id)
 
@@ -1007,8 +1034,32 @@ def _copy_selected_workspace_files(
         src_skills = get_workspace_skills_dir(source_workspace)
         dst_skills = get_workspace_skills_dir(workspace_dir)
         if src_skills.is_dir():
+
+            def _skip_installer_owned(
+                dir_path: str,
+                names: list[str],
+            ) -> set[str]:
+                """Skip the installer's own directories, at the root only.
+
+                Only the skills root carries retired trees and rollback
+                backups; everything below a skill is ordinary content and is
+                copied verbatim, hidden files included.
+                """
+                if Path(dir_path) != src_skills:
+                    return set()
+                return {
+                    name
+                    for name in names
+                    if is_installer_owned_skills_entry(name)
+                }
+
             # Dest may already exist when create_skills_dir scaffolding ran.
-            shutil.copytree(src_skills, dst_skills, dirs_exist_ok=True)
+            shutil.copytree(
+                src_skills,
+                dst_skills,
+                dirs_exist_ok=True,
+                ignore=_skip_installer_owned,
+            )
         src_manifest = source_workspace / "skill.json"
         if src_manifest.is_file():
             shutil.copy2(src_manifest, workspace_dir / "skill.json")
@@ -1046,25 +1097,11 @@ def _persist_created_agent(
     agent_ref: AgentProfileRef,
     agent_config: AgentProfileConfig,
 ) -> None:
-    """Register a new agent under the root-config transaction lock."""
-
-    def register_agent(config: Any) -> None:
-        if agent_id in config.agents.profiles:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Agent ID '{agent_id}' already exists",
-            )
-        agent_path = Path(agent_ref.workspace_dir).expanduser() / "agent.json"
-        if agent_config.mail is not None:
-            save_agent_mail_credentials(agent_path.parent, agent_config.mail)
-        write_json_atomic(
-            agent_path,
-            agent_config.model_dump(exclude_none=True),
-        )
-        config.agents.profiles[agent_id] = agent_ref
-        config.agents.agent_order = _normalized_agent_order(config)
-
-    mutate_config(register_agent)
+    """Translate registration conflicts to an HTTP client error."""
+    try:
+        register_agent(agent_id, agent_ref, agent_config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post(
@@ -1160,6 +1197,10 @@ async def copy_agent(
     )
 
     if http_request is not None:
+        if agent_config.mail is not None:
+            from ..mcp.feature_gate import prepare_mcp_for_request
+
+            await prepare_mcp_for_request(http_request, new_id)
         manager = _get_multi_agent_manager(http_request)
         manager.schedule_agent_startup(new_id)
 
@@ -1193,6 +1234,28 @@ async def update_agent(  # pylint: disable=too-many-statements
         config.agents.profiles[agentId].workspace_dir,
     ).expanduser()
     canonical_workspace_dir = str(workspace_dir)
+
+    backend_snapshot = None
+    if (
+        "backend" in agent_config.model_fields_set
+        and agent_config.backend != "qwenpaw"
+    ):
+        # Capture mutable registry state on the loop, not in the file worker.
+        backend_snapshot = {
+            "status": _backend_metadata(agent_config.backend)["status"],
+        }
+        if backend_snapshot["status"] != "available":
+            # Normal config loading can persist legacy migrations. Reject an
+            # unavailable switch before invoking that mutating reader.
+            try:
+                saved = await read_json_async(workspace_dir / "agent.json")
+            except FileNotFoundError:
+                saved = {}
+            if saved.get("backend", "qwenpaw") != agent_config.backend:
+                _get_available_third_party_provider(
+                    agent_config.backend,
+                    snapshot=backend_snapshot,
+                )
 
     existing_config_snap = deepcopy(
         await run_sync_io(load_agent_config, agentId),
@@ -1235,6 +1298,15 @@ async def update_agent(  # pylint: disable=too-many-statements
         requested = AgentProfileConfig.model_validate(
             {**existing_config.model_dump(), **update_data},
         )
+        if (
+            backend_snapshot is not None
+            and requested.backend != existing_config.backend
+            and requested.backend != "qwenpaw"
+        ):
+            _get_available_third_party_provider(
+                requested.backend,
+                snapshot=backend_snapshot,
+            )
         if mail_was_set:
             requested.mail = (
                 _merge_unchanged_mail_secrets(
@@ -1345,6 +1417,10 @@ async def update_agent(  # pylint: disable=too-many-statements
             updated_config.language or config.agents.language or "en",
         )
 
+    if mail_was_set and updated_config.mail is not None:
+        from ..mcp.feature_gate import prepare_mcp_for_request
+
+        await prepare_mcp_for_request(request, agentId)
     schedule_agent_reload(request, agentId)
 
     return updated_config
@@ -1961,87 +2037,6 @@ async def toggle_agent_enabled(
     }
 
 
-def _apply_workspace_md_templates(
-    workspace_dir: Path,
-    language: str,
-    *,
-    md_template_id: str | None,
-) -> None:
-    """Copy common and template-specific markdown files for a workspace."""
-    copy_workspace_md_files(
-        language,
-        workspace_dir,
-        md_template_id=md_template_id,
-    )
-
-
-def _ensure_heartbeat_file(workspace_dir: Path, language: str) -> None:
-    """Create the default HEARTBEAT.md if it is missing."""
-    heartbeat_file = workspace_dir / "HEARTBEAT.md"
-    if heartbeat_file.exists():
-        return
-
-    default_heartbeat_mds = {
-        "zh": """# Heartbeat checklist
-- 扫描收件箱紧急邮件
-- 查看未来 2h 的日历
-- 检查待办是否卡住
-- 若安静超过 8h，轻量 check-in
-""",
-        "en": """# Heartbeat checklist
-- Scan inbox for urgent email
-- Check calendar for next 2h
-- Check tasks for blockers
-- Light check-in if quiet for 8h
-""",
-        "ru": """# Heartbeat checklist
-- Проверить входящие на срочные письма
-- Просмотреть календарь на ближайшие 2 часа
-- Проверить задачи на наличие блокировок
-- Лёгкая проверка при отсутствии активности более 8 часов
-""",
-    }
-    heartbeat_content = default_heartbeat_mds.get(
-        language,
-        default_heartbeat_mds["en"],
-    )
-    with open(heartbeat_file, "w", encoding="utf-8") as file:
-        file.write(heartbeat_content.strip())
-
-
-def _install_initial_skills(
-    workspace_dir: Path,
-    skill_names: list[str] | None,
-) -> None:
-    """Install requested initial skills from the skill pool."""
-    if not skill_names:
-        return
-
-    pool_service = SkillPoolService()
-    for skill_name in skill_names:
-        try:
-            result = pool_service.download_to_workspace(
-                skill_name=skill_name,
-                workspace_dir=workspace_dir,
-                overwrite=False,
-            )
-            if result.get("success"):
-                continue
-            logger.warning(
-                "Failed to install initial skill %s for %s: %s",
-                sanitize_log_value(skill_name),
-                sanitize_log_value(workspace_dir),
-                sanitize_log_value(result.get("reason", "unknown")),
-            )
-        except Exception as e:
-            logger.warning(
-                "Failed to install initial skill %s for %s: %s",
-                sanitize_log_value(skill_name),
-                sanitize_log_value(workspace_dir),
-                sanitize_log_value(e),
-            )
-
-
 _ALLOWED_MAIL_DOMAINS = {
     "163.com",
     "126.com",
@@ -2288,56 +2283,3 @@ def _ensure_contacts_file(workspace_dir: Path, language: str) -> None:
 def _ensure_mail_triage_file(workspace_dir: Path, language: str) -> None:
     """Copy the MAIL_TRIAGE.md seed tree into the workspace if missing."""
     _ensure_workspace_md_file(workspace_dir, language, "MAIL_TRIAGE.md")
-
-
-def _initialize_agent_workspace(
-    workspace_dir: Path,
-    skill_names: list[str] | None = None,
-    md_template_id: str | None = None,
-    language: str | None = None,
-    *,
-    apply_md_templates: bool = True,
-    create_skills_dir: bool = True,
-    create_jobs_file: bool = True,
-) -> None:
-    """Initialize agent workspace with only explicitly requested skills."""
-    from ...config import load_config as load_global_config
-
-    (workspace_dir / "sessions").mkdir(exist_ok=True)
-    (workspace_dir / "memory").mkdir(exist_ok=True)
-    if create_skills_dir:
-        get_workspace_skills_dir(workspace_dir).mkdir(exist_ok=True)
-
-    config = load_global_config()
-    if not language:
-        language = config.agents.language or "zh"
-
-    if apply_md_templates:
-        _apply_workspace_md_templates(
-            workspace_dir,
-            language,
-            md_template_id=md_template_id,
-        )
-        _ensure_heartbeat_file(workspace_dir, language)
-    _install_initial_skills(workspace_dir, skill_names)
-
-    if create_jobs_file:
-        jobs_file = workspace_dir / "jobs.json"
-        if not jobs_file.exists():
-            with open(jobs_file, "w", encoding="utf-8") as file:
-                json.dump(
-                    {"version": 1, "jobs": []},
-                    file,
-                    ensure_ascii=False,
-                    indent=2,
-                )
-
-    chats_file = workspace_dir / "chats.json"
-    if not chats_file.exists():
-        with open(chats_file, "w", encoding="utf-8") as file:
-            json.dump(
-                {"version": 1, "chats": []},
-                file,
-                ensure_ascii=False,
-                indent=2,
-            )

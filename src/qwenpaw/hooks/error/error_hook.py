@@ -54,7 +54,7 @@ class ErrorNormalizeHook(LifecycleHook):
             dump_path = write_query_error_dump(
                 ctx.request,
                 exc,
-                {"agent": ctx.agent},
+                model_name=model_name,
             )
             if dump_path:
                 error_text += f" [dump: {dump_path}]"

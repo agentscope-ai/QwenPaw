@@ -1,5 +1,8 @@
+"use client";
+
 import { useState, useRef, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "@/components/Link";
+import { BASE_URL } from "@/lib/base-path";
 import {
   Menu,
   X,
@@ -44,7 +47,7 @@ const agentscopeLogoStyle: React.CSSProperties = {
 function AgentScopeLogo() {
   return (
     <img
-      src={`${import.meta.env.BASE_URL}agentscope.svg`}
+      src={`${BASE_URL}agentscope.svg`}
       alt=""
       width={AGENTSCOPE_LOGO_SIZE}
       height={AGENTSCOPE_LOGO_SIZE}
