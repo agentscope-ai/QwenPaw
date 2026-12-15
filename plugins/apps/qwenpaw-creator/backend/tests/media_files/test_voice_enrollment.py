@@ -564,8 +564,9 @@ def _bind(
     )
 
     @asynccontextmanager
-    async def fake_excerpt(url, *, voice_count):
+    async def fake_excerpt(url, *, voice_count, **kwargs):
         captured.setdefault("excerpt_counts", []).append(voice_count)
+        captured.setdefault("excerpt_limits", []).append(kwargs)
         yield url
 
     monkeypatch.setattr(video_model, "wan_voice_excerpt", fake_excerpt)
