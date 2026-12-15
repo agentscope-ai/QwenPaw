@@ -46,6 +46,18 @@ def compression_client(monkeypatch):
             return Response(data, status_code=206, media_type="text/plain")
         if kind == "text":
             return Response(data, media_type="text/plain")
+        if kind in {"js", "js_app", "js_x", "css", "svg", "manifest"}:
+            asset_types = {
+                "js": "text/javascript",
+                "js_app": "application/javascript",
+                "js_x": "application/x-javascript",
+                "css": "text/css",
+                "svg": "image/svg+xml",
+                "manifest": "application/manifest+json",
+            }
+            return Response(data, media_type=asset_types[kind])
+        if kind == "png":
+            return Response(b"\x89PNG\r\n\x1a\n" * 500, media_type="image/png")
 
         async def chunks():
             yield data.encode()
@@ -63,7 +75,10 @@ def compression_client(monkeypatch):
     return TestClient(application)
 
 
-@pytest.mark.parametrize("kind", ["json", "text"])
+@pytest.mark.parametrize(
+    "kind",
+    ["json", "text", "js", "js_app", "js_x", "css", "svg", "manifest"],
+)
 def test_large_response_is_compressed(client, kind):
     response = client.get(f"/probe/{kind}")
     assert response.headers["content-encoding"] == "gzip"
@@ -83,6 +98,7 @@ def test_large_response_is_compressed(client, kind):
         "video",
         "attachment",
         "partial",
+        "png",
     ],
 )
 def test_excluded_response_is_not_compressed(client, kind):
