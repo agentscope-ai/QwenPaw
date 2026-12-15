@@ -55,6 +55,7 @@ export interface HistorySteer {
 }
 
 export interface ChatHistory {
+  run_id?: string | null;
   steer_scope?: string | null;
   steer?: HistorySteer | null;
   turn_fork_capabilities?: Record<string, boolean>;

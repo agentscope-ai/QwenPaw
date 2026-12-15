@@ -473,7 +473,7 @@ class PawAppContext:
                 name=resolved_name,
                 meta=self._chat_owner_metadata(),
             )
-            await manager.create_chat(existing)
+            existing = await manager.create_chat(existing)
         elif not self._owns_chat_spec(existing):
             # Adopt only records already constrained to this app namespace.
             # This is what makes the pre-catalog ``pawapp:{app_id}`` transcript
@@ -481,7 +481,7 @@ class PawAppContext:
             metadata = dict(existing.meta)
             metadata.update(self._chat_owner_metadata())
             existing = existing.model_copy(update={"meta": metadata})
-            await manager.create_chat(existing)
+            existing = await manager.create_chat(existing)
         return self._chat_session_payload(existing)
 
     async def list_chat_sessions(self) -> List[Dict[str, Any]]:

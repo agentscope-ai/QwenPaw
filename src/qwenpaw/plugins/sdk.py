@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import uuid
 from dataclasses import fields, replace
 from contextlib import asynccontextmanager, contextmanager
@@ -41,6 +42,8 @@ if TYPE_CHECKING:
     from .drivers import DriverProtocolSpec
 
 
+logger = logging.getLogger(__name__)
+
 _ExtensionSpec = TypeVar("_ExtensionSpec")
 
 _activation_owners = ContextVar("sdk_activation_owners", default=frozenset())
@@ -70,7 +73,7 @@ class _RunStreams:
                 if child.tasks or child.streams or child.scopes:
                     from ..utils.io_utils import run_async_to_completion
 
-                    cleanup = asyncio.create_task(child._close_tool())
+                    cleanup = asyncio.create_task(child.close())
                     child.activity.retain_cleanup(cleanup)
                     await run_async_to_completion(cleanup)
 
@@ -84,22 +87,45 @@ class _RunStreams:
         self.tasks.discard(task)
         task.remove_done_callback(self.tasks.discard)
 
-    async def _close_tool(self):
-        pending = {task for task in self.tasks if not task.done()}
-        for task in pending:
-            if not task.cancelling():
-                task.cancel()
-        if pending:
-            await asyncio.wait(pending)
+    async def close(
+        self,
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> bool:
+        """Join producers and release their scopes. Report cancellation during cleanup."""
+        from ..utils.io_utils import run_async_to_completion
+
+        self.closing = True
+        cancelled = False
+        while pending := {task for task in self.tasks if not task.done()}:
+            for task in pending:
+                if not task.cancelling():
+                    task.cancel()
+            try:
+                await asyncio.wait(pending)
+            except asyncio.CancelledError:
+                cancelled = True
+
         while self.streams or self.scopes:
-            for close in self.closers():
+            for close in self._closers():
+                closing = asyncio.create_task(close())
+                self.activity.retain_cleanup(closing)
                 try:
-                    await close()
-                except Exception:
-                    # Remaining scopes keep their release handles for retry.
-                    pass
+                    await run_async_to_completion(closing)
+                except asyncio.CancelledError:
+                    cancelled = True
+                except Exception as exc:
+                    if on_error:
+                        on_error(exc)
+                    else:
+                        logger.warning(
+                            "SDK stream cleanup requires retry: %s",
+                            exc,
+                        )
+            # Failed scopes retain their handles until a lifecycle retry.
             if self.streams or self.scopes:
-                await self.activity.retry_cleanup()
+                if await self.activity.retry_cleanup():
+                    cancelled = True
+        return cancelled
 
     def retain(self, stream):
         async def close():
@@ -112,12 +138,10 @@ class _RunStreams:
 
         self.streams.setdefault(stream, close)
         if self.closing:
-            # The factory already created it: retain cleanup even when
-            # rejecting
-            # late work, rather than losing the returned generator to GC.
+            # Retain the generator for cleanup even when rejecting late work.
             raise StaleContextError("The model run is closing")
 
-    def closers(self):
+    def _closers(self):
         yield from tuple(self.streams.values())
         # An outer stream can still need its child scopes while closing.
         if not self.streams:

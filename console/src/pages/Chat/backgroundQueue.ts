@@ -99,20 +99,19 @@ export async function startBackgroundQueue(
             return false;
           }
 
-          // The user can pause, edit or reorder while the status read is pending.
-          if (
-            signal.aborted ||
-            ["paused", "error"].includes(store.getRunState(queueKey))
-          )
-            return false;
-          const [current] = store.getDispatchQueue(queueKey);
-          if (!current) return false;
-          if (current.id !== head.id) return true;
-          if (current.status !== "pending") return false;
-
-          const item = store.setItemStatus(queueKey, current.id, "sending");
-          if (!item) return false;
-          return sendBackgroundInput(item, queueKey, backendSessionId, signal);
+          if (signal.aborted) return false;
+          const item = store.claimLocalInput(queueKey, head.id);
+          if (!item) {
+            const [current] = store.getDispatchQueue(queueKey);
+            return !!current && current.id !== head.id;
+          }
+          return sendBackgroundInput(
+            item,
+            queueKey,
+            backendSessionId,
+            chatId,
+            signal,
+          );
         },
         signal,
       );
@@ -127,10 +126,12 @@ async function sendBackgroundInput(
   item: QueueItem,
   queueKey: string,
   backendSessionId: string,
+  chatId: string,
   signal: AbortSignal,
 ) {
   const store = useMessageQueueStore.getState();
   const inputId = item.clientMessageId ?? item.id;
+  const sessionId = item.backendSessionId || backendSessionId;
   const agentId = item.agentId || DEFAULT_AGENT_ID;
   let accepted = false;
   try {
@@ -145,7 +146,7 @@ async function sendBackgroundInput(
               content: queuedContent(item),
             },
           ],
-          session_id: item.backendSessionId || backendSessionId,
+          session_id: sessionId,
           user_id: item.userId || DEFAULT_USER_ID,
           channel: item.channel || DEFAULT_CHANNEL,
           stream: true,
@@ -166,7 +167,13 @@ async function sendBackgroundInput(
         ...buildAuthHeaders(),
         "X-Agent-Id": agentId,
       },
-      body: JSON.stringify(pendingRequest.requestBody),
+      body: JSON.stringify({
+        ...pendingRequest.requestBody,
+        expected_chat_id:
+          pendingRequest.requestBody.session_id === sessionId
+            ? chatId
+            : undefined,
+      }),
     });
     void response.then(
       (res) => {

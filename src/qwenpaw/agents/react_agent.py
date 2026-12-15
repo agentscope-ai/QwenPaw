@@ -337,6 +337,7 @@ class QwenPawAgent(Agent):
         context_manager: ContextManager | None = None,
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
+        has_follow_up: Callable[[], bool] | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -345,6 +346,7 @@ class QwenPawAgent(Agent):
         not build any of these internally.
         """
         self._agent_config = agent_config
+        self._has_follow_up = has_follow_up
         self._request_context = dict(request_context or {})
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
@@ -2127,8 +2129,10 @@ class QwenPawAgent(Agent):
             )
             return
 
-        # Model produced text (wants to stop).
-        if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE:
+        # At a text exit the agent can yield without splitting a tool exchange.
+        if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE and not (
+            self._has_follow_up and self._has_follow_up()
+        ):
             logger.info(
                 "Stop handler BLOCKED exit: %s",
                 stop_result.reason,

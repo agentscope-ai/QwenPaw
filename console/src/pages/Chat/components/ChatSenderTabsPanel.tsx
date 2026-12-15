@@ -463,6 +463,7 @@ export default function ChatSenderTabsPanel({
   return (
     <div
       ref={panelRef}
+      data-sender-panel
       style={{
         display: "flex",
         flexDirection: "column",
@@ -532,9 +533,7 @@ export default function ChatSenderTabsPanel({
         )}
         {activeTab === "queue" && hasQueue && (
           <MessageQueuePanel
-            embedded
             items={queueItems}
-            runState={runState}
             editingId={editingId}
             onFinishEdit={() => setEditingId(undefined)}
             onWithdraw={withdrawForEditing}
@@ -549,8 +548,6 @@ export default function ChatSenderTabsPanel({
             onSendInput={onSendInput}
             handoffPending={handoffPending}
             withdrawingIds={withdrawalBatchIds}
-            onClear={onClear}
-            onPauseResume={onPauseResume}
           />
         )}
       </div>

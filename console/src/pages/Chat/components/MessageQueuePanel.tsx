@@ -3,33 +3,26 @@ import { useTranslation } from "react-i18next";
 import { Input, Tooltip } from "antd";
 import { IconButton } from "@agentscope-ai/design";
 import {
+  Bell as SparkAlertLine,
   Paperclip,
   X,
   GripVertical as SparkDragDotLine,
   Pencil as SparkEditLine,
   Send as SparkSendLine,
   Trash2 as SparkDeleteLine,
-  Pause as SparkPauseLine,
-  Play as SparkPlayFill,
-  Bell as SparkAlertLine,
-  CircleAlert as SparkErrorCircleLine,
-  Eraser as SparkClearLine,
 } from "lucide-react";
 import {
-  isQueuePaused,
   type QueueAttachment,
   hasQueueItemContent,
   isComposerTextDraft,
   queueAttachments,
   type QueueItem,
-  type QueueRunState,
 } from "../../../stores/messageQueueStore";
 
 export type { QueueItem };
 
 interface MessageQueuePanelProps {
   items: QueueItem[];
-  runState: QueueRunState;
   handoffPending: boolean;
   withdrawingIds?: ReadonlySet<string>;
   editingId?: string;
@@ -42,10 +35,6 @@ interface MessageQueuePanelProps {
   uploadingDraftIds: ReadonlySet<string>;
   onReorder: (items: QueueItem[]) => void;
   onSendInput: (item: QueueItem) => void;
-  onClear: () => void;
-  onPauseResume: (action: "pause" | "resume") => void;
-  /** When true, omit outer chrome/title (used inside ChatSenderTabsPanel). */
-  embedded?: boolean;
 }
 
 function DraftFilePicker({
@@ -91,7 +80,6 @@ function DraftFilePicker({
 
 export default function MessageQueuePanel({
   items,
-  runState,
   handoffPending,
   withdrawingIds,
   editingId,
@@ -104,9 +92,6 @@ export default function MessageQueuePanel({
   onRemoveDraftFile,
   uploadingDraftIds,
   onSendInput,
-  onClear,
-  onPauseResume,
-  embedded = false,
 }: MessageQueuePanelProps) {
   const { t } = useTranslation();
   const [dragOverId, setDragOverId] = useState<string | null>(null);
@@ -144,14 +129,6 @@ export default function MessageQueuePanel({
 
   if (items.length === 0) return null;
 
-  const isPausedOrError = isQueuePaused(items, runState);
-  const localItemCount = items.filter((item) => !item.hostInput).length;
-  const clearLabel = t(
-    localItemCount === items.length
-      ? "chat.queue.clear"
-      : "chat.queue.clearLocal",
-  );
-  const borderColor = "var(--app-border-subtle)";
   const rowBg = "var(--app-fill-faint)";
   const hoverBg = "var(--app-fill-subtle)";
   const dragOverBg = "var(--app-fill)";
@@ -163,123 +140,14 @@ export default function MessageQueuePanel({
         display: "flex",
         flexDirection: "column",
         gap: 3,
-        padding: embedded ? 0 : "8px 12px",
+        padding: 0,
         maxHeight: 220,
         overflowY: "auto",
-        borderRadius: embedded ? 0 : 8,
-        background: embedded ? "transparent" : "var(--app-fill-faint)",
-        border: embedded ? "none" : `1px solid ${borderColor}`,
+        borderRadius: 0,
+        background: "transparent",
+        border: "none",
       }}
     >
-      {!embedded && (
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginBottom: 4,
-            position: "sticky",
-            top: 0,
-            zIndex: 1,
-            background: "var(--app-surface)",
-            paddingTop: 4,
-            paddingBottom: 6,
-            borderBottom: `1px solid ${borderColor}`,
-          }}
-        >
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              fontSize: 12,
-              fontWeight: 500,
-              color: "var(--app-text-secondary)",
-              userSelect: "none",
-            }}
-          >
-            {t("chat.queue.title")} ({items.length})
-            {runState === "paused" && (
-              <span
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 3,
-                  fontSize: 11,
-                  color: "var(--app-warning-text)",
-                  fontWeight: 400,
-                }}
-              >
-                {t("chat.queue.paused")}
-              </span>
-            )}
-            {runState === "error" && (
-              <span
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 3,
-                  fontSize: 11,
-                  color: "var(--app-error-text)",
-                  fontWeight: 400,
-                }}
-              >
-                <SparkErrorCircleLine size="1em" style={{ fontSize: 11 }} />
-                {t("chat.queue.sendFailed")}
-              </span>
-            )}
-          </span>
-          <span
-            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-          >
-            <Tooltip
-              title={
-                isPausedOrError ? t("chat.queue.resume") : t("chat.queue.pause")
-              }
-              mouseEnterDelay={0.5}
-            >
-              <IconButton
-                bordered={false}
-                size="small"
-                iconSize={14}
-                icon={
-                  isPausedOrError ? (
-                    <SparkPlayFill
-                      size="1em"
-                      style={{ fontSize: 14, color: "var(--app-success-text)" }}
-                    />
-                  ) : (
-                    <SparkPauseLine
-                      size="1em"
-                      style={{ fontSize: 14, color: "var(--app-warning-text)" }}
-                    />
-                  )
-                }
-                onClick={() =>
-                  onPauseResume(isPausedOrError ? "resume" : "pause")
-                }
-              />
-            </Tooltip>
-            {localItemCount > 1 && (
-              <Tooltip title={clearLabel} mouseEnterDelay={0.5}>
-                <IconButton
-                  bordered={false}
-                  size="small"
-                  iconSize={14}
-                  icon={
-                    <SparkClearLine
-                      size="1em"
-                      style={{ fontSize: 14, color: mutedColor }}
-                    />
-                  }
-                  onClick={onClear}
-                />
-              </Tooltip>
-            )}
-          </span>
-        </div>
-      )}
-
       {/* Queue rows */}
       {items.map((item, index) => {
         const statusColor =
@@ -414,10 +282,10 @@ export default function MessageQueuePanel({
                 }}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.shiftKey) return;
-                  if (e.key !== "Enter" && e.key !== "Escape") return;
+                  if (e.key !== "Escape") return;
                   e.preventDefault();
                   e.stopPropagation();
-                  if (e.key === "Escape") e.currentTarget.value = item.text;
+                  e.currentTarget.value = item.text;
                   e.currentTarget.blur();
                 }}
                 style={{ flex: 1, fontSize: 12 }}

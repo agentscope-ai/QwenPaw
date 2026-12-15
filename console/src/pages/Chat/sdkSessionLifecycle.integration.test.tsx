@@ -489,7 +489,6 @@ it.each(
   "disconnected SDK writer accepts authoritative $status zeroEvents=$zeroEvents",
   async ({ status, zeroEvents }) => {
     const visit = {};
-    let host: ReturnType<typeof mountHost>;
     let closeEmpty!: () => void;
     if (zeroEvents)
       fixture.transport.mockImplementation(async (data) => {
@@ -510,7 +509,7 @@ it.each(
           { headers: { "Content-Type": "text/event-stream" } },
         );
       });
-    host = mountHost(fixture);
+    const host = mountHost(fixture);
     await waitFor(() =>
       expect(host.loaded).toContainEqual({ id: A, generating: false }),
     );

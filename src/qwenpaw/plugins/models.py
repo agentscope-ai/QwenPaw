@@ -282,31 +282,11 @@ class ModelService:
                         f"{type(exc).__name__}: {exc}",
                     ) from exc
                 finally:
-                    from ..utils.io_utils import run_async_to_completion
-
-                    owned.closing = True
                     current_run_streams.reset(owner_token)
                     model_deadline.reset(deadline_token)
                     model_workspace_id.reset(workspace_token)
-                    while pending := {
-                        task for task in owned.tasks if not task.done()
-                    }:
-                        for task in pending:
-                            task.cancel()
-                        try:
-                            await asyncio.wait(pending)
-                        except asyncio.CancelledError:
-                            pass
-                    while owned.streams or owned.scopes:
-                        for close in owned.closers():
-                            closing = asyncio.create_task(close())
-                            plugin._instance.activity.retain_cleanup(closing)
-                            try:
-                                await run_async_to_completion(closing)
-                            except (Exception, asyncio.CancelledError):
-                                pass
-                        if owned.streams or owned.scopes:
-                            await plugin._instance.activity.retry_cleanup()
+                    if await owned.close():
+                        raise asyncio.CancelledError
 
         lease = None
         stream = plugin._managed_stream(

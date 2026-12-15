@@ -23,7 +23,7 @@ from ._context import (
     format_cancel_message,
 )
 from ._ctxvars import reset_call_context, set_call_context
-from ._entry import ToolCallEntry, ToolCallStatus
+from ._entry import ToolCallEntry, ToolCallKey, ToolCallStatus
 from ._hint import (
     BackgroundResult,
     BackgroundToolResults,
@@ -61,12 +61,8 @@ class _NextEvent:
 class ToolCoordinator:
     """Single owner of runtime state for every in-flight tool call.
 
-    Concurrency model: all public methods are designed for single-threaded
-    asyncio.  ``_entries_lock`` guards the insertion path (``execute``) to
-    serialize concurrent tool launches within the same event loop tick.
-    Read methods (``get``, ``list_entries``) are lock-free since CPython
-    dict reads are atomic between await points.  Do NOT call these methods
-    from ``asyncio.to_thread`` without external synchronization.
+    Register the producer and its stream on the owning event loop before
+    the first await. Queries and removal use the same loop and scoped key.
     """
 
     def __init__(
@@ -80,11 +76,9 @@ class ToolCoordinator:
         self._cancel_grace = cancel_grace_period_secs
         self._offload_on_deadline = offload_on_deadline
 
-        self._entries: dict[tuple[str | None, str], ToolCallEntry] = {}
-        self._entries_lock = asyncio.Lock()
-        # (run_id, tool_call_id) -> (entry, monotonic completed_at)
+        self._entries: dict[ToolCallKey, ToolCallEntry] = {}
         self._completed_cache: OrderedDict[
-            tuple[str | None, str],
+            ToolCallKey,
             tuple[ToolCallEntry, float],
         ] = OrderedDict()
         self._completion_handlers: list[CompletionHandler] = []
@@ -144,13 +138,12 @@ class ToolCoordinator:
 
         name = f"toolcall-{ctx.tool_call_id}"
         owner = current_run_streams.get()
-        async with self._entries_lock:
-            entry.background_task = (
-                owner.start_tool(produce, name)
-                if owner is not None
-                else asyncio.create_task(produce(), name=name)
-            )
-            self._entries[entry.key] = entry
+        entry.background_task = (
+            owner.start_tool(produce, name)
+            if owner is not None
+            else asyncio.create_task(produce(), name=name)
+        )
+        self._entries[entry.key] = entry
         chunk_queue: asyncio.Queue[Any] = asyncio.Queue()
         entry.stream.add_subscriber(chunk_queue)
 
@@ -379,42 +372,52 @@ class ToolCoordinator:
         run_id: str | None = None,
         *,
         session_id: str | None = None,
+        agent_id: str | None = None,
     ) -> ToolCallEntry | None:
-        """Resolve a call within its session, including recent completions."""
+        """Resolve an exact call, or an unambiguous legacy address."""
         self._purge_completed_cache()
-        if run_id is not None:
-            key = (run_id, tool_call_id)
+        if (
+            agent_id is not None
+            and session_id is not None
+            and run_id is not None
+        ):
+            key = (agent_id, session_id, run_id, tool_call_id)
             entry = self._entries.get(key)
             if entry is None and key in self._completed_cache:
                 entry = self._completed_cache[key][0]
-            if entry and (
-                session_id is None or entry.ctx.session_id == session_id
-            ):
-                return entry
-            return None
+            return entry
 
-        matches = [
-            entry
-            for entry in self._entries.values()
-            if entry.ctx.tool_call_id == tool_call_id
-            and (session_id is None or entry.ctx.session_id == session_id)
-        ]
-        matches.extend(
-            entry
-            for key, (entry, _) in self._completed_cache.items()
-            if key not in self._entries
-            and entry.ctx.tool_call_id == tool_call_id
-            and (session_id is None or entry.ctx.session_id == session_id)
-        )
-        return matches[0] if len(matches) == 1 else None
+        match = None
+        for entry in self._known_entries():
+            if entry.ctx.tool_call_id != tool_call_id:
+                continue
+            if run_id is not None and entry.ctx.run_id != run_id:
+                continue
+            if entry.in_scope(agent_id, session_id):
+                if match is not None:
+                    return None
+                match = entry
+        return match
+
+    def _known_entries(self):
+        yield from self._entries.values()
+        for key, (entry, _) in self._completed_cache.items():
+            if key not in self._entries:
+                yield entry
 
     def _active_entry(
         self,
         tool_call_id: str,
         session_id: str | None,
         run_id: str | None,
+        agent_id: str | None,
     ) -> ToolCallEntry | None:
-        entry = self.get(tool_call_id, run_id, session_id=session_id)
+        entry = self.get(
+            tool_call_id,
+            run_id,
+            session_id=session_id,
+            agent_id=agent_id,
+        )
         if entry and entry.status != ToolCallStatus.COMPLETED:
             return entry
         return None
@@ -422,11 +425,13 @@ class ToolCoordinator:
     def list_entries(
         self,
         session_id: str | None = None,
+        agent_id: str | None = None,
     ) -> list[ToolCallEntry]:
-        entries = list(self._entries.values())
-        if session_id is not None:
-            entries = [e for e in entries if e.ctx.session_id == session_id]
-        return entries
+        return [
+            entry
+            for entry in self._entries.values()
+            if entry.in_scope(agent_id, session_id)
+        ]
 
     def _store_completed(self, entry: ToolCallEntry) -> None:
         self._purge_completed_cache()
@@ -488,8 +493,9 @@ class ToolCoordinator:
         reason: OffloadReason = OffloadReason.USER,
         session_id: str | None = None,
         run_id: str | None = None,
+        agent_id: str | None = None,
     ) -> bool:
-        entry = self._active_entry(tool_call_id, session_id, run_id)
+        entry = self._active_entry(tool_call_id, session_id, run_id, agent_id)
         if entry is None or entry.status != ToolCallStatus.RUNNING:
             return False
         # Refuse unbounded background: require an existing or seedable kill.
@@ -508,8 +514,9 @@ class ToolCoordinator:
         force: bool = False,
         session_id: str | None = None,
         run_id: str | None = None,
+        agent_id: str | None = None,
     ) -> bool:
-        entry = self._active_entry(tool_call_id, session_id, run_id)
+        entry = self._active_entry(tool_call_id, session_id, run_id, agent_id)
         if entry is None:
             return False
         await self._cancel_entry(entry, reason, force)
@@ -625,13 +632,14 @@ class ToolCoordinator:
         no_deadline: bool = False,
         session_id: str | None = None,
         run_id: str | None = None,
+        agent_id: str | None = None,
     ) -> bool:
         """Extend foreground wait time (postpone offload). No effect on
         kill_deadline.
 
         Kept async (despite no await) for interface consistency with
         cancel() and other coordinator methods that callers await."""
-        entry = self._active_entry(tool_call_id, session_id, run_id)
+        entry = self._active_entry(tool_call_id, session_id, run_id, agent_id)
         if entry is None or entry.status != ToolCallStatus.RUNNING:
             return False
 
@@ -657,12 +665,13 @@ class ToolCoordinator:
         no_deadline: bool = False,
         session_id: str | None = None,
         run_id: str | None = None,
+        agent_id: str | None = None,
     ) -> bool:
         """Extend maximum execution time. Works in both foreground and
         background phases.
 
         Kept async for interface consistency with cancel()."""
-        entry = self._active_entry(tool_call_id, session_id, run_id)
+        entry = self._active_entry(tool_call_id, session_id, run_id, agent_id)
         if entry is None:
             return False
 

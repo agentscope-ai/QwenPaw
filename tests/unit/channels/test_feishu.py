@@ -275,7 +275,7 @@ async def test_dm_and_group_mention_keep_sender_and_reply_target(
         rt,
         message("accepted", group=group, mentioned=group),
     )
-    assert event["acl_sender_id"] == "ou_alice"
+    assert event["acl_sender_id"] == event["sender_id"] == "ou_alice"
     assert event["conversation"]["type"] == ("group" if group else "dm")
     assert event["content_parts"] == [{"type": "text", "text": "hello"}]
     assert (

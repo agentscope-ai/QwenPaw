@@ -606,6 +606,7 @@ async def _process_owned_batch(default_channel, batch, queue):
             else (default_channel, None, None)
         )
 
+    processed = 0
     for (bound_channel, instance_id, generation), items in groupby(
         batch,
         key=owner,
@@ -631,16 +632,28 @@ async def _process_owned_batch(default_channel, batch, queue):
             )
             if queue is not None and not session_bound:
                 queue.release_batch(len(group))
-            receipt = await _process_batch(bound_channel, group)
-            if queue is not None and isinstance(receipt, InputReceipt):
-                sessions = bound_channel._workspace.sessions
-                sessions.retain_pending_input(
-                    receipt,
-                    queue.retain,
-                    len(group),
+            try:
+                receipt = await _process_batch(bound_channel, group)
+                if queue is not None and isinstance(receipt, InputReceipt):
+                    sessions = bound_channel._workspace.sessions
+                    sessions.retain_pending_input(
+                        receipt,
+                        queue.retain,
+                        len(group),
+                    )
+            except Exception as exc:
+                # Each group is an independent, already accepted delivery.
+                logger.error(
+                    "Channel input failed: channel=%s (%s)",
+                    bound_channel.channel,
+                    type(exc).__name__,
                 )
-            if session_bound:
-                queue.release_batch(len(group))
+            else:
+                processed += len(group)
+            finally:
+                if session_bound:
+                    queue.release_batch(len(group))
+    return processed
 
 
 async def _complete_queue_batch(channel, batch, queue):
@@ -651,11 +664,10 @@ async def _complete_queue_batch(channel, batch, queue):
         _process_owned_batch(channel, batch, queue),
     )
     try:
-        await asyncio.shield(execution)
-        return True
+        return await asyncio.shield(execution)
     except asyncio.CancelledError:
         if not asyncio.current_task().cancelling():
-            return False
+            return None
         # Cancelling the consumer still owns cancellation and cleanup of its
         # request. Repeated cancellation must not interrupt that cleanup.
         if not execution.done() and not execution.cancelling():
@@ -1274,7 +1286,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 # never merge across ACL identities.
                 if session_queue is not None:
                     session_queue.hold_batch(len(batch))
-                if not await _complete_queue_batch(ch, batch, session_queue):
+                processed = await _complete_queue_batch(
+                    ch,
+                    batch,
+                    session_queue,
+                )
+                if processed is None:
                     logger.debug(
                         f"Cancelled queue batch: channel={channel_id} "
                         f"priority={priority_level} batch_size={len(batch)}",
@@ -1287,12 +1304,12 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                         channel_id,
                         session_id,
                         priority_level,
-                        count=len(batch),
+                        count=processed,
                     )
 
                 logger.debug(
                     f"Processed batch: channel={channel_id} "
-                    f"priority={priority_level} "
+                    f"priority={priority_level} processed={processed} "
                     f"batch_size={len(batch)}",
                 )
 

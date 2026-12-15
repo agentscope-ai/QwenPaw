@@ -11,7 +11,6 @@ from ...runtime.session_input import (
     ExternalNotice,
     InputReceipt,
     UserInput,
-    WaiterSignal,
     authored_messages,
 )
 from ...schemas import AgentRequest
@@ -99,6 +98,11 @@ def prepare_channel_run(workspace, channel, envelope, request, stream=None):
         elif (
             receipt
             and envelope.intent == "steer"
+            and receipt.reason
+            not in (
+                "authorization_changed",
+                "authorization_unavailable",
+            )
             and receipt.status in ("unconsumed", "failed")
         ):
             reason = "steer_not_applied"
@@ -149,22 +153,22 @@ async def receive_channel(
     """Preserve the admitted adapter's request, native reply handle and generation."""
     if not await workspace_accepts_input(workspace):
         return InputReceipt.for_input(envelope, "workspace_unavailable"), None
-    if await workspace.chat_manager.get_chat(envelope.session_id) is None:
-        return InputReceipt.for_input(envelope, "unknown_session"), None
-    if channel.channel != "console":
-        reason = await _channel_admission_error(
+
+    async def authorize():
+        return await _channel_admission_error(
             workspace,
             channel,
             envelope,
             request,
         )
-        if reason:
-            return InputReceipt.for_input(envelope, reason), None
+
     work = prepare_channel_run(workspace, channel, envelope, request, stream)
     return await workspace.sessions.admit(
         work,
         subscribe=subscribe,
         start_only=start_only,
+        resolve_chat=workspace.chat_manager.get_chat,
+        authorize=authorize if channel.channel != "console" else None,
     )
 
 
@@ -173,15 +177,13 @@ async def deliver(workspace, envelope, native_request=None):
     if isinstance(envelope.payload, ExternalNotice):
         # Keep the event and destination immutable across policy and storage I/O.
         envelope = envelope.model_copy(deep=True)
+        if not await workspace_accepts_input(workspace):
+            return InputReceipt.for_input(envelope, "workspace_unavailable")
     chat = await workspace.chat_manager.get_chat(envelope.session_id)
     if chat is None:
         return InputReceipt.for_input(envelope, "unknown_session")
     source = envelope.source
-    if isinstance(envelope.payload, WaiterSignal):
-        return InputReceipt.for_input(envelope, "unsupported_waiter")
     if isinstance(envelope.payload, ExternalNotice):
-        if not await workspace_accepts_input(workspace):
-            return InputReceipt.for_input(envelope, "workspace_unavailable")
         policy = workspace.sessions.notice_policy
         active = workspace.sessions.active_run(chat.id)
         view = SessionView(chat, active.run_id if active else None)

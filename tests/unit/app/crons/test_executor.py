@@ -248,7 +248,7 @@ async def test_timeout_preserves_run_reference(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "stop_via",
-    ["console", "native_shared", "native_dedicated"],
+    ["console", "native_shared", "native_dedicated", "native_display"],
 )
 async def test_agent_run_is_tracked_by_chat_id_and_can_stop(
     monkeypatch,
@@ -276,7 +276,7 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(
     )
     if stop_via != "console":
         job.dispatch.channel = "telegram"
-        job.runtime.share_session = stop_via == "native_shared"
+        job.runtime.share_session = stop_via != "native_dedicated"
     finalize = _patch_trace_storage(monkeypatch)
     execution = asyncio.create_task(
         CronExecutor(
@@ -292,16 +292,20 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(
     sse = await asyncio.wait_for(queue.get(), timeout=1)
     assert sse.startswith("data: ")
     assert '"object":"message"' in sse
-    await workspace.sessions.detach_subscriber("cron-chat", queue)
+    queue.detach()
     if stop_via != "console":
         run = workspace.sessions.active_run("cron-chat")
         for sender in ("bob", "alice"):
+            # Native channels can address a session by account or sender ID.
+            actor, display = sender, f"Display name of {sender}"
+            if stop_via == "native_display":
+                actor, display = f"account-{sender}", sender
             request = AgentRequest(
                 session_id="conversation",
                 user_id="alice",
                 channel="telegram",
-                acl_sender_id=sender,
-                channel_meta={"_sdk_sender_id": sender},
+                acl_sender_id=actor,
+                channel_meta={"_sdk_sender_id": display},
             )
             envelope = SessionInput.from_request("cron-chat", request)
             envelope.intent = "stop"

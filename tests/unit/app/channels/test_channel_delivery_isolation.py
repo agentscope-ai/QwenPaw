@@ -50,6 +50,32 @@ from tests.channel_support.host import Host, rows, saved_texts
 from tests.channel_support.process import eventually
 
 
+async def test_failed_command_releases_its_slot_and_preserves_next_input():
+    from qwenpaw.app.channels.manager import _complete_queue_batch
+    from qwenpaw.app.channels.unified_queue_manager import _AdmissionQueue
+
+    queue = _AdmissionQueue(2)
+    batch = ["/stop", "/queue next"]
+    queue.hold_batch(len(batch))
+    received = []
+
+    async def receive(command):
+        if command == "/stop":
+            raise ConnectionError("reply unavailable")
+        received.append(command)
+
+    channel = SimpleNamespace(
+        channel="test",
+        _extract_query_from_payload=str,
+        _is_native_payload=lambda _: False,
+        _input_route=lambda _: "session",
+        consume_one=receive,
+    )
+    assert await _complete_queue_batch(channel, batch, queue) == 1
+    assert received == ["/queue next"]
+    assert queue.backlog == 0
+
+
 def _completed_message(text: str, msg_id: str = f"m1") -> Message:
     msg = Message(
         id=msg_id,

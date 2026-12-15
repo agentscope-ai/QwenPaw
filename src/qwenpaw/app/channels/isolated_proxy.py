@@ -237,6 +237,7 @@ class IsolatedChannelProxy(BaseChannel):
         payload = normalize_inbound_event(event)
         message_id = event.metadata.get("message_id")
         payload["meta"].update(
+            _sdk_event_ids=[event.event_id],
             _sdk_message_ids=[
                 message_id
                 if isinstance(message_id, str) and message_id
@@ -342,7 +343,7 @@ class IsolatedChannelProxy(BaseChannel):
             default=None,
         )
         self._buffered_handles = {}
-        self._buffered_message_ids = {}
+        self._buffered_ids = {}
         self._next_debounce_route_log = -math.inf
         self._text_merge = {}
         self._text_merge_bytes = 0
@@ -997,15 +998,19 @@ class IsolatedChannelProxy(BaseChannel):
                 meta = {}
                 payload.channel_meta = meta
         session_id = self._message_debounce_key(payload)
+        # Platform edits keep their message ID but have a new delivery ID.
+        # Preserve both across media/caption joins and batch coalescing.
+        buffered = (
+            self._buffered_ids.pop(session_id, {})
+            if ready
+            else (self._buffered_ids.setdefault(session_id, {}))
+        )
+        for key in ("_sdk_event_ids", "_sdk_message_ids"):
+            ids = buffered.setdefault(key, [])
+            ids.extend(meta.get(key, ()))
+            if ready:
+                meta[key] = list(dict.fromkeys(ids))
         if ready:
-            meta["_sdk_message_ids"] = list(
-                dict.fromkeys(
-                    [
-                        *self._buffered_message_ids.pop(session_id, []),
-                        *meta.get("_sdk_message_ids", []),
-                    ],
-                ),
-            )
             handles = self._buffered_handles.pop(session_id, [])
             if handles:
                 meta["_merged_response_handles"] = list(
@@ -1017,14 +1022,9 @@ class IsolatedChannelProxy(BaseChannel):
                     ),
                 )
         else:
-            ids = self._buffered_message_ids.setdefault(session_id, [])
-            ids.extend(meta.get("_sdk_message_ids", []))
             handles = self._buffered_handles.setdefault(session_id, [])
             previous_count = len(handles)
-            for handle in [
-                *meta.get("_merged_response_handles", []),
-                meta.get("response_handle"),
-            ]:
+            for handle in _response_handles(meta):
                 if handle and handle not in handles:
                     handles.append(handle)
             if len(handles) > previous_count:
@@ -1047,7 +1047,7 @@ class IsolatedChannelProxy(BaseChannel):
         key = self._message_debounce_key(items[0])
         fresh, retries, chat_id = await self._partition_session_items(
             items,
-            self._buffered_message_ids.get(key, ()),
+            self._buffered_ids.get(key, {}).get("_sdk_event_ids", ()),
         )
         if retries:
             retained = _retained_response_handles(
@@ -1082,16 +1082,14 @@ class IsolatedChannelProxy(BaseChannel):
                 for handle in _response_handles(item.get("meta") or {})
             ),
         )
-        meta["_sdk_message_ids"] = list(
-            dict.fromkeys(
-                message_id
-                for item in items
-                for message_id in (item.get("meta") or {}).get(
-                    "_sdk_message_ids",
-                    [],
-                )
-            ),
-        )
+        for key in ("_sdk_event_ids", "_sdk_message_ids"):
+            meta[key] = list(
+                dict.fromkeys(
+                    value
+                    for item in items
+                    for value in (item.get("meta") or {}).get(key, ())
+                ),
+            )
         meta["_sdk_acl_sender_id"] = items[0].get("acl_sender_id", "")
         return {
             **items[0],
@@ -1470,7 +1468,10 @@ class IsolatedChannelProxy(BaseChannel):
         if not binding or not binding.superseded:
             return fields
         if operation == "stream.end":
-            return {**fields, "accumulated_text": ""}
+            # Start publishes a placeholder at sequence 0. Close it visibly
+            # only if no preview could have reached the driver.
+            terminal = "⏹" if fields.get("sequence") == 1 else ""
+            return {**fields, "accumulated_text": terminal}
         if operation in {"stream.start", "stream.delta"}:
             return None
         if operation != "message.create" or (
@@ -3199,44 +3200,21 @@ class IsolatedChannelProxy(BaseChannel):
                 current.get("_reply_failed") or current.get("_reply_unknown")
             ):
                 outcome = "failed"
+
+            async def finish():
+                try:
+                    await self._finish_cycle(current, outcome)
+                except Exception as cleanup_error:
+                    self._record_finish_failure(cleanup_error)
+                    if merge_owned and not isolate_delivery_errors:
+                        raise
+
             try:
                 if current.get("response_handle"):
-                    task = asyncio.create_task(
-                        self._finish_cycle(current, outcome),
-                    )
-                    try:
-                        await asyncio.shield(task)
-                    except asyncio.CancelledError as cancelled:
-                        if merge_owned or current.get("_sdk_cycle"):
-                            # Merge cancellation owns this cleanup until it
-                            # settles, including repeated owner cancellation.
-                            while not task.done():
-                                try:
-                                    await asyncio.shield(task)
-                                except asyncio.CancelledError:
-                                    continue
-                                except Exception:
-                                    break  # Observe the exact result below.
-                            try:
-                                task.result()
-                            except BaseException as cleanup_error:
-                                self._record_finish_failure(cleanup_error)
-                                raise cancelled from cleanup_error
-                        else:
-                            task.add_done_callback(self._observe_cleanup)
-                        raise
-                    except Exception as cleanup_error:
-                        self._record_finish_failure(cleanup_error)
-                        if merge_owned and not isolate_delivery_errors:
-                            raise
+                    # The driver still owns the route until finish returns.
+                    await run_async_to_completion(finish())
             finally:
                 self._response_context.reset(token)
-
-    def _observe_cleanup(self, task):
-        cancelled = task.cancelled()
-        error = None if cancelled else task.exception()
-        if cancelled or error is not None:
-            self._record_finish_failure(error)
 
     async def discard_session_input(self, request, outcome, retained=()):
         """Finish the exact worker routes of inputs consumed without a native run."""

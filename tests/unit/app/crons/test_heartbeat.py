@@ -294,7 +294,6 @@ async def test_heartbeat_trace_excludes_the_user_run_it_waits_for(
         sessions=SessionRegistry(),
         chat_manager=SimpleNamespace(
             get_chat_id_by_session=chat_id,
-            can_start_session=AsyncMock(return_value=True),
         ),
         transcript_store=None,
     )

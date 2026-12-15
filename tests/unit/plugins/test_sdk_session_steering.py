@@ -203,9 +203,15 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 subscription = await workspace.sessions.attach(
                     first.session_id,
                 )
+                # Some channels deliver an upload before its caption.
+                upload = in_thread("", "photo", "sales")
+                await host.receive_channel(
+                    CHANNEL,
+                    replace(upload, content=(image,)),
+                )
                 corrections = []
                 for message in (
-                    in_thread("/steer east-only", "b", "sales", image),
+                    in_thread("/steer east-only", "b", "sales"),
                     in_thread("/steer sort-by-total", "c", "sales"),
                 ):
                     await host.receive_channel(CHANNEL, message)
@@ -253,10 +259,7 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 release_second.set()
             stream = [
                 json.loads(event.removeprefix("data: "))
-                async for event in workspace.sessions.stream_from_queue(
-                    subscription,
-                    first.session_id,
-                )
+                async for event in subscription.events()
             ]
             streamed_inputs = [
                 event["content"]
@@ -264,11 +267,11 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 if event.get("object") == "message"
                 and event.get("role") == "user"
             ]
-            assert [parts[0]["text"] for parts in streamed_inputs] == [
+            assert streamed_inputs[0][0]["image_url"] == image_url
+            assert [parts[-1]["text"] for parts in streamed_inputs] == [
                 "east-only",
                 "sort-by-total",
             ]
-            assert streamed_inputs[0][1]["image_url"] == image_url
             assert await workspace.sessions.wait_all_done(5)
             assert all(
                 receipt.run_id == first.run_id for receipt in corrections
@@ -329,7 +332,7 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 workspace=workspace,
             )
             authored = [m for m in history.messages if m.role == "user"]
-            assert [m.content[0].text for m in authored] == [
+            assert [m.content[-1].text for m in authored] == [
                 "analyze-sales",
                 "east-only",
                 "sort-by-total",
@@ -346,8 +349,8 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
             )
             # Replay shows the frozen image. The receipt keeps its submitted reference.
             assert stored[0]["user_message_id"] == authored[1].id
-            assert stored[0]["content"][1]["image_url"] == image_path.as_uri()
-            assert authored[1].content[1].image_url == image_url
+            assert stored[0]["content"][0]["image_url"] == image_path.as_uri()
+            assert authored[1].content[0].image_url == image_url
             assert [m.metadata["sender_id"] for m in authored[1:3]] == [
                 "allowed-name",
             ] * 2
@@ -610,11 +613,13 @@ def admissions(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "command,last_iteration",
+    "command,boundary",
     [
-        ("/steer", False),
-        ("/queue", False),
-        pytest.param("/steer", True, id="steer-at-last-iteration"),
+        ("/steer", "next"),
+        ("/queue", "next"),
+        ("/steer", "last_iteration"),
+        ("/steer", "revoked"),
+        ("/queue", "goal"),
     ],
 )
 async def test_busy_command_reaches_model_at_its_execution_boundary(
@@ -622,15 +627,17 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
     monkeypatch,
     admissions,
     command,
-    last_iteration,
+    boundary,
 ):
     sampling, finish_sample = asyncio.Event(), asyncio.Event()
     lifecycle = []
-    if last_iteration:
+    if boundary == "last_iteration":
         monkeypatch.setattr(
             "qwenpaw.runtime.builder._resolve_react_iterations",
             lambda *_: 1,
         )
+
+    question = "/goal stock price" if boundary == "goal" else "stock price"
 
     async def answer(call, index):
         if index == 0:
@@ -641,6 +648,17 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
         return ContentBlock(text="dinner menu")
 
     async with sdk_channel(tmp_path) as (host, plugin, workspace):
+        if boundary == "goal":
+            from qwenpaw.hooks.request_setup.contextvars_hook import (
+                ContextVarsSetupHook,
+            )
+            from qwenpaw.modes.goal.goal_mode import GoalMode
+
+            workspace.mode_config_overrides = {"goal": {"max_iterations": 3}}
+            workspace.bootstrap_plugins(
+                builtin_mode_clses=[GoalMode],
+                builtin_hook_clses=[ContextVarsSetupHook],
+            )
         plugin.choose_output = answer
         plugin.observe_run = lifecycle.append
         async with asyncio.timeout(10):
@@ -648,17 +666,52 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
                 await host.receive_channel(
                     CHANNEL,
                     replace(
-                        incoming("stock price", "a"),
+                        incoming(question, "a"),
                         thread_id="topic",
                         reply_to="route-a",
                     ),
                 )
                 first = await admissions.get()
                 await sampling.wait()
+                follow_up = incoming(f"{command} switch to dinner", "b")
+                if boundary == "revoked":
+                    from qwenpaw.agents import utils
+
+                    image_path = tmp_path / "sales.png"
+                    Image.new("RGB", (1, 1), "blue").save(image_path)
+                    image = ContentBlock(
+                        "image",
+                        attachment=Attachment(
+                            image_path.as_uri(),
+                            "image/png",
+                        ),
+                    )
+                    follow_up = replace(
+                        follow_up,
+                        content=(*follow_up.content, image),
+                    )
+                    prepare = utils.process_file_and_media_blocks_in_message
+                    channel = await workspace.channel_manager.get_channel(
+                        CHANNEL,
+                    )
+
+                    async def revoke_during_read(message):
+                        await prepare(message)
+                        channel.access_control_group = True
+                        channel._get_acl_store().add_to_blacklist(
+                            CHANNEL,
+                            "allowed-id",
+                        )
+
+                    monkeypatch.setattr(
+                        utils,
+                        "process_file_and_media_blocks_in_message",
+                        revoke_during_read,
+                    )
                 await host.receive_channel(
                     CHANNEL,
                     replace(
-                        incoming(f"{command} switch to dinner", "b"),
+                        follow_up,
                         thread_id="topic",
                         reply_to="route-b",
                     ),
@@ -680,7 +733,27 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
             starts = [
                 event.run_id for event in lifecycle if event.phase == "start"
             ]
-            if last_iteration:
+            if boundary == "revoked":
+                assert (second.status, second.reason) == (
+                    "failed",
+                    "authorization_changed",
+                )
+                assert len(plugin.storage.read_json("requests.json")) == 1
+                assert [m["target"] for m in sent].count("route-b") == 1
+                assert sent[-1] == {
+                    "text": "share price",
+                    "target": "route-a",
+                }
+                return
+            if boundary == "goal":
+                assert starts == [first.run_id, second.run_id]
+                assert second.status == "completed"
+                assert (
+                    "switch to dinner"
+                    in plugin.storage.read_json("requests.json")[1]["texts"]
+                )
+                return
+            if boundary == "last_iteration":
                 assert starts == [first.run_id]
                 assert first.status == "completed"
                 assert second.status == "unconsumed"
@@ -900,7 +973,7 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
                     "answer: send report",
                     "answer: library hours",
                 ]
-                assert sent.count("Task Stopped") == 1
+                assert sent.count("Task Stopped. Queued work continues.") == 1
             elif busy_message == "/stop":
                 assert starts == [first.run_id]
                 assert not answers

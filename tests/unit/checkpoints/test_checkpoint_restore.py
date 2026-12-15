@@ -1146,10 +1146,7 @@ async def test_precise_guard_timeout_resumes_cron() -> None:
     assert workspace.cron_executor.paused is False
     assert workspace.cron_executor.resume_count == 1
     release.set()
-    async for _ in workspace.sessions.stream_from_queue(
-        queue,
-        "running-agent",
-    ):
+    async for _ in queue.events():
         pass
 
 

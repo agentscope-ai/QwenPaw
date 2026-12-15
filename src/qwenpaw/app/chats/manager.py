@@ -118,15 +118,6 @@ class ChatManager:  # pylint: disable=too-many-public-methods
 
     # ----- Read Operations -----
 
-    async def can_start_run(self, chat_id: str) -> bool:
-        """Validate a resolved chat again at run registration time."""
-        chat = await self.get_chat(chat_id)
-        return chat is not None
-
-    async def can_start_session(self, _identity: tuple[str, str, str]) -> bool:
-        """Allow workspace writes once the session registry admits the writer."""
-        return True
-
     async def list_chats(
         self,
         user_id: Optional[str] = None,

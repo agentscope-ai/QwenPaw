@@ -531,15 +531,25 @@ async def test_chat_with_agent_returns_error_for_single_tool_cancel(
     assert stop_calls
 
 
-async def test_chat_with_agent_propagates_parent_task_cancel(monkeypatch):
+@pytest.mark.parametrize("child_run", [None, "accepted-child"])
+async def test_chat_with_agent_propagates_parent_task_cancel(
+    monkeypatch,
+    child_run,
+):
     from qwenpaw.tool_calls import reset_call_context, set_call_context
     from qwenpaw.tool_calls._context import CancelReason, ToolCallContext
 
     collect_started = asyncio.Event()
     stop_calls = []
 
-    async def fake_collect_async(*_args, **_kwargs):
-        _kwargs["delegation"].run_id = "accepted-child"
+    client_id = None
+
+    async def fake_collect_async(_url, payload, *args, delegation):
+        nonlocal client_id
+        client_id = payload["input"][0]["metadata"][
+            agent_management.QWENPAW_CLIENT_MESSAGE_ID_KEY
+        ]
+        delegation.run_id = child_run
         collect_started.set()
         await asyncio.Event().wait()
 
@@ -591,7 +601,12 @@ async def test_chat_with_agent_propagates_parent_task_cancel(monkeypatch):
     finally:
         reset_call_context(token)
 
-    assert stop_calls[0][1]["expected_run_id"] == "accepted-child"
+    assert client_id
+    [(_, target)] = stop_calls
+    assert target["expected_run_id"] == child_run
+    assert target["expected_client_message_id"] == (
+        client_id if child_run is None else None
+    )
 
 
 async def test_chat_with_agent_propagates_timeout_to_target_stop(
@@ -638,6 +653,7 @@ async def test_chat_with_agent_propagates_timeout_to_target_stop(
                 "cancel_reason": "timeout",
                 "initiator": "parent-session",
                 "expected_run_id": None,
+                "expected_client_message_id": None,
             },
         ),
     ]
@@ -2101,6 +2117,7 @@ async def test_spawn_foreground_stops_subagent_when_cancelled(monkeypatch):
                 "cancel_reason": None,
                 "initiator": None,
                 "expected_run_id": None,
+                "expected_client_message_id": None,
             },
         ),
     ]
@@ -2237,6 +2254,7 @@ async def test_spawn_fork_foreground_stops_subagent_when_cancelled(
                 "cancel_reason": None,
                 "initiator": None,
                 "expected_run_id": None,
+                "expected_client_message_id": None,
             },
         ),
     ]

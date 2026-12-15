@@ -1018,6 +1018,15 @@ async def test_send_now_reserves_the_selected_waiting_input(
         )
         assert receipt["status"] == "pending"
         url = f"{endpoint}/delivery/resume?scope=input"
+        stale = await client.post(
+            url,
+            params={"scope": "input", "expected_run_id": "previous"},
+        )
+        assert stale.status_code == 412
+        assert (
+            workspace.sessions.active_run(chat.id).run_id == original["run_id"]
+        )
+        url += f"&expected_run_id={original['run_id']}"
         async with asyncio.TaskGroup() as group:
             first = group.create_task(client.post(url))
             repeated = group.create_task(client.post(url))
@@ -1027,13 +1036,7 @@ async def test_send_now_reserves_the_selected_waiting_input(
         accepted = first.result().json()
         assert accepted["disposition"] == "started"
         assert accepted["run_id"] != original["run_id"]
-        previous_events = [
-            event
-            async for event in workspace.sessions.stream_from_queue(
-                previous_stream,
-                chat.id,
-            )
-        ]
+        previous_events = [event async for event in previous_stream.events()]
         assert previous_events[0] == partial
         assert json.loads(previous_events[-1].removeprefix("data: ")) == {
             "object": "response",
@@ -1150,7 +1153,7 @@ async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
         assert tool_cancellations == [chat.session_id]
         old_events = [
             json.loads(event.removeprefix("data: "))
-            async for event in sessions.stream_from_queue(old_stream, chat.id)
+            async for event in old_stream.events()
         ]
         assert [event["text"] for event in old_events if "text" in event] == [
             "partial answer",
@@ -1340,6 +1343,36 @@ def exact_input(control, input_id, text):
         "client_message_id": input_id,
         "content": [{"type": "text", "text": text}],
     }
+
+
+async def test_chat_deleted_during_receipt_lookup_cannot_restart(
+    tmp_path,
+    monkeypatch,
+):
+    async def stream(_):
+        pytest.fail("Deleted chat executed")
+        yield DONE
+
+    async with console_chat(tmp_path, monkeypatch, stream) as (
+        client,
+        workspace,
+        chat,
+    ):
+        from qwenpaw.app.sessions import registry
+
+        workspace.transcript_store = SimpleNamespace(
+            find_steer=lambda **kwargs: None,
+        )
+
+        async def lookup_during_delete(find, **kwargs):
+            async with workspace.sessions.close_chats([chat.id]):
+                assert await workspace.chat_manager.delete_chats([chat.id])
+            return find(**kwargs)
+
+        monkeypatch.setattr(registry, "run_sync_io", lookup_during_delete)
+        late = await submit(client, chat.id, "late", "late")
+        assert late["reason"] == "unknown_session"
+        assert workspace.sessions.active_run(chat.id) is None
 
 
 async def test_applied_input_cannot_enter_another_turn_after_restart(

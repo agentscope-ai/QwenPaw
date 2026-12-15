@@ -365,11 +365,13 @@ export function useToolCallControl(
 
     // Only register after the backend confirms offloaded — local countdown
     // reaching zero is not sufficient (policy changes / clock skew).
+    let cancelled = false;
     const sid = resolveSessionId(sessionId);
     if (sid) {
       void toolCallsApi
         .getInfo(sid, toolCallId, runId)
         .then((info) => {
+          if (cancelled) return;
           // Only background-queue registrations belong here. Foreground
           // success/cancel must not appear in the bg task panel.
           if (info.status === "offloaded") {
@@ -404,6 +406,9 @@ export function useToolCallControl(
     fetchedRef.current = false;
     autoTriggeredRef.current = false;
     initialOffloadRef.current = null;
+    return () => {
+      cancelled = true;
+    };
   }, [isCalling, sessionId, toolCallId, runId, tryRegisterBackground]);
 
   // Cleanup on unmount

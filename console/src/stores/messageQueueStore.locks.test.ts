@@ -63,7 +63,6 @@ function resetStore() {
   useMessageQueueStore.setState({
     queues: {},
     runStates: {},
-    currentSendingId: null,
     lastMigratedTo: null,
   });
 }

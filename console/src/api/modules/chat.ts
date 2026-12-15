@@ -427,11 +427,16 @@ export const chatApi = {
     agentId: string,
     scope: "input" | "next" | "queue" = "queue",
     expectedIds?: string[],
+    expectedRunId?: string,
   ) =>
     request<InputReceipt>(
       `/console/chat/queue/${encodeURIComponent(
         chatId,
-      )}/resume?input_id=${encodeURIComponent(inputId)}&scope=${scope}`,
+      )}/resume?input_id=${encodeURIComponent(inputId)}&scope=${scope}${
+        expectedRunId === undefined
+          ? ""
+          : `&expected_run_id=${encodeURIComponent(expectedRunId)}`
+      }`,
       {
         method: "POST",
         body: JSON.stringify(expectedIds),

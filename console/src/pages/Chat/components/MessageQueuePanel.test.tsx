@@ -71,8 +71,6 @@ const handlers = {
   onEdit: vi.fn(),
   onReorder: vi.fn(),
   handoffPending: false,
-  onClear: vi.fn(),
-  onPauseResume: vi.fn(),
   onSendInput: vi.fn(),
 };
 
@@ -87,11 +85,7 @@ describe("MessageQueuePanel actions", () => {
     const host = { ...item("sending"), hostInput: "pending" as const };
     const last = { ...first, id: "last", text: "last local" };
     render(
-      <MessageQueuePanel
-        {...handlers}
-        items={[first, second, host, last]}
-        runState="running"
-      />,
+      <MessageQueuePanel {...handlers} items={[first, second, host, last]} />,
     );
     const row = (text: string) =>
       screen.getByText(text).closest("[draggable]")!;
@@ -122,7 +116,6 @@ describe("MessageQueuePanel actions", () => {
       ...handlers,
       onUploadDraftFiles,
       items: [draft],
-      runState: "idle" as const,
     };
     const view = render(<MessageQueuePanel {...props} editingId={draft.id} />);
     const editor = screen.getByRole("textbox");
@@ -200,11 +193,7 @@ describe("MessageQueuePanel actions", () => {
     (hostInput) => {
       const queued = item("sending");
       const { rerender } = render(
-        <MessageQueuePanel
-          {...handlers}
-          items={[{ ...queued, hostInput }]}
-          runState="running"
-        />,
+        <MessageQueuePanel {...handlers} items={[{ ...queued, hostInput }]} />,
       );
       expect(
         screen.getByRole("button", { name: "chat.queue.withdraw" }),
@@ -223,7 +212,6 @@ describe("MessageQueuePanel actions", () => {
         <MessageQueuePanel
           {...handlers}
           items={[{ ...queued, hostInput: "claimed" }]}
-          runState="running"
         />,
       );
       expect(
@@ -237,35 +225,10 @@ describe("MessageQueuePanel actions", () => {
 });
 
 describe("MessageQueuePanel icons", () => {
-  it.each(["running", "paused", "error"] as const)(
-    "renders valid SVG dimensions while %s",
-    (runState) => {
-      const { container } = render(
-        <MessageQueuePanel
-          {...handlers}
-          items={[item("pending"), item("failed")]}
-          runState={runState}
-        />,
-      );
-
-      const icons = container.querySelectorAll("button svg");
-      expect(icons).toHaveLength(8);
-      for (const icon of icons) {
-        expect(Number(icon.getAttribute("width"))).toBeGreaterThan(0);
-        expect(Number(icon.getAttribute("height"))).toBeGreaterThan(0);
-      }
-    },
-  );
-
   it("keeps embedded row actions working with numeric icon sizes", () => {
     const queuedItem = item("pending");
     const { container } = render(
-      <MessageQueuePanel
-        {...handlers}
-        embedded
-        items={[queuedItem]}
-        runState="running"
-      />,
+      <MessageQueuePanel {...handlers} items={[queuedItem]} />,
     );
 
     const icons = container.querySelectorAll("button svg");
@@ -297,12 +260,7 @@ describe("MessageQueuePanel icons", () => {
   it("keeps just Send now, Delete and Edit on a failed item", async () => {
     const failedItem = { ...item("failed"), retryCount: 1 };
     const { container } = render(
-      <MessageQueuePanel
-        {...handlers}
-        embedded
-        items={[failedItem]}
-        runState="error"
-      />,
+      <MessageQueuePanel {...handlers} items={[failedItem]} />,
     );
     expect(container.querySelectorAll("button")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: "chat.queue.sendNow" }));
@@ -315,35 +273,21 @@ describe("MessageQueuePanel icons", () => {
 });
 
 describe("MessageQueuePanel theme tokens", () => {
-  it("uses semantic status tokens for paused, error and sending states", () => {
+  it("uses semantic status tokens for error and sending states", () => {
     const view = render(
-      <MessageQueuePanel
-        {...handlers}
-        items={[item("sending")]}
-        runState="paused"
-      />,
+      <MessageQueuePanel {...handlers} items={[item("sending")]} />,
     );
 
-    expect(screen.getByText("chat.queue.paused")).toHaveStyle({
-      color: "var(--app-warning-text)",
-    });
     expect(screen.getByText("sending item")).toHaveStyle({
       color: "var(--app-accent-text)",
     });
 
     view.rerender(
       <div className="dark-mode">
-        <MessageQueuePanel
-          {...handlers}
-          items={[item("failed")]}
-          runState="error"
-        />
+        <MessageQueuePanel {...handlers} items={[item("failed")]} />
       </div>,
     );
 
-    expect(screen.getByText("chat.queue.sendFailed")).toHaveStyle({
-      color: "var(--app-error-text)",
-    });
     expect(screen.getByText("failed item")).toHaveStyle({
       color: "var(--app-error-text)",
     });

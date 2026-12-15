@@ -174,52 +174,17 @@ def register(plugin, spec):
                             status = "failed"
                             raise
                         finally:
-                            from ..utils.io_utils import (
-                                run_async_to_completion,
-                            )
-
-                            owned.closing = True
                             current_run_streams.reset(owner_token)
-                            # Host model wrappers can finish before their SDK
-                            # producer does. This channel run retains custody
-                            # of
-                            # only its descendants, including failed scope
-                            # close.
-                            while pending := {
-                                task for task in owned.tasks if not task.done()
-                            }:
-                                for task in pending:
-                                    if not task.cancelling():
-                                        task.cancel()
-                                try:
-                                    await asyncio.wait(pending)
-                                except asyncio.CancelledError:
-                                    status = "cancelled"
-                            while owned.streams or owned.scopes:
-                                for close_scope in owned.closers():
-                                    closing = asyncio.create_task(
-                                        close_scope(),
-                                    )
-                                    plugin._instance.activity.retain_cleanup(
-                                        closing,
-                                    )
-                                    try:
-                                        await run_async_to_completion(closing)
-                                    except asyncio.CancelledError:
-                                        status = "cancelled"
-                                    except Exception as exc:
-                                        logger.warning(
-                                            "Channel %s run cleanup "
-                                            "requires retry: %s",
-                                            spec.name,
-                                            exc,
-                                        )
-                                if owned.streams or owned.scopes:
-                                    retry = (
-                                        plugin._instance.activity.retry_cleanup
-                                    )
-                                    if await retry():
-                                        status = "cancelled"
+
+                            def report_error(exc):
+                                logger.warning(
+                                    "Channel %s run cleanup requires retry: %s",
+                                    spec.name,
+                                    exc,
+                                )
+
+                            if await owned.close(report_error):
+                                status = "cancelled"
                             self._set_run_status(request, status)
 
             def owned_process(request):

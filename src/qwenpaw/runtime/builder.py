@@ -609,7 +609,9 @@ class AgentBuilder:
             request_context,
         )
 
+        inbox = RunInbox.for_request(getattr(ctx, "request", None))
         agent = QwenPawAgent(
+            has_follow_up=inbox.has_follow_up if inbox else None,
             name=agent_config.name or "QwenPaw",
             model=model,
             system_prompt=sys_prompt,

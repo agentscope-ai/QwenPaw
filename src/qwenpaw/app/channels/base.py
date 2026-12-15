@@ -874,9 +874,12 @@ class BaseChannel(ABC):
                     command,
                 )
             else:
+                text = "Task Stopped"
+                if self._workspace.sessions.active_run(chat_id):
+                    text += ". Queued work continues."
                 await self.send_content_parts(
                     self.get_to_handle_from_request(request),
-                    [TextContent(text="Task Stopped")],
+                    [TextContent(text=text)],
                     getattr(request, "channel_meta", None),
                 )
                 outcome = "completed"
@@ -2295,8 +2298,9 @@ class BaseChannel(ABC):
         if self._workspace is None or self._command_registry is None:
             return "direct"
         query = self._extract_query_from_payload(payload)
-        if self.channel != "console" and session_command(query):
-            return "session"
+        command = session_command(query) if self.channel != "console" else None
+        if command:
+            return "stop" if command[0] == "stop" else "session"
         if self._command_registry.is_control_command(query):
             return "control"
         return "session"
@@ -2318,15 +2322,16 @@ class BaseChannel(ABC):
         if await self._access_control_gate(payload):
             return None
 
-        query = self._extract_query_from_payload(payload)
-        if not query.lstrip().startswith("/") and not self._debounce_payload(
+        route = self._input_route(payload)
+        # An upload belongs to the next content-bearing input, including
+        # commands such as /queue. Control operations have no message body.
+        if route in ("session", "direct") and not self._debounce_payload(
             payload,
         ):
             return None
 
-        route = self._input_route(payload)
         request = self._payload_to_request(payload)
-        if route == "session":
+        if route in ("session", "stop"):
             return await self._deliver_session_input(request, payload)
         if route == "control":
             request._channel_control = True

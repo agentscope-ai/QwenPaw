@@ -54,12 +54,20 @@ def register(plugin, spec):
             scope = plugin.resources.child(workspace_id=workspace.agent_id)
             pending_scope = None
             cleanup_task = None
+            outcome = None
 
             async def close_resources():
                 if pending_scope is not None and not pending_scope.closed:
                     await pending_scope.close()
 
             async def drain():
+                # A cancelled caller can leave the handler in its own finally.
+                # Only retry closing resources once it has left the invocation.
+                if cleanup_task is not None and not cleanup_task.done():
+                    await asyncio.wait(
+                        (outcome, cleanup_task),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
                 await close_resources()
                 if cleanup_task is not None:
                     await asyncio.shield(
@@ -144,6 +152,8 @@ def register(plugin, spec):
                 # remain visible to the plugin until the invocation is drained.
                 result.set_result(exc)
             finally:
+                if not result.done():
+                    result.cancel()
                 await run_async_to_completion(settle())
 
         async def settle():
@@ -157,7 +167,7 @@ def register(plugin, spec):
                     await asyncio.sleep(0.1)
 
         async def run(*, scheduled=True, parameters_override=None):
-            nonlocal running, cleanup_task
+            nonlocal running, cleanup_task, outcome
             if not admitted or scope.closed or scope._closing:
                 raise SDKError("Workflow registration has ended")
             if running:

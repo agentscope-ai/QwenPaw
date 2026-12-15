@@ -548,7 +548,7 @@ def setup_tool_and_prompt_hooks() -> None:
     / ``_build_sys_prompt`` / ``interrupt`` are therefore dead; this function
     targets the new :class:`AgentBuilder` entry points instead. The
     ``interrupt``-time async-task cancellation patch was dropped because v2.0
-    tracks background tasks in the host.
+    tracks background tasks via :class:`TaskTracker` natively.
 
     Note: /a2a query rewrite is now handled by the A2AQueryRewriteHook
     registered via api.register_runtime_hook() in plugin.py, not here.

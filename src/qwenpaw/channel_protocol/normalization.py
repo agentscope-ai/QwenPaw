@@ -41,7 +41,7 @@ def normalize_inbound_event(event: InboundEvent) -> dict:
         response_handle=event.response_handle,
     )
     meta.setdefault("conversation_id", event.conversation["id"])
-    if event.conversation["thread_id"]:
+    if event.conversation.get("thread_id"):
         meta["thread_id"] = event.conversation["thread_id"]
     meta.pop("actor_unknown", None)
     if unknown:

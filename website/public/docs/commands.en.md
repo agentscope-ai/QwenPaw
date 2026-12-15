@@ -936,6 +936,8 @@ Send `/daemon <subcommand>` or short names (e.g., `/status`) in chat, or run `qw
 
 ### /stop - Stop Task
 
+In native messaging channels, a new question interrupts your current task in the same conversation. Use `/steer focus on tech stocks` to add context, `/queue write a summary` for separate work, or `/interrupt what’s for dinner?` to switch tasks explicitly. `/stop` stops the current task. Queued work continues. The Console Stop button also pauses pending messages.
+
 Immediately terminate the task currently executing in the session. Highest priority command that processes concurrently even when tasks are running.
 
 **Usage:**
