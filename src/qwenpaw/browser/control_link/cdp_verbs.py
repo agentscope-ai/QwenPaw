@@ -11,8 +11,10 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
-from ...config.context import get_tool_base_dir
-from ...utils.io_utils import make_dirs_async, write_bytes_async
+from ...config.context import get_current_workspace_dir, get_tool_base_dir
+from ...config.utils import load_config
+from ...constant import WORKING_DIR
+from ...utils.io_utils import make_dirs_async, run_sync_io, write_bytes_async
 from ..errors import BrowserError, ErrorCause, ErrorCategory
 from .identity import require_owner
 from .injected import get_engine_source
@@ -169,10 +171,22 @@ def _key_event_frames(key: str) -> list[dict[str, Any]]:
     return frames
 
 
+def _screenshot_directory() -> Path:
+    configured = load_config().browser.screenshot_dir
+    if not configured:
+        return get_tool_base_dir().expanduser()
+    directory = Path(configured).expanduser()
+    if directory.is_absolute():
+        return directory
+    workspace = get_current_workspace_dir() or (
+        WORKING_DIR / "workspaces" / "default"
+    )
+    return workspace / directory
+
+
 async def persist_screenshot_async(image: bytes) -> dict[str, str]:
-    """Write browser PNG bytes to the active project and return its path."""
-    directory = get_tool_base_dir()
-    directory = Path(directory).expanduser()
+    """Persist browser PNG bytes and return the absolute path."""
+    directory = await run_sync_io(_screenshot_directory)
     await make_dirs_async(directory)
     digest = hashlib.sha256(image).hexdigest()
     path = directory / f"browser_screenshot_{digest[:8]}.png"
