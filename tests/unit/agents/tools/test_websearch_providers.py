@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -13,12 +14,14 @@ import pytest
 
 from qwenpaw.agents.tools.websearch import (
     AnySearchProvider,
+    DesearchProvider,
     FirecrawlProvider,
     SearchProvider,
     TavilyProvider,
     format_search_results,
     get_search_provider,
 )
+from qwenpaw.agents.tools.websearch import desearch as desearch_module
 
 
 def _agent_config_with_provider(provider: str | None):
@@ -65,8 +68,14 @@ def test_get_search_provider_selects_anysearch(
     assert isinstance(get_search_provider(), AnySearchProvider)
 
 
-def test_get_search_provider_selects_firecrawl(
+@pytest.mark.parametrize(
+    ("choice", "provider_class"),
+    [("firecrawl", FirecrawlProvider), ("desearch", DesearchProvider)],
+)
+def test_get_search_provider_selects_provider(
     monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    provider_class: type[SearchProvider],
 ) -> None:
     monkeypatch.setattr(
         "qwenpaw.agents.tools.websearch.factory.get_current_agent_id",
@@ -74,9 +83,9 @@ def test_get_search_provider_selects_firecrawl(
     )
     monkeypatch.setattr(
         "qwenpaw.agents.tools.websearch.factory.load_agent_config",
-        lambda agent_id: _agent_config_with_provider("firecrawl"),
+        lambda agent_id: _agent_config_with_provider(choice),
     )
-    assert isinstance(get_search_provider(), FirecrawlProvider)
+    assert isinstance(get_search_provider(), provider_class)
 
 
 def test_get_search_provider_selects_tavily_explicit(
@@ -115,6 +124,116 @@ def test_providers_are_search_provider_subclasses() -> None:
     assert TavilyProvider.name == "tavily"
     assert issubclass(FirecrawlProvider, SearchProvider)
     assert FirecrawlProvider.name == "firecrawl"
+
+
+@pytest.fixture
+def desearch_http(monkeypatch: pytest.MonkeyPatch):
+    def configure(handler):
+        client_class = httpx.AsyncClient
+        monkeypatch.setattr(
+            desearch_module.httpx,
+            "AsyncClient",
+            lambda **kwargs: client_class(
+                transport=httpx.MockTransport(handler),
+                **kwargs,
+            ),
+        )
+
+    return configure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_results", [True, False])
+async def test_desearch_requests_and_maps_web_results(
+    monkeypatch: pytest.MonkeyPatch,
+    desearch_http,
+    has_results: bool,
+) -> None:
+    key_reader = AsyncMock(return_value="test-desearch-key")
+    monkeypatch.setattr(desearch_module, "read_optional_api_key", key_reader)
+    item = {
+        "title": "Example",
+        "link": "https://example.com/",
+        "snippet": "Example text",
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.host == "api.desearch.ai"
+        assert request.url.path == "/web"
+        assert dict(request.url.params) == {"query": "qwen & agents"}
+        assert request.headers["Authorization"] == "test-desearch-key"
+        results = [item, {**item, "title": "Second result"}]
+        return httpx.Response(
+            200,
+            json={"data": results if has_results else []},
+        )
+
+    desearch_http(respond)
+    results = await DesearchProvider().search("qwen & agents", max_results=1)
+    key_reader.assert_awaited_once_with("tool/web_search/desearch")
+    expected = {
+        "title": "Example",
+        "url": "https://example.com/",
+        "snippet": "Example text",
+        "content": "Example text",
+    }
+    assert results == ([expected] if has_results else [])
+
+
+@pytest.mark.asyncio
+async def test_desearch_requires_key_before_http(
+    monkeypatch: pytest.MonkeyPatch,
+    desearch_http,
+) -> None:
+    monkeypatch.setattr(
+        desearch_module,
+        "read_optional_api_key",
+        AsyncMock(return_value=None),
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        pytest.fail("Desearch sent a request without a key")
+
+    desearch_http(respond)
+    with pytest.raises(ValueError, match="Set a Desearch API key"):
+        await DesearchProvider().search("qwen")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 402, 429])
+async def test_desearch_tool_errors_keep_keys_out_of_output_and_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    desearch_http,
+    status: int,
+) -> None:
+    web_search_module = import_module("qwenpaw.agents.tools.web_search")
+    canary = "test-desearch-error-canary"
+    monkeypatch.setattr(
+        desearch_module,
+        "read_optional_api_key",
+        AsyncMock(return_value=canary),
+    )
+    monkeypatch.setattr(
+        web_search_module,
+        "get_search_provider",
+        DesearchProvider,
+    )
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(status, json={"error": canary})
+
+    desearch_http(respond)
+    result = await web_search_module.web_search("qwen")
+    assert result.content[0].text == (
+        f"web_search failed: Desearch search failed (HTTP {status})."
+    )
+    assert len(requests) == 1
+    assert requests[0].headers["Authorization"] == canary
+    assert canary not in caplog.text
 
 
 @pytest.mark.asyncio

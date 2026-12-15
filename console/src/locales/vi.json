@@ -2115,6 +2115,7 @@
     "configSaveError": "Lưu cấu hình thất bại",
     "webSearchProviderLabel": "Nhà cung cấp",
     "webSearchApiKeyLabel": "Khóa API (tùy chọn)",
+    "webSearchRequiredApiKeyLabel": "Khóa API (bắt buộc)",
     "webSearchQuotaHintBefore": "Miễn phí 100 lần gọi/ngày. Đăng ký tại ",
     "webSearchQuotaHintAfter": " để nhận 1.000 lần/ngày.",
     "webSearchTavilyKeyHintBefore": "Tùy chọn. Nếu chưa cấu hình hoặc xác thực thất bại, sẽ dùng tìm kiếm miễn phí. Lấy khóa tại ",

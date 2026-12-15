@@ -507,16 +507,18 @@ async def test_update_tool_config_credential_failure_rolls_back_config() -> None
 
 
 @pytest.mark.asyncio
-async def test_update_tool_config_tavily_stores_optional_api_key() -> None:
-    """provider=tavily now has an optional credential slot; a submitted
-    api_key must land under tool/web_search/tavily (#8174)."""
+@pytest.mark.parametrize("provider", ["tavily", "desearch"])
+async def test_update_tool_config_stores_provider_api_key(
+    provider: str,
+) -> None:
+    """A submitted key lands in the selected provider's credential slot."""
     registry = _registry_mock()
     credential_store = MagicMock()
     credential_store.put = AsyncMock()
     credential_store.delete = AsyncMock()
 
     resp = await _update(
-        config={"provider": "tavily", "api_key": "tvly-brand-new"},
+        config={"provider": provider, "api_key": "test-provider-key"},
         registry=registry,
         credential_store=credential_store,
         load_optional_credential=AsyncMock(return_value=None),
@@ -525,8 +527,8 @@ async def test_update_tool_config_tavily_stores_optional_api_key() -> None:
     assert resp["status"] == "success"
     credential_store.put.assert_awaited_once()
     put_call = credential_store.put.await_args.args[0]
-    assert put_call.ref == "tool/web_search/tavily"
-    assert put_call.secrets["api_key"] == "tvly-brand-new"
+    assert put_call.ref == f"tool/web_search/{provider}"
+    assert put_call.secrets["api_key"] == "test-provider-key"
     credential_store.delete.assert_not_called()
 
 

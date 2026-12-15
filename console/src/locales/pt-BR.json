@@ -3400,6 +3400,7 @@
     "configSaveError": "Falha ao salvar configuração",
     "webSearchProviderLabel": "Provedor",
     "webSearchApiKeyLabel": "Chave de API (opcional)",
+    "webSearchRequiredApiKeyLabel": "Chave de API (obrigatória)",
     "webSearchQuotaHintBefore": "Grátis: 100 chamadas/dia. Registre-se em ",
     "webSearchQuotaHintAfter": " para 1.000/dia.",
     "webSearchTavilyKeyHintBefore": "Opcional. Se não configurado ou se a autenticação falhar, a busca gratuita será usada. Obtenha uma chave em ",
