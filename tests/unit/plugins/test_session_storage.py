@@ -4,6 +4,7 @@
 import json
 import asyncio
 import threading
+from contextlib import asynccontextmanager
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -80,6 +81,17 @@ def _plugin(tmp_path, source=SOURCE):
     return root
 
 
+@asynccontextmanager
+async def _storage_plugin(tmp_path, source=SOURCE):
+    """Load the fixture; tests retain control of admission and storage close."""
+    async with PluginTestHost(tmp_path / "host") as host:
+        await host.load(_plugin(tmp_path, source))
+        yield host, SessionStorageConfig(
+            backend="extension-contract/external",
+            options={"directory": str(tmp_path / "external")},
+        )
+
+
 @pytest.mark.parametrize("close_failure", [None, "raises", "returns_false"])
 async def test_provider_rejects_inherited_commit_stub_and_closes(
     tmp_path,
@@ -109,12 +121,7 @@ async def test_provider_rejects_inherited_commit_stub_and_closes(
             'raise RuntimeError("close failed")',
             "return False",
         )
-    async with PluginTestHost(tmp_path / "host") as host:
-        await host.load(_plugin(tmp_path, source))
-        selection = SessionStorageConfig(
-            backend="extension-contract/external",
-            options={"directory": str(tmp_path / "external")},
-        )
+    async with _storage_plugin(tmp_path, source) as (host, selection):
         await prepare_storage(selection)
         if close_failure:
             external = tmp_path / "external"
@@ -252,12 +259,7 @@ async def test_close_drains_stats_read_before_plugin_unload(
     entered = threading.Event()
     release = threading.Event()
     closing = threading.Event()
-    async with PluginTestHost(tmp_path / "host") as host:
-        await host.load(_plugin(tmp_path))
-        selection = SessionStorageConfig(
-            backend="extension-contract/external",
-            options={"directory": str(tmp_path / "external")},
-        )
+    async with _storage_plugin(tmp_path) as (host, selection):
         await prepare_storage(selection)
         store = create_transcript_catalog(
             tmp_path / "workspace",
@@ -395,12 +397,7 @@ async def test_unsupported_storage_version_does_not_invoke_factory(tmp_path):
         '"external", Storage,',
         '"external", Storage, api_version=2,',
     )
-    async with PluginTestHost(tmp_path / "host") as host:
-        await host.load(_plugin(tmp_path, source))
-        selection = SessionStorageConfig(
-            backend="extension-contract/external",
-            options={"directory": str(tmp_path / "external")},
-        )
+    async with _storage_plugin(tmp_path, source) as (host, selection):
         with pytest.raises(ConfigurationException, match="API version"):
             create_transcript_catalog(tmp_path / "workspace", config=selection)
         assert not (tmp_path / "external").exists()
@@ -456,14 +453,9 @@ async def test_plugin_selection_history_checkpoint_backup_and_close(
     from qwenpaw.backup._ops.create_helpers import add_files_to_zip
     from qwenpaw.backup.models import BackupMeta, BackupScope
 
-    async with PluginTestHost(tmp_path / "host") as host:
-        await host.load(_plugin(tmp_path))
+    async with _storage_plugin(tmp_path) as (host, selection):
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        selection = SessionStorageConfig(
-            backend="extension-contract/external",
-            options={"directory": str(tmp_path / "external")},
-        )
         (workspace / "agent.json").write_text(
             json.dumps(
                 {
@@ -591,12 +583,8 @@ async def test_plugin_selection_history_checkpoint_backup_and_close(
 
 
 async def test_provider_options_rejected_without_secret_echo(tmp_path):
-    async with PluginTestHost(tmp_path / "host") as host:
-        await host.load(_plugin(tmp_path))
-        selection = SessionStorageConfig(
-            backend="extension-contract/external",
-            options={"directory": 123, "password": "do-not-echo"},
-        )
+    async with _storage_plugin(tmp_path) as (host, selection):
+        selection.options = {"directory": 123, "password": "do-not-echo"}
         with pytest.raises(
             ConfigurationException,
             match="Invalid options",
@@ -628,15 +616,11 @@ async def test_workspace_reuses_selected_storage_and_rejects_switch(
     from qwenpaw.config.config import AgentProfileConfig
     from qwenpaw.plugins.lifecycle import UnloadMode
 
-    async with PluginTestHost(tmp_path / "host") as host:
-        await host.load(_plugin(tmp_path))
+    async with _storage_plugin(tmp_path) as (host, selection):
         profile = AgentProfileConfig(
             id="test",
             name="Test",
-            session_storage=SessionStorageConfig(
-                backend="extension-contract/external",
-                options={"directory": str(tmp_path / "external")},
-            ),
+            session_storage=selection,
         )
         monkeypatch.setattr(
             "qwenpaw.app.workspace.workspace.load_agent_config",
