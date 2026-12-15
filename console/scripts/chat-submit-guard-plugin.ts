@@ -10,15 +10,65 @@ function loadSdkSubmitGuard(id: string) {
   const source = readFileSync(id, "utf8");
   const submit = "  var handleSubmit = useCallback(";
   const keyDown = "  var handleKeyDownCapture = useCallback(";
-  if (!source.includes(submit) || !source.includes(keyDown)) {
+  const revision = "  var contentRevisionRef = useRef(0);";
+  const change = "    contentRevisionRef.current += 1;";
+  // Suggestions change the sender value without a DOM input event.
+  const onChange = "onChange: longTextUploadController.handleContentChange,";
+  const snapshot = "          snapshot = {";
+  const clear = "    if (cleanup.clearContent) {";
+  const anchors = [
+    submit,
+    keyDown,
+    revision,
+    change,
+    onChange,
+    snapshot,
+    clear,
+  ];
+  if (anchors.some((anchor) => source.split(anchor).length !== 2)) {
     throw new Error(
       "Recheck the QwenPaw composer submit guard against the SDK.",
     );
   }
 
-  // The SDK clears the draft on acceptance, leaving the same input available
-  // to click again during session creation and before the first response.
+  // Edits followed by undo change the SDK revision. Track the latest raw
+  // value synchronously, and give a cleared composer a fresh identity so
+  // retyping the same message starts a distinct draft.
   return source
+    .replace(
+      revision,
+      `${revision}
+  var draftRef = useRef({ epoch: 0, text: '' });`,
+    )
+    .replace(
+      change,
+      `${change}
+    if (nextContent === '') draftRef.current.epoch += 1;
+    draftRef.current.text = nextContent;`,
+    )
+    .replace(
+      onChange,
+      `onChange: function (value, event) {
+          longTextUploadController.handleContentChange(value, event);
+          if (!event) senderOptions?.onDraftChange?.(value);
+        },`,
+    )
+    .replace(
+      snapshot,
+      `${snapshot}
+            submitScope: senderOptions?.getSubmitScope?.(),
+            draftEpoch: draftRef.current.epoch,
+            originalContent: getContent(),`,
+    )
+    .replace(
+      clear,
+      `    var sameVisit = snapshot.submitScope === senderOptions?.getSubmitScope?.();
+    var restored = snapshot.draftEpoch === draftRef.current.epoch &&
+      snapshot.originalContent === draftRef.current.text &&
+      snapshot.mentionsRevision === mentionControllerRef.current.getRevision();
+    if (sameVisit && (cleanup.clearContent || restored)) {
+      senderOptions?.onDraftConsumed?.(snapshot.originalContent);`,
+    )
     .replace(submit, "  var submitPreparedInput = useCallback(")
     .replace(
       keyDown,
@@ -26,7 +76,8 @@ function loadSdkSubmitGuard(id: string) {
   var handleSubmit = useCallback(async function () {
     var key = JSON.stringify([
       senderOptions?.getSubmitScope?.(),
-      contentRevisionRef.current,
+      draftRef.current.epoch,
+      getContent(),
       mentionControllerRef.current.getRevision(),
       getFileList().map(function (file) { return file.uid; })
     ]);
@@ -38,14 +89,14 @@ function loadSdkSubmitGuard(id: string) {
     } finally {
       pending.delete(key);
     }
-  }, [getFileList, senderOptions, submitPreparedInput]);
+  }, [getContent, getFileList, senderOptions, submitPreparedInput]);
 ${keyDown}`,
     );
 }
 
 export const chatSubmitGuardPlugin: Plugin = {
   // Vite uses the plugin name in its dependency optimizer cache key.
-  name: "qwenpaw-chat-submit-guard-v2",
+  name: "qwenpaw-chat-submit-guard-v4",
   enforce: "pre",
   load: loadSdkSubmitGuard,
 };
