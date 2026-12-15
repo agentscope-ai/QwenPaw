@@ -2516,7 +2516,7 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("clears an accepted draft only when the SDK consumes the input", async () => {
+  it("clears the composer and consumes the draft when the send is accepted", async () => {
     queueFeature.MESSAGE_QUEUE_ENABLED = false;
     renderWithProviders(
       <>
@@ -2541,7 +2541,10 @@ describe("ChatPage coverage", () => {
       session_id: "test-session",
       context: { captured: "keep on wire" },
     });
-    expect(admission.clear).not.toBe(true);
+    // The SDK clears the controlled input only when `clear` is returned;
+    // without it the sent text lingers until the whole response settles.
+    expect(admission.clear).toBe(true);
+    // The persisted draft survives until the send is actually accepted.
     expect(localStorage.getItem(draftKey)).toContain("my draft");
 
     const transportData = {
@@ -2564,8 +2567,8 @@ describe("ChatPage coverage", () => {
       channel: "console",
       agent_id: "default",
     });
-    expect(localStorage.getItem(draftKey)).toContain("my draft");
-    capturedOptions.sender.onDraftConsumed("my draft");
+    // Accepting the send drops the persisted draft, so a reload cannot
+    // restore the already-sent text into the composer (#9293).
     expect(localStorage.getItem(draftKey)).toBeNull();
 
     act(() => {
@@ -3533,6 +3536,43 @@ describe("ChatPage coverage", () => {
     expect(submitted.query).toBe("/goal do the task");
     expect(submitted.fileList).toEqual(inputData.fileList);
     expect(submitted.mentions).toEqual(inputData.mentions);
+  });
+
+  it("clears the composer and drops the persisted draft on a normal send (#9293)", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+
+    const sender = capturedOptions?.sender;
+    expect(typeof sender?.beforeSubmit).toBe("function");
+
+    // Typing persists the draft through the host-owned change hook.
+    sender.onDraftChange("send me");
+    const draftKey = getDraftStorageKey("default", "test-session");
+    expect(localStorage.getItem(draftKey)).toBeTruthy();
+
+    const result = await sender.beforeSubmit({
+      query: "send me",
+      fileList: [],
+    });
+
+    // The SDK clears the controlled input only when `clear` is returned;
+    // without it the sent text lingers until the whole response settles.
+    expect(result).toMatchObject({ proceed: true, clear: true });
+
+    // The SDK never consumes the persisted draft itself, so the host must
+    // drop it once the submission is accepted; otherwise a reload restores
+    // the already-sent text back into the composer.
+    const takeKey = Object.getOwnPropertySymbols(result.context).find(
+      (symbol) => symbol.toString() === "Symbol(directSubmission)",
+    );
+    expect(takeKey).toBeDefined();
+    const submission = result.context[takeKey as symbol]();
+    expect(submission?.onAccepted).toBeInstanceOf(Function);
+    submission.onAccepted();
+    expect(localStorage.getItem(draftKey)).toBeNull();
   });
 
   it("leaves the query unchanged for a non-QwenPaw backend", async () => {

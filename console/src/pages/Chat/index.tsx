@@ -5203,6 +5203,11 @@ export default function ChatPage() {
 
       return {
         proceed: true,
+        // Clear the composer as soon as the submission is prepared. Without
+        // this the SDK only clears via the post-submit fallback, which runs
+        // after the whole response stream settles and is skipped entirely if
+        // the user touches the input meanwhile (#9293).
+        clear: true,
         query: prepared,
         session_id: identity.sessionId || undefined,
         context: buildChatSubmissionContext(
@@ -5210,8 +5215,11 @@ export default function ChatPage() {
             ...captureRequestContext(data.context),
             [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
               switchVersion,
-              // The SDK consumes the text draft separately via onDraftConsumed.
               onAccepted: () => {
+                // The SDK does not consume the persisted text draft, so the
+                // host must drop it here; otherwise a reload restores the
+                // already-sent message back into the composer (#9293).
+                onDraftConsumed(data.query);
                 pendingFileListRef.current = pendingFileListRef.current.filter(
                   (file) => !submittedFiles.has(file),
                 );

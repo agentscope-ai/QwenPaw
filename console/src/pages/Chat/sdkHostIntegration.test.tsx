@@ -3610,8 +3610,9 @@ describe("ChatPage coverage", () => {
         query: "hello",
         fileList: [],
       });
-      expect(admission).toMatchObject({ proceed: true });
-      expect(admission).not.toHaveProperty("clear", true);
+      expect(admission).toMatchObject({ proceed: true, clear: true });
+      // Accepting the send clears the composer, but the persisted draft
+      // survives until the submission is actually accepted (#9293).
       expect(localStorage.getItem(key)).toBe("submitted-draft");
       let finish!: (response: any) => void;
       global.fetch = vi.fn(
@@ -3667,8 +3668,7 @@ describe("ChatPage coverage", () => {
     localStorage.setItem(key, "newer-draft");
     finish({ status: "idle" });
     const admission = await submission;
-    expect(admission).toMatchObject({ proceed: true });
-    expect(admission).not.toHaveProperty("clear", true);
+    expect(admission).toMatchObject({ proceed: true, clear: true });
     expect(localStorage.getItem(key)).toBe("newer-draft");
     localStorage.removeItem(key);
   });
