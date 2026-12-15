@@ -30,18 +30,21 @@ QWENPAW_BIN="$QWENPAW_HOME/bin"
 PYTHON_VERSION="3.12"
 QWENPAW_REPO="https://github.com/agentscope-ai/QwenPaw.git"
 
-# New: Intelligent selection of PyPI source (automatically using Alibaba Cloud mirror for domestic users, and official source for overseas users)
+# Prefer official PyPI when a short HEAD probe succeeds. Aliyun is fallback only.
 choose_pypi_mirror() {
-    # Test the connectivity of the official PyPI source (timeout 3 seconds, no output)
-    if curl -s --connect-timeout 3 https://pypi.org/simple/ > /dev/null 2>&1; then
-        echo "https://pypi.org/simple/"
-        info "Using official PyPI source (network is good)" >&2
+    # --connect-timeout does not bound the transfer. HEAD plus --max-time keeps
+    # a stalled index from hanging the installer or downloading the whole list.
+    local official="https://pypi.org/simple/"
+    local aliyun="https://mirrors.aliyun.com/pypi/simple/"
+    info "Checking official PyPI connectivity..." >&2
+    if curl -fsSI --connect-timeout 3 --max-time 8 "$official" > /dev/null 2>&1; then
+        info "Using official PyPI source ($official)" >&2
+        echo "$official"
     else
-        echo "https://mirrors.aliyun.com/pypi/simple/"
-        info "Using Aliyun PyPI mirror (official source is unreachable)" >&2
+        warn "Official PyPI check failed or timed out; falling back to Aliyun mirror ($aliyun)" >&2
+        echo "$aliyun"
     fi
 }
-PYPI_MIRROR=$(choose_pypi_mirror)
 
 # New: Automatically clear old virtual environments and skip interactive prompts
 export UV_VENV_CLEAR=1
@@ -104,6 +107,10 @@ case "$OS" in
 esac
 
 printf "${GREEN}[qwenpaw]${RESET} Installing QwenPaw into ${BOLD}%s${RESET}\n" "$QWENPAW_HOME"
+
+# After --help and the startup line so help stays offline and a slow PyPI
+# cannot look like a silent hang.
+PYPI_MIRROR=$(choose_pypi_mirror)
 
 # ── Step 1: Ensure uv is available ───────────────────────────────────────────
 ensure_uv() {
