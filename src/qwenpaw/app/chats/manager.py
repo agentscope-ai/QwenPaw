@@ -624,7 +624,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                     runtime.pop("backend", None)
                 else:
                     runtime["backend"] = backend
-            runtime["backend_initialized"] = True
+                runtime["backend_initialized"] = True
             updates = dict(draft_settings or {})
             if backend and preferences:
                 updates[backend] = preferences

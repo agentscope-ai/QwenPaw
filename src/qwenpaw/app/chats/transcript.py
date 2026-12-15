@@ -339,20 +339,35 @@ class TranscriptStore(SteerStoreMixin):
         ).fetchone()[0]
         # Official historical turns may have only a native boundary. Preserve
         # unknown provenance when neither the turn nor its boundary names a Harness.
+        # Only completed turns establish prior use. Dispatched failures also
+        # need handoff, while commands without native facts (e.g. /status)
+        # can complete before the user has ever opened a thread.
         origins = db.execute(
-            "SELECT origin, MAX(turn_seq) AS last_turn FROM ("
-            "SELECT t.turn_seq, COALESCE(json_extract(e.payload_json,'$.harness'), "
+            "SELECT origin, MAX(CASE WHEN status='completed' THEN turn_seq END) "
+            "AS last_completed, MAX(turn_seq) AS last_turn FROM ("
+            "SELECT t.turn_seq, t.status, COALESCE(json_extract(e.payload_json,'$.harness'), "
             "(SELECT json_extract(b.payload_json,'$.provider') FROM event_log b "
             "WHERE b.turn_id=t.turn_id AND b.event_type='provider.turn_boundary' "
             "ORDER BY b.seq DESC LIMIT 1)) AS origin "
             "FROM transcript_turns t JOIN event_log e ON t.turn_id=e.turn_id "
+            "LEFT JOIN event_log d ON d.idempotency_key='delivery:'||t.turn_id||':dispatch' "
             "WHERE e.event_type='turn.started' AND e.seq>? AND t.session_id=? "
-            "AND t.status='completed' AND NOT EXISTS (SELECT 1 FROM transcript_turns r "
+            "AND ((t.status='completed' AND ("
+            "json_extract(d.payload_json,'$.managed_command') IS NOT 1 OR EXISTS ("
+            "SELECT 1 FROM event_log p WHERE p.turn_id=t.turn_id AND "
+            "p.event_type IN ('provider.session_bound','provider.turn_boundary')))) "
+            "OR (t.status IN ('failed','cancelled') AND t.replaces_turn_id IS NULL "
+            "AND d.seq IS NOT NULL)) "
+            "AND NOT EXISTS (SELECT 1 FROM transcript_turns r "
             "WHERE r.session_id=t.session_id AND r.replaces_turn_id=t.turn_id "
             "AND r.status IN ('completed','running'))) GROUP BY origin",
             (cutoff, session_id),
-        )
-        latest = {row["origin"]: row["last_turn"] for row in origins}
+        ).fetchall()
+        latest = {
+            row["origin"]: row["last_completed"]
+            for row in origins
+            if row["last_completed"] is not None
+        }
         has_history = bool(latest)
         row = db.execute(
             "SELECT e.seq, e.payload_json FROM event_log e "
@@ -394,7 +409,8 @@ class TranscriptStore(SteerStoreMixin):
         covered = 0
         if thread_id:
             covered = db.execute(
-                "SELECT COALESCE(MAX(t.turn_seq),0) FROM transcript_turns t "
+                "SELECT COALESCE(MAX(COALESCE(json_extract(e.payload_json,"
+                "'$.covered_through'),t.turn_seq)),0) FROM transcript_turns t "
                 "JOIN event_log e ON e.turn_id=t.turn_id "
                 "WHERE t.session_id=? AND t.status='completed' AND e.seq>? "
                 "AND e.event_type='provider.turn_boundary' "
@@ -494,9 +510,9 @@ class TranscriptStore(SteerStoreMixin):
             ).fetchone()
             is not None,
             "needs_handoff": any(
-                seq > covered
-                for origin, seq in latest.items()
-                if origin != harness
+                row["last_turn"] > covered
+                for row in origins
+                if row["origin"] != harness
             ),
             "replacement": json.loads(pending[0]) if pending else None,
             "has_history": has_history,

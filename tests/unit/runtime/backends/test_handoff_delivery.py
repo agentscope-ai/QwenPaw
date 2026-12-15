@@ -5,21 +5,29 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from qwenpaw.app.chats.manager import ChatManager
+from qwenpaw.app.chats.models import ChatSpec
+from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.plugins.harnesses import (
     HarnessAttachment,
     HarnessAttachmentKind,
+    HarnessCallContext,
     HarnessCapabilities,
+    HarnessCommand,
     HarnessEvent,
     HarnessEventKind,
     HarnessPreparedTurn,
     HarnessRunRequest,
 )
-from qwenpaw.runtime.backends.execution import BackendExecution
-from qwenpaw.schemas import Message, TextContent
+from qwenpaw.runtime.backends.execution import BackendExecution, HarnessResumeError
+from qwenpaw.runtime.backends.session import resolve_chat_harness
+from qwenpaw.schemas import AgentRequest, Message, TextContent
 
 CHAT = dict(session_id="chat", user_id="owner", channel="console")
 
@@ -30,7 +38,7 @@ def said(message_id, text, role="user"):
     ).completed()
 
 
-def write(catalog, turn, harness, question, answer, *, legacy=False):
+def write(catalog, turn, harness, question, answer, *, legacy=False, cwd=None):
     catalog.start_turn(**CHAT, turn_id=turn, harness=None if legacy else harness)
     for ordinal, message in enumerate(
         (said(turn + "-q", question), said(turn + "-a", answer, "assistant"))
@@ -40,6 +48,8 @@ def write(catalog, turn, harness, question, answer, *, legacy=False):
         )
     if harness != "qwenpaw":
         thread = {"provider": harness, "external_session_id": harness + "-1"}
+        if cwd is not None:
+            thread.update(namespace="account", cwd=str(cwd))
         for kind, data in (
             ("session_bound", thread),
             ("turn_boundary", {**thread, "boundary_id": turn + "-done"}),
@@ -63,7 +73,7 @@ def gap(catalog, harness):
     return state["covered"] if state.get("needs_handoff") else None
 
 
-def test_a_gap_exists_only_after_another_harness_completed_a_turn(catalog):
+def test_gap_tracks_completed_turns_across_switches(catalog):
     assert gap(catalog, "codex") is None  # a new chat
     write(catalog, "t1", "codex", "Q1", "A1")
     assert gap(catalog, "codex") is None
@@ -79,6 +89,173 @@ def test_a_gap_exists_only_after_another_harness_completed_a_turn(catalog):
     assert gap(catalog, "claude-code") == 3
     write(catalog, "t5", "qwenpaw", "Q5", "A5")
     assert gap(catalog, "codex") == 4 and gap(catalog, "claude-code") == 3
+
+
+async def test_preferences_preserve_legacy_routing_until_explicit_reset(
+    catalog, tmp_path
+):
+    write(catalog, "old", "codex", "Q", "A", legacy=True)
+    manager = ChatManager(repo=JsonChatRepository(tmp_path / "chats.json"))
+    chat = await manager.create_chat(ChatSpec(**CHAT))
+    await manager.set_session_backend(
+        chat.id, "codex", preferences={"model": "small"}, preferences_only=True
+    )
+    saved = await manager.get_chat(chat.id)
+    settings = saved.meta["runtime_context"]["harness_settings"]
+    assert settings["codex"]["model"] == "small"
+    assert await resolve_chat_harness("qwenpaw", saved, catalog) == "codex"
+
+    await manager.set_session_backend(chat.id, None)
+    saved = await manager.set_session_backend(
+        chat.id,
+        "qwenpaw",
+        preferences={"model": "large"},
+        preferences_only=True,
+    )
+    assert await resolve_chat_harness("qwenpaw", saved, catalog) == "qwenpaw"
+
+
+async def run_command(catalog, cwd, command, *events):
+    """Exercise command dispatch and recording with only the plugin stubbed."""
+    capabilities = HarnessCapabilities(
+        session_handoff=True,
+        verified_resume=True,
+        commands=(HarnessCommand(command),),
+    )
+    entry = SimpleNamespace(
+        spec=SimpleNamespace(id="codex", capabilities=capabilities)
+    )
+    descriptor = SimpleNamespace(status="available", capabilities=capabilities)
+    runtime = BackendExecution(
+        cwd,
+        workspace=SimpleNamespace(transcript_store=catalog),
+        registry=SimpleNamespace(describe=lambda _: descriptor),
+    )
+    result = (
+        *events,
+        HarnessEvent(HarnessEventKind.TEXT_DELTA, text="done"),
+        HarnessEvent(HarnessEventKind.COMPLETED),
+    )
+    backend = SimpleNamespace(run_command=AsyncMock(return_value=result))
+
+    @asynccontextmanager
+    async def invocation(entry, settings, **kwargs):
+        yield backend, HarnessCallContext(
+            kwargs["request_id"],
+            **CHAT,
+            cwd=cwd,
+            settings=settings,
+            runtime_capabilities=None,
+            resources=None,
+        )
+
+    runtime._invocation = invocation  # pylint: disable=protected-access
+    request = AgentRequest(
+        **CHAT, request_id=command, input=[said(command, "/" + command)]
+    )
+    recorder = TranscriptRecorder(
+        store=catalog, request=request, harness="codex"
+    )
+    await recorder.start()
+    async for event in runtime._produce(
+        entry, request, {}, cwd
+    ):  # pylint: disable=protected-access
+        await recorder.observe(event)
+    assert recorder.finished and event.status == "completed", event
+    backend.run_command.assert_awaited_once()
+    return runtime
+
+
+async def test_compact_advances_native_receipt_without_closing_gap(
+    catalog, tmp_path
+):
+    write(catalog, "t1", "codex", "already seen", "A1", cwd=tmp_path)
+    write(catalog, "t2", "claude-code", "missing condition", "A2")
+    runtime = await run_command(
+        catalog,
+        tmp_path,
+        "compact",
+        HarnessEvent(
+            HarnessEventKind.SESSION_BOUND,
+            data={"external_session_id": "codex-1"},
+        ),
+        HarnessEvent(
+            HarnessEventKind.TURN_BOUNDARY,
+            data={
+                "external_session_id": "codex-1",
+                "boundary_id": "compacted",
+            },
+        ),
+    )
+    binding = await runtime.resume_binding("codex", CHAT, cwd=tmp_path)
+    assert binding.thread_id == "codex-1" and binding.receipt == "compacted"
+    assert gap(catalog, "codex") == 1
+    prompt = await deliver(
+        catalog, "continue", after_turn=gap(catalog, "codex")
+    )
+    assert (
+        prompt.count("missing condition") == 1 and "already seen" not in prompt
+    )
+    write(catalog, "t4", "codex", "continue", "A4", cwd=tmp_path)
+    assert gap(catalog, "codex") is None
+
+
+async def test_sessionless_command_allows_first_send_but_not_lost_binding(
+    catalog, tmp_path
+):
+    runtime = await run_command(
+        catalog,
+        tmp_path,
+        "status",
+        HarnessEvent(
+            HarnessEventKind.SESSION_BOUND, data={"external_session_id": ""}
+        ),
+    )
+    assert await runtime.resume_binding("codex", CHAT, cwd=tmp_path) is None
+    catalog.start_turn(**CHAT, turn_id="lost", harness="codex")
+    catalog.finish_turn(**CHAT, turn_id="lost", status="completed")
+    with pytest.raises(HarnessResumeError, match="No original thread"):
+        await runtime.resume_binding("codex", CHAT, cwd=tmp_path)
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+async def test_only_dispatched_foreign_failure_opens_gap(catalog, status):
+    write(catalog, "t1", "codex", "Q1", "A1")
+    for turn, harness, dispatched, replaces in (
+        ("retry", "claude-code", True, "t1"),
+        ("draft", "claude-code", False, None),
+        ("own", "codex", True, None),
+        ("foreign", "claude-code", True, None),
+    ):
+        assert gap(catalog, "codex") is None
+        catalog.start_turn(
+            **CHAT, turn_id=turn, harness=harness, replaces_turn_id=replaces
+        )
+        catalog.upsert_message(
+            **CHAT,
+            turn_id=turn,
+            ordinal=0,
+            message=said(turn, turn + " action"),
+        )
+        if dispatched:
+            catalog.record_delivery(
+                **CHAT,
+                turn_id=turn,
+                phase="dispatch",
+                data={"harness": harness},
+            )
+        catalog.finish_turn(**CHAT, turn_id=turn, status=status)
+    assert gap(catalog, "codex") == 1
+    prompt = await deliver(
+        catalog, "continue", after_turn=gap(catalog, "codex")
+    )
+    assert (
+        "status=unconfirmed" in prompt and "Not confirmed finished" in prompt
+    )
+    assert prompt.count("foreign action") == 1 and "draft action" not in prompt
+    assert "retry action" not in prompt
+    write(catalog, "t6", "codex", "continue", "A6")
+    assert gap(catalog, "codex") is None
 
 
 class Backend:

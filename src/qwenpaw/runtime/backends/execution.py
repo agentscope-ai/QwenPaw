@@ -1046,12 +1046,15 @@ class BackendExecution:
                     )
                 )
                 if guarded and (command or not managed):
+                    dispatch = {"harness": entry.spec.id}
+                    if managed and command:
+                        dispatch["managed_command"] = True
                     await run_sync_io(
                         store.record_delivery,
                         **identity,
                         turn_id=turn_id,
                         phase="dispatch",
-                        data={"harness": entry.spec.id},
+                        data=dispatch,
                     )
                 if command in {"new", "clear"}:
                     await backend.reset_session(context)
@@ -1144,6 +1147,16 @@ class BackendExecution:
                     }:
                         if store is not None:
                             data = dict(event.data)
+                            if event.kind == HarnessEventKind.TURN_BOUNDARY:
+                                # Commands bypass _run_prepared. A new native
+                                # receipt cannot acknowledge undelivered history.
+                                data.pop("covered_through", None)
+                                if (
+                                    managed
+                                    and command
+                                    and after_turn is not None
+                                ):
+                                    data["covered_through"] = after_turn
                             if (
                                 managed
                                 and command
