@@ -174,6 +174,7 @@ class ProjectSummary:
     cover_version_id: str | None = None
     cover_version_source: str | None = None
     final_video_version_id: str | None = None
+    replica_template_id: str | None = None
 
 
 def _project_json_stamp(entry: Path) -> tuple[int, int] | None:
@@ -1461,6 +1462,9 @@ class ProjectStore:
                 cover_version_source=cover[1] if cover else None,
                 final_video_version_id=_final_video_reference(
                     snapshot.project,
+                ),
+                replica_template_id=(
+                    snapshot.project.settings.replica_template_id
                 ),
             )
             if stamp_before_read is not None:
