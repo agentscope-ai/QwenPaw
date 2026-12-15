@@ -7,65 +7,13 @@ Context compaction does not replace durable display history. Append-only is a
 storage model, not a database engine: another backend must preserve these
 semantics, but can implement its own connections, SQL and transactions.
 
-## Select a provider
+## Configuration and registration
 
-SQLite remains the default, using the existing catalog and per-session files.
-Install and enable a storage plugin through the normal plugin mechanism, then
-set `session_storage` in the agent's `agent.json` while QwenPaw is stopped:
-
-```json
-{
-  "session_storage": {
-    "backend": "my-storage/database",
-    "options": {}
-  }
-}
-```
-
-The backend name is `<plugin-id>/<extension-id>`. Options are validated against
-the provider's JSON Schema. Omitting `session_storage` selects `sqlite`; its
-options must be empty. A missing provider or invalid configuration fails
-explicitly, without falling back to a different, empty database.
-
-Changing selection does **not** migrate existing conversations. Prepare the
-target database and its chat bindings before switching. Restart after changing
-the backend or options; hot reload cannot replace a live storage instance.
-This feature replaces session persistence, not memory, configuration, scheduler
-or other application databases. No PostgreSQL driver is bundled by this change.
-
-## Register a provider
-
-Use the existing SDK `extensions` capability. For example, `plugin.json`:
-
-```json
-{
-  "id": "my-storage",
-  "version": "1.0.0",
-  "entry": {"backend": "main.py"},
-  "sdk": {"version": "1.2", "capabilities": ["extensions"]},
-  "extensions": [
-    {"point": "qwenpaw.session_storage", "id": "database"}
-  ]
-}
-```
-
-Register your implementation from the plugin's own `storage.py` module:
-
-```python
-from qwenpaw.plugins.session_storage import SESSION_STORAGE, SessionStorageSpec
-from .storage import open_storage
-
-
-class Plugin:
-    def register(self, ctx):
-        ctx.register_extension(
-            SESSION_STORAGE,
-            SessionStorageSpec("database", open_storage),
-        )
-
-
-plugin = Plugin()
-```
+See [session storage configuration](../../../../website/public/docs/config.en.md#session-storage)
+for backend selection, restart/migration requirements and restore behavior.
+The [plugin guide](../../../../website/public/docs/plugins.en.md#session-storage-plugins)
+shows the manifest declaration and public SDK factory registration.
+This document defines provider behavior beyond that setup.
 
 `SessionStorageSpec.api_version` defaults to 1. The version-1 operation set is
 being reviewed in this PR and is not frozen until release. Once released,
@@ -159,9 +107,8 @@ users drain. Host-owned handles expose an explicit, read-only `selection`;
 providers are not responsible for supplying it. Checkpoint and statistics
 fallbacks borrow a live plugin instance and never construct another one.
 Offline SQLite fallbacks disable startup and orphaned-turn recovery.
-Factories must clean up on failure. A failed `close()` retains
-ownership so shutdown can retry. Reloading, disabling, uninstalling or updating
-the provider is blocked while storage remains open. Application shutdown may
+Factories must clean up on failure. Reloading, disabling, uninstalling or
+updating the provider is blocked while storage remains open. Application shutdown may
 run plugin hooks before closing workspaces: each returned store must therefore
 own its connections independently of plugin hooks and remain usable until
 `close()` succeeds. There is no process-global connection pool in the host.
@@ -201,12 +148,7 @@ migration, not an automatic operation.
 Backup metadata records which agents were exported from plugins, so the
 restore dialog can warn before selecting SQLite for those agents.
 
-The built-in implementation remains the reference for these semantics.
-`tests/unit/plugins/test_session_storage.py` exercises a separately loaded
-provider with storage outside the workspace, including portable restoration
-and refusal to unload before a successful close. Existing conversation tests
-continue to cover the SQLite behavior. This fixture proves host routing and
-ownership, not that an independent PostgreSQL or other database implementation
-satisfies every transaction and recovery requirement. Such providers need their
-own backend-specific conformance and integration tests; there is no complete
-backend certification helper in this change.
+The built-in implementation remains the reference. The SQLite-backed fixture in
+`tests/unit/plugins/test_session_storage.py` verifies host routing and ownership;
+the independent JSON fixture above verifies the public SDK round trip. Neither
+certifies a production backend's transactions, concurrency or crash recovery.

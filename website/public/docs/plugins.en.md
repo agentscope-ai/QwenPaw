@@ -82,43 +82,20 @@ def register(ctx):
     )
 ```
 
-Call this from your plugin's `register` method. Set `session_storage.backend`
-to `<plugin-id>/database` in `agent.json`; `config_schema` on the spec declares
-accepted options. The context supplies the workspace path, copied options and
-recovery flags. Declare extension dependency requirements through `requires`.
-Factories run after admission and before plugin startup hooks. They must be
-synchronous and return an independently owned, thread-safe instance.
+Call this from your plugin's `register` method. Select the backend using
+[session storage configuration](./config#session-storage), which also describes
+restart, migration and SQLite Recall/restore requirements.
 
-Import `SessionStorage`, its reader/writer protocols, `SessionStorageError` and
-snapshot/page types from `qwenpaw.plugins.session_storage`. The contract covers
-turn atomicity, identity isolation, runtime revisions, steering, forks,
-deletion recovery, Recall and snapshots. On release, API version 1 fixes these operations;
-incompatible changes require another contract version, not silently adding
-required methods to version 1. Unknown versions are rejected before factory
-execution. The host-owned selection is not a provider-supplied attribute.
+Implement `SessionStorage` using public types from
+`qwenpaw.plugins.session_storage`. The factory must synchronously return an
+independently owned, thread-safe instance. Use `session_storage_identity` for
+identity keys and `open_sqlite_snapshot` for portable SQLite conversion.
 
-Use the public `session_storage_identity` helper for identity keys.
-`open_sqlite_snapshot(directory)` provides a context-managed SQLite snapshot
-adapter for isolated staging directories, so providers do not need private
-imports or copied schemas for portable encoding/decoding. It does not replace
-the provider's own transactions or snapshot consistency guarantees.
-
-Only workspace startup constructs a plugin backend. Secondary consumers borrow
-it without closing it; offline access does not open another plugin writer.
-Reload reuses the instance; provider replacement/unload is blocked until close
-succeeds. Application shutdown may dispose plugin hooks first, so connections
-must remain usable independently until the workspace closes them.
-
-Providers must currently supply a local SQLite Recall projection and portable
-SQLite checkpoint/workspace exports. A workspace archive restores into SQLite;
-it is not an external database restore. No PostgreSQL implementation or
-automatic cross-backend migration is included. The SQLite-backed integration
-fixture tests host routing and ownership, not independent database conformance.
-Provider authors must additionally test their own transactions, concurrency,
-crash recovery and snapshot conversion against the contract.
-
-See [configuration](./config#session-storage) and the
-[complete contract and implementation notes](https://github.com/agentscope-ai/QwenPaw/blob/main/src/qwenpaw/app/chats/README.md).
+Before implementing a provider, read the
+[complete contract and implementation notes](https://github.com/agentscope-ai/QwenPaw/blob/main/src/qwenpaw/app/chats/README.md)
+for API versioning, dependency admission, transaction/recovery semantics,
+lifecycle rules and the independent public-SDK example. Providers must test
+their own transactions, concurrency, crash recovery and snapshot conversion.
 
 ## Write a tool
 

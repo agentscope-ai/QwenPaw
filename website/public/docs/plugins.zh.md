@@ -69,34 +69,16 @@ def register(ctx):
     )
 ```
 
-从插件的 `register` 方法调用上述函数。在 `agent.json` 中将
-`session_storage.backend` 设为 `<插件 ID>/database`。通过 spec 的
-`config_schema` 声明选项；工厂 context 提供工作区路径、选项副本和恢复标志。
-使用扩展的 `requires` 声明依赖。工厂在依赖准入后、插件启动钩子之前执行，
-必须同步返回独立管理连接、支持多线程调用的实例。
+从插件的 `register` 方法调用上述函数。通过[会话存储配置](./config#会话存储)
+选择后端；该页面也说明重启、迁移，以及 SQLite Recall 和恢复要求。
 
-可从 `qwenpaw.plugins.session_storage` 导入 `SessionStorage`、读写协议、
-`SessionStorageError` 和快照/分页类型。契约覆盖 turn 原子提交、身份隔离、
-运行状态版本、steer、fork、删除恢复、Recall 和快照。正式发布后，API version 1 固定这些
-操作，不兼容修改须使用新版本，不能直接向 version 1 添加必需方法。
-不支持的版本在工厂执行前报错。selection 由宿主管理，不由提供者填写。
+使用 `qwenpaw.plugins.session_storage` 的公共类型实现 `SessionStorage`。
+工厂必须同步返回独立管理连接、支持多线程调用的实例。使用
+`session_storage_identity` 归一化身份键，使用 `open_sqlite_snapshot` 转换便携 SQLite 格式。
 
-身份键请使用公共函数 `session_storage_identity` 归一化。
-`open_sqlite_snapshot(directory)` 提供用于独立暂存目录的 SQLite 快照适配器，
-通过上下文管理器管理连接，方便编码和读取便携格式，无需导入内部模块或复制表结构。
-提供者仍须保证自身事务和源数据快照的一致性。
-
-只有工作区启动会构造插件后端。旁路消费者借用运行中的实例，不负责关闭，
-离线访问不会打开第二个写入实例。热重载复用实例，成功关闭前禁止替换或卸载
-提供者。应用退出时可能先清理插件钩子，因此连接必须保持独立可用，直到工作区关闭。
-
-当前插件须提供本地 SQLite Recall 投影，以及 SQLite 格式的 checkpoint 和
-工作区导出。工作区备份恢复后使用 SQLite，不会恢复外部数据库。本功能不包含
-PostgreSQL 实现或跨后端自动迁移。SQLite 集成样例只验证宿主路由和生命周期，
-不代表独立数据库的一致性已验证；作者还须验证自己的事务、并发、崩溃恢复和快照转换。
-
-参见[配置](./config#会话存储)及
-[完整契约与实现说明](https://github.com/agentscope-ai/QwenPaw/blob/main/src/qwenpaw/app/chats/README.md)。
+实现前请阅读[完整契约与实现说明](https://github.com/agentscope-ai/QwenPaw/blob/main/src/qwenpaw/app/chats/README.md)，
+其中集中说明 API 版本、依赖准入、事务与恢复语义、生命周期规则及独立公共 SDK 样例。
+提供者仍需验证自身的事务、并发、崩溃恢复和快照转换。
 
 ## 编写工具
 
