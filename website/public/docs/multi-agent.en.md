@@ -826,8 +826,10 @@ the precise reason. The list endpoint returns `state` only.
 
 **Ownership.** Each record stores the session, agent, user and channel
 that submitted it (`caller_*`) and the session/chat/agent it runs
-against (`target_*`). Only the submitting session can read, wait on, or
-cancel a task; anyone else gets 403 (existing but foreign) or 404.
+against (`target_*`). List, wait, and cancel require
+`caller_session_id`; detail and artifact requests also accept it as
+optional for compatibility. When `caller_session_id` is supplied, a
+foreign record gets 403 (existing but not owned) or 404.
 `parent_task_id` forms an ownership tree: when a tool inside a running
 task submits another background task, it attaches to the task that is
 actually executing it, so nested work stays in one caller scope.
@@ -835,29 +837,33 @@ Cancellation and timeout cascade along that tree.
 
 **Managing tasks from tools.**
 
-- `list_agent_tasks(state=None, parent_task_id=None, limit=20,
-  cursor=None)` lists the calling session's tasks, newest first, with
-  cursor pagination.
+- `list_agent_tasks()` lists the calling session's tasks, newest first,
+  with cursor pagination; it accepts `state`, `parent_task_id`, `limit`,
+  and `cursor`.
 - `wait_agent_tasks(task_ids, mode="all", timeout=30)` waits until all
   (or any) of the given tasks reach a terminal state, up to 60 seconds.
 - `cancel_agent_task(task_id, cascade="request_cancel")` cancels one
   task. Policies:
-  - `abandon` — stop waiting; the task keeps running.
+  - `abandon` — cancel only this task; its descendants keep running.
   - `request_cancel` (default) — cancel the task and its descendants.
   - `terminate` — cancel the task and its descendants, and wait for the
-    runner to exit.
+    runners to exit.
 
 `check_agent_task` still polls a single task and now returns the
 rehydrated result for tasks whose result spilled to an artifact.
 
-**HTTP.** The console API exposes `GET /api/console/chat/task` (owned,
-cursor-paginated list), `POST /api/console/chat/tasks/wait`,
-`GET /api/console/chat/task/{task_id}/events` (SSE state stream), and
-`GET /api/console/chat/task/{task_id}/artifact` for large results.
+**HTTP.** The console API exposes `GET /api/console/chat/tasks` (owned,
+cursor-paginated list), `GET /api/console/chat/task/{task_id}` (detail),
+`POST /api/console/chat/tasks/wait`,
+`GET /api/console/chat/task/{task_id}/events` (SSE state stream),
+`POST /api/console/chat/task/{task_id}/cancel` (with `cascade`), and
+`GET /api/console/chat/task/{task_id}/artifacts/{name}` for large
+results.
 
 **Large results.** A result above 32 KiB is written to
 `WORKING_DIR/task_artifacts/<task_id>/result.json`; the record keeps a
-short summary. The artifact is only served to the task owner.
+short summary. When `caller_session_id` is supplied, the artifact is
+only served to the task owner.
 
 **Completion notifications.** When a task reaches a terminal state and
 the submitting chat is idle, the chat is woken with a single

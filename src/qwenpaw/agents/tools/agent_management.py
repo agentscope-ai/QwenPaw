@@ -1372,8 +1372,10 @@ async def cancel_agent_task(
         task_id (`str`):
             The background task ID to cancel.
         cascade (`str`, optional):
-            ``abandon`` stops only this task; ``request_cancel`` (default)
-            also cancels all descendants.
+            ``abandon`` cancels only this task and leaves its
+            descendants running; ``request_cancel`` (default) also
+            cancels every descendant; ``terminate`` also waits for the
+            cancelled runners to exit.
 
     Returns:
         `ToolChunk`:

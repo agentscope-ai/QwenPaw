@@ -821,35 +821,39 @@ spawn_subagent(
 给出准确原因；列表接口只返回 `state`。
 
 **归属。** 每条记录保存提交方的会话、智能体、用户和通道（`caller_*`）
-以及实际执行的目标会话/聊天/智能体（`target_*`）。只有提交方会话能读取、
-等待或取消该任务，其他人得到 403（记录存在但不属于自己）或 404。
+以及实际执行的目标会话/聊天/智能体（`target_*`）。列表、等待和取消必须
+提供 `caller_session_id`；详情和附件请求为兼容性也允许省略它。提供
+`caller_session_id` 时，不属于自己的记录会得到 403（记录存在但非本人）
+或 404。
 `parent_task_id` 构成归属树：运行中的任务内部的工具再提交后台任务时，
 会自动挂到真正在执行它的任务上，嵌套任务因此保持在同一个调用方范围内。
 取消和超时都沿这棵树级联。
 
 **通过工具管理任务。**
 
-- `list_agent_tasks(state=None, parent_task_id=None, limit=20,
-  cursor=None)` 按最新在前列出调用方会话的任务，支持游标分页。
+- `list_agent_tasks()` 按最新在前列出调用方会话的任务，支持游标分页；
+  参数为 `state`、`parent_task_id`、`limit`、`cursor`。
 - `wait_agent_tasks(task_ids, mode="all", timeout=30)` 等待给定任务全部
   （或任意一个）进入终态，最长 60 秒。
 - `cancel_agent_task(task_id, cascade="request_cancel")` 取消一个任务，
   策略为：
-  - `abandon` —— 不再等待，任务继续运行。
+  - `abandon` —— 只取消该任务，其子孙任务继续运行。
   - `request_cancel`（默认）—— 取消任务及其所有子孙任务。
   - `terminate` —— 取消任务及其子孙任务，并等待执行器退出。
 
 `check_agent_task` 仍然用于查询单个任务；结果被转存为附件时，它会自动
 读取并返回完整结果。
 
-**HTTP。** 控制台 API 提供 `GET /api/console/chat/task`（按归属过滤、
-游标分页的列表）、`POST /api/console/chat/tasks/wait`、
-`GET /api/console/chat/task/{task_id}/events`（SSE 状态流）以及
-`GET /api/console/chat/task/{task_id}/artifact`（下载大结果）。
+**HTTP。** 控制台 API 提供 `GET /api/console/chat/tasks`（按归属过滤、
+游标分页的列表）、`GET /api/console/chat/task/{task_id}`（详情）、
+`POST /api/console/chat/tasks/wait`、
+`GET /api/console/chat/task/{task_id}/events`（SSE 状态流）、
+`POST /api/console/chat/task/{task_id}/cancel`（带 `cascade`）以及
+`GET /api/console/chat/task/{task_id}/artifacts/{name}`（下载大结果）。
 
 **大结果。** 超过 32 KiB 的结果写入
 `WORKING_DIR/task_artifacts/<task_id>/result.json`，记录中只保留简短摘要；
-附件只对任务所有者开放。
+提供 `caller_session_id` 时，附件只对任务所有者开放。
 
 **完成通知。** 任务进入终态且提交方聊天空闲时，会向该聊天注入一轮
 `<task-notification>` 消息，列出每个已完成任务的 id、标题、终态和结果

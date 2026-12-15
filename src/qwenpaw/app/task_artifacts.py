@@ -45,6 +45,30 @@ def artifact_dir(task_id: str) -> Path:
     return _ARTIFACTS_DIR / str(task_id)
 
 
+def _allowed_artifact_name(name: str) -> str:
+    """Return the canonical allowlisted artifact name."""
+    for allowed in _ALLOWED_ARTIFACTS:
+        if allowed == name:
+            return allowed
+    raise KeyError(name)
+
+
+def _existing_artifact_dir(task_id: str) -> Path:
+    """Return the existing artifact directory for one task.
+
+    The directory is matched among existing entries instead of joining
+    the caller-supplied id, so the path used for reads never contains
+    unchecked input.
+    """
+    if not _SAFE_TASK_ID.fullmatch(str(task_id)):
+        raise ValueError(f"invalid task id: {task_id!r}")
+    wanted = str(task_id)
+    for entry in _ARTIFACTS_DIR.iterdir():
+        if entry.name == wanted and entry.is_dir():
+            return entry
+    raise FileNotFoundError(f"artifact directory not found: {task_id!r}")
+
+
 async def prepare_result(
     task_id: str,
     result: Any,
@@ -81,10 +105,9 @@ async def read_artifact(task_id: str, name: str) -> bytes:
     Raises :class:`KeyError` for names outside the allowlist (including
     traversal attempts) and :class:`OSError` when the file is missing.
     """
-    if name not in _ALLOWED_ARTIFACTS:
-        raise KeyError(name)
-    base = artifact_dir(task_id)
-    path = (base / name).resolve()
+    safe_name = _allowed_artifact_name(name)
+    base = _existing_artifact_dir(task_id)
+    path = (base / safe_name).resolve()
     if not path.is_relative_to(base.resolve()):
         raise KeyError(name)
     return await run_sync_io(path.read_bytes)
