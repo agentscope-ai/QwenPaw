@@ -2,7 +2,11 @@ name: AI Code Review
 
 on:
   pull_request_target:
-    types: [opened, synchronize]
+    types: [opened, synchronize, reopened, closed]
+
+concurrency:
+  group: ai-code-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions: {}
 
@@ -10,12 +14,21 @@ jobs:
   # Maintainer must approve before AI review runs
   review-gate:
     name: AI Review Approval
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     environment: ai-review-approved
     permissions: {}
     steps:
       - run: |
           echo "Maintainer approved AI review for PR #${{ github.event.pull_request.number }}"
+
+  close-cleanup:
+    name: Cancel obsolete review on closure
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo "Closed PR; the concurrency group cancels its prior review."
 
   ai-review:
     name: QwenPaw AI Review
@@ -183,6 +196,10 @@ jobs:
               pull_number: prNumber,
             });
 
+            if (currentPull.data.state !== 'open') {
+              core.notice('Skipping AI review for a closed pull request');
+              return;
+            }
             if (currentPull.data.head.sha !== expectedHeadSha) {
               core.notice(
                 `Skipping stale AI review for ${expectedHeadSha}; ` +
