@@ -72,17 +72,18 @@ async def dispatch_console_chat(request: Request, gateway, model_resolver):
     if inputs.get("enable_clarification", True) is not True:
         raise HTTPException(422, "Clarification must be enabled")
     identity = identity_namespace(scope)
+    auth_headers = await gateway.user_headers(identity)
     try:
         capabilities = await gateway.json(
             "GET",
             "/api/v1/console/capabilities",
-            user_id=identity,
+            headers=auth_headers,
         )
     except HTTPException as exc:
         if exc.status_code == 404:
             raise HTTPException(
                 503,
-                "Update the Data Engine runtime to 0.3.3 or later",
+                "Install the 2.0.0 Data Engine runtime",
             ) from None
         raise
     if (
@@ -99,12 +100,12 @@ async def dispatch_console_chat(request: Request, gateway, model_resolver):
     ):
         raise HTTPException(
             503,
-            "Update the Data Engine runtime to 0.3.3 or later",
+            "Install the 2.0.0 Data Engine runtime",
         )
     inputs["runtime_models"] = await model_resolver(scope)
     return await gateway.json(
         "POST",
         "/api/v1/console/chat",
         body=inputs,
-        user_id=identity,
+        headers=auth_headers,
     )

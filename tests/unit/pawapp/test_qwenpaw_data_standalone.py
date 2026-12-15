@@ -45,6 +45,9 @@ def request(body=None, headers=(), query=b"", user="alice"):
 @pytest.mark.asyncio
 async def test_native_admission_passes_scoped_identity_and_private_bindings():
     gateway = SimpleNamespace(
+        user_headers=AsyncMock(
+            return_value={"Authorization": "Bearer scoped-test-token"},
+        ),
         json=AsyncMock(
             side_effect=[
                 {
@@ -78,8 +81,16 @@ async def test_native_admission_passes_scoped_identity_and_private_bindings():
         call.kwargs["body"]["runtime_models"]["analysis"]["api_key"]
         == "private"
     )
-    assert call.kwargs["user_id"] == standalone.identity_namespace(
-        standalone.DataScope(principal_id="alice", workspace_id="default"),
+    assert call.kwargs["headers"] == {
+        "Authorization": "Bearer scoped-test-token",
+    }
+    gateway.user_headers.assert_awaited_once_with(
+        standalone.identity_namespace(
+            standalone.DataScope(
+                principal_id="alice",
+                workspace_id="default",
+            ),
+        ),
     )
     assert "private" not in json.dumps(result)
 
@@ -127,6 +138,7 @@ async def test_conflicting_scope_claims_are_rejected(headers, query):
 @pytest.mark.asyncio
 async def test_old_engine_fails_before_resolving_credentials():
     gateway = SimpleNamespace(
+        user_headers=AsyncMock(return_value={}),
         json=AsyncMock(return_value={"scoped_sessions": True}),
     )
     resolver = AsyncMock()
@@ -193,6 +205,7 @@ async def test_stable_sdk_sidecar_environment_is_isolated_and_refreshed(
 @pytest.mark.parametrize("status", [401, 403, 404, 500])
 async def test_capability_errors_never_fall_back(status):
     gateway = SimpleNamespace(
+        user_headers=AsyncMock(return_value={}),
         json=AsyncMock(side_effect=HTTPException(status, "upstream")),
     )
     resolver = AsyncMock()

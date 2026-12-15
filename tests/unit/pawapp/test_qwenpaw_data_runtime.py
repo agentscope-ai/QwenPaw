@@ -50,20 +50,44 @@ def test_context_python_preserves_virtualenv_launcher_symlink(
     assert selected != launcher.resolve()
 
 
+def test_context_python_finds_runtime_in_qwenpaw_working_directory(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import qwenpaw.constant
+
+    runtime = _load_runtime_module()
+    runtime.PLUGIN_DIR = tmp_path / "installed-plugin"
+    monkeypatch.setattr(qwenpaw.constant, "WORKING_DIR", tmp_path)
+    monkeypatch.delenv("QWENPAW_DATA_CONTEXT_PYTHON", raising=False)
+    launcher = (
+        tmp_path
+        / "apps"
+        / "qwenpaw-data"
+        / ".venv-qwenpaw-data"
+        / "bin"
+        / "python"
+    )
+    launcher.parent.mkdir(parents=True)
+    launcher.touch()
+
+    assert runtime.context_python() == launcher.absolute()
+
+
 def test_runtime_packages_available_probes_service_entrypoints(
     monkeypatch,
 ) -> None:
     runtime = _load_runtime_module()
-    imported: list[str] = []
+    checked: list[str] = []
 
-    def import_module(name: str) -> object:
-        imported.append(name)
+    def find_spec(name: str) -> object:
+        checked.append(name)
         return object()
 
-    monkeypatch.setattr(runtime.importlib, "import_module", import_module)
+    monkeypatch.setattr(runtime, "find_spec", find_spec)
 
     assert runtime.runtime_packages_available()
-    assert imported == [
+    assert checked == [
         "context_manager.api.server",
         "qwenpaw_data.host.core.api.app",
     ]
@@ -74,12 +98,12 @@ def test_runtime_packages_unavailable_when_engine_entrypoint_is_missing(
 ) -> None:
     runtime = _load_runtime_module()
 
-    def import_module(name: str) -> object:
+    def find_spec(name: str) -> object | None:
         if name == "qwenpaw_data.host.core.api.app":
-            raise ImportError(name)
+            return None
         return object()
 
-    monkeypatch.setattr(runtime.importlib, "import_module", import_module)
+    monkeypatch.setattr(runtime, "find_spec", find_spec)
 
     assert not runtime.runtime_packages_available()
 
@@ -95,6 +119,29 @@ def test_skill_layers_return_only_category_directories(tmp_path: Path) -> None:
     (tmp_path / "empty").mkdir()
 
     assert runtime.skill_layers(tmp_path) == [analytics]
+
+
+def test_skills_are_discovered_in_selected_data_interpreter(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    runtime = _load_runtime_module()
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    python = tmp_path / "data-python"
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return type("Result", (), {"stdout": str(skills)})()
+
+    monkeypatch.delenv("QWENPAW_DATA_SKILLS_DIR", raising=False)
+    monkeypatch.setattr(runtime, "DEV_DIR", tmp_path / "no-dev")
+    monkeypatch.setattr(runtime, "context_python", lambda: python)
+    monkeypatch.setattr(runtime.subprocess, "run", run)
+
+    assert runtime.skills_root() == skills
+    assert calls[0][0] == str(python)
 
 
 def test_backend_entry_loads_with_plugin_loader_package_shape() -> None:

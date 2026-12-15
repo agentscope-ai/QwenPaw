@@ -102,6 +102,7 @@ services:
       sh -c "python /seed.py"
 
   qwenpaw:
+    profiles: ["app"]
     build:
       context: ../../..
       dockerfile: deploy/Dockerfile
@@ -111,6 +112,11 @@ services:
       QWENPAW_DATA_CONTEXT_MODE: external
       QWENPAW_DATA_CONTEXT_URL: http://context:8765
       QWENPAW_DATA_CONTEXT_TOKEN: ${QWENPAW_DATA_CONTEXT_TOKEN:-qwenpaw-data-demo-token}
+      QWENPAW_DATA_ENGINE_MODE: ${QWENPAW_DATA_ENGINE_MODE:-external}
+      QWENPAW_DATA_ENGINE_URL: ${QWENPAW_DATA_ENGINE_URL:-}
+      QWENPAW_DATA_ENGINE_TOKEN: ${QWENPAW_DATA_ENGINE_TOKEN:-}
+      QWENPAW_DATA_AUTH_URL: ${QWENPAW_DATA_AUTH_URL:-}
+      QWENPAW_DATA_SERVICE_SECRET: ${QWENPAW_DATA_SERVICE_SECRET:-}
     ports:
       - "127.0.0.1:${QWENPAW_PORT:-8088}:8088"
     depends_on:
