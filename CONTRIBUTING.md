@@ -84,6 +84,41 @@ docs(skills): document Skills Hub import
   ```
 - **Documentation:** Update docs and README when you add or change user-facing behavior. The docs live under `website/public/docs/`.
 
+#### Reproduce the CI pre-commit environment
+
+The `.[dev,test,full]` setup above includes the dependencies used for
+local development and `pytest`. The [Pre-commit workflow](.github/workflows/pre-commit.yml)
+runs on Ubuntu with Python 3.11 and installs `.[dev]` for its hook run.
+To match that job, create a separate virtual environment on Ubuntu
+(for example, in WSL on Windows). Use the same pip, certificate, and build-tool
+setup commands as the workflow before installing the project.
+
+```bash
+python3.11 -m venv .venv-precommit
+source .venv-precommit/bin/activate
+# Run the pip, certificate, and build-tool setup commands from the workflow here.
+python -m pip install -e ".[dev]"
+pre-commit run --all-files
+```
+
+If a hook fails in an unrelated file, rerun it on your branch's upstream base
+in a clean worktree. With the main repository configured as the `upstream`
+remote, create the worktree from your contribution branch:
+
+```bash
+git fetch upstream
+base=$(git merge-base HEAD upstream/main)
+git worktree add --detach ../qwenpaw-precommit-baseline "$base"
+```
+
+Set up a fresh environment in the baseline worktree using the same OS, Python
+version, and dependency profile as the failing run, then run
+`pre-commit run --all-files` there. If the same diagnostic appears on both
+checkouts, record the base commit, environment, and hook output, and retry the
+required pre-commit check on your branch in the CI environment above. If the
+failure also occurs in the CI environment, include the baseline result when
+asking the maintainers for help.
+
 ---
 
 ## Types of Contributions
