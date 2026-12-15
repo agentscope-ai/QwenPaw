@@ -3,6 +3,8 @@
 """Regression tests for the Docker application Python runtime."""
 
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -67,3 +69,47 @@ def test_staging_supports_linux_image_architectures(
         )
         == asset["browser_download_url"]
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Docker entrypoint needs POSIX sh")
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, "4"), ("", "4"), ("8", "8")],
+)
+def test_entrypoint_exports_arena_limit_before_initialization(
+    tmp_path: Path,
+    configured: str | None,
+    expected: str,
+) -> None:
+    """Initialization and its descendants inherit the default or override."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    result_file = tmp_path / "arena-limit"
+    qwenpaw = bin_dir / "qwenpaw"
+    qwenpaw.write_text(
+        "#!/bin/sh\n"
+        'printf "%s" "${MALLOC_ARENA_MAX-unset}" > "$ARENA_RESULT"\n'
+        "exit 37\n",
+        encoding="utf-8",
+    )
+    qwenpaw.chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.defpath}",
+        "QWENPAW_WORKING_DIR": str(tmp_path),
+        "ARENA_RESULT": str(result_file),
+    }
+    if configured is not None:
+        env["MALLOC_ARENA_MAX"] = configured
+
+    # Stop at init so the real entrypoint cannot start host services.
+    result = subprocess.run(
+        ["sh", str(REPO_ROOT / "deploy/entrypoint.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+
+    assert result.returncode == 37, result.stdout + result.stderr
+    assert result_file.read_text(encoding="utf-8") == expected

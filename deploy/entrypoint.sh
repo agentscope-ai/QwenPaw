@@ -3,6 +3,9 @@
 # Default port 8088; override at runtime with -e QWENPAW_PORT=3000.
 set -e
 
+# Limit glibc arena retention in the multithreaded app; allow runtime overrides.
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"
+
 # Build policy reaches the actual mounted working directory through C6 boot.
 # Persisted user choices and uninstall tombstones take precedence there.
 export QWENPAW_CHANNEL_PRESET="${QWENPAW_CHANNEL_PRESET:-light}"
