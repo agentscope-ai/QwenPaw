@@ -163,6 +163,7 @@ interface ExtendedSession extends IAgentScopeRuntimeWebUISession {
   lastFinishedAt?: string | null;
   /** Whether the backend is still generating a response for this session. */
   generating?: boolean;
+  runId?: string | null;
   /** Whether the chat is pinned to the top. */
   pinned?: boolean;
   /** Whether the chat is archived. */
@@ -2335,6 +2336,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       realId:
         listEntry?.realId ?? (backendId !== displayId ? backendId : undefined),
       generating,
+      runId: chatHistory.run_id,
       historyPage,
       contextState: chatHistory.context_state,
       parentChatId: listEntry?.parentChatId,

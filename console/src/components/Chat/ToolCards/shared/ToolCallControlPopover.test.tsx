@@ -598,3 +598,20 @@ describe("OffloadBanner timer cleanup", () => {
     clearSpy.mockRestore();
   });
 });
+
+it("ignores an offload response after leaving the call", async () => {
+  let complete!: () => void;
+  h.offload.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      complete = resolve;
+    }),
+  );
+  const { unmount } = setup();
+  fireEvent.click(byLabel("Move to background now"));
+  expect(h.offload).toHaveBeenCalledOnce();
+  unmount();
+  await act(async () => {
+    complete();
+  });
+  expect(h.registerBackgroundTask).not.toHaveBeenCalled();
+});

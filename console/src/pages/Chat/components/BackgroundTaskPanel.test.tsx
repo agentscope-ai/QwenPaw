@@ -59,7 +59,6 @@ function task(overrides: Partial<BackgroundTask> = {}): BackgroundTask {
     endTime: null,
     liveOutput: "progress",
     result: null,
-    hintVisible: false,
     ...overrides,
   };
 }

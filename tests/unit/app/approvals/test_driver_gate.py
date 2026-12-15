@@ -112,6 +112,21 @@ async def test_request_approval_allow_path_resolves_and_returns(
     assert svc._pending == {}
 
 
+async def test_stopping_delegated_tool_withdraws_only_its_approval(svc):
+    """The caller owns the approval, but the delegate can stop waiting."""
+    gate = QwenPawDriverApprovalGate()
+    ctx = _ctx(agent_id="delegate", root_agent_id="caller")
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        task = tasks.create_task(gate.request_approval(ctx))
+        while not (pending := await svc.get_pending_by_session("s1")):
+            await asyncio.sleep(0)
+        assert pending.owner_agent_id == "caller"
+        task.cancel()
+    assert task.cancelled()
+    assert await svc.get_request(pending.request_id) is None
+    assert pending.future.result() == ApprovalDecision.DENIED
+
+
 @pytest.mark.parametrize(
     ("target_kind", "target_name"),
     [("*", ""), ("tool", "run_shell")],

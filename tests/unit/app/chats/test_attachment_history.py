@@ -113,7 +113,7 @@ async def test_console_file_survives_agent_ingestion_and_disk_history(
         workspace=SimpleNamespace(
             agent_id="test-agent",
             sessions=SimpleNamespace(
-                get_status=AsyncMock(return_value="idle"),
+                active_run=lambda _: None,
             ),
         ),
     )

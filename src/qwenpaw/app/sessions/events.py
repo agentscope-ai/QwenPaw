@@ -4,7 +4,7 @@
 import asyncio
 
 from ..replay_persistence import replay_receipt
-from ..replay_snapshot import materialize_replay
+from ..replay_snapshot import ReplayPrefix, materialize_replay
 from ..replay_store import (
     RECONNECT_REQUIRED_SSE,
     REPLAY_UNAVAILABLE_SSE,
@@ -34,6 +34,45 @@ class Subscription(asyncio.Queue):
         event = super().get_nowait()
         self._text_size -= 4 * len(event or "")
         return event
+
+    def detach(self) -> None:
+        self.stream.queues.discard(self)
+
+    async def events(
+        self,
+        prefix: list[str] | ReplayPrefix | None = None,
+        recover_overflow=False,
+    ):
+        """Read one run's snapshot and live tail, even after handover."""
+        queue = self
+        try:
+            while True:
+                if prefix is not None:
+                    if isinstance(prefix, ReplayPrefix):
+                        async for item in prefix:
+                            yield item
+                    else:
+                        for item in prefix:
+                            yield item
+                    yield REPLAY_END_SSE
+                while (event := await queue.get()) is not None:
+                    if recover_overflow and event == RECONNECT_REQUIRED_SSE:
+                        (
+                            prefix,
+                            replacement,
+                        ) = await self.stream.attach_materialized()
+                        if prefix:
+                            queue.detach()
+                            queue = replacement
+                            break
+                        replacement.detach()
+                    yield event
+                else:
+                    return
+        except asyncio.CancelledError:
+            return
+        finally:
+            queue.detach()
 
     def resync(self, unavailable=False):
         while not self.empty():
@@ -97,7 +136,7 @@ class RunEventStream:
                 prefix = await asyncio.to_thread(materialize_replay, prefix)
             return prefix, queue
         except BaseException:
-            self.queues.discard(queue)
+            queue.detach()
             raise
 
     def _broadcast(self, event):
@@ -106,7 +145,7 @@ class RunEventStream:
                 queue.put_nowait(event)
             except asyncio.QueueFull:
                 queue.resync()
-                self.queues.discard(queue)
+                queue.detach()
 
     def publish(self, event):
         if self.replay is not None:

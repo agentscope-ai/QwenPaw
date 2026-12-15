@@ -201,6 +201,24 @@ export async function refreshHostInputs(
   return confirmed;
 }
 
+/** A lost response can leave an accepted message looking locally unsent. */
+export async function reconcileChatHistory(
+  chatId: string,
+  signal: AbortSignal,
+  agentId: string,
+  queueKey: string,
+) {
+  const chat = await request<ChatHistory>(
+    `/chats/${encodeURIComponent(chatId)}`,
+    { headers: { "X-Agent-Id": agentId }, signal },
+  );
+  if (!signal.aborted)
+    useMessageQueueStore
+      .getState()
+      .reconcileHistory(queueKey, agentId, chat.messages || []);
+  return chat;
+}
+
 /** Only an explicit backend idle state permits a subsequent queued turn. */
 export async function waitForChatIdle(
   chatId: string,
@@ -210,14 +228,13 @@ export async function waitForChatIdle(
 ): Promise<boolean> {
   while (!signal.aborted) {
     try {
-      const chat = await request<ChatHistory>(
-        `/chats/${encodeURIComponent(chatId)}`,
-        { headers: { "X-Agent-Id": agentId }, signal },
+      const chat = await reconcileChatHistory(
+        chatId,
+        signal,
+        agentId,
+        queueKey,
       );
       if (signal.aborted) return false;
-      useMessageQueueStore
-        .getState()
-        .reconcileHistory(queueKey, agentId, chat.messages || []);
       if (chat.status === "idle") return true;
       if (chat.status !== "running") {
         throw new Error("Unable to confirm chat status");
@@ -288,11 +305,9 @@ export async function resumeChatQueue(
   chatId: string | undefined,
   agentId: string,
   errorMessage: string,
+  visible = useMessageQueueStore.getState().getDispatchQueue(queueKey),
 ) {
   const store = useMessageQueueStore.getState();
-  const visible = new Set(
-    store.getDispatchQueue(queueKey).map((item) => item.id),
-  );
   store.loadFromStorage(queueKey);
   let items = store.getDispatchQueue(queueKey);
   let unconfirmed: QueueItem[] = [];
@@ -314,7 +329,10 @@ export async function resumeChatQueue(
     items = store.getDispatchQueue(queueKey);
   }
   // A peer may have appended work while this tab was taking the queue lock.
-  if (!items.length || items.some((item) => !visible.has(item.id))) return;
+  const remaining = new Set(items.map((item) => item.id));
+  const expected = visible.filter((item) => remaining.has(item.id));
+  if (!items.length || items.some((item, i) => item.id !== expected[i]?.id))
+    return;
   const paused = items.filter((item) => item.hostInput === "paused");
   if (
     !paused.length &&

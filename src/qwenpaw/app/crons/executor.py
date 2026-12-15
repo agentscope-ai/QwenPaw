@@ -371,7 +371,7 @@ class CronExecutor:
             try:
                 await run.wait()
             except asyncio.CancelledError:
-                run.stop(CancelReason.AGENT)
+                run.stop_work(CancelReason.AGENT)
                 await run_async_to_completion(run.wait())
                 raise
             if run.error is not None:

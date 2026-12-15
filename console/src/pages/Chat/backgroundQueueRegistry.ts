@@ -1,3 +1,5 @@
+import { useMessageQueueStore } from "../../stores/messageQueueStore";
+
 /** Active background senders indexed by queue key. */
 const activeSenders = new Map<string, AbortController>();
 
@@ -32,4 +34,10 @@ export function clearBackgroundAbortIfCurrent(
 
 export function hasBackgroundQueue(queueKey: string): boolean {
   return activeSenders.has(queueKey);
+}
+
+/** A deleted chat cannot retain local work that could recreate it. */
+export function discardChatQueue(chatId: string) {
+  stopBackgroundQueue(chatId);
+  useMessageQueueStore.getState().clear(chatId);
 }

@@ -465,9 +465,9 @@ async def test_control_restore_waits_for_active_agent(
 
     release_agent.set()
     await asyncio.wait_for(restore_finished.wait(), timeout=30)
-    async for _ in tracker.stream_from_queue(agent_queue, "running-agent"):
+    async for _ in agent_queue.events():
         pass
-    async for _ in tracker.stream_from_queue(restore_queue, "restore-command"):
+    async for _ in restore_queue.events():
         pass
 
     assert "**Restore complete**" in restore_result[0]

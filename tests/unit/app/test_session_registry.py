@@ -42,6 +42,7 @@ async def test_background_task_tracks_until_completion_and_detaches():
     start = Mock(side_effect=lambda: asyncio.create_task(release.wait()))
     task = registry.start_background_task("workflow:report", start)
     try:
+        assert (await registry.get_global_status())["last_run_at"] is not None
         assert await registry.snapshot_active_tasks() == {
             "workflow:report": task,
         }
@@ -100,7 +101,7 @@ async def test_has_active_tasks_excluding_uses_task_identity():
     )
 
     release.set()
-    async for _ in registry.stream_from_queue(queue, "tracked-producer"):
+    async for _ in queue.events():
         pass
 
 
@@ -116,13 +117,8 @@ async def test_streams_events_and_releases_finished_execution():
     assert run is not None
     queue = run.events.subscribe()
 
-    # Drain the two real events plus the SENTINEL terminator.
-    a = await asyncio.wait_for(queue.get(), timeout=1)
-    b = await asyncio.wait_for(queue.get(), timeout=1)
-    sentinel = await asyncio.wait_for(queue.get(), timeout=1)
-
-    assert [a, b] == events
-    assert sentinel is None
+    async with asyncio.timeout(2):
+        assert [item async for item in queue.events()] == events
 
     # After completion the registry cleans up the run.
     assert await registry.get_status("run-1") == "idle"
@@ -428,7 +424,7 @@ async def test_completion_callback_requires_successful_response(
             finished=callback,
         ),
     ).events.subscribe()
-    async for _ in registry.stream_from_queue(queue, "completion-test"):
+    async for _ in queue.events():
         pass
 
     assert callback.await_count == expected
@@ -459,7 +455,7 @@ async def test_terminal_result_distinguishes_execution_and_delivery_failure(
         "interrupted-test",
         RunRequest(None, stream, finished=callback),
     ).events.subscribe()
-    async for _ in registry.stream_from_queue(queue, "interrupted-test"):
+    async for _ in queue.events():
         pass
 
     assert callback.await_count == int(completed)
@@ -484,7 +480,7 @@ async def test_client_disconnect_waits_for_actual_background_completion():
         RunRequest(None, stream, finished=callback),
     ).events.subscribe()
     await asyncio.wait_for(started.wait(), timeout=1)
-    await registry.detach_subscriber("detached-completion", queue)
+    queue.detach()
     callback.assert_not_awaited()
     assert await registry.get_status("detached-completion") == "running"
 
@@ -550,53 +546,6 @@ async def test_producer_exception_emits_error_sse():
     assert sentinel is None
 
 
-@pytest.mark.asyncio
-async def test_detach_subscriber_is_idempotent():
-    registry = SessionRegistry()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def gated(_payload):
-        started.set()
-        await release.wait()
-        yield "data: done\n\n"
-
-    queue = registry.start_if_idle(
-        "run-detach",
-        RunRequest(None, gated),
-    ).events.subscribe()
-    try:
-        await asyncio.wait_for(started.wait(), timeout=1)
-        await registry.detach_subscriber("run-detach", queue)
-        await registry.detach_subscriber("run-detach", queue)
-        await registry.detach_subscriber("unknown", queue)
-    finally:
-        release.set()
-        assert await registry.wait_all_done(1)
-    assert queue.empty()
-
-
-@pytest.mark.asyncio
-async def test_stream_from_queue_yields_until_sentinel_and_detaches():
-    registry = SessionRegistry()
-    events = ["data: 1\n\n", "data: 2\n\n"]
-
-    queue = registry.start_if_idle(
-        "run-stream",
-        RunRequest(None, _make_stream(events)),
-    ).events.subscribe()
-
-    async with asyncio.timeout(2):
-        collected = [
-            item
-            async for item in registry.stream_from_queue(queue, "run-stream")
-        ]
-
-    assert collected == events
-    # After streaming, run is cleaned up, so detach should be a no-op.
-    assert await registry.get_status("run-stream") == "idle"
-
-
 async def test_cancel_subscriber_leaves_producer_and_detaches():
     registry = SessionRegistry()
     release = asyncio.Event()
@@ -607,7 +556,7 @@ async def test_cancel_subscriber_leaves_producer_and_detaches():
 
     run = registry.start_if_idle("chat", RunRequest(None, producer))
     queue = await registry.attach("chat")
-    reader = registry.stream_from_queue(queue, "chat")
+    reader = queue.events()
     try:
         assert await asyncio.wait_for(anext(reader), 1) == REPLAY_END_SSE
         pending_read = asyncio.create_task(anext(reader))
@@ -616,6 +565,7 @@ async def test_cancel_subscriber_leaves_producer_and_detaches():
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(pending_read, 1)
         assert queue not in run.events.queues
+        queue.detach()  # Releasing a disconnected reader is idempotent.
         assert not run.task.done()
     finally:
         release.set()
@@ -688,7 +638,7 @@ async def test_wait_all_done_times_out_when_task_runs():
         assert not await registry.wait_all_done(timeout=0)
     finally:
         release.set()
-        async for _ in registry.stream_from_queue(queue, "run-long"):
+        async for _ in queue.events():
             pass
 
 
@@ -717,9 +667,9 @@ async def test_snapshot_active_tasks_filters_by_owner():
         assert list(snapshot) == ["run-owner-a"]
     finally:
         release.set()
-        async for _ in registry.stream_from_queue(queue_a, "run-owner-a"):
+        async for _ in queue_a.events():
             pass
-        async for _ in registry.stream_from_queue(queue_b, "run-owner-b"):
+        async for _ in queue_b.events():
             pass
 
 
@@ -755,9 +705,9 @@ async def test_wait_tasks_done_ignores_runs_started_after_snapshot():
     assert await registry.get_status("run-new") == "running"
 
     release_new.set()
-    async for _ in registry.stream_from_queue(old_queue, "run-old"):
+    async for _ in old_queue.events():
         pass
-    async for _ in registry.stream_from_queue(new_queue, "run-new"):
+    async for _ in new_queue.events():
         pass
 
 

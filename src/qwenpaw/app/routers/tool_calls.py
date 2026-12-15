@@ -71,16 +71,22 @@ def _get_coordinator(request: Request) -> ToolCoordinator:
 
 
 def _get_entry(
-    coordinator: ToolCoordinator,
+    request: Request,
     tool_call_id: str,
     session_id: str,
     run_id: str | None,
-) -> ToolCallEntry:
+) -> tuple[ToolCoordinator, ToolCallEntry]:
     """Resolve the scoped call or return the API's not-found response."""
-    entry = coordinator.get(tool_call_id, run_id=run_id, session_id=session_id)
+    coordinator = _get_coordinator(request)
+    entry = coordinator.get(
+        tool_call_id,
+        run_id=run_id,
+        session_id=session_id,
+        agent_id=request.headers.get("X-Agent-Id"),
+    )
     if entry is None:
         raise HTTPException(404, "Tool call not found")
-    return entry
+    return coordinator, entry
 
 
 def _entry_to_info(
@@ -143,7 +149,10 @@ async def list_calls(
     request: Request,
 ) -> ListResponse:
     coordinator = _get_coordinator(request)
-    entries = coordinator.list_entries(session_id=session_id)
+    entries = coordinator.list_entries(
+        session_id=session_id,
+        agent_id=request.headers.get("X-Agent-Id"),
+    )
     items = [_entry_to_info(e, coordinator) for e in entries]
     return ListResponse(items=items, total=len(items))
 
@@ -155,8 +164,7 @@ async def get_call(
     request: Request,
     run_id: str | None = None,
 ) -> ToolCallInfo:
-    coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id, run_id)
+    coordinator, entry = _get_entry(request, tool_call_id, session_id, run_id)
     return _entry_to_info(entry, coordinator)
 
 
@@ -167,12 +175,12 @@ async def offload_call(
     request: Request,
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    coordinator = _get_coordinator(request)
-    _get_entry(coordinator, tool_call_id, session_id, run_id)
+    coordinator, entry = _get_entry(request, tool_call_id, session_id, run_id)
     ok = await coordinator.request_offload(
         tool_call_id,
         session_id=session_id,
-        run_id=run_id,
+        run_id=entry.ctx.run_id,
+        agent_id=entry.ctx.agent_id,
     )
     if not ok:
         raise HTTPException(
@@ -191,14 +199,14 @@ async def cancel_call(
     body: CancelRequest | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    coordinator = _get_coordinator(request)
-    _get_entry(coordinator, tool_call_id, session_id, run_id)
+    coordinator, entry = _get_entry(request, tool_call_id, session_id, run_id)
     force = body.force if body else False
     ok = await coordinator.cancel(
         tool_call_id,
         force=force,
         session_id=session_id,
-        run_id=run_id,
+        run_id=entry.ctx.run_id,
+        agent_id=entry.ctx.agent_id,
     )
     if not ok:
         raise HTTPException(409, "Cannot cancel")
@@ -216,8 +224,7 @@ async def extend_deadline(
     body: ExtendRequest,
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id, run_id)
+    coordinator, entry = _get_entry(request, tool_call_id, session_id, run_id)
 
     if body.target == "kill":
         ok = await coordinator.extend_kill_deadline(
@@ -225,7 +232,8 @@ async def extend_deadline(
             seconds=body.seconds,
             no_deadline=body.no_deadline,
             session_id=session_id,
-            run_id=run_id,
+            run_id=entry.ctx.run_id,
+            agent_id=entry.ctx.agent_id,
         )
     else:
         ok = await coordinator.extend_offload_deadline(
@@ -233,7 +241,8 @@ async def extend_deadline(
             seconds=body.seconds,
             no_deadline=body.no_deadline,
             session_id=session_id,
-            run_id=run_id,
+            run_id=entry.ctx.run_id,
+            agent_id=entry.ctx.agent_id,
         )
 
     if not ok:
@@ -256,8 +265,7 @@ async def get_output(
     request: Request,
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id, run_id)
+    _, entry = _get_entry(request, tool_call_id, session_id, run_id)
     content_blocks = []
     if entry.final_response and entry.final_response.content:
         for block in entry.final_response.content:
@@ -277,8 +285,7 @@ async def stream_output(
     request: Request,
     run_id: str | None = None,
 ) -> StreamingResponse:
-    coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id, run_id)
+    _, entry = _get_entry(request, tool_call_id, session_id, run_id)
 
     async def _generate():
         async for chunk in entry.stream.subscribe():

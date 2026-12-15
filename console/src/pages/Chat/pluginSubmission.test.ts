@@ -29,7 +29,6 @@ beforeEach(() => {
   useMessageQueueStore.setState({
     queues: {},
     runStates: {},
-    currentSendingId: null,
   });
   localStorage.clear();
 });

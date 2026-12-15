@@ -1447,6 +1447,7 @@ class QwenPawACPAgent(Agent):
         from ...app.approvals import get_approval_service
 
         svc = get_approval_service()
+        owner = await self._approval_owner_id()
         seen: set[str] = set()
         while True:
             pending_by_root = await svc.get_pending_by_root_session(
@@ -1454,7 +1455,9 @@ class QwenPawACPAgent(Agent):
             )
             pending_direct = await svc.get_all_pending_by_session(session_id)
             pending_by_id = {
-                p.request_id: p for p in [*pending_by_root, *pending_direct]
+                p.request_id: p
+                for p in [*pending_by_root, *pending_direct]
+                if p.owner_agent_id == owner
             }
 
             for pending in pending_by_id.values():
@@ -1712,13 +1715,18 @@ class QwenPawACPAgent(Agent):
                 exc_info=True,
             )
 
-    @staticmethod
-    async def _cancel_pending_approvals(session_id: str) -> None:
+    async def _approval_owner_id(self) -> str:
+        if self._workspace is not None:
+            return self._workspace.agent_id
+        return await run_sync_io(self._resolve_agent_id)
+
+    async def _cancel_pending_approvals(self, session_id: str) -> None:
         try:
             from ...app.approvals import get_approval_service
 
-            await get_approval_service().cancel_all_pending_by_root_session(
+            await get_approval_service().cancel_pending_for_owner(
                 session_id,
+                await self._approval_owner_id(),
             )
         except Exception:
             logger.debug(

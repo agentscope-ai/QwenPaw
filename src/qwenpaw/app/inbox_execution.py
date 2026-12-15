@@ -44,11 +44,18 @@ def _trace_block(kind, block):
         if isinstance(output, str):
             try:
                 parsed = json.loads(output)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 parsed = None
             output = (
                 parsed
+                # Envelope encodes a list only when the tool emitted media.
                 if isinstance(parsed, list)
+                and any(
+                    isinstance(part, dict)
+                    and part.get("type") in {"image", "video", "audio", "data"}
+                    and isinstance(part.get("source"), dict)
+                    for part in parsed
+                )
                 else [{"type": "text", "text": output}]
             )
         return {"type": "tool_result", **identity, "output": output}
@@ -60,9 +67,15 @@ class InboxExecutionTrace:
 
     def __init__(self) -> None:
         self.run_id: str | None = None
+        self.tool_activity = False
         self._events: dict[str, dict[str, Any]] = {}
 
-    def record(self, message: Message) -> None:
+    def record(self, message: Message, streaming: bool = False) -> None:
+        if message.type in _TOOL_CALLS or message.type in _TOOL_RESULTS:
+            self.tool_activity = True
+        # Request inputs and response snapshots can carry the default status.
+        if streaming and message.status == RunStatus.InProgress:
+            return
         if not message.content:
             return
         value = message.model_dump(mode="json", exclude_none=True)
@@ -107,11 +120,8 @@ async def stream_inbox_query(workspace, request, trace=None, scheduled=False):
                     for message in inputs:
                         trace.record(message)
                     inputs.clear()
-                    if (
-                        isinstance(event, Message)
-                        and event.status != RunStatus.InProgress
-                    ):
-                        trace.record(event)
+                    if isinstance(event, Message):
+                        trace.record(event, streaming=True)
                     elif isinstance(event, AgentResponse):
                         for message in event.output:
                             trace.record(message)

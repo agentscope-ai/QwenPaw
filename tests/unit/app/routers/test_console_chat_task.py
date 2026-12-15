@@ -89,9 +89,6 @@ def _install_hook(fork: _Fork, tmp_path: Path, body: str) -> None:
 
 
 class _ChatManager:
-    async def can_start_run(self, chat_id: str) -> bool:
-        return True
-
     async def get_chat(self, chat_id):
         return SimpleNamespace(id=chat_id, meta={})
 

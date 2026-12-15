@@ -1062,25 +1062,35 @@ async def test_native_batch_retries_preserve_fresh_content_and_reply_routes(
     rpc = AsyncMock()
     monkeypatch.setattr(channel.channel_process, "call", rpc)
 
-    def native(message, handle, text, actor="alice"):
-        return {
-            "session_id": "room",
-            "user_id": "group",
-            "sender_id": actor,
-            "acl_sender_id": actor,
-            "content_parts": [
-                ImageContent(image_url="photo")
-                if text is None
-                else TextContent(text=text),
-            ],
-            "meta": {
-                "debounce_key": "room",
-                "_sdk_message_ids": [message],
-                "_sdk_acl_sender_id": actor,
-                "is_group": True,
-                "response_handle": handle,
-            },
-        }
+    def native(message, handle, text, actor="alice", event_id=None):
+        from qwenpaw.channel_protocol.models import InboundEvent
+
+        content = (
+            ImageContent(image_url="photo")
+            if text is None
+            else TextContent(text=text)
+        )
+        return channel._normalize_event(
+            InboundEvent(
+                event_id=event_id or message,
+                channel_key=channel.channel,
+                instance_id="worker",
+                generation=1,
+                conversation={"type": "group", "id": "room", "thread_id": ""},
+                sender_id=actor,
+                acl_sender_id=actor,
+                sender_name=actor,
+                content_parts=(content.model_dump(),),
+                event_kind="message",
+                metadata={
+                    "debounce_key": "room",
+                    "session_id": "room",
+                    "user_id": "group",
+                    "message_id": message,
+                },
+                response_handle=handle,
+            ),
+        )
 
     try:
         await _process_batch(channel, [native("A", "active", "original")])
@@ -1095,6 +1105,10 @@ async def test_native_batch_retries_preserve_fresh_content_and_reply_routes(
         )
         release.set()
         assert await sessions.wait_all_done(2)
+        # An edit has a new event ID but the same platform message ID.
+        edit = native("A", "edit", "updated", event_id="A-edit")
+        await _process_batch(channel, [edit])
+        assert await sessions.wait_all_done(2)
         # A media-only event waits for a caption across queue drains.
         await _process_batch(channel, [native("A", "orphan-image", None)])
         await _process_batch(channel, [native("C", "photo", None)])
@@ -1108,6 +1122,7 @@ async def test_native_batch_retries_preserve_fresh_content_and_reply_routes(
     assert executed == [
         ([TextContent(text="original")], "active"),
         ([TextContent(text="new input")], "fresh"),
+        ([TextContent(text="updated")], "edit"),
         ([TextContent(text="same ID")], "peer"),
         (
             [ImageContent(image_url="photo"), TextContent(text="describe it")],
@@ -1119,6 +1134,35 @@ async def test_native_batch_retries_preserve_fresh_content_and_reply_routes(
         for call in rpc.await_args_list
         if call.args[0] == "channel.response.finish"
     ] == ["orphan", "orphan-image"]
+
+
+async def test_interrupt_joins_the_driver_even_without_run_notifications(
+    route_proxy,
+    monkeypatch,
+):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def finish(*args, **kwargs):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(route_proxy.channel_process, "call", finish)
+
+    async def send():
+        async with route_proxy._response_scope({"response_handle": "old"}):
+            pass
+
+    async with asyncio.timeout(2):
+        sender = asyncio.create_task(send())
+        try:
+            await entered.wait()
+            sender.cancel()
+            await asyncio.sleep(0)
+            assert not sender.done()
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await sender
 
 
 async def test_no_text_backlog_logs_routes_across_sessions(

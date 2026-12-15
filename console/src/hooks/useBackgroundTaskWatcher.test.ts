@@ -582,6 +582,11 @@ describe("hydrateBackgroundTasksForSession", () => {
         { status: "done", tool_call_id: "tc2", tool_name: "x" },
       ],
     });
+    const leaving = new AbortController();
+    const stale = hydrateBackgroundTasksForSession("s1", leaving.signal);
+    leaving.abort();
+    await stale;
+    expect(useBackgroundTasksStore.getState().tasks).toEqual([]);
     await hydrateBackgroundTasksForSession("s1");
     expect(useBackgroundTasksStore.getState().tasks).toMatchObject([
       { toolCallId: "tc1", startTime: Date.now() - 12500 },

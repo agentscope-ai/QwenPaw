@@ -216,8 +216,6 @@ async def test_subscription_boundary_excludes_future_db_completions(tmp_path):
 
 @pytest.mark.asyncio
 async def test_reconnect_restores_completed_fifo(tmp_path):
-    from qwenpaw.app.routers.console import _attach_reconnect
-
     store, recorder, _ = setup(tmp_path)
     sessions = SessionRegistry()
 
@@ -232,12 +230,11 @@ async def test_reconnect_restores_completed_fifo(tmp_path):
     try:
         sessions.start_if_idle("chat", RunRequest(None, stream))
         await sessions.wait_all_done(timeout=5)
-        prefix, queue = await _attach_reconnect(sessions, "chat")
-        events = [item async for item in prefix]
+        prefix, queue = await sessions.attach_materialized("chat")
+        events = [item async for item in queue.events(prefix)]
         output = json.loads(materialize_replay(events)[0][6:])["output"]
         assert len(output) == 9
         assert json.loads(events[-1][6:]) == {"type": "replay_end"}
-        assert await queue.get() is None
     finally:
         store.close()
 

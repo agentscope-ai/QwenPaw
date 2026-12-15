@@ -150,33 +150,6 @@ export function findQueueItemSessionId(
   )?.[0];
 }
 
-/**
- * Return the session that most recently received a queued item for an agent.
- *
- * Queue state is synchronized across tabs, so it is the authoritative host
- * signal when another tab is actively working in an agent session. Legacy
- * queue items without an agentId belong to the default agent.
- */
-export function getLatestQueuedSessionIdForAgent(
-  queues: Record<string, QueueItem[]>,
-  agentId: string,
-): string | undefined {
-  let latestSessionId: string | undefined;
-  let latestCreatedAt = Number.NEGATIVE_INFINITY;
-
-  for (const [sessionId, items] of Object.entries(queues)) {
-    if (isDraftQueueKey(sessionId)) continue;
-    for (const item of items) {
-      if ((item.agentId ?? "default") !== agentId) continue;
-      if (item.createdAt <= latestCreatedAt) continue;
-      latestCreatedAt = item.createdAt;
-      latestSessionId = sessionId;
-    }
-  }
-
-  return latestSessionId;
-}
-
 // ---------------------------------------------------------------------------
 // Storage helpers (localStorage; persists across browser close, sent items
 // removed eagerly via remove())
@@ -369,6 +342,15 @@ function publishQueue(
 ) {
   const persisted = writeQueueToStorage(sessionId, items, runState);
   broadcast({ type, sessionId, items, runState, persisted });
+}
+
+function recoveredRunState(
+  previous: QueueRunState,
+  items: QueueItem[],
+): QueueRunState {
+  return previous === "error" && !items.some((item) => item.status === "failed")
+    ? "idle"
+    : previous;
 }
 
 function commitQueueUpdate(
@@ -621,8 +603,6 @@ interface MessageQueueStore {
   queues: Record<string, QueueItem[]>;
   /** Per-session run state: sessionId -> QueueRunState (replaces global runState) */
   runStates: Record<string, QueueRunState>;
-  /** Currently sending item ID */
-  currentSendingId: string | null;
   /**
    * Marks the most recent migrate target. The Chat page uses this to skip
    * loadFromStorage right after a migration (the in-memory state is already
@@ -675,7 +655,11 @@ interface MessageQueueStore {
   ) => void;
   /** Get run state for a specific session (defaults to "idle"). */
   getRunState: (sessionId: string) => QueueRunState;
-  setCurrentSendingId: (id: string | null) => void;
+  claimLocalInput: (
+    sessionId: string,
+    id: string,
+    explicit?: boolean,
+  ) => QueueItem | undefined;
   consumeMigratedTo: () => string | null;
   /** Get queue for a session (read-only) */
   getQueue: (sessionId: string) => QueueItem[];
@@ -686,8 +670,6 @@ interface MessageQueueStore {
     agentId: string,
     messages: Array<{ role?: string; metadata?: unknown }>,
   ) => void;
-  /** Persist queue to localStorage */
-  persistToStorage: (sessionId: string) => void;
   /** Load queue from localStorage into memory */
   loadFromStorage: (sessionId: string) => void;
   /** Internal: apply a remote (cross-tab) update without re-broadcasting. */
@@ -703,7 +685,6 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
   handoffs: new Set(),
   queues: {},
   runStates: {},
-  currentSendingId: null,
   lastMigratedTo: null,
 
   enqueue: (sessionId, input, replaceDraft) => {
@@ -911,6 +892,36 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     });
   },
 
+  // Read the persisted order and pause state after waiting for the backend.
+  // A peer may have changed them before its notification reaches this tab.
+  claimLocalInput: (sessionId, id, explicit = false) => {
+    const state = get();
+    const { items, runState } = queueForMutation(sessionId, state);
+    const item = explicit
+      ? items.find((entry) => entry.id === id)
+      : items.find((entry) => entry.status !== "draft");
+    if (!item || item.id !== id || item.hostInput || item.status !== "pending")
+      return;
+    if (
+      !explicit &&
+      (runState === "paused" ||
+        runState === "error" ||
+        state.handoffs.has(sessionId))
+    )
+      return;
+    const sending = { ...item, status: "sending" as const };
+    set(
+      commitQueueUpdate(
+        state,
+        "setItemStatus",
+        sessionId,
+        items.map((entry) => (entry === item ? sending : entry)),
+        runState,
+      ),
+    );
+    return sending;
+  },
+
   setItemStatus: (
     sessionId: string,
     id: string,
@@ -954,12 +965,8 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     const nextItems = items.map((item) => (item.id === id ? updated : item));
     let runState = previousRunState;
     if (status === "failed") runState = "error";
-    else if (
-      status === "draft" &&
-      runState === "error" &&
-      !nextItems.some((item) => item.status === "failed")
-    )
-      runState = "idle";
+    else if (status === "draft")
+      runState = recoveredRunState(previousRunState, nextItems);
     set((state) =>
       commitQueueUpdate(state, "setItemStatus", sessionId, nextItems, runState),
     );
@@ -986,7 +993,17 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
         // Retain local file details and any newer receipt. Don't resurrect
         // a withdrawal or deletion that won the race with the snapshot.
         if (existing?.hostInput) ordered.push(existing);
-        else if (!existing && !known.has(key(row))) ordered.push(row);
+        else if (
+          existing?.status === "failed" ||
+          (existing?.status === "pending" && existing.retryCount)
+        ) {
+          ordered.push({
+            ...existing,
+            hostInput: row.hostInput,
+            status: "sending",
+            errorMessage: undefined,
+          });
+        } else if (!existing && !known.has(key(row))) ordered.push(row);
       }
 
       // Only replace host slots. Drafts and mixed-queue entries stay in place.
@@ -1005,7 +1022,7 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
         "setItemStatus",
         sessionId,
         restored,
-        paused ? "paused" : runState,
+        paused ? "paused" : recoveredRunState(runState, restored),
       );
     });
   },
@@ -1062,10 +1079,6 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     return get().runStates[sessionId] ?? "idle";
   },
 
-  setCurrentSendingId: (currentSendingId: string | null) => {
-    set({ currentSendingId });
-  },
-
   consumeMigratedTo: () => {
     const v = get().lastMigratedTo;
     if (v !== null) set({ lastMigratedTo: null });
@@ -1101,18 +1114,10 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
         !received.has(item.clientMessageId),
     );
     if (items.length === current.length) return;
-    const runState =
-      previous === "error" && !items.some((item) => item.status === "failed")
-        ? "idle"
-        : previous;
+    const runState = recoveredRunState(previous, items);
     set((state) =>
       commitQueueUpdate(state, "setItemStatus", sessionId, items, runState),
     );
-  },
-
-  persistToStorage: (sessionId: string) => {
-    const items = get().queues[sessionId] ?? [];
-    writeQueueToStorage(sessionId, items, get().runStates[sessionId] ?? "idle");
   },
 
   loadFromStorage: (sessionId: string) => {

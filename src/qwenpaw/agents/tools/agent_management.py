@@ -529,13 +529,13 @@ async def _stop_cancelled_agent_chat(
         else None
     )
     initiator = ctx.session_id if ctx is not None else None
-    if delegation is not None and delegation.run_id is None:
+    run_id = delegation.run_id if delegation else None
+    client_id = None
+    if delegation is not None and run_id is None:
         if delegation.claimed:
-            # The local admission callback observes cancel_reason before replying.
+            # Local admission observes cancel_reason before replying.
             return
-        target = {"expected_client_message_id": delegation.client_message_id}
-    else:
-        target = {"expected_run_id": delegation.run_id if delegation else None}
+        client_id = delegation.client_message_id
     try:
         stopped = await asyncio.shield(
             stop_agent_chat_async(
@@ -544,7 +544,8 @@ async def _stop_cancelled_agent_chat(
                 to_agent,
                 cancel_reason=cancel_reason,
                 initiator=initiator,
-                **target,
+                expected_run_id=run_id,
+                expected_client_message_id=client_id,
             ),
         )
     except Exception as exc:  # pylint: disable=broad-except
@@ -1538,6 +1539,7 @@ def _build_spawn_request_context(current_agent_id: str) -> dict[str, Any]:
             or ""
         ),
         "root_agent_id": current_agent_id,
+        "root_run_id": inherited.get("root_run_id"),
         "parent_session_id": get_current_session_id() or "",
         "user_id": inherited.get("user_id") or get_current_user_id() or "",
         "channel": inherited.get("channel") or get_current_channel() or "",

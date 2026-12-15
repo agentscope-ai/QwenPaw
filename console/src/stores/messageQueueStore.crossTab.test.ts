@@ -47,7 +47,6 @@ function resetStore() {
   useMessageQueueStore.setState({
     queues: {},
     runStates: {},
-    currentSendingId: null,
     lastMigratedTo: null,
   });
 }
@@ -541,41 +540,6 @@ describe("messageQueueStore pure helper edge cases", () => {
   afterEach(() => {
     resetStore();
     clearStorage();
-  });
-
-  it("keeps the first session when two queued items share a timestamp", async () => {
-    const { getLatestQueuedSessionIdForAgent } = await import(
-      "./messageQueueStore"
-    );
-    const tied = 1_700_000_000_000;
-
-    const latest = getLatestQueuedSessionIdForAgent(
-      {
-        "sess-a": [makeItem("a1", { agentId: "agent-x", createdAt: tied })],
-        "sess-b": [makeItem("b1", { agentId: "agent-x", createdAt: tied })],
-      },
-      "agent-x",
-    );
-
-    // Ties must not replace the incumbent: the comparison is "<=", so the
-    // earliest session seen keeps winning deterministically.
-    expect(latest).toBe("sess-a");
-  });
-
-  it("prefers the strictly newer item across sessions", async () => {
-    const { getLatestQueuedSessionIdForAgent } = await import(
-      "./messageQueueStore"
-    );
-
-    const latest = getLatestQueuedSessionIdForAgent(
-      {
-        "sess-old": [makeItem("o1", { agentId: "agent-y", createdAt: 10 })],
-        "sess-new": [makeItem("n1", { agentId: "agent-y", createdAt: 20 })],
-      },
-      "agent-y",
-    );
-
-    expect(latest).toBe("sess-new");
   });
 
   it("leaves the store untouched when migrating with an agent id that owns nothing", () => {

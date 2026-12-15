@@ -68,14 +68,17 @@ def console_workspace(workspace_mock):
     chat.id = "chat-1"
     chat.name = "New Chat"
     workspace_mock.chat_manager = MagicMock(name="ChatManager")
-    workspace_mock.chat_manager.can_start_run = AsyncMock(return_value=True)
     workspace_mock.chat_manager.get_or_create_chat = AsyncMock(
         return_value=chat,
     )
 
     workspace_mock.chat_manager.get_chat = AsyncMock(return_value=chat)
+    workspace_mock.chat_manager.get_chat_id_by_session = AsyncMock(
+        return_value=chat.id,
+    )
 
     # Real tracker with no active run: attach() returns None.
+    workspace_mock.transcript_store = None
     workspace_mock.sessions = SessionRegistry()
     workspace_mock._wait_execution_ready = AsyncMock()
     return workspace_mock
@@ -205,19 +208,19 @@ async def test_reconnect_with_active_run_replays_buffer_and_marker(
     )
     node_id = str(uuid4())
     run_id = f"{node_id}.{'a' * 64}.{'b' * 32}"
+    buffered = asyncio.Event()
     release = asyncio.Event()
 
     async def slow_stream(_payload):
         yield "data: first\n\n"
+        buffered.set()
         await release.wait()
 
     assert tracker.start_if_idle(
         "chat-1",
         RunRequest(None, slow_stream),
     )
-    # Let the producer buffer the first event before reconnecting.
-    for _ in range(10):
-        await asyncio.sleep(0)
+    await asyncio.wait_for(buffered.wait(), 2)
 
     request = Request(
         scope={
@@ -279,7 +282,28 @@ async def test_reconnect_with_active_run_replays_buffer_and_marker(
     assert completed == {"runs": [], "finished": [run_id]}
     acknowledged = await hub.sync_runs(node_id, [run_id])
     assert acknowledged == {"runs": [], "finished": []}
-    await client.aclose()
+    # The old snapshot may finish loading after the next question starts.
+    attach = tracker.attach_materialized
+    release.clear()
+
+    async def attach_during_handover(*args):
+        snapshot = await attach(*args)
+        assert tracker.start_if_idle("chat-1", RunRequest(None, slow_stream))
+        return snapshot
+
+    monkeypatch.setattr(tracker, "attach_materialized", attach_during_handover)
+    try:
+        replay = await post_console_chat(
+            {"reconnect": True, "session_id": "console:default"},
+            request,
+        )
+        async with asyncio.timeout(2):
+            assert [chunk async for chunk in replay.body_iterator] == received
+        assert (await hub.sync_runs(node_id, [])) == completed
+    finally:
+        release.set()
+        assert await tracker.wait_all_done(timeout=2)
+        await client.aclose()
 
 
 @pytest.mark.asyncio
@@ -290,11 +314,8 @@ async def test_reconnect_returns_one_materialized_replay_snapshot(
     query,
 ):
     """Chat can replace a replay prefix with one equivalent response."""
-    from starlette.requests import Request
-    from qwenpaw.app.routers.console import post_console_chat
-
     tracker = console_workspace.sessions
-    from qwenpaw.app.sessions.runtime import RunRequest
+    buffered = asyncio.Event()
 
     release = asyncio.Event()
     response_sse = (
@@ -315,12 +336,12 @@ async def test_reconnect_returns_one_materialized_replay_snapshot(
         yield response_sse
         yield message_sse
         yield content_sse
+        buffered.set()
         await release.wait()
 
     run = tracker.start_if_idle("chat-1", RunRequest(None, slow_stream))
     assert run is not None
-    for _ in range(10):
-        await asyncio.sleep(0)
+    await asyncio.wait_for(buffered.wait(), 2)
 
     request = Request(
         scope={

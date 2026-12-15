@@ -139,7 +139,7 @@ class DiscordDriver(SharedResponseDriver):
                 "type": "group" if meta["is_group"] else "dm",
                 "thread_id": meta.get("thread_id"),
             },
-            sender_id=value["sender_id"],
+            sender_id=value["acl_sender_id"],
             acl_sender_id=value["acl_sender_id"],
             sender_name=value["sender_id"],
             content_parts=tuple(value["content_parts"]),

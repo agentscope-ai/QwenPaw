@@ -18,7 +18,6 @@ from qwenpaw.runtime.session_input import (
     ExternalNotice,
     InputSource,
     SessionInput,
-    WaiterSignal,
 )
 from qwenpaw.schemas import AgentRequest, Event, Message, RunStatus
 
@@ -87,10 +86,6 @@ async def test_notice_starts_only_work_authorized_by_policy(notice_workspace):
     )
     notice = build_notice(chat.id, "42")
     assert (await workspace.deliver(notice)).reason == "unauthorized_source"
-    signal = notice.model_copy(
-        update={"payload": WaiterSignal(correlation_id="job", data="done")},
-    )
-    assert (await workspace.deliver(signal)).reason == "unsupported_waiter"
     assert not calls
 
     mandate = user_input(chat.id, "summarize build status").payload
@@ -704,11 +699,8 @@ async def test_backlog_overflow_detaches_reader_without_stopping_run():
         await release.wait()
         yield DONE
 
-    async def consume(queue, session_id):
-        async for event in sessions.stream_from_queue(
-            queue,
-            session_id,
-        ):
+    async def consume(queue):
+        async for event in queue.events():
             if "reconnect_required" in event:
                 saw_backlog.set()
 
@@ -719,7 +711,7 @@ async def test_backlog_overflow_detaches_reader_without_stopping_run():
         )
         try:
             await entered.wait()
-            reader = asyncio.create_task(consume(queue, receipt.session_id))
+            reader = asyncio.create_task(consume(queue))
             await saw_backlog.wait()
             await asyncio.wait_for(reader, 1)
             assert await sessions.get_status(receipt.session_id) == "running"

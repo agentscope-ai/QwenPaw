@@ -44,7 +44,7 @@ class _FakePending:
 class _FakeApprovalService:
     """Stand-in for ApprovalService.
 
-    ``wait_for_approval`` resolves APPROVED and stashes the chosen scope on
+    ``wait_for_owned_approval`` resolves APPROVED and stashes the chosen scope on
     the pending record — mirroring what ``resolve_request`` does for real.
     """
 
@@ -52,22 +52,14 @@ class _FakeApprovalService:
         self._scope = scope
         self._pending = _FakePending("fake-req-id")
 
-    async def cancel_stale_pending_for_tool_call(
-        self,
-        *_a,
-        **_kw,
-    ):  # noqa: ANN
-        return 0
-
     async def create_pending(self, **kwargs):  # noqa: ANN
         # Carry the display payload so we can assert on it too.
         self._pending.extra = kwargs.get("extra", {})
         return self._pending
 
-    async def wait_for_approval(
+    async def wait_for_owned_approval(
         self,
-        _request_id,
-        _timeout_seconds,
+        _pending,
     ):  # noqa: ANN
         self._pending.scope = self._scope
         return ApprovalDecision.APPROVED

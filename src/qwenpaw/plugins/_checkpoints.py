@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Trusted checkpoint scope and approval bridge; never exported to plugins."""
 
-import asyncio
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -112,7 +111,7 @@ async def snapshot(call: ToolContext, name: str) -> SnapshotResult:
 async def approve_restore(call, identity, preview):
     from ..app.approvals import get_approval_service
     from ..app.approvals.models import ApprovalRequestSummary
-    from ..app.approvals.service import ApprovalActor, ApprovalIdentityPolicy
+    from ..app.approvals.service import ApprovalIdentityPolicy
     from ..security.tool_guard.approval import ApprovalDecision
 
     approvals = get_approval_service()
@@ -147,20 +146,7 @@ async def approve_restore(call, identity, preview):
         timeout_seconds=120,
         identity_policy=ApprovalIdentityPolicy.EXACT_REQUESTER,
     )
-    try:
-        decision = await approvals.wait_for_approval(pending, 120)
-    except asyncio.CancelledError:
-        await approvals.cancel_request(
-            pending.request_id,
-            actor=ApprovalActor(
-                identity.session_id,
-                identity.session_id,
-                identity.user_id,
-                identity.channel,
-                identity.workspace_id,
-            ),
-        )
-        raise
+    decision = await approvals.wait_for_owned_approval(pending)
     if decision != ApprovalDecision.APPROVED:
         raise CheckpointError("Restore was not confirmed: " + decision.value)
 

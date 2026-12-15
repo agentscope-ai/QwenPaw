@@ -99,6 +99,11 @@ class WorkspaceSummary:
 
 @dataclass(frozen=True)
 class TaskSnapshot:
+    """Latest task at an app chat. `run_id` is the stable chat address.
+
+    `running` includes accepted work waiting for its turn in this session.
+    """
+
     run_id: str
     session_id: str
     workspace_id: str
@@ -214,6 +219,7 @@ class AppContext(ToolContext):
         self,
         request: ChatRequest | str,
     ) -> AsyncGenerator[ChatEvent, None]:
+        """Wait for this session's turn. Use a separate session for nested work."""
         return self._services.chat_stream(request)
 
     async def chat(self, request: ChatRequest | str) -> ChatReply:
@@ -249,19 +255,26 @@ class AppContext(ToolContext):
         return await self._services.history(session_id)
 
     async def start_task(self, request: ChatRequest | str) -> TaskSnapshot:
+        """Accept one outstanding task per chat, returning it on repeated starts.
+
+        Use another session if the current reply needs to wait for the result.
+        """
         return await self._services.start_task(request)
 
     async def task(self, run_id: str) -> TaskSnapshot:
         return await self._services.task(run_id)
 
     def task_stream(self, run_id: str) -> AsyncGenerator[TaskSnapshot, None]:
-        """
-        Current status and changes until terminal; disconnect leaves the run
-        alive.
+        """Observe the task selected at first read until it ends.
+
+        Disconnecting leaves the task alive. Later starts require a new stream.
+        Finish or close a foreground stream in the same session before
+        waiting for completion. Use task() to read progress without waiting.
         """
         return self._services.task_stream(run_id)
 
     async def cancel_task(self, run_id: str, *, timeout=5.0) -> CancelResult:
+        """Stop the outstanding task at this app chat address."""
         return await self._services.cancel_task(run_id, timeout)
 
     async def approvals(self, session_id: str) -> tuple[ApprovalSnapshot, ...]:
