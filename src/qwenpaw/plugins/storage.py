@@ -200,7 +200,7 @@ def _restore_preview_url(source: str, preview: str) -> str:
     # Match the media root too. Both the old mount and the file's own
     # directories can contain the preview route. Older SDKs used a raw root.
     mount, marker, relative = preview.partition(
-        _preview_prefix(root, "") + "/"
+        _preview_prefix(root, "") + "/",
     )
     if not marker:
         mount, marker, relative = preview.partition(
@@ -232,7 +232,8 @@ class MediaStore:  # pylint: disable=protected-access
     ) -> MediaStore:
         # Isolated channel workers receive the host mount in their launch packet.
         return cls(
-            storage, _preview_prefix(storage._comparison_root, base_path)
+            storage,
+            _preview_prefix(storage._comparison_root, base_path),
         )
 
     async def awrite(
