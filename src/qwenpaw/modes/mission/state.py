@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 import time
 from pathlib import Path
@@ -135,6 +136,17 @@ async def detect_git_context(project_dir: Path) -> dict[str, Any]:
     return ctx
 
 
+def _literal_gitignore_pattern(pattern: str) -> str:
+    """Escape *pattern* so gitignore matches it character for character.
+
+    ``.git/info/exclude`` shares gitignore syntax: ``[lang]`` is a character
+    class, a leading ``#`` starts a comment and a leading ``!`` negates the
+    pattern, so a project directory named ``[lang]``, ``#docs`` or
+    ``!notes`` would otherwise silently stop matching its own Mission state.
+    """
+    return re.sub(r"([\\!#[\]*?])", r"\\\1", pattern)
+
+
 def ensure_mission_git_exclude(
     project_dir: Path,
     git_context: dict[str, Any],
@@ -153,7 +165,9 @@ def ensure_mission_git_exclude(
             if relative_project.parts
             else Path(".qwenpaw")
         )
-        pattern = f"{relative_state.as_posix().rstrip('/')}/"
+        pattern = _literal_gitignore_pattern(
+            f"{relative_state.as_posix().rstrip('/')}/",
+        )
         exclude_path = repo_root / ".git" / "info" / "exclude"
         exclude_path.parent.mkdir(parents=True, exist_ok=True)
         existing = (
