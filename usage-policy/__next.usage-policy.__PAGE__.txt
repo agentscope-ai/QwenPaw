@@ -1,0 +1,127 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+12:"/_next/static/chunks/23f17nj0x2vqw.js"
+13:"/_next/static/chunks/36ujtm9u_vaa3.js"
+14:I[91222,["$2","$3","$4","$5","$12","$13"],"default"]
+1a:"ViewportBoundary"
+1b:I[93287,["$2","$3","$4","$5"],"$1a"]
+1c:"MetadataBoundary"
+1d:I[93287,["$2","$3","$4","$5"],"$1c"]
+1e:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+15:T14d7,# Usage Policy
+
+Last updated: August 26, 2026
+
+This Usage Policy applies to all users of our AI products and services. We are committed to encouraging innovation and creativity while ensuring safety, transparency, and responsible use. By using our AI products and services, you agree to adhere to this Policy. This includes non-commercial use as well as commercial use of our platforms, APIs, and open-source models.
+
+If we believe that you violate our policies, we may contact you to conduct a detailed review and ask for corrective action. In cases of repeated or serious violations, we may stop you from using our AI products and services. We also continuously improve model safety by training them to refuse harmful instructions and constantly updating security measures to reduce the tendency to produce harmful content.
+
+## 1. Universal Usage Standards
+
+### 1.1 Legal Compliance and Ethical Use
+
+- **Comply with the Applicable Laws:** Do not use our services to engage in or facilitate illegal activities, including but not limited to:
+  - **Harm to Minors:** Creating, distributing, or promoting child sexual abuse material (CSAM) or content that exploits or harms minors.
+  - **Privacy Violations:** Compromising others’ privacy, including unauthorized data collection, surveillance, or biometric identification (e.g., facial recognition) without explicit consent. Uploading content containing personal data of minors without explicit consent from a legal guardian is prohibited.
+  - **Harmful Content:** Promoting violence, terrorism, hateful behavior, self-harm, or graphic violence.
+  - **Fraud and Misrepresentation:** Engaging in fraudulent activities, impersonation, or spreading disinformation/misinformation.
+  - **Exploitation:** Facilitating human trafficking, labor exploitation, or abusive practices.
+  - **Emotion Inference Restrictions:** Inferring the emotions of a natural person in the areas of workplace and education institutions, unless such use is permitted by applicable laws and regulations.
+- **Respect Rights:** Do not infringe on the intellectual property, data privacy, or other rights of individuals or organizations.
+
+### 1.2 Safety and Wellbeing
+
+- **No Harm to Self or Others:** Do not use our services to promote suicide, self-harm, physical harm, or destruction of property.
+- **No Discrimination:** Avoid content that discriminates based on race, ethnicity, religion, gender, sexual orientation, or other protected attributes.
+
+## 2. High-Risk Use Case Requirements
+
+### 2.1 Restricted Domains
+
+- **Healthcare:** Do not use our services for medical diagnosis, treatment recommendations, or patient care without professional oversight by licensed professionals.
+- **Legal and Financial Advice:** Avoid providing tailored legal, tax, financial, or insurance advice without review by qualified professionals.
+- **Critical Infrastructure:** Do not use our services to interfere with critical systems (e.g., power grids, healthcare databases, voting machines).
+- **Law Enforcement:** Avoid using our services for official law enforcement, predictive policing, or surveillance unless explicitly permitted.
+
+### 2.2 Human-in-the-Loop
+
+- For high-risk decisions (e.g., healthcare, legal, financial), a qualified human professional must review AI outputs before finalizing or disseminating them.
+
+## 3. Prohibited Content and Activities
+
+### 3.1 Illegal or Harmful Content
+
+- **Weapons and Drugs:** Do not create, distribute, or promote illegal substances, weapons, or harmful materials.
+- **Sexual Exploitation:** Avoid generating sexually explicit content, non-consensual nudity, or content that sexualizes minors.
+- **Extreme Violence:** Do not depict or encourage extreme gore, animal cruelty, or real acts of violence.
+
+### 3.2 Misleading or Deceptive Practices
+
+- **Disinformation:** Do not generate or spread false information, conspiracy theories, or content intended to mislead or manipulate.
+- **Academic Dishonesty:** Do not use our services to engage in plagiarism, academic dishonesty, including but not limited to ghostwriting, cheating on exams, data fabrication, or cheating in educational settings.
+
+### 3.3 Platform Abuse
+
+- **Account Misuse:** Do not create multiple accounts to evade restrictions, engage in spam, or coordinate malicious activities.
+- **Jailbreaking:** Avoid attempts to bypass AI safeguards or restrictions, including but not limited to reverse engineering, malicious prompt injection, model scraping.
+
+## 4. Special Protections for Minors
+
+- **Age Restrictions:** Users must be 18+ or have parental consent.
+- **Minors’ Safety:** Do not target minors with inappropriate content or use our services to groom or exploit them.
+
+## 5. Enforcement and Reporting
+
+- We use automated systems, human review, and user reports to enforce these policies.
+- Violations may result in warnings, content removal, account restrictions, or legal action.
+- If you encounter content that you believe violates any of our policies, please report it immediately via the contact channel disclosed in the service terms or interface.
+
+## 6. Updates to This Policy
+
+- We may update this Policy from time to time, and any changes will be reflected here. We encourage you to review this Policy periodically. Your use of our Services constitutes consent to the policies contained herein.
+11:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[["$","$L14",null,{"content":"$15"}],["$L16","$L17"],"$L18"]}],"p":"$@19","v":null,"s":"$d"}}]]
+e:[["children",{"s":"usage-policy","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L1b",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L1d",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$1e",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Usage Policy | QwenPaw"}],["$","meta","1",{"name":"description","content":"QwenPaw usage policy and terms."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/usage-policy/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/usage-policy/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/usage-policy/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"Usage Policy | QwenPaw"}],["$","meta","10",{"property":"og:description","content":"QwenPaw usage policy and terms."}],["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/usage-policy/"}],["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}],["$","meta","13",{"property":"og:locale","content":"en_US"}],["$","meta","14",{"property":"og:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}],"$L1f","$L20","$L21","$L22","$L23","$L24","$L25","$L26","$L27","$L28","$L29","$L2a","$L2b","$L2c"]}]}],null]}],null]}],"p":"$@2d","v":null,"s":"$d"}},"a":"$@2e","u":"$@2f","b":"O41qzXVnzekUEUANFz7pA"}
+30:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+32:I[2639,["$2","$3","$4","$5"],"IconMark"]
+16:["$","script","script-0",{"src":"/_next/static/chunks/23f17nj0x2vqw.js","async":true}]
+17:["$","script","script-1",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+18:["$","$L30",null,{"children":["$","$1e",null,{"name":"Next.MetadataOutlet","children":"$@31"}]}]
+1f:["$","meta","15",{"property":"og:image:width","content":"804"}]
+20:["$","meta","16",{"property":"og:image:height","content":"804"}]
+21:["$","meta","17",{"property":"og:image:alt","content":"Usage Policy"}]
+22:["$","meta","18",{"property":"og:locale:alternate","content":"zh_CN"}]
+23:["$","meta","19",{"property":"og:type","content":"website"}]
+24:["$","meta","20",{"name":"twitter:card","content":"summary_large_image"}]
+25:["$","meta","21",{"name":"twitter:title","content":"Usage Policy | QwenPaw"}]
+26:["$","meta","22",{"name":"twitter:description","content":"QwenPaw usage policy and terms."}]
+27:["$","meta","23",{"name":"twitter:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+28:["$","meta","24",{"name":"twitter:image:alt","content":"Usage Policy"}]
+29:["$","meta","25",{"name":"twitter:image:width","content":"804"}]
+2a:["$","meta","26",{"name":"twitter:image:height","content":"804"}]
+2b:["$","link","27",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+2c:["$","$L32","28",{}]
+d:300
+31:null
+2f:true
+d:C
+2e:0
+f:"$undefined"
+c:"$undefined"
+2d:"$undefined"
+19:"$undefined"

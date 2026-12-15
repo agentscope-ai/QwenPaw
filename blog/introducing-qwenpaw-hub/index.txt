@@ -1,0 +1,150 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+11:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+12:"$Sreact.suspense"
+14:"ViewportBoundary"
+15:I[93287,["$2","$3","$4","$5"],"$14"]
+17:"MetadataBoundary"
+18:I[93287,["$2","$3","$4","$5"],"$17"]
+1a:I[33234,["$2","$3","$4","$5"],"default",1]
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+f:[["children",{"s":"__PAGE__","h":512,"d":{"r":["$","$1","c",{"children":["$L10",[["$","script","script-0",{"src":"/_next/static/chunks/19lfi5b54m1v7.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/_next/static/chunks/3f1iwt2dixjv6.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/_next/static/chunks/2q7-6se3gi3zs.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true,"nonce":"$undefined"}],["$","script","script-5",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true,"nonce":"$undefined"}]],["$","$L11",null,{"children":["$","$12",null,{"name":"Next.MetadataOutlet","children":"$@13"}]}]]}],"p":false,"v":null}}]]
+e:[["children",{"s":{"n":"slug","t":"d","k":"introducing-qwenpaw-hub","s":[]},"h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$d"},"c":"$Qf"}]]
+c:[["children",{"s":"blog","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$d"},"c":"$Qe"}]]
+0:{"P":null,"c":["","blog","introducing-qwenpaw-hub",""],"q":"","i":false,"t":{"t":{"s":"","h":528,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}],["$","$Lb",null,{}]]}]]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L15",null,{"children":"$L16"}],["$","$L18",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$12",null,{"name":"Next.Metadata","children":"$L19"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$1a",[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","l":"$undefined","p":"$undefined","d":"$undefined","b":"O41qzXVnzekUEUANFz7pA"}
+1b:"/_next/static/chunks/19lfi5b54m1v7.js"
+1c:"/_next/static/chunks/3c4rvh37oxpn9.js"
+1d:"/_next/static/chunks/3f1iwt2dixjv6.js"
+1e:"/_next/static/chunks/2q7-6se3gi3zs.js"
+1f:"/_next/static/chunks/36ujtm9u_vaa3.js"
+20:"/_next/static/chunks/29r5m_bpc9u56.js"
+21:I[82254,["$2","$3","$4","$5","$1b","$1c","$1d","$1e","$1f","$20"],"default"]
+d:C
+22:T1c17,Starting with QwenPaw 2.2.0, non-desktop installations include QwenPaw Hub. It lets you run QwenPaw for a team on infrastructure you control.
+
+Team members visit one address and sign in with separate accounts. Each person gets their own QwenPaw, with separate workspaces, settings, credentials, and conversations. Administrators manage users and runtimes from one place.
+
+Nothing changes for personal use. The desktop edition remains the single-user App and does not include Hub. Hub is intended for multi-user server deployments.
+
+Hub 2.2.0 is still an early release. It is intended for companies, labs, and internal teams whose members trust one another, not for running a public multi-tenant service for unknown users.
+
+![QwenPaw Hub sign-in page and admin-center overview](https://img.alicdn.com/imgextra/i3/O1CN01pmq9btaadNF6mRvU_!!6000000004218-2-tps-3340-1772.png)
+
+## A personal QwenPaw for every team member
+
+Without Hub, offering QwenPaw to a team usually means operating separate instances by hand. Accounts, ports, data directories, and processes all need individual attention, and the work grows with the team.
+
+Hub brings those pieces behind one entry point:
+
+- members sign in with their own accounts;
+- each member lands in their own QwenPaw Console;
+- files, model settings, and integration credentials stay with that user;
+- users do not need to know about internal ports, containers, or host paths.
+
+For team members, it still feels like QwenPaw. They open a team URL instead of installing and maintaining a service themselves.
+
+## How Hub is structured
+
+Hub consists of a control plane and a set of personal runtimes:
+
+```mermaid
+flowchart LR
+    Browser[Browser] --> Hub[Hub control plane]
+    Hub --> Auth[Accounts and access]
+    Hub --> Lifecycle[Runtime lifecycle]
+    Hub --> Proxy[HTTP / WebSocket routing]
+    Lifecycle --> R1[User A QwenPaw]
+    Lifecycle --> R2[User B QwenPaw]
+    Proxy --> R1
+    Proxy --> R2
+    R1 --> D1[User A data]
+    R2 --> D2[User B data]
+```
+
+The control plane does not run Agent tasks on a user's behalf. It authenticates the user, resolves the runtime that owns the request, manages that runtime's lifecycle, and forwards HTTP and WebSocket traffic to it. Model calls, tool execution, conversations, and workspace operations remain inside the user's QwenPaw.
+
+A request follows four main steps:
+
+1. Hub verifies the user's session.
+2. It resolves the account's default runtime, creating its record on first use.
+3. Hub makes sure the runtime is available and, when its start policy allows, starts it with the administrator's Local or Docker configuration.
+4. Once ready, Hub proxies Console APIs and streaming connections to that runtime.
+
+The account, authorization, and routing model is the same for Local processes and Docker containers. Administrators can change the runtime policy without changing how users reach their QwenPaw.
+
+## One place to manage runtimes
+
+Administrators can create accounts, see who owns each runtime, and stop, restart, or disable a runtime when needed. There is no need to infer ownership from a server process list.
+
+Hub supports two runtime backends:
+
+- **Local** uses the QwenPaw and Python environment installed on the host and is the shortest path to a working deployment.
+- **Docker** runs one container per user and lets administrators standardize the image and limit CPU, memory, and process count.
+
+Backend, image, and resource policy are administrative settings. Regular users do not make infrastructure choices. Docker can currently apply one CPU, memory, and process-limit policy to all containers, but Hub does not yet support different quotas per user, resource-usage accounting, multi-node scheduling, or autoscaling.
+
+![Runtime backend, image, and resource policy](https://img.alicdn.com/imgextra/i3/O1CN01IJbgQoGjpaL6lBso_!!6000000000707-2-tps-3330-1784.png)
+
+## Control data and user data stay separate
+
+The control database stores accounts, system settings, runtime records, and administrative actions. The credential vault stores system keys and each user's model and integration credentials. Every runtime also has separate workspace, private configuration, backup, and log directories.
+
+With Docker, these user directories remain on the host and are mounted into the corresponding container. The container is not the only copy of user data.
+
+Stopping, restarting, rebuilding a container, or changing backends therefore preserves user data. Administrators can back up the database, credential vault, and runtime directories as one consistent set.
+
+The operator still controls the server and its backups. Team members should only use a Hub run by themselves or an organization they trust; Hub is not a cloud service operated by the QwenPaw team.
+
+## Built for a team-facing entry point
+
+Hub can sit behind an existing HTTPS reverse proxy for a trusted team. It includes account management, a self-registration switch, separate login and registration limits, IP blocking, and an administrative audit trail.
+
+For OpenRouter, MCP, and other browser-based authorization flows, Hub creates callbacks from its public URL and routes the result to the correct user's QwenPaw.
+
+For an internal team, disable self-registration and let administrators create accounts. HTTPS, rate limits, and IP blocking protect the sign-in entry point, but they do not strengthen isolation between user runtimes and do not turn the current release into a public service for unknown users.
+
+## The isolation boundary
+
+Hub separates user data, credentials, and runtime processes, but it does not give every user a dedicated virtual machine. Local currently uses Linux Bubblewrap, macOS Seatbelt, or Windows AppContainer plus a Job Object. Docker creates a separate container for each user.
+
+Local runtimes share the host kernel. Docker runtimes share the Linux kernel used by the Docker Engine. These mechanisms fit self-hosted collaboration within a trusted team, but they are not a strong multi-tenant boundary for unknown users. Mutually untrusted users, high-risk code, or stricter compliance requirements call for virtual machines, microVMs, dedicated nodes, or another stronger infrastructure boundary.
+
+## An early foundation
+
+Version 2.2.0 starts with account management, personal runtimes, request routing, and basic container limits so trusted teams can begin using Hub. Per-user quotas, resource-usage accounting, Kubernetes support, multi-node scheduling, autoscaling, and stronger tenant isolation remain future directions.
+
+Stay tuned, or read the [contribution guide](/docs/contributing) and help design and build these capabilities directly.
+
+## Get started
+
+QwenPaw Hub is available in non-desktop installations starting with version 2.2.0. Install or upgrade the Python package with the Hub dependencies:
+
+```bash
+pip install -U "qwenpaw[hub]"
+```
+
+Start it on the loopback interface:
+
+```bash
+qwenpaw hub --host 127.0.0.1 --port 8000
+```
+
+The first registered account becomes the administrator. After initialization, choose Local or Docker, create team accounts, and place Hub behind an HTTPS reverse proxy.
+
+See the [QwenPaw Hub documentation](/docs/hub) for the complete deployment guide.10:[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"[{\"@context\":\"https://schema.org\",\"@type\":\"BlogPosting\",\"headline\":\"QwenPaw Hub: Run QwenPaw for Your Team on Your Own Server\",\"description\":\"QwenPaw 2.2.0 introduces Hub, a self-hosted entry point that gives every team member their own QwenPaw.\",\"datePublished\":\"2026-08-19\",\"dateModified\":\"2026-08-19\",\"author\":{\"@type\":\"Organization\",\"name\":\"QwenPaw Team\"},\"publisher\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"mainEntityOfPage\":{\"@type\":\"WebPage\",\"@id\":\"https://qwenpaw.agentscope.io/blog/introducing-qwenpaw-hub/\"}},{\"@context\":\"https://schema.org\",\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"Home\",\"item\":\"https://qwenpaw.agentscope.io/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"Blog\",\"item\":\"https://qwenpaw.agentscope.io/blog/\"},{\"@type\":\"ListItem\",\"position\":3,\"name\":\"QwenPaw Hub: Run QwenPaw for Your Team on Your Own Server\",\"item\":\"https://qwenpaw.agentscope.io/blog/introducing-qwenpaw-hub/\"}]}]"}}],["$","$L21",null,{"slug":"introducing-qwenpaw-hub","initialPost":{"frontmatter":{"title":"QwenPaw Hub: Run QwenPaw for Your Team on Your Own Server","date":"2026-08-19","author":"QwenPaw Team","tags":["QwenPaw Hub","Self-hosted","Multi-user","Docker"],"cover":"$undefined","excerpt":"QwenPaw 2.2.0 introduces Hub, a self-hosted entry point that gives every team member their own QwenPaw.","related":{"heading":"Deploy QwenPaw Hub","description":"Install version 2.2.0 or later, initialize an administrator, and invite your team.","linkText":"$undefined","linkUrl":"$undefined","items":[{"label":"Documentation","name":"QwenPaw Hub documentation","href":"/docs/hub","description":"$undefined"}]}},"body":"$22","readMinutes":8},"initialAdjacent":{"slug":"qwenpaw-long-term-memory","title":"QwenPaw Long-Term Memory: Turning Every Conversation into Knowledge You Can Reuse","direction":"next"}}]]
+16:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+23:I[2639,["$2","$3","$4","$5"],"IconMark"]
+13:null
+19:[["$","title","0",{"children":"QwenPaw Hub: Run QwenPaw for Your Team on Your Own Server | QwenPaw"}],["$","meta","1",{"name":"description","content":"QwenPaw 2.2.0 introduces Hub, a self-hosted entry point that gives every team member their own QwenPaw."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/blog/introducing-qwenpaw-hub/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/blog/introducing-qwenpaw-hub/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/blog/introducing-qwenpaw-hub/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"QwenPaw Hub: Run QwenPaw for Your Team on Your Own Server | QwenPaw"}],["$","meta","10",{"property":"og:description","content":"QwenPaw 2.2.0 introduces Hub, a self-hosted entry point that gives every team member their own QwenPaw."}],["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/blog/introducing-qwenpaw-hub/"}],["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}],["$","meta","13",{"property":"og:locale","content":"en_US"}],["$","meta","14",{"property":"og:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}],["$","meta","15",{"property":"og:image:width","content":"804"}],["$","meta","16",{"property":"og:image:height","content":"804"}],["$","meta","17",{"property":"og:image:alt","content":"QwenPaw Hub: Run QwenPaw for Your Team on Your Own Server"}],["$","meta","18",{"property":"og:locale:alternate","content":"zh_CN"}],["$","meta","19",{"property":"og:type","content":"article"}],["$","meta","20",{"name":"twitter:card","content":"summary_large_image"}],["$","meta","21",{"name":"twitter:title","content":"QwenPaw Hub: Run QwenPaw for Your Team on Your Own Server | QwenPaw"}],["$","meta","22",{"name":"twitter:description","content":"QwenPaw 2.2.0 introduces Hub, a self-hosted entry point that gives every team member their own QwenPaw."}],["$","meta","23",{"name":"twitter:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}],["$","meta","24",{"name":"twitter:image:alt","content":"QwenPaw Hub: Run QwenPaw for Your Team on Your Own Server"}],["$","meta","25",{"name":"twitter:image:width","content":"804"}],["$","meta","26",{"name":"twitter:image:height","content":"804"}],["$","link","27",{"rel":"icon","href":"/qwenpaw-symbol.svg"}],["$","$L23","28",{}]]

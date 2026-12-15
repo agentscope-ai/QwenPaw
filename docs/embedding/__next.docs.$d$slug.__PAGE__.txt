@@ -1,0 +1,247 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+14:"/_next/static/chunks/31uclw5j3o7sr.js"
+15:"/_next/static/chunks/2hs_q2xtir1nv.js"
+16:"/_next/static/chunks/29r5m_bpc9u56.js"
+17:"/_next/static/chunks/36ujtm9u_vaa3.js"
+18:"/_next/static/chunks/3c4rvh37oxpn9.js"
+19:I[94526,["$2","$3","$4","$5","$14","$15","$16","$17","$18"],"default"]
+22:"ViewportBoundary"
+23:I[93287,["$2","$3","$4","$5"],"$22"]
+24:"MetadataBoundary"
+25:I[93287,["$2","$3","$4","$5"],"$24"]
+26:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+1a:T33aa,# Embedding Models
+
+Suppose you told QwenPaw a month ago, “We will keep the current database for this release and reassess migration afterward.” Today you ask, “Why did we stay with the old data setup?”
+
+The two sentences mean nearly the same thing but share few keywords. A keyword-only search may miss the memory. Embeddings help QwenPaw recognize content whose meaning is similar even when the wording is different.
+
+An embedding is not another memory system, and it does not generate an answer. It simply adds semantic retrieval to the memories you already have.
+
+## How Embeddings Help Long-Term Memory
+
+QwenPaw still stores memories as Markdown files in the workspace. When Embedding is enabled, ReMeLight generates vectors for text under `memory/` and `digest/`, then searches through two complementary paths:
+
+- **BM25 keyword search** works well for exact terms such as function names, error codes, product names, and quoted wording.
+- **Embedding semantic search** works well for synonyms, paraphrases, and topically related content.
+- **RRF fusion** combines the rankings from both paths and puts more relevant memories first.
+
+For example, the query “How does the user usually travel to work?” may not keyword-match “My preferred commute is a lightweight bicycle,” but semantic search can connect them. For `HTTP 409` or a specific function name, keyword search is usually more dependable.
+
+Embeddings are optional. Without a configured model, BM25 and Wikilink expansion continue to work. A small knowledge base, or one searched mainly by exact terms, may not need vector retrieval at all.
+
+## Think of a Vector as a Semantic Coordinate
+
+An embedding model turns a piece of text into a fixed-length list of numbers: a vector. Texts with similar meanings are placed near one another, so they can be found by distance even when their words differ.
+
+Documents and queries must be placed in the same compatible coordinate system. This leads to two important rules:
+
+1. `dimensions` must match the model's actual output size; it is not an arbitrary target.
+2. After changing the backend, endpoint, model, dimensions, or dimension-control behavior, rebuild the memory index.
+
+Even if two models both return 1,024 numbers, they do not necessarily share a coordinate system. Document vectors created by the old model cannot safely be compared with query vectors from the new one.
+
+Memory files remain the source of truth. Vectors and indexes are derived data that QwenPaw can recreate. Rebuilding the index does not rewrite your Markdown memories.
+
+## Current Scope and Boundaries
+
+QwenPaw connects to `openai`, `dashscope`, `dashscope_multimodal`, `gemini`, and `ollama` backends through AgentScope 2.x. ReMeLight is currently the only direct consumer of this configuration.
+
+Keep these boundaries in mind:
+
+- QwenPaw currently sends only **text** produced by ReMeLight. Selecting a multimodal type or model does not make QwenPaw parse images, audio, video, or PDFs.
+- Embeddings do not capture or organize memories and do not provide a standalone agent tool. They only add a semantic signal to `memory_search` and digest similarity queries.
+- Other memory backends, such as ADBPG, manage their own vector behavior and do not read this ReMeLight configuration.
+- Identical inputs can use a local cache to reduce repeated computation and API calls.
+
+## Configure in the Console
+
+For the current agent, open **Settings → Configuration → Memory** and find the **Embedding model hub**:
+
+1. Under **Embedding Service**, select the SDK type and enter the model name and its actual output dimensions. Supply credentials and an endpoint as required by the backend; Ollama needs no API key.
+2. Click **Service verification** to send one test request using the current form. A successful check shows the returned dimensions and latency; if the dimensions differ, check the model configuration.
+3. Settings are saved automatically. If the vector space changed, wait for the changes to save, then click **Embedding index** and review the rebuild confirmation. Testing the service does not rebuild the index.
+
+![Embedding model configuration in the long-term memory settings](https://img.alicdn.com/imgextra/i3/O1CN01YjM8UcBmCyG3FPfU_!!6000000001313-2-tps-1600-1000.png)
+
+The setup moves through several distinct stages:
+
+- **Enabled** means the current form contains the fields required to enable the backend. It does not prove that the service is reachable.
+- **Verified** means the current form completed one real request and the returned dimensions matched the configuration.
+- **Saved** means the settings were written to the running configuration. Changes within the same vector space can be applied live; a vector-space change pauses vector search until a rebuild completes.
+- **Rebuild required** means the semantic coordinate system changed and existing vectors must be regenerated.
+
+![Verified Embedding service with its returned dimensions and latency](https://img.alicdn.com/imgextra/i1/O1CN01yB9oI8D4N4K2On7V_!!6000000008153-2-tps-1182-183.png)
+
+The test sends one real text request. The result must arrive within `health_check_timeout` (15 seconds by default), contain a non-empty vector of finite numbers, and match `dimensions`. This proves only that one call works with the current settings. Initial indexing or a rebuild still has to process existing memories and can encounter quotas, rate limits, or oversized inputs.
+
+## Verify Semantic Retrieval
+
+Use two sentences with similar meanings but little keyword overlap:
+
+1. Save the memory: “My preferred commute is a lightweight bicycle.”
+2. Search for: “How does the user usually travel to work?”
+3. Check that the memory is recalled and that the raw result contains a numeric `vector=...` value.
+
+```text
+Call memory_search for "How does the user usually travel to work?" Return the raw tool result,
+including the score, vector, and keyword fields, without summarizing or rewriting it.
+```
+
+- A numeric `vector` means the vector branch found the result; `-` means it did not.
+- A numeric `keyword` means the BM25 branch found the result; `-` means it did not.
+- `score` is normally the RRF-fused score. When only one path runs, it may be that branch's original score.
+
+## Common Problems
+
+### Dimension Mismatch
+
+`dimensions` is used for strict validation. Unless both the model and API explicitly support variable dimensions, enter the model's native output size. If the configuration expects 256 dimensions but the service returns 1,024, the test fails:
+
+<img class="embedding-dialog" src="https://img.alicdn.com/imgextra/i4/O1CN01u1hS43sxWpK0qMm4_!!6000000006812-2-tps-416-188.png" alt="Embedding test failing because the expected and returned dimensions differ" />
+
+`use_dimensions` only controls whether the `openai` backend sends a dimension parameter. It does not disable response validation. Some OpenAI-compatible services reject this parameter; turn it off and set `dimensions` to the size the service actually returns.
+
+### Search Behaves Strangely After a Model Change
+
+After saving a new backend, endpoint, model, dimensions, or `use_dimensions` value, follow the Console prompt and rebuild the index. Vector search remains unavailable until the rebuild succeeds, while BM25 keyword search remains available. Changing only the API key does not change the vector space and does not require a rebuild.
+
+Use `scope=embedding` to rebuild only vectors, or the default `scope=all` to rebuild BM25 first and vectors second:
+
+```http
+POST /api/agents/{agentId}/memory/reindex?scope=embedding
+```
+
+To abandon a vector-space change that has not yet been rebuilt, use the Console undo action or call the following endpoint to restore the previous configuration that matches the existing vectors:
+
+```http
+POST /api/agents/{agentId}/memory/reindex/undo
+```
+
+<img class="embedding-dialog" src="https://img.alicdn.com/imgextra/i1/O1CN01feiXtKtiT3D0qMmQ_!!6000000007783-2-tps-416-210.png" alt="Confirmation shown before rebuilding the memory index" />
+
+### The Service Endpoint Is Unreachable
+
+- For an OpenAI-compatible service, select `openai`; `base_url` is used as the API endpoint.
+- DashScope currently uses the official SDK destination, so a custom `base_url` does not redirect its requests.
+- Gemini currently does not use `base_url`.
+- Ollama treats `base_url` as its `host`. When QwenPaw runs in a container, `localhost` refers to the container itself; use an address reachable from the QwenPaw process.
+
+### Long or Batched Requests Fail
+
+`max_input_length` is an approximate **character** budget for each input, not an exact token limit. For context-length errors, HTTP 400 responses, oversized requests, or rate limits, reduce `max_input_length` or `max_batch_size` first. A larger cache also consumes more memory and disk space.
+
+## Configuration Parameters
+
+The configuration lives at `running.reme_light_memory_config.embedding_model_config` in `agent.json`.
+
+### Backends
+
+| `backend`              | Credentials and endpoint                | Notes                                                                                             |
+| ---------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `openai`               | `api_key` required; optional `base_url` | OpenAI and OpenAI-compatible text embedding services; the only backend that uses `use_dimensions` |
+| `dashscope`            | `api_key` required                      | The model name selects the text or multimodal API path; QwenPaw currently sends only text         |
+| `dashscope_multimodal` | `api_key` required                      | Uses the same adapter as `dashscope`; does not automatically read multimodal files                |
+| `gemini`               | `api_key` required                      | Currently receives only text, does not expose `task_type`, and does not use `base_url`            |
+| `ollama`               | No API key; `base_url` is the `host`    | Local or self-hosted text embedding service; the QwenPaw process must be able to reach it         |
+
+### Fields
+
+| Field                  | Default    | Purpose                                                                                              |
+| ---------------------- | ---------- | ---------------------------------------------------------------------------------------------------- |
+| `backend`              | `"openai"` | SDK type used to call the service                                                                    |
+| `api_key`              | `""`       | Service credential; unused by Ollama                                                                 |
+| `base_url`             | `""`       | OpenAI API endpoint or Ollama host                                                                   |
+| `model_name`           | `""`       | Model name; required for every backend                                                               |
+| `dimensions`           | `1024`     | Actual model output size, used for strict validation and index compatibility                         |
+| `use_dimensions`       | `false`    | `openai` only; whether to send the dimension parameter                                               |
+| `enable_cache`         | `true`     | Whether to cache vectors for identical text                                                          |
+| `max_cache_size`       | `10000`    | Maximum number of local cache entries                                                                |
+| `max_input_length`     | `8192`     | Approximate character budget per input                                                               |
+| `max_batch_size`       | `10`       | Maximum items ReMeLight submits per batch                                                            |
+| `health_check_timeout` | `15.0`     | Per-attempt timeout in seconds for connection tests and startup health checks; must be in `(0, 300]` |
+
+Example for an OpenAI-compatible service:
+
+```json
+{
+  "running": {
+    "reme_light_memory_config": {
+      "embedding_model_config": {
+        "backend": "openai",
+        "api_key": "your-api-key",
+        "base_url": "https://your-embedding-service.example.com/v1",
+        "model_name": "your-embedding-model",
+        "dimensions": 1024,
+        "use_dimensions": false,
+        "enable_cache": true,
+        "max_cache_size": 10000,
+        "max_input_length": 8192,
+        "max_batch_size": 10,
+        "health_check_timeout": 15.0
+      }
+    }
+  }
+}
+```
+
+QwenPaw uses up to three retries during normal operation. The test uses one retry and `health_check_timeout` as its timeout. AgentScope may split requests again to meet provider limits, so `max_batch_size` is an upstream limit; the usable value still depends on the model and service.
+
+## Related Pages
+
+- [Long-term Memory](./memory) — Memory files, indexing, and retrieval
+- [Memory-Evolving & Proactive Interaction](./memory-evolving-and-proactive) — Auto Memory, Auto Dream, Auto Memory Search, and Proactive workflows
+- [Configuration & Working Directory](./config) — Agent configuration files and workspace layout
+13:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"[{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"Embedding Models\",\"name\":\"Embedding Models\",\"url\":\"https://qwenpaw.agentscope.io/docs/embedding/\",\"inLanguage\":\"en\",\"author\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"publisher\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"mainEntityOfPage\":{\"@type\":\"WebPage\",\"@id\":\"https://qwenpaw.agentscope.io/docs/embedding/\"}},{\"@context\":\"https://schema.org\",\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"Docs\",\"item\":\"https://qwenpaw.agentscope.io/docs/intro/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"Embedding Models\",\"item\":\"https://qwenpaw.agentscope.io/docs/embedding/\"}]}]"}}],["$","$L19",null,{"slug":"embedding","initialContent":"$1a"}]],["$L1b","$L1c","$L1d","$L1e","$L1f"],"$L20"]}],"p":"$@21","v":null,"s":"$d"}}]]
+11:[["children",{"s":{"n":"slug","t":"d","k":"embedding","s":["search"]},"h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@12","v":"$10","s":"$d"},"c":"$Q13"}]]
+e:[["children",{"s":"docs","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L23",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L25",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$26",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Embedding Models | QwenPaw"}],["$","meta","1",{"name":"description","content":"Embedding Models — QwenPaw documentation."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/docs/embedding/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/docs/embedding/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/docs/embedding/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"Embedding Models | QwenPaw"}],["$","meta","10",{"property":"og:description","content":"Embedding Models — QwenPaw documentation."}],["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/docs/embedding/"}],["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}],["$","meta","13",{"property":"og:locale","content":"en_US"}],"$L27","$L28","$L29","$L2a","$L2b","$L2c","$L2d","$L2e","$L2f","$L30","$L31","$L32","$L33","$L34","$L35"]}]}],null]}],null]}],"p":"$@36","v":null,"s":"$d"}},"a":"$@37","u":"$@38","b":"O41qzXVnzekUEUANFz7pA"}
+39:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+3b:I[2639,["$2","$3","$4","$5"],"IconMark"]
+1b:["$","script","script-0",{"src":"/_next/static/chunks/31uclw5j3o7sr.js","async":true}]
+1c:["$","script","script-1",{"src":"/_next/static/chunks/2hs_q2xtir1nv.js","async":true}]
+1d:["$","script","script-2",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true}]
+1e:["$","script","script-3",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+1f:["$","script","script-4",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true}]
+20:["$","$L39",null,{"children":["$","$26",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]
+27:["$","meta","14",{"property":"og:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+28:["$","meta","15",{"property":"og:image:width","content":"804"}]
+29:["$","meta","16",{"property":"og:image:height","content":"804"}]
+2a:["$","meta","17",{"property":"og:image:alt","content":"Embedding Models"}]
+2b:["$","meta","18",{"property":"og:locale:alternate","content":"zh_CN"}]
+2c:["$","meta","19",{"property":"og:type","content":"article"}]
+2d:["$","meta","20",{"name":"twitter:card","content":"summary_large_image"}]
+2e:["$","meta","21",{"name":"twitter:title","content":"Embedding Models | QwenPaw"}]
+2f:["$","meta","22",{"name":"twitter:description","content":"Embedding Models — QwenPaw documentation."}]
+30:["$","meta","23",{"name":"twitter:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+31:["$","meta","24",{"name":"twitter:image:alt","content":"Embedding Models"}]
+32:["$","meta","25",{"name":"twitter:image:width","content":"804"}]
+33:["$","meta","26",{"name":"twitter:image:height","content":"804"}]
+34:["$","link","27",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+35:["$","$L3b","28",{}]
+d:300
+3a:null
+38:true
+d:C
+37:0
+12:"$undefined"
+f:"$undefined"
+c:"$undefined"
+36:"$undefined"
+21:"$undefined"

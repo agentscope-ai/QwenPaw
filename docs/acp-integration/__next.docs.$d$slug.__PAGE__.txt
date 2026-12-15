@@ -1,0 +1,299 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+14:"/_next/static/chunks/31uclw5j3o7sr.js"
+15:"/_next/static/chunks/2hs_q2xtir1nv.js"
+16:"/_next/static/chunks/29r5m_bpc9u56.js"
+17:"/_next/static/chunks/36ujtm9u_vaa3.js"
+18:"/_next/static/chunks/3c4rvh37oxpn9.js"
+19:I[94526,["$2","$3","$4","$5","$14","$15","$16","$17","$18"],"default"]
+22:"ViewportBoundary"
+23:I[93287,["$2","$3","$4","$5"],"$22"]
+24:"MetadataBoundary"
+25:I[93287,["$2","$3","$4","$5"],"$24"]
+26:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+1a:T38d4,# ACP Integration
+
+QwenPaw supports **ACP (Agent Client Protocol)** in two complementary ways:
+
+1. **QwenPaw using ACP as a Tool**: QwenPaw connects to external ACP runners and uses them as delegated collaborators
+2. **QwenPaw as an ACP Server**: external clients connect to QwenPaw over ACP
+
+This page explains both modes and the scenarios each one fits best.
+
+---
+
+## QwenPaw using ACP as a Tool
+
+In this mode, QwenPaw acts as an **ACP client / orchestrator**, connecting to **configured and enabled external ACP runners** and bringing them into the current session as delegated collaboration capabilities.
+
+The actual entry point for this mode is the built-in tool `delegate_external_agent`. It is intended for scenarios where QwenPaw needs to collaborate with other ACP-capable external agent runtimes, such as the built-in examples `opencode`, `qwen_code`, `claude_code`, and `codex`. For more ACP-compatible agents, see the official ACP agent list and integration guide: <https://agentclientprotocol.com/get-started/agents>. In other words, QwenPaw does not directly talk to arbitrary external agents. It talks to runners that have been registered in ACP configuration, and it starts, continues, responds to, and closes delegated collaboration sessions through them.
+
+### What this mode does
+
+In this mode, QwenPaw uses the built-in `delegate_external_agent` tool to:
+
+- start a session with an external ACP runner
+- send follow-up messages to that runner
+- respond to permission requests raised by that runner
+- close the delegated session when the work is complete
+
+Conceptually, this lets QwenPaw treat an external agent as a collaborative, tool-like capability while keeping QwenPaw as the primary orchestrator of the main conversation.
+
+### How to configure external runners
+
+Before using an external runner, make sure you have installed an ACP-compatible external agent and completed any required login or API key setup so it can be launched and used normally from the command line. You can refer to the official ACP agent list here: <https://agentclientprotocol.com/get-started/agents>.
+
+![qwen](https://gw.alicdn.com/imgextra/i1/O1CN017f6aVo1tWpstPL4GK_!!6000000005910-2-tps-1226-408.png)
+
+Once the command-line side is ready, you can configure a custom runner in QwenPaw or collaborate with one of the built-in runners directly.
+
+Configure and enable the runner for the current agent under **Settings → ACP**. If the page reports that the MCP plugin is unavailable, follow the prompt to install, enable, or repair the official MCP plugin. A preset supplies a launch configuration; it does not install the external program.
+
+The current ACP configuration UI supports these fields for each runner:
+
+- `enabled`
+- `command`
+- `args`
+- `env`
+- `trusted`
+- `tool_parse_mode`
+- `stdio_buffer_limit_bytes`
+
+Specifically:
+
+- `command` and `args` define the command and arguments used to launch the external runner;
+- `env` passes environment variables;
+- `tool_parse_mode` and `stdio_buffer_limit_bytes` control ACP output parsing and stdio buffering behavior. In most cases, the default values are fine and do not need to be changed.
+
+On Linux/macOS, `command` is usually the command that starts the external agent in ACP mode, such as `opencode` or `qwen`, or the command that launches the corresponding ACP plugin, such as `npx`. Put the remaining flags and arguments in `args`, such as `--acp` or `-y`. Each argument must be entered on its own line. The source code ships with these built-in runner examples: `opencode`, `qwen_code`, `claude_code`, and `codex`. You can also add custom runners on the ACP page as long as they can run via ACP and are configured correctly.
+
+![config_mac](https://img.alicdn.com/imgextra/i1/O1CN01i25HXH81ytB3FPfU_!!6000000008078-2-tps-1600-1000.png)
+
+On Windows, use the launcher installed for your runner. For a command script that needs `cmd`, set `command` to `cmd` and enter `/c`, the launcher name, and each argument on separate lines in `args`. A native executable can be the command itself; do not paste the whole command line into one argument.
+
+![config_win](https://gw.alicdn.com/imgextra/i3/O1CN01BDYXdk22Zt4726sHa_!!6000000007135-2-tps-1608-792.png)
+
+After configuration, enable the `delegate_external_agent` tool under **Settings → Tools** for the current agent.
+
+![config](https://img.alicdn.com/imgextra/i4/O1CN01LPPRS5HqwaC3FPfU_!!6000000002400-2-tps-1600-1000.png)
+
+You can then explicitly specify which external agent you want to collaborate with in the conversation.
+
+![comm](https://gw.alicdn.com/imgextra/i3/O1CN01LpUJWZ1QOTniYDnrP_!!6000000001966-2-tps-1986-946.png)
+
+### Typical workflow
+
+A typical delegated ACP workflow looks like this:
+
+1. Configure and enable a runner under **Settings → ACP**.
+2. In a conversation, call `delegate_external_agent(action="start", runner="...", message="...")` to start a new delegated session for that runner.
+3. If you want to continue the collaboration, call `delegate_external_agent(action="message", runner="...", message="...")` to send follow-up instructions to the existing runner session.
+4. If the delegation pauses for approval, first let the user choose from the options shown in the UI, then call `delegate_external_agent(action="respond", runner="...", message="<exact option id>")` to resume execution. Here, `message` must be the **exact option id** returned by that permission request.
+5. After the delegated work is complete, call `delegate_external_agent(action="close", runner="...")` to close the runner session.
+
+You can pass task prompts such as "analyze the current working directory structure" or "write your self-introduction into a Markdown file" in `start` or `message`, but the underlying flow always maps to the same four actions: `start`, `message`, `respond`, and `close`.
+
+### Supported delegated actions
+
+The built-in delegation flow supports these action types:
+
+| Action    | Purpose                                                            |
+| --------- | ------------------------------------------------------------------ |
+| `start`   | Start a new delegated ACP session                                  |
+| `message` | Send a follow-up message to an existing delegated session          |
+| `respond` | Reply to a pending permission request using the selected option id |
+| `close`   | Close the delegated ACP session                                    |
+
+### Permission handling
+
+For per-request approval, turn off **Trusted** for that runner. When approval is required, delegation pauses and shows the available choices. With **Trusted** on, eligible requests may be approved without showing a prompt. Requests that hit a hard security block are cancelled in either mode.
+
+### When to use ACP as a Tool
+
+Use this mode when:
+
+- you want QwenPaw to collaborate with another agent runtime
+- you have a specialized ACP-compatible external runner for a certain class of tasks
+- you want QwenPaw to remain the primary orchestrator while delegating part of the work outward
+
+### ACP Tool vs MCP
+
+ACP as a Tool and MCP solve different problems:
+
+- **MCP** connects QwenPaw to external services and tool servers
+- **ACP as a Tool** connects QwenPaw to an external **agent** runtime
+
+If you need APIs, databases, filesystems, or service integrations, use **MCP**.
+If you need agent-to-agent collaboration, use **ACP as a Tool**.
+
+---
+
+## QwenPaw as an ACP Server
+
+In this mode, QwenPaw exposes itself as an [Agent Client Protocol (ACP)](https://github.com/agentclientprotocol/python-sdk) compliant agent service over stdio JSON-RPC. External clients, such as [Zed](https://zed.dev), [OpenCode](https://github.com/anomalyco/opencode), or any ACP-compatible editor, can connect to QwenPaw via the `qwenpaw acp` command and interact with it programmatically.
+
+### Quick Start
+
+```bash
+# Start QwenPaw as an ACP agent
+qwenpaw acp
+
+# Use a specific agent profile
+qwenpaw acp --agent mybot
+
+# Use a custom workspace directory
+qwenpaw acp --workspace /path/to/workspace
+
+# Enable debug logging to stderr
+qwenpaw acp --debug
+
+# Activate goal mode for headless sessions
+qwenpaw acp --agent-mode goal
+```
+
+The process communicates over stdin/stdout using the ACP JSON-RPC protocol. stderr is used for logging.
+
+`--agent-mode code` enables Python tool orchestration for every request, including loaded and resumed sessions. It exposes `run_code` without adding a slash-command prefix or changing saved agent configuration. The worker follows the global `security.sandbox_enabled` setting, which defaults to `false`; enabling Code Mode does not enable the sandbox.
+
+`--agent-mode MODE_ID` selects from the same workspace loop catalog as the Console (`GET /api/loops`). Built-in IDs include `default`, `goal`, and `mission`; configured custom modes use `custom:<id>` and plugin modes use `plugin:<name>`.
+
+For example, `--agent-mode goal` adds `/goal` to the first message of each new session. If custom mode `quality` registers `/verify`, `--agent-mode custom:quality` adds `/verify`, not `/custom:quality`. Activation goes through the existing runtime slash-command registry. Unknown, disabled, or unregistered modes return a request error instead of silently falling back.
+
+Messages that already start with a slash command are never modified and consume the first-message slot. Loaded or resumed sessions are not re-prefixed; this option does not add mode-state persistence. `--agent-mode default` leaves messages unchanged. Loop selection is separate from ACP permission settings.
+
+Goal tokens are unlimited by default. Use `--goal-token-budget 300000` to cap each goal; `-1` and `0` both mean unlimited. This overrides the goal default only in this ACP process and does not write agent configuration. Iteration limits still apply. An explicit `create_goal(token_budget=...)` overrides the default for that goal; omitting it inherits the default.
+
+Mode authors declare `loop_entry` on their existing `AgentMode` to select an entry command explicitly. Override `describe_loop(workspace)` for custom IDs or availability rules. HTTP and ACP collect these descriptions from registered modes; command ordering does not select the entry. Process-local `Workspace.mode_config_overrides` are read and validated by the owning mode during setup and never modify persisted agent configuration.
+
+### Supported ACP Methods
+
+| Method              | Description                                                  |
+| ------------------- | ------------------------------------------------------------ |
+| `initialize`        | Handshake that returns agent capabilities and version info   |
+| `new_session`       | Create a new conversation session                            |
+| `load_session`      | Load or attach to an existing session by ID                  |
+| `resume_session`    | Resume a previously closed session                           |
+| `list_sessions`     | List active sessions, optionally filtered by `cwd`           |
+| `close_session`     | Close and clean up a session                                 |
+| `prompt`            | Send a user message and stream back agent responses          |
+| `set_session_model` | Switch the active LLM model, using `provider_id:model_id`    |
+| `set_config_option` | Toggle session config options, such as the Tool Guard switch |
+| `cancel`            | Cancel an in-progress `prompt`                               |
+
+### Streaming Updates
+
+During a `prompt` call, the agent streams real-time updates back to the client via `session_update` notifications:
+
+| Update Type           | When                                        |
+| --------------------- | ------------------------------------------- |
+| `agent_message_chunk` | Agent text response (streaming)             |
+| `agent_thought_chunk` | Agent internal reasoning or system messages |
+| `tool_call`           | Tool invocation started                     |
+| `tool_call_update`    | Tool execution completed with output        |
+
+### Declared Capabilities
+
+The agent declares the following capabilities during `initialize`:
+
+```json
+{
+  "load_session": true,
+  "session_capabilities": {
+    "close": {},
+    "list": {},
+    "resume": {}
+  }
+}
+```
+
+### Session Config Options
+
+When a new session is created, the agent returns config options that the client can change via `set_config_option`:
+
+| Config ID | Type   | Category | Default   | Options                                                                                     |
+| --------- | ------ | -------- | --------- | ------------------------------------------------------------------------------------------- |
+| `mode`    | select | `mode`   | `default` | `default`: normal mode with Tool Guard enabled; `bypassPermissions`: skip tool guard checks |
+
+### Configuration
+
+The ACP agent resolves its configuration in the following order:
+
+1. **CLI arguments**: `--agent` and `--workspace` take highest priority
+2. **WORKING_DIR config**: read `agents.active_agent` from `config.json` inside `WORKING_DIR` (default `~/.qwenpaw`, or `~/.copaw` for legacy installations; overridable via the `QWENPAW_WORKING_DIR` environment variable)
+3. **Defaults**: fall back to agent ID `"default"` and workspace directory `WORKING_DIR/workspaces/default/`
+
+---
+
+## ACP Server vs ACP Tool
+
+| Aspect               | QwenPaw as an ACP Server                      | QwenPaw using ACP as a Tool                            |
+| -------------------- | --------------------------------------------- | ------------------------------------------------------ |
+| QwenPaw's role       | Server / target agent                         | Client / orchestrator                                  |
+| Connection direction | External client connects to QwenPaw           | QwenPaw connects to an external runner                 |
+| Main purpose         | Let editors or external clients drive QwenPaw | Let QwenPaw delegate work to another agent             |
+| Typical entry point  | `qwenpaw acp`                                 | Delegation tool + ACP runner configuration             |
+| Best for             | Editor integration, programmatic control      | Multi-agent collaboration, external specialist runners |
+
+---
+
+## Summary
+
+ACP in QwenPaw is not just one feature. It supports both directions:
+
+- **Expose QwenPaw outward** as an ACP server
+- **Reach outward from QwenPaw** to external ACP agents as delegated tools
+
+If you are integrating QwenPaw into another client, start with **ACP Server**.
+If you want QwenPaw to coordinate with another agent runtime, use **ACP as a Tool**.
+13:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"[{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"ACP Integration\",\"name\":\"ACP Integration\",\"url\":\"https://qwenpaw.agentscope.io/docs/acp-integration/\",\"inLanguage\":\"en\",\"author\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"publisher\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"mainEntityOfPage\":{\"@type\":\"WebPage\",\"@id\":\"https://qwenpaw.agentscope.io/docs/acp-integration/\"}},{\"@context\":\"https://schema.org\",\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"Docs\",\"item\":\"https://qwenpaw.agentscope.io/docs/intro/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"ACP Integration\",\"item\":\"https://qwenpaw.agentscope.io/docs/acp-integration/\"}]}]"}}],["$","$L19",null,{"slug":"acp-integration","initialContent":"$1a"}]],["$L1b","$L1c","$L1d","$L1e","$L1f"],"$L20"]}],"p":"$@21","v":null,"s":"$d"}}]]
+11:[["children",{"s":{"n":"slug","t":"d","k":"acp-integration","s":["search"]},"h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@12","v":"$10","s":"$d"},"c":"$Q13"}]]
+e:[["children",{"s":"docs","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L23",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L25",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$26",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"ACP Integration | QwenPaw"}],["$","meta","1",{"name":"description","content":"ACP Integration — QwenPaw documentation."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/docs/acp-integration/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/docs/acp-integration/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/docs/acp-integration/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"ACP Integration | QwenPaw"}],["$","meta","10",{"property":"og:description","content":"ACP Integration — QwenPaw documentation."}],["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/docs/acp-integration/"}],["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}],["$","meta","13",{"property":"og:locale","content":"en_US"}],"$L27","$L28","$L29","$L2a","$L2b","$L2c","$L2d","$L2e","$L2f","$L30","$L31","$L32","$L33","$L34","$L35"]}]}],null]}],null]}],"p":"$@36","v":null,"s":"$d"}},"a":"$@37","u":"$@38","b":"O41qzXVnzekUEUANFz7pA"}
+39:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+3b:I[2639,["$2","$3","$4","$5"],"IconMark"]
+1b:["$","script","script-0",{"src":"/_next/static/chunks/31uclw5j3o7sr.js","async":true}]
+1c:["$","script","script-1",{"src":"/_next/static/chunks/2hs_q2xtir1nv.js","async":true}]
+1d:["$","script","script-2",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true}]
+1e:["$","script","script-3",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+1f:["$","script","script-4",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true}]
+20:["$","$L39",null,{"children":["$","$26",null,{"name":"Next.MetadataOutlet","children":"$@3a"}]}]
+27:["$","meta","14",{"property":"og:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+28:["$","meta","15",{"property":"og:image:width","content":"804"}]
+29:["$","meta","16",{"property":"og:image:height","content":"804"}]
+2a:["$","meta","17",{"property":"og:image:alt","content":"ACP Integration"}]
+2b:["$","meta","18",{"property":"og:locale:alternate","content":"zh_CN"}]
+2c:["$","meta","19",{"property":"og:type","content":"article"}]
+2d:["$","meta","20",{"name":"twitter:card","content":"summary_large_image"}]
+2e:["$","meta","21",{"name":"twitter:title","content":"ACP Integration | QwenPaw"}]
+2f:["$","meta","22",{"name":"twitter:description","content":"ACP Integration — QwenPaw documentation."}]
+30:["$","meta","23",{"name":"twitter:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+31:["$","meta","24",{"name":"twitter:image:alt","content":"ACP Integration"}]
+32:["$","meta","25",{"name":"twitter:image:width","content":"804"}]
+33:["$","meta","26",{"name":"twitter:image:height","content":"804"}]
+34:["$","link","27",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+35:["$","$L3b","28",{}]
+d:300
+3a:null
+38:true
+d:C
+37:0
+12:"$undefined"
+f:"$undefined"
+c:"$undefined"
+36:"$undefined"
+21:"$undefined"

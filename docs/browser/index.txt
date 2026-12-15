@@ -1,0 +1,264 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+11:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+12:"$Sreact.suspense"
+14:"ViewportBoundary"
+15:I[93287,["$2","$3","$4","$5"],"$14"]
+17:"MetadataBoundary"
+18:I[93287,["$2","$3","$4","$5"],"$17"]
+1a:I[33234,["$2","$3","$4","$5"],"default",1]
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+f:[["children",{"s":"__PAGE__","h":512,"d":{"r":["$","$1","c",{"children":["$L10",[["$","script","script-0",{"src":"/_next/static/chunks/31uclw5j3o7sr.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/_next/static/chunks/2hs_q2xtir1nv.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true,"nonce":"$undefined"}],["$","script","script-4",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true,"nonce":"$undefined"}]],["$","$L11",null,{"children":["$","$12",null,{"name":"Next.MetadataOutlet","children":"$@13"}]}]]}],"p":false,"v":null}}]]
+e:[["children",{"s":{"n":"slug","t":"d","k":"browser","s":["search"]},"h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$d"},"c":"$Qf"}]]
+c:[["children",{"s":"docs","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$d"},"c":"$Qe"}]]
+0:{"P":null,"c":["","docs","browser",""],"q":"","i":false,"t":{"t":{"s":"","h":528,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true,"nonce":"$undefined"}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true,"nonce":"$undefined"}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true,"nonce":"$undefined"}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true,"nonce":"$undefined"}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L9",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]],"forbidden":"$undefined","unauthorized":"$undefined"}],["$","$Lb",null,{}]]}]]}]}]]}],"p":false,"v":null},"c":"$Qc"},"h":{"r":["$","$1","h",{"children":[null,["$","$L15",null,{"children":"$L16"}],["$","$L18",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$12",null,{"name":"Next.Metadata","children":"$L19"}]}],null]}],null]}],"p":false,"v":null}},"m":"$undefined","G":["$1a",[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","l":"$undefined","p":"$undefined","d":"$undefined","b":"O41qzXVnzekUEUANFz7pA"}
+1b:"/_next/static/chunks/31uclw5j3o7sr.js"
+1c:"/_next/static/chunks/2hs_q2xtir1nv.js"
+1d:"/_next/static/chunks/29r5m_bpc9u56.js"
+1e:"/_next/static/chunks/36ujtm9u_vaa3.js"
+1f:"/_next/static/chunks/3c4rvh37oxpn9.js"
+20:I[94526,["$2","$3","$4","$5","$1b","$1c","$1d","$1e","$1f"],"default"]
+d:C
+21:T2f81,# Browser
+
+Browser is a built-in QwenPaw capability. Through the `browser` tool an Agent
+writes async Python that drives a real browser to open pages, fill forms,
+click, and read page content. It can either launch a standalone browser or work
+inside the Chrome you already use and are already signed in to.
+
+> **Beta feature:** the new unified browser is enabled by default. You can
+> switch back to the legacy implementation from the Console at any time; the
+> switch takes effect only after the service restarts.
+
+---
+
+## Two kinds of browser
+
+| Which browser          | What it is                                                              | Requirement                              |
+| ---------------------- | ----------------------------------------------------------------------- | ---------------------------------------- |
+| **Standalone browser** | QwenPaw launches its own Chromium, isolated from your everyday browsing | None                                     |
+| **Your own Chrome**    | Works in tabs of your signed-in Chrome, visible to you the whole time   | Install the [Chrome extension](./chrome) |
+
+Both use the same `browser` tool and the same SDK, so the Agent writes exactly
+the same code. The only difference is whose browser and whose signed-in session
+is used.
+
+---
+
+## How it works
+
+The Agent uses QwenPaw's own Browser SDK (not Playwright), and the API surface
+is closed: only the methods the SDK exposes exist. The complete API reference
+is delivered to the Agent together with the built-in **browser** skill, so
+there is nothing for you to configure.
+
+Every round follows a fixed discipline:
+
+1. **Perceive** — read the current page state first and confirm what is there.
+2. **Act** — then navigate, click, or fill.
+3. **Verify** — perceive again afterwards, and only claim success once the
+   result matches.
+
+That is why you see the Agent look at the page again before each move: it is
+deliberate. The Agent only states what it actually observed this round, and
+when it gets stuck it says where it got stuck instead of guessing a complete
+answer.
+
+### When you need to step in
+
+For sign-in, CAPTCHA, two-factor authentication, or any step that must be done
+by a person, the Agent stops and hands that step back to you with an
+explanation instead of trying to automate it. Complete it in the browser and
+then let the Agent continue.
+
+> A headless run (no visible window) cannot hand a step back to a person. For
+> tasks that need human input, make sure the browser is headed — see the
+> `headless` setting below.
+
+---
+
+## Browser identity
+
+**Identity** decides who the Agent browses as, and which signed-in session it
+carries.
+
+| Identity         | Meaning                                                          | Which browser      |
+| ---------------- | ---------------------------------------------------------------- | ------------------ |
+| `auto` (default) | `user` when the Chrome extension is connected, otherwise `guest` | Depends            |
+| `user`           | Your real Chrome, with your signed-in sessions                   | Your own Chrome    |
+| `avatar`         | A persistent alternate identity that keeps its sign-ins          | Standalone browser |
+| `guest`          | An incognito visitor, discarded on close                         | Standalone browser |
+
+Identity precedence is: what the Agent requests in code > the
+`browser.identity` setting > the `auto` rule.
+
+- If `user` is requested explicitly while the Chrome extension is not
+  connected, the Agent gets an explicit message: connect the Chrome extension,
+  or choose `avatar` / `guest` instead.
+- Under `auto`, the same situation falls back to `guest` and the task
+  continues.
+
+> The `user` identity uses your real browser and your real signed-in sessions,
+> so what the Agent does there is equivalent to your own clicks. Use it only
+> for sites where you are willing to let it act for you.
+
+---
+
+## Where the standalone browser comes from
+
+`browser.backend` only affects the standalone browser used by `avatar` and
+`guest`. The `user` identity always goes through the Chrome extension and is
+unaffected by this setting.
+
+| Value            | Behaviour                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------- |
+| `auto` (default) | QwenPaw launches and manages a Chromium                                                           |
+| `launch`         | Same as `auto`, stated explicitly                                                                 |
+| `managed_cdp`    | Launch a Chromium with a debugging port and control it over CDP; see `cdp_port`, `0` auto-assigns |
+| `connect_cdp`    | Connect to an already running CDP endpoint; `cdp_url` must also be set                            |
+
+By default QwenPaw prefers the Chromium-based executable of your system default
+browser and falls back to the Chromium bundled with QwenPaw. Use
+`use_system_default` and `executable_path` to override this.
+
+---
+
+## Switching between the new and legacy implementation
+
+In the Console open **Agent → Tools**, find the **browser** tool card, and use
+the button on the card:
+
+| Button              | Meaning                                                             |
+| ------------------- | ------------------------------------------------------------------- |
+| **New (Beta)**      | Use the new unified browser capability (default)                    |
+| **Legacy (compat)** | Use the original browser implementation when you need old behaviour |
+
+The call style differs: the new track is `browser(code)`, where the Agent
+writes async Python, while the legacy track is invoked one action at a time
+through an `action` parameter. This switch is written to the global
+configuration and applies to every Agent.
+
+> After switching, the card shows a pending notice about the mode that will
+> apply next. **You must restart the QwenPaw service** for it to take effect;
+> this setting is not hot-reloaded.
+
+---
+
+## Settings
+
+Browser settings live in the `browser` block of the global
+`~/.qwenpaw/config.json` and apply to every Agent:
+
+```json
+{
+  "browser": {
+    "experimental": true,
+    "backend": "auto",
+    "identity": "auto",
+    "headless": "auto"
+  }
+}
+```
+
+| Field                      | Type               | Default  | Description                                                                                  |
+| -------------------------- | ------------------ | -------- | -------------------------------------------------------------------------------------------- |
+| `experimental`             | bool               | `true`   | Use the new unified browser; `false` returns to the legacy one. **Requires a restart**       |
+| `backend`                  | string             | `"auto"` | How the standalone browser is obtained: `auto` / `launch` / `managed_cdp` / `connect_cdp`    |
+| `identity`                 | string             | `"auto"` | Browser identity: `auto` / `user` / `avatar` / `guest`                                       |
+| `cdp_url`                  | string \| null     | `null`   | Required with `connect_cdp`; points at an existing CDP endpoint                              |
+| `cdp_port`                 | int                | `0`      | Debugging port for `managed_cdp`; `0` auto-assigns (valid range 0-65535)                     |
+| `engine`                   | string             | `"auto"` | Browser engine, only `auto` / `chromium`; legacy `webkit` and `firefox` fall back to `auto`  |
+| `channel`                  | string \| null     | `null`   | Chromium release channel (for example `chrome`, `msedge`)                                    |
+| `executable_path`          | string \| null     | `null`   | Explicit browser executable path                                                             |
+| `headless`                 | string             | `"auto"` | `auto` runs headless in containers or without a display; `"true"` / `"false"` force the mode |
+| `user_data_dir`            | string \| null     | `null`   | Custom data directory for the standalone browser; assigned per workspace when unset          |
+| `args`                     | string[]           | `[]`     | Extra browser launch arguments                                                               |
+| `viewport`                 | [int, int] \| null | `null`   | Viewport size; both dimensions must be positive integers                                     |
+| `proxy`                    | string \| null     | `null`   | Proxy address                                                                                |
+| `use_system_default`       | bool               | `true`   | Prefer the Chromium executable of the system default browser                                 |
+| `idle_ttl_seconds`         | float              | `600`    | Idle seconds before the whole browser is shut down                                           |
+| `session_idle_ttl_seconds` | float              | `900`    | Idle seconds before a single session is reclaimed                                            |
+| `exec_timeout_seconds`     | float              | `120`    | Execution timeout for one `browser` call, in seconds                                         |
+
+> **Deprecated fields:** use `identity: "user"` instead of
+> `backend: "extension"`, and `identity` instead of `context` (`profile` →
+> `avatar`, `incognito` → `guest`). Old configurations still load but emit a
+> warning in the log.
+
+---
+
+## Where the data lives
+
+Standalone browser data is isolated per Agent workspace and never mixes with
+your everyday browsing:
+
+| Directory                                 | Contents                                                              |
+| ----------------------------------------- | --------------------------------------------------------------------- |
+| `workspaces/{agent_id}/.browser-profile/` | Persistent profile of the standalone browser (`avatar` sign-ins here) |
+| `workspaces/{agent_id}/.browser-cdp/`     | Browser data directory used by `managed_cdp`                          |
+| `workspaces/{agent_id}/browser/`          | Browser data of the legacy implementation                             |
+
+The `user` identity writes to none of these — it uses your own Chrome profile.
+Browser processes are reclaimed according to `idle_ttl_seconds` /
+`session_idle_ttl_seconds`, and are closed when the service exits.
+
+---
+
+## Troubleshooting
+
+### I switched the implementation but nothing changed
+
+This setting is not hot-reloaded. Restart the QwenPaw service and try again;
+the pending notice on the tool card means the change is saved and waiting for
+the restart.
+
+### The Agent says the Chrome extension must be connected
+
+Identity was explicitly set to `user` while the Chrome extension is not
+connected. Install and connect the [Chrome extension](./chrome), or change
+`browser.identity` to `avatar` / `guest`.
+
+### Can I use it on a server without a display?
+
+Yes. With `headless` set to `auto`, QwenPaw runs headless inside containers and
+in environments without a display. Tasks that need you to sign in or solve a
+CAPTCHA cannot be handed back in headless mode, so run those where a window is
+available.
+
+### `connect_cdp` fails to start
+
+`connect_cdp` requires `browser.cdp_url`; without it configuration validation
+fails outright. Confirm that the target browser exposes a debugging port and
+that the address is reachable.
+
+### Why do I have to sign in again every task?
+
+The `guest` identity is an incognito visitor and is discarded on close. To keep
+sign-ins use `avatar` (the persistent identity of the standalone browser), or
+use `user` to reuse the sessions in your own Chrome.
+
+---
+
+## Related pages
+
+- [Chrome extension](./chrome) — connect QwenPaw to your own Chrome
+- [MCP & built-in tools](./mcp) — review and manage the tools available to an Agent
+- [Skills](./skills) — how the built-in **browser** skill and SDK reference are delivered
+- [Configuration & working directory](./config) — global config file and directory layout
+10:[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"[{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"Browser\",\"name\":\"Browser\",\"url\":\"https://qwenpaw.agentscope.io/docs/browser/\",\"inLanguage\":\"en\",\"author\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"publisher\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"mainEntityOfPage\":{\"@type\":\"WebPage\",\"@id\":\"https://qwenpaw.agentscope.io/docs/browser/\"}},{\"@context\":\"https://schema.org\",\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"Docs\",\"item\":\"https://qwenpaw.agentscope.io/docs/intro/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"Browser\",\"item\":\"https://qwenpaw.agentscope.io/docs/browser/\"}]}]"}}],["$","$L20",null,{"slug":"browser","initialContent":"$21"}]]
+16:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+22:I[2639,["$2","$3","$4","$5"],"IconMark"]
+13:null
+19:[["$","title","0",{"children":"Browser | QwenPaw"}],["$","meta","1",{"name":"description","content":"Browser — QwenPaw documentation."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/docs/browser/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/docs/browser/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/docs/browser/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"Browser | QwenPaw"}],["$","meta","10",{"property":"og:description","content":"Browser — QwenPaw documentation."}],["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/docs/browser/"}],["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}],["$","meta","13",{"property":"og:locale","content":"en_US"}],["$","meta","14",{"property":"og:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}],["$","meta","15",{"property":"og:image:width","content":"804"}],["$","meta","16",{"property":"og:image:height","content":"804"}],["$","meta","17",{"property":"og:image:alt","content":"Browser"}],["$","meta","18",{"property":"og:locale:alternate","content":"zh_CN"}],["$","meta","19",{"property":"og:type","content":"article"}],["$","meta","20",{"name":"twitter:card","content":"summary_large_image"}],["$","meta","21",{"name":"twitter:title","content":"Browser | QwenPaw"}],["$","meta","22",{"name":"twitter:description","content":"Browser — QwenPaw documentation."}],["$","meta","23",{"name":"twitter:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}],["$","meta","24",{"name":"twitter:image:alt","content":"Browser"}],["$","meta","25",{"name":"twitter:image:width","content":"804"}],["$","meta","26",{"name":"twitter:image:height","content":"804"}],["$","link","27",{"rel":"icon","href":"/qwenpaw-symbol.svg"}],["$","$L22","28",{}]]

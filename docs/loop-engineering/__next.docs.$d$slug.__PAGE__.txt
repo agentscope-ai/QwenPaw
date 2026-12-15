@@ -1,0 +1,448 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+14:"/_next/static/chunks/31uclw5j3o7sr.js"
+15:"/_next/static/chunks/2hs_q2xtir1nv.js"
+16:"/_next/static/chunks/29r5m_bpc9u56.js"
+17:"/_next/static/chunks/36ujtm9u_vaa3.js"
+18:"/_next/static/chunks/3c4rvh37oxpn9.js"
+19:I[94526,["$2","$3","$4","$5","$14","$15","$16","$17","$18"],"default"]
+22:"ViewportBoundary"
+23:I[93287,["$2","$3","$4","$5"],"$22"]
+24:"MetadataBoundary"
+25:I[93287,["$2","$3","$4","$5"],"$24"]
+26:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+1a:T4160,# Loop Engineering
+
+In a normal conversation, the Agent replies once and waits for your next message. But some tasks cannot be completed in a single turn — fixing a chain of tests, implementing a full feature, or decomposing a large requirement into sub-tasks for different Agents to execute.
+
+Loop Engineering lets the Agent **keep working across multiple turns** until the task is complete, the budget is exhausted, or you stop it manually.
+
+---
+
+## Which Mode Should I Use?
+
+| Your task                                              | Recommended mode    |
+| ------------------------------------------------------ | ------------------- |
+| Quick Q&A, small fixes                                 | Normal conversation |
+| A clear objective that needs sustained effort          | **Goal Mode**       |
+| Research a topic and produce a comprehensive report    | **Goal Mode**       |
+| A large project with multiple independent sub-tasks    | **Mission Mode**    |
+| Complex requirements needing multi-Agent collaboration | **Mission Mode**    |
+
+> **The key difference:** Goal Mode uses a single Agent in a persistent loop with **self-audit** — the Agent must prove the objective is achieved before stopping. Mission Mode uses multiple sub-Agents with **context isolation** — each worker focuses only on its own sub-task, preventing context corruption in long conversations.
+
+---
+
+## Loop Settings in Normal Mode
+
+Even without Goal Mode or Mission Mode, QwenPaw has loop control mechanisms that protect Agent behavior. You can configure these in the Console under **Runtime Config → Agent Loop Settings**.
+
+### Loop Templates
+
+The Console provides three presets for one-click switching:
+
+| Template    | Purpose                                         |
+| ----------- | ----------------------------------------------- |
+| **Default** | Normal conversation, moderate iteration limit   |
+| **Goal**    | Parameters optimized for the `/goal` command    |
+| **Mission** | Parameters optimized for the `/mission` command |
+
+After selecting a template, the settings below are auto-filled with recommended values. You can also adjust them manually.
+
+### Iteration Limit
+
+Prevents the Agent from looping infinitely. Forces a stop when the reasoning-acting (ReAct) iteration count reaches the limit.
+
+| Setting                | Default | Description                           |
+| ---------------------- | ------- | ------------------------------------- |
+| Enable iteration limit | On      | Whether to enable                     |
+| Max iterations         | 50      | Agent stops after reaching this count |
+
+> **What counts as one iteration?** Each cycle of "think → call a tool → get result" or "think → output text" counts as one iteration. A complex task may require dozens of iterations.
+
+### Repetition Protection
+
+Detects when the Agent is stuck in a "doom loop" — repeatedly doing the same thing (e.g., calling the same tool with the same arguments).
+
+The system uses a sliding window to track recent tool calls and calculates similarity. When a repetitive pattern is detected, it escalates in stages:
+
+1. **Stage 1 (mild repetition):** Injects a prompt suggesting the Agent try a different approach
+2. **Stage 2 (severe repetition):** Forces the loop to stop
+
+Enabled by default; no manual adjustment needed in most cases.
+
+### Completion Check
+
+Some large language models may output text without calling any tools, causing the Agent to stop prematurely. When enabled, if the Agent only outputs text (no tool calls), the system automatically injects a reminder asking it to confirm whether the task is truly complete.
+
+| Setting                 | Default                          | Description                |
+| ----------------------- | -------------------------------- | -------------------------- |
+| Enable completion check | Off                              | Whether to enable          |
+| Check prompt            | _"You did not call any tool..."_ | The reminder text injected |
+| Max interventions       | 1                                | Max reminders per turn     |
+
+> **When should I enable this?** If you notice the Agent often stops after outputting text without actually finishing the task, turn this on.
+
+### Corresponding agent.json Configuration
+
+The Console settings above map to the `running.loop` field in `agent.json`:
+
+```json
+{
+  "running": {
+    "loop": {
+      "iteration": {
+        "enabled": true,
+        "max_iterations": 50
+      },
+      "doom_loop": {
+        "enabled": true,
+        "window_size": 6,
+        "similarity_threshold": 0.8,
+        "stages": [
+          { "after": 2, "action": "modify_prompt", "message": "..." },
+          { "after": 4, "action": "stop", "message": "..." }
+        ]
+      },
+      "rubric": {
+        "enabled": false,
+        "prompt": "You did not call any tool in the last turn...",
+        "max_interventions": 1
+      }
+    }
+  }
+}
+```
+
+---
+
+## Goal Mode
+
+Set an objective, and the Agent works autonomously until it is done. Not limited to coding — any task with a clear goal works.
+
+### Quick Start
+
+Type in the chat:
+
+```
+/goal Research the context window lengths of mainstream LLMs in 2026 and compile a comparison table
+```
+
+More examples:
+
+```
+/goal Fix all failing unit tests and ensure 100% pass rate
+/goal Translate the project documentation from Chinese to English, keeping formatting consistent
+/goal Analyze last week's user feedback data and generate a trends report
+```
+
+The Agent keeps working — using tools, analyzing results, adjusting its approach — until the goal is complete or the budget runs out.
+
+### Goal Tools
+
+Goal Mode automatically enables three dedicated tools for the Agent. No manual configuration needed:
+
+| Tool          | Purpose                                                                        |
+| ------------- | ------------------------------------------------------------------------------ |
+| `get_goal`    | Agent checks current progress — iteration count, token usage, remaining budget |
+| `update_goal` | Agent marks the goal as `complete` or `blocked`                                |
+| `create_goal` | Agent creates a new goal in conversation (only when you explicitly ask)        |
+
+### When Does the Loop Stop?
+
+| Condition              | Description                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| Goal complete          | Agent confirms all requirements are met and calls `update_goal(status="complete")` |
+| Goal blocked           | Agent reports a persistent blocker after multiple consecutive turns                |
+| Iterations exhausted   | Reaches the max iteration count (default: 20)                                      |
+| Token budget exhausted | Token usage exceeds the budget (default: 300,000)                                  |
+| You stop manually      | Click the stop button                                                              |
+
+### Completion Quality
+
+The Agent does not casually declare "I'm done." Before marking a goal complete, it:
+
+- Derives concrete requirements from your goal description
+- Checks each requirement against actual evidence (e.g., running tests, inspecting files)
+- Treats items without definitive evidence as "not complete"
+
+This makes Goal Mode more reliable than normal conversation — the Agent must **prove** the task is done, not just "feel" it is done.
+
+---
+
+## Mission Mode
+
+Decomposes large tasks into multiple user stories, completed automatically through a **master → worker → verifier** pipeline. Each sub-Agent handles only its own sub-task with fully isolated context, preventing quality degradation from information mixing in long conversations.
+
+### Quick Start
+
+```
+/mission Create a CLI TODO app in Python with add, delete, list, and mark-complete features, saving data to local JSON file
+```
+
+Optional parameters:
+
+```
+/mission Create Web API --max-iterations 30 --verify "pytest tests/"
+```
+
+Check progress and history:
+
+```
+/mission status    # Current progress
+/mission list      # All missions
+```
+
+### Workflow
+
+**Phase 1 — Task Decomposition**
+
+The Agent analyzes your task and generates a PRD (Product Requirements Document) containing multiple user stories. After you confirm the PRD, it proceeds to Phase 2.
+
+**Phase 2 — Autonomous Execution**
+
+1. Master agent assigns each user story to a worker agent
+2. Worker agent implements the feature independently
+3. Verifier agent independently validates whether each story meets acceptance criteria
+4. Failed stories are automatically retried until all pass or iterations are exhausted
+
+### Progress Display
+
+```
+Mission Status — mission-20260415-123456
+- Phase: execution
+- Progress: 2/4 stories passed
+
+  ✅ US-001: Add Task Feature
+  ✅ US-002: List Tasks Feature
+  ⬜ US-003: Delete Task Feature
+  ⬜ US-004: Mark Complete Feature
+```
+
+### Important Notes
+
+1. **Session isolation**: Each session's missions run independently without interference
+2. **Tool restrictions**: In Phase 2, the master agent cannot directly edit files or use the browser — it must delegate to worker agents
+3. **Security note**: Worker and verifier agents automatically bypass the security guard (since background sessions cannot respond to `/approve`). Use Mission Mode only in fully trusted codebases
+
+---
+
+## Mode Comparison
+
+| Feature                 | Normal Chat        | Goal Mode                       | Mission Mode                             |
+| ----------------------- | ------------------ | ------------------------------- | ---------------------------------------- |
+| **Use case**            | Simple tasks       | Clear-objective sustained tasks | Large complex tasks                      |
+| **Agent count**         | 1                  | 1                               | Multiple (master + workers + verifiers)  |
+| **Loop behavior**       | Reply once, stop   | Persistent loop + self-audit    | Multi-Agent pipeline + context isolation |
+| **Completion criteria** | Agent outputs text | Agent calls update_goal         | All PRD stories pass                     |
+| **Budget control**      | Iteration limit    | Iteration + token budget        | Iteration limit                          |
+| **Tool restrictions**   | None               | None                            | Master restricted                        |
+
+---
+
+## Developing Loop Plugins
+
+> The following content is for plugin developers. If you only use Goal Mode or Mission Mode, the sections above are sufficient.
+
+QwenPaw's loop system is fully pluggable. You can register custom loop behavior through the plugin API, implementing your own "when to stop, when to continue" logic.
+
+### Core Concept
+
+The heart of loop control is the **Gate** — after each iteration, the system asks all registered Gates: "Should we stop?" Each Gate has three possible answers:
+
+- **STOP** — Request to stop the loop
+- **CONTINUE** — Request to continue (can include a message injected into the conversation)
+- **None** — No opinion, don't intervene
+
+The first Gate that returns STOP or CONTINUE determines the result for that turn.
+
+### Writing a Gate
+
+```python
+from qwenpaw.loop.gates.base import (
+    StopAction,
+    StopGate,
+    StopHandlerResult,
+)
+
+
+class TimeoutGate(StopGate):
+    """Example: stop after N minutes."""
+
+    def __init__(self, max_minutes=30):
+        self._max = max_minutes * 60
+        self._start = None
+
+    @property
+    def name(self):
+        return "timeout"
+
+    @property
+    def priority(self):
+        return 50  # lower = runs earlier
+
+    async def check(self, ctx):
+        import time
+
+        if self._start is None:
+            self._start = time.time()
+        elapsed = time.time() - self._start
+        if elapsed > self._max:
+            return StopHandlerResult(
+                action=StopAction.STOP,
+                reason=f"Timeout after {self._max}s",
+            )
+        return None  # no opinion
+```
+
+`ctx` is a dictionary containing context for the current iteration:
+
+| Field            | Description                                              |
+| ---------------- | -------------------------------------------------------- |
+| `agent`          | The Agent instance                                       |
+| `final_msg`      | Agent's last message (`None` means tool calls this turn) |
+| `iteration`      | Current iteration number                                 |
+| `has_tool_calls` | Whether there are tool calls this turn                   |
+
+### Registering in a Plugin
+
+```python
+from qwenpaw.loop.gates import StopHandler
+from qwenpaw.plugins.api import PluginApi
+
+
+class MyLoopPlugin(PluginApi):
+    def on_load(self):
+        handler = StopHandler()
+        handler.register(TimeoutGate(max_minutes=30))
+
+        self.register_agent_stop_handler(
+            handler=handler,
+            priority=100,
+            name="timeout-loop",
+        )
+```
+
+Once registered, your Gate runs at the end of every ReAct iteration alongside built-in Gates. Loop plugins you develop can be published to the QwenPaw plugin marketplace, letting other users install new loop capabilities with one click — such as controlling loops based on external API status, deciding whether to continue based on code coverage, or integrating custom quality evaluation services.
+
+### Scope Isolation
+
+You can set `scope` during registration to control when the handler activates:
+
+| scope        | Behavior                                                           |
+| ------------ | ------------------------------------------------------------------ |
+| `""` (empty) | Always runs, regardless of current mode                            |
+| `"default"`  | Only runs in normal chat; auto-skipped when Goal/Mission is active |
+| Custom value | Only runs when the corresponding mode is active                    |
+
+---
+
+## Design Principles
+
+### Gate System
+
+QwenPaw uses a **Gate system** to manage loop termination logic. Think of Gates as quality checkpoints on an assembly line — after each round of work, all Gates are checked in sequence.
+
+```
+Agent completes one round of work
+      ↓
+   Gate 1 (iteration limit)  →  Limit reached? → STOP
+      ↓ no opinion
+   Gate 2 (doom loop detection)  →  Repeating? → STOP or inject prompt
+      ↓ no opinion
+   Gate 3 (completion check)  →  Text-only output? → CONTINUE + reminder
+      ↓ no opinion
+   Gate 4 (plugin Gate)  →  Custom logic
+      ↓ all Gates have no opinion
+   Agent stops (no active loop)
+```
+
+Each Gate has three responses:
+
+- **STOP**: Request to stop the loop
+- **CONTINUE**: Request to continue (can inject a message)
+- **No opinion**: Don't intervene, pass to the next Gate
+
+The first Gate that gives a definitive answer determines the result. Gates execute in priority order (lower number = runs first), giving you precise control over the precedence of different Gates.
+
+### Scope Isolation
+
+Gates from different modes don't interfere with each other. When Goal Mode or Mission Mode is active, default Gates automatically yield, and only the corresponding mode's Gates run. When the mode ends, default Gates automatically resume.
+
+This means:
+
+- Normal chat → Only default Gates run (iteration limit, doom loop, etc.)
+- `/goal` activated → Default Gates yield, Goal Mode Gates take over
+- `/mission` activated → Default Gates yield, Mission Mode Gates take over
+- Mode ends → Default Gates automatically resume
+
+### Deferred Execution
+
+When the Agent is executing tool calls, STOP signals don't take effect immediately — the system waits for the tools to finish and the Agent to receive results before stopping. This prevents tools from being interrupted mid-execution.
+
+### Session Isolation
+
+Each user session's Gate state is completely independent. When multiple users share the same Agent, their loops don't affect each other.
+
+---
+
+## What's Coming
+
+We're working to make Loop Engineering even more accessible and powerful:
+
+**Zero-code Gate orchestration** — Currently, custom Gates require writing Python plugins. We plan to provide a visual Gate orchestration interface in the Console: drag and drop different Gates, set priorities and trigger conditions, and preview the results directly in the browser. This means product managers and operators can customize Agent loop strategies without developer involvement.
+
+**Declarative configuration** — Beyond the visual interface, we will also support defining Gate chains declaratively via YAML/JSON. This lets you version-control loop strategies, replicate them across environments with one click, or automate deployment in CI/CD pipelines.
+13:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"[{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"Loop Engineering\",\"name\":\"Loop Engineering\",\"url\":\"https://qwenpaw.agentscope.io/docs/loop-engineering/\",\"inLanguage\":\"en\",\"author\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"publisher\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"mainEntityOfPage\":{\"@type\":\"WebPage\",\"@id\":\"https://qwenpaw.agentscope.io/docs/loop-engineering/\"}},{\"@context\":\"https://schema.org\",\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"Docs\",\"item\":\"https://qwenpaw.agentscope.io/docs/intro/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"Loop Engineering\",\"item\":\"https://qwenpaw.agentscope.io/docs/loop-engineering/\"}]}]"}}],["$","$L19",null,{"slug":"loop-engineering","initialContent":"$1a"}]],["$L1b","$L1c","$L1d","$L1e","$L1f"],"$L20"]}],"p":"$@21","v":null,"s":"$d"}}]]
+11:[["children",{"s":{"n":"slug","t":"d","k":"loop-engineering","s":["search"]},"h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@12","v":"$10","s":"$d"},"c":"$Q13"}]]
+e:[["children",{"s":"docs","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L23",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L25",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$26",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Loop Engineering | QwenPaw"}],["$","meta","1",{"name":"description","content":"Loop Engineering — QwenPaw documentation."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/docs/loop-engineering/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/docs/loop-engineering/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/docs/loop-engineering/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"Loop Engineering | QwenPaw"}],["$","meta","10",{"property":"og:description","content":"Loop Engineering — QwenPaw documentation."}],["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/docs/loop-engineering/"}],["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}],"$L27","$L28","$L29","$L2a","$L2b","$L2c","$L2d","$L2e","$L2f","$L30","$L31","$L32","$L33","$L34","$L35","$L36"]}]}],null]}],null]}],"p":"$@37","v":null,"s":"$d"}},"a":"$@38","u":"$@39","b":"O41qzXVnzekUEUANFz7pA"}
+3a:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+3c:I[2639,["$2","$3","$4","$5"],"IconMark"]
+1b:["$","script","script-0",{"src":"/_next/static/chunks/31uclw5j3o7sr.js","async":true}]
+1c:["$","script","script-1",{"src":"/_next/static/chunks/2hs_q2xtir1nv.js","async":true}]
+1d:["$","script","script-2",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true}]
+1e:["$","script","script-3",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+1f:["$","script","script-4",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true}]
+20:["$","$L3a",null,{"children":["$","$26",null,{"name":"Next.MetadataOutlet","children":"$@3b"}]}]
+27:["$","meta","13",{"property":"og:locale","content":"en_US"}]
+28:["$","meta","14",{"property":"og:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+29:["$","meta","15",{"property":"og:image:width","content":"804"}]
+2a:["$","meta","16",{"property":"og:image:height","content":"804"}]
+2b:["$","meta","17",{"property":"og:image:alt","content":"Loop Engineering"}]
+2c:["$","meta","18",{"property":"og:locale:alternate","content":"zh_CN"}]
+2d:["$","meta","19",{"property":"og:type","content":"article"}]
+2e:["$","meta","20",{"name":"twitter:card","content":"summary_large_image"}]
+2f:["$","meta","21",{"name":"twitter:title","content":"Loop Engineering | QwenPaw"}]
+30:["$","meta","22",{"name":"twitter:description","content":"Loop Engineering — QwenPaw documentation."}]
+31:["$","meta","23",{"name":"twitter:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+32:["$","meta","24",{"name":"twitter:image:alt","content":"Loop Engineering"}]
+33:["$","meta","25",{"name":"twitter:image:width","content":"804"}]
+34:["$","meta","26",{"name":"twitter:image:height","content":"804"}]
+35:["$","link","27",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+36:["$","$L3c","28",{}]
+d:300
+3b:null
+39:true
+d:C
+38:0
+12:"$undefined"
+f:"$undefined"
+c:"$undefined"
+37:"$undefined"
+21:"$undefined"

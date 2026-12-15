@@ -1,0 +1,1 @@
+(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["object"==typeof document?document.currentScript:void 0,14197,e=>{"use strict";var t=e.i(79987),u=e.i(21747);e.s(["RedirectTo",0,function({to:e}){let c=(0,u.useRouter)();return(0,t.useEffect)(()=>{c.replace(e)},[c,e]),null}])}]);

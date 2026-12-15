@@ -1,0 +1,193 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+1e:"ViewportBoundary"
+1f:I[93287,["$2","$3","$4","$5"],"$1e"]
+20:"MetadataBoundary"
+21:I[93287,["$2","$3","$4","$5"],"$20"]
+22:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+14:T4b8,[{"@context":"https://schema.org","@type":"BlogPosting","headline":"QwenPaw Import: Bring Recent Work from Other Agents and Keep Going","description":"Bring supported conversations, project memories, and familiar tools from Codex or Qoder into QwenPaw. Follow an ongoing project to see how to choose what to import, complete the move, and keep control over what runs.","datePublished":"2026-09-14","dateModified":"2026-09-14","author":{"@type":"Organization","name":"QwenPaw Team"},"publisher":{"@type":"Organization","name":"QwenPaw","url":"https://qwenpaw.agentscope.io"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://qwenpaw.agentscope.io/blog/qwenpaw-pawport/"},"image":"https://img.alicdn.com/imgextra/i1/O1CN01dYqOyowBl3G3OTaP_!!6000000001080-2-tps-1672-941.png"},{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://qwenpaw.agentscope.io/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://qwenpaw.agentscope.io/blog/"},{"@type":"ListItem","position":3,"name":"QwenPaw Import: Bring Recent Work from Other Agents and Keep Going","item":"https://qwenpaw.agentscope.io/blog/qwenpaw-pawport/"}]}]13:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"$14"}}],"$L15"],["$L16","$L17","$L18","$L19","$L1a","$L1b"],"$L1c"]}],"p":"$@1d","v":null,"s":"$d"}}]]
+11:[["children",{"s":{"n":"slug","t":"d","k":"qwenpaw-pawport","s":[]},"h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@12","v":"$10","s":"$d"},"c":"$Q13"}]]
+e:[["children",{"s":"blog","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L1f",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L21",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$22",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"QwenPaw Import: Bring Recent Work from Other Agents and Keep Going | QwenPaw"}],["$","meta","1",{"name":"description","content":"Bring supported conversations, project memories, and familiar tools from Codex or Qoder into QwenPaw. Follow an ongoing project to see how to choose what to import, complete the move, and keep control over what runs."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-pawport/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-pawport/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-pawport/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"QwenPaw Import: Bring Recent Work from Other Agents and Keep Going | QwenPaw"}],"$L23","$L24","$L25","$L26","$L27","$L28","$L29","$L2a","$L2b","$L2c","$L2d","$L2e","$L2f"]}]}],null]}],null]}],"p":"$@30","v":null,"s":"$d"}},"a":"$@31","u":"$@32","b":"O41qzXVnzekUEUANFz7pA"}
+33:"/_next/static/chunks/19lfi5b54m1v7.js"
+34:"/_next/static/chunks/3c4rvh37oxpn9.js"
+35:"/_next/static/chunks/3f1iwt2dixjv6.js"
+36:"/_next/static/chunks/2q7-6se3gi3zs.js"
+37:"/_next/static/chunks/36ujtm9u_vaa3.js"
+38:"/_next/static/chunks/29r5m_bpc9u56.js"
+39:I[82254,["$2","$3","$4","$5","$33","$34","$35","$36","$37","$38"],"default"]
+3b:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+3d:I[2639,["$2","$3","$4","$5"],"IconMark"]
+3a:T2a1a,You have worked through several rounds of requirements in Codex or Qoder, explored different approaches, and built up a list of things to do. But something still gets in the way: a capability you need is missing, costs are higher than you expected, or you feel constrained by how you can deploy and use the tools.
+
+Now you want to try QwenPaw, but first you would have to explain the project all over again and set up your tools and Skills from scratch. Some tools even depend on the Codex or Qoder environment and cannot run in QwenPaw without adaptation. Then there is everything you have gradually put together: a writing or code review Skill, connections to external services, and a daily briefing. Rebuilding that setup takes time, and the move can feel daunting.
+
+**QwenPaw is designed to make that switch easier. You can now import recent conversations, memories, Skills, plugins, MCP configurations, and scheduled tasks from Codex and Qoder, with compatibility adjustments to help you pick up your existing work and make the move as painless as possible.** Preview what is available and choose what to bring. You do not have to work through compatibility issues on your own: QwenPaw attempts to adapt tools from Codex and Qoder so they can run in QwenPaw.
+
+![pawport](https://img.alicdn.com/imgextra/i1/O1CN01dYqOyowBl3G3OTaP_!!6000000001080-2-tps-1672-941.png)
+
+## When Would You Use It?
+
+- **You want to continue a project with a different assistant.** Bring over the requirements you discussed and the decisions you made, then plan the next steps in QwenPaw with less copying, pasting, and repeating yourself.
+- **You already have a setup that works for you.** Import supported Skills for weekly reports, code reviews, or organizing research, along with MCP connections to external services. Review and enable them when you are ready.
+- **You want QwenPaw to take over your regular tasks.** Bring supported daily briefings or weekly reviews across, check their schedules and instructions, then let them run in QwenPaw.
+
+## What Can You Bring?
+
+The currently supported sources are **Codex and Qoder**. After scanning, the page lists the content it found:
+
+| Content         | How you can use it in QwenPaw                                                              |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| Conversations   | Read existing conversations and keep chatting                                              |
+| Memory          | Keep curated notes and project knowledge as reference material with the source recorded    |
+| Skills          | Bring instructions and supporting resources for specific jobs; review them before enabling |
+| MCP             | Import supported MCP configurations and complete authorization before use                  |
+| Plugins         | Bring compatible extensions with your explicit selection and installation approval         |
+| Scheduled tasks | Keep schedules that can be converted; review and enable them before they run               |
+
+What can be imported depends on the source data and compatibility checks. Conversations can retain their connection to a project directory that still exists locally. **Project code and files are not copied with the chat.** Sign-ins, model settings, and the runtime environment also need to be configured separately in QwenPaw.
+
+## How to Use Import
+
+Suppose you have been planning a product website in Codex or Qoder. You have discussed the page structure, writing style, and remaining work. Now you want to bring those discussions into QwenPaw and finish the copy for the opening section.
+
+### Before You Start
+
+Run QwenPaw on the computer that holds your source data and open the Console locally. Select the agent that will receive the content, make sure it uses the **native QwenPaw backend**, and configure a working model. See the [Quick Start](/docs/quickstart?lang=en) if you need help with the initial setup.
+
+Open **Import** in the Console. PawPort reads data from the environment where QwenPaw runs. If QwenPaw is in a container or on a remote server, it cannot automatically access conversations on the computer running your browser. For a first try, using the local environment where your source data already lives is more straightforward.
+
+### 1. Choose Your Source Applications
+
+Select Codex or Qoder marked **Detected**, or select both, then click **Continue**.
+
+PawPort first scans the available content. No conversations or tools have been added to the receiving agent yet, so you can review the list before deciding.
+
+![Choose source applications](https://img.alicdn.com/imgextra/i3/O1CN014Y8t4aBsYvC4G6Li_!!6000000000928-0-tps-2098-904.jpg)
+
+### 2. Choose What to Import
+
+On **Choose content**, each source has **Conversations** and **Tools & setup** sections.
+
+To try continuing a discussion first, keep conversations selected and deselect any tools or settings you do not need yet. You can select tools individually. Conversations are selected together for each source; you cannot select individual chats on this page.
+
+Selectable conversations and non-plugin items are checked by default. **Plugins are unchecked.** Review the list and the displayed **Target agent**, then click **Start import**.
+
+![Choose the content to import](https://img.alicdn.com/imgextra/i3/O1CN01erQWM5PAcyE5sJ2Y_!!6000000000010-0-tps-2894-1692.jpg)
+
+### 3. Check What Is Ready
+
+Each item has its own progress status. If you selected tools or scheduled tasks, you may see **Repairing** while QwenPaw attempts to adapt them for use.
+
+When the import finishes, review each result. **Succeeded** means the content was saved; **Already exists** means existing content was preserved. For failed items, open **Migration details**, address the issue, and retry.
+
+Successfully imported tools may still need authorization, dependencies, or manual enabling. Keep QwenPaw running throughout the import.
+
+![Review import progress and results](https://img.alicdn.com/imgextra/i4/O1CN01yQvh9inNJ3H3k83Q_!!6000000004356-0-tps-1844-1216.jpg)
+
+### 4. Reopen the Discussion and Take the Next Step
+
+Go to the receiving agent's chat history or **Sessions** page and find the website discussion. If the original conversation was archived, look in archived sessions.
+
+Start by making the next task clear:
+
+```text
+Review this conversation and summarize the page structure, writing style, and remaining work we agreed on.
+Give me a brief progress recap, then list the questions we still need to answer before finishing the copy for the opening section.
+```
+
+Once you have confirmed that it understands the context, continue:
+
+```text
+Using the style we agreed on, draft a headline, subheading, and button copy for the opening section. Give me two versions to compare.
+```
+
+If your next step involves editing project files, first check that the conversation points to the correct project directory and that the files are still accessible. Further work uses QwenPaw's currently configured model and tools. Historical tool calls remain records.
+
+## Reconnect Your Tools and Routines
+
+After resuming the conversation, you can gradually enable the capabilities you imported:
+
+- **Skills:** Read their contents on the **Skills** page, check any required programs or resources, then enable them manually.
+- **MCP:** Review the connection settings on the **MCP** page, supply credentials or authorize again, verify the connection, then enable it.
+- **Memory:** Imported notes are saved as reference material with their source recorded. Check which project they belong to so that another project's conventions do not get mixed into your current work.
+
+For a task such as “summarize project progress every morning,” follow these steps after import:
+
+1. On **Cron Jobs**, find the task marked **Imported review required** and open **Edit**.
+2. Check its instructions, time, time zone, result destination, and working directory. If the page requires a directory mapping, enter an existing local project directory.
+3. Save, click **Approve review**, then click **Approve review** in the confirmation dialog. The task is still disabled at this point.
+4. You can run it manually to check the result, then click **Enable** to let it run on schedule.
+
+Imported tasks save results to the QwenPaw Inbox by default, so you can return to them later. Importing does not automatically stop the task in its original application. Before enabling it, decide which application should keep running it to avoid duplicate reminders.
+
+![Review imported scheduled tasks](https://img.alicdn.com/imgextra/i2/O1CN01oEmw5W0PP4D6e8UK_!!6000000004540-0-tps-3274-494.jpg)
+
+## Stay in Control of Your Data and What Runs
+
+### Will the Original Content Change?
+
+QwenPaw reads source data and makes compatibility adjustments to copies or configurations awaiting import. It does not directly rewrite the original Codex or Qoder files. Repeated imports preserve previously imported conversations and existing items such as tools with the same name, without forcing an overwrite.
+
+### Where Is the Data Processed?
+
+Source discovery and reading happen locally, and the import endpoints only allow local access. **Compatibility repair uses the model configured for the receiving agent and passes relevant content to that model for processing.** If you use a remote model, that content is sent to the corresponding model service and counts toward model usage. Before selecting tools and settings, check which model you are using and what content it will process.
+
+Tool credentials are not all copied as-is. Secret values that support secure migration are encrypted when stored; other settings may need to be entered again. OAuth connections require fresh authorization.
+
+### Does Everything Start Running Immediately?
+
+Imported **Skills and MCP configurations are disabled by default**. **Scheduled tasks must be reviewed first and enabled separately**; they cannot run before review. You can inspect the content, permissions, and schedule before deciding when to use them.
+
+**Pay particular attention to plugin installation.** Plugins are unchecked by default. If you select them, the page asks you to confirm code execution. Installation may download dependencies, run code inside QwenPaw, and add capabilities across the whole instance. Confirm that you trust the source before installing.
+
+## Start With an Unfinished Conversation
+
+Open **Import**, choose Codex or Qoder, and bring your conversations across. Find a discussion you want to continue, ask QwenPaw to recap the decisions, and work through the next step together.
+
+For detailed instructions on supported content, custom data directories, and retrying failed imports, see the [Import guide](/docs/import?lang=en).15:["$","$L39",null,{"slug":"qwenpaw-pawport","initialPost":{"frontmatter":{"title":"QwenPaw Import: Bring Recent Work from Other Agents and Keep Going","date":"2026-09-14","author":"QwenPaw Team","tags":["Import","Loop Engineering"],"cover":"https://img.alicdn.com/imgextra/i1/O1CN01dYqOyowBl3G3OTaP_!!6000000001080-2-tps-1672-941.png","excerpt":"Bring supported conversations, project memories, and familiar tools from Codex or Qoder into QwenPaw. Follow an ongoing project to see how to choose what to import, complete the move, and keep control over what runs."},"body":"$3a","readMinutes":11},"initialAdjacent":{"slug":"qwenpaw-mailbox","title":"QwenPaw Mail: Let an Agent Take Over Your Mailbox","direction":"next"}}]
+16:["$","script","script-0",{"src":"/_next/static/chunks/19lfi5b54m1v7.js","async":true}]
+17:["$","script","script-1",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true}]
+18:["$","script","script-2",{"src":"/_next/static/chunks/3f1iwt2dixjv6.js","async":true}]
+19:["$","script","script-3",{"src":"/_next/static/chunks/2q7-6se3gi3zs.js","async":true}]
+1a:["$","script","script-4",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+1b:["$","script","script-5",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true}]
+1c:["$","$L3b",null,{"children":["$","$22",null,{"name":"Next.MetadataOutlet","children":"$@3c"}]}]
+23:["$","meta","10",{"property":"og:description","content":"Bring supported conversations, project memories, and familiar tools from Codex or Qoder into QwenPaw. Follow an ongoing project to see how to choose what to import, complete the move, and keep control over what runs."}]
+24:["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/blog/qwenpaw-pawport/"}]
+25:["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}]
+26:["$","meta","13",{"property":"og:locale","content":"en_US"}]
+27:["$","meta","14",{"property":"og:image","content":"https://img.alicdn.com/imgextra/i1/O1CN01dYqOyowBl3G3OTaP_!!6000000001080-2-tps-1672-941.png"}]
+28:["$","meta","15",{"property":"og:locale:alternate","content":"zh_CN"}]
+29:["$","meta","16",{"property":"og:type","content":"article"}]
+2a:["$","meta","17",{"name":"twitter:card","content":"summary_large_image"}]
+2b:["$","meta","18",{"name":"twitter:title","content":"QwenPaw Import: Bring Recent Work from Other Agents and Keep Going | QwenPaw"}]
+2c:["$","meta","19",{"name":"twitter:description","content":"Bring supported conversations, project memories, and familiar tools from Codex or Qoder into QwenPaw. Follow an ongoing project to see how to choose what to import, complete the move, and keep control over what runs."}]
+2d:["$","meta","20",{"name":"twitter:image","content":"https://img.alicdn.com/imgextra/i1/O1CN01dYqOyowBl3G3OTaP_!!6000000001080-2-tps-1672-941.png"}]
+2e:["$","link","21",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+2f:["$","$L3d","22",{}]
+d:300
+3c:null
+32:true
+d:C
+31:0
+12:"$undefined"
+f:"$undefined"
+c:"$undefined"
+30:"$undefined"
+1d:"$undefined"

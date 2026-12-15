@@ -1,0 +1,128 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+12:"/_next/static/chunks/07_u6m2_8up6y.js"
+13:"/_next/static/chunks/29r5m_bpc9u56.js"
+14:"/_next/static/chunks/36ujtm9u_vaa3.js"
+15:I[60013,["$2","$3","$4","$5","$12","$13","$14"],"default"]
+1c:"ViewportBoundary"
+1d:I[93287,["$2","$3","$4","$5"],"$1c"]
+1e:"MetadataBoundary"
+1f:I[93287,["$2","$3","$4","$5"],"$1e"]
+20:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+16:T1f69,## ✨ Added
+
+**Mobile Web App**
+
+- Add the [Mobile Web App](https://platform.agentscope.io/m) to switch between cloud and connected local workspaces, continue conversations, and handle approvals from a phone browser. Local workspaces require an online host connected to a Platform deployment with Web App support ([#8793](https://github.com/agentscope-ai/QwenPaw/pull/8793))
+- Add QR sign-in from the local Console. Confirm the matching digits on the computer to grant the phone access to the workspaces in the Platform account. Supported browsers can also add the Web App to the home screen. [Mobile setup guide](https://qwenpaw.agentscope.io/docs/mobile) ([#8793](https://github.com/agentscope-ai/QwenPaw/pull/8793), [#8999](https://github.com/agentscope-ai/QwenPaw/pull/8999))
+
+**Conversations**
+
+- Add conversation forks from eligible turns, preserving the history through the selected turn in a new, independent chat. Load older messages in long conversations one page at a time ([#8532](https://github.com/agentscope-ai/QwenPaw/pull/8532))
+- Support quoting selected reply text in a follow-up and opening a new chat with an editable draft from a prompt link ([#8609](https://github.com/agentscope-ai/QwenPaw/pull/8609), [#8998](https://github.com/agentscope-ai/QwenPaw/pull/8998))
+- Reconnect the Console to a chat run started elsewhere and resume its streamed reply ([#8671](https://github.com/agentscope-ai/QwenPaw/pull/8671))
+
+**Desktop, memory and Creator**
+
+- Add a `.deb` package for QwenPaw Desktop on x86_64 Linux, with support for Ubuntu 24.04 LTS or later and Debian 13 or later. [Linux installation guide](https://qwenpaw.agentscope.io/docs/desktop#linux-guide) ([#8444](https://github.com/agentscope-ai/QwenPaw/pull/8444))
+- Support a separate model for ReMeLight memory writing, covering both extraction and consolidation ([#7719](https://github.com/agentscope-ai/QwenPaw/pull/7719))
+- Update Creator to 2.0.8 with model-planned continuity across video segments and improvements to review recovery, audio handling, and the skill market ([#8654](https://github.com/agentscope-ai/QwenPaw/pull/8654), [#8886](https://github.com/agentscope-ai/QwenPaw/pull/8886), [#8985](https://github.com/agentscope-ai/QwenPaw/pull/8985))
+
+**Plugins, channels and integrations**
+
+- Expand lifecycle management and developer tooling in Plugin SDK 1.2, and let plugins register CLI commands and provide extension points for other plugins ([#8764](https://github.com/agentscope-ai/QwenPaw/pull/8764), [#8554](https://github.com/agentscope-ai/QwenPaw/pull/8554))
+- Isolate Telegram agent sessions by forum topic, add streaming replies to QQ one-to-one chats, and support optional streaming in the Xiaoyi channel ([#8857](https://github.com/agentscope-ai/QwenPaw/pull/8857), [#8409](https://github.com/agentscope-ai/QwenPaw/pull/8409), [#8694](https://github.com/agentscope-ai/QwenPaw/pull/8694))
+- Report per-turn token usage to ACP clients and record token usage for scheduled tasks and heartbeats against the corresponding turn ([#9185](https://github.com/agentscope-ai/QwenPaw/pull/9185), [#8707](https://github.com/agentscope-ai/QwenPaw/pull/8707))
+
+## 🔄 Changed
+
+- Move QwenPaw Local to the official `local-llamacpp` plugin, with plugin installation under **Settings → Extension → Plugins** and engine installation and model selection under **Models → Local & Custom** ([#8499](https://github.com/agentscope-ai/QwenPaw/pull/8499))
+- Move MCP, local Whisper transcription, and the Codex and Qoder agent backends into official plugins, and link to the corresponding backend plugin from agent setup ([#8469](https://github.com/agentscope-ai/QwenPaw/pull/8469), [#8431](https://github.com/agentscope-ai/QwenPaw/pull/8431), [#8426](https://github.com/agentscope-ai/QwenPaw/pull/8426), [#9112](https://github.com/agentscope-ai/QwenPaw/pull/9112))
+- Support channel plugin updates in the Console with version compatibility checks ([#8699](https://github.com/agentscope-ai/QwenPaw/pull/8699))
+- Append chat turns and reuse unchanged agent state across revisions to reduce storage use and history reads in long conversations ([#8532](https://github.com/agentscope-ai/QwenPaw/pull/8532), [#9034](https://github.com/agentscope-ai/QwenPaw/pull/9034), [#9067](https://github.com/agentscope-ai/QwenPaw/pull/9067))
+- Show command intent on shell cards and apply the approval policy to shell-based email sends, HTTP writes, and file uploads ([#8638](https://github.com/agentscope-ai/QwenPaw/pull/8638), [#8810](https://github.com/agentscope-ai/QwenPaw/pull/8810))
+
+## 🐛 Fixed
+
+- Restore mobile Relay connections after interruptions and when connecting through HTTP or WebSocket proxies ([#8950](https://github.com/agentscope-ai/QwenPaw/pull/8950), [#8952](https://github.com/agentscope-ai/QwenPaw/pull/8952), [#9105](https://github.com/agentscope-ai/QwenPaw/pull/9105))
+- Preserve streamed messages and the reading position when scrolling through long conversations ([#9124](https://github.com/agentscope-ai/QwenPaw/pull/9124))
+- Prevent duplicate submissions and messages being sent to the wrong conversation when switching chats from the sidebar ([#9123](https://github.com/agentscope-ai/QwenPaw/pull/9123), [#9033](https://github.com/agentscope-ai/QwenPaw/pull/9033))
+- Recover interrupted migrations of older chats, reclaim obsolete snapshots after preserving the final state, and open a new task when a conversation is missing ([#9064](https://github.com/agentscope-ai/QwenPaw/pull/9064), [#9159](https://github.com/agentscope-ai/QwenPaw/pull/9159), [#9166](https://github.com/agentscope-ai/QwenPaw/pull/9166))
+- Preserve detail when resizing tall screenshots and indicate when media is omitted from a model request ([#8785](https://github.com/agentscope-ai/QwenPaw/pull/8785), [#8934](https://github.com/agentscope-ai/QwenPaw/pull/8934))
+- Use the configured Ollama context window and allow model fallback on supported quota errors ([#8236](https://github.com/agentscope-ai/QwenPaw/pull/8236), [#8788](https://github.com/agentscope-ai/QwenPaw/pull/8788))
+- Prevent channel delivery errors from interrupting the agent, restore Feishu and QQ reconnection after WebSocket cleanup failures, and preserve code fences when Discord splits long messages ([#9109](https://github.com/agentscope-ai/QwenPaw/pull/9109), [#9048](https://github.com/agentscope-ai/QwenPaw/pull/9048), [#8963](https://github.com/agentscope-ai/QwenPaw/pull/8963), [#8889](https://github.com/agentscope-ai/QwenPaw/pull/8889))
+- Fix chat creation on Windows when SQLite uses an extended-length path, and defer agent startup during backup restoration to avoid file locks ([#8994](https://github.com/agentscope-ai/QwenPaw/pull/8994), [#8997](https://github.com/agentscope-ai/QwenPaw/pull/8997))
+- Prevent tools from running again after cancellation and disambiguate MCP tools with conflicting names ([#9200](https://github.com/agentscope-ai/QwenPaw/pull/9200), [#8992](https://github.com/agentscope-ai/QwenPaw/pull/8992))
+
+## New Contributors
+
+- [@leom1919](https://github.com/leom1919)
+- [@kidding1412](https://github.com/kidding1412)
+- [@shu-chen-dot-ca](https://github.com/shu-chen-dot-ca)
+- [@qq1069730908](https://github.com/qq1069730908)
+- [@b84330808](https://github.com/b84330808)
+- [@weweeeeee](https://github.com/weweeeeee)
+- [@vincy-ch](https://github.com/vincy-ch)
+- [@no-teasy](https://github.com/no-teasy)
+- [@wilac-pv](https://github.com/wilac-pv)
+- [@xiaoyesoso](https://github.com/xiaoyesoso)
+- [@nanxu0124](https://github.com/nanxu0124)
+- [@aming](https://github.com/aming)
+- [@Ymmcc](https://github.com/Ymmcc)
+- [@deosiree](https://github.com/deosiree)
+- [@aiyili](https://github.com/aiyili)
+- [@shaojunying](https://github.com/shaojunying)
+- [@Kangnning](https://github.com/Kangnning)
+- [@logicwu0](https://github.com/logicwu0)
+- [@0204zll](https://github.com/0204zll)
+- [@ZpitQ](https://github.com/ZpitQ)
+- [@kaiyue-ai](https://github.com/kaiyue-ai)
+
+**Full Changelog** [v2.3.0...v2.3.1](https://github.com/agentscope-ai/QwenPaw/compare/v2.3.0...v2.3.1)
+11:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[["$","$L15",null,{"initialReleases":[{"version":"v2.3.1","content":"$16"}]}],["$L17","$L18","$L19"],"$L1a"]}],"p":"$@1b","v":null,"s":"$d"}}]]
+e:[["children",{"s":"release-notes","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L1d",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L1f",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$20",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Release Notes | QwenPaw"}],["$","meta","1",{"name":"description","content":"QwenPaw release notes and changelog."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/release-notes/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/release-notes/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/release-notes/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"Release Notes | QwenPaw"}],["$","meta","10",{"property":"og:description","content":"QwenPaw release notes and changelog."}],["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/release-notes/"}],["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}],["$","meta","13",{"property":"og:locale","content":"en_US"}],["$","meta","14",{"property":"og:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}],"$L21","$L22","$L23","$L24","$L25","$L26","$L27","$L28","$L29","$L2a","$L2b","$L2c","$L2d","$L2e"]}]}],null]}],null]}],"p":"$@2f","v":null,"s":"$d"}},"a":"$@30","u":"$@31","b":"O41qzXVnzekUEUANFz7pA"}
+32:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+34:I[2639,["$2","$3","$4","$5"],"IconMark"]
+17:["$","script","script-0",{"src":"/_next/static/chunks/07_u6m2_8up6y.js","async":true}]
+18:["$","script","script-1",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true}]
+19:["$","script","script-2",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+1a:["$","$L32",null,{"children":["$","$20",null,{"name":"Next.MetadataOutlet","children":"$@33"}]}]
+21:["$","meta","15",{"property":"og:image:width","content":"804"}]
+22:["$","meta","16",{"property":"og:image:height","content":"804"}]
+23:["$","meta","17",{"property":"og:image:alt","content":"Release Notes"}]
+24:["$","meta","18",{"property":"og:locale:alternate","content":"zh_CN"}]
+25:["$","meta","19",{"property":"og:type","content":"website"}]
+26:["$","meta","20",{"name":"twitter:card","content":"summary_large_image"}]
+27:["$","meta","21",{"name":"twitter:title","content":"Release Notes | QwenPaw"}]
+28:["$","meta","22",{"name":"twitter:description","content":"QwenPaw release notes and changelog."}]
+29:["$","meta","23",{"name":"twitter:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+2a:["$","meta","24",{"name":"twitter:image:alt","content":"Release Notes"}]
+2b:["$","meta","25",{"name":"twitter:image:width","content":"804"}]
+2c:["$","meta","26",{"name":"twitter:image:height","content":"804"}]
+2d:["$","link","27",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+2e:["$","$L34","28",{}]
+d:300
+33:null
+31:true
+d:C
+30:0
+f:"$undefined"
+c:"$undefined"
+2f:"$undefined"
+1b:"$undefined"

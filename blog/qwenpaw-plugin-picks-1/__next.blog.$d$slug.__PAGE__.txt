@@ -1,0 +1,167 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+1e:"ViewportBoundary"
+1f:I[93287,["$2","$3","$4","$5"],"$1e"]
+20:"MetadataBoundary"
+21:I[93287,["$2","$3","$4","$5"],"$20"]
+22:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+14:T49b,[{"@context":"https://schema.org","@type":"BlogPosting","headline":"Fun QwenPaw Plugin Picks #1: Meetings, Tasks, Lights & Images","description":"With the right plugins, QwenPaw can host multi-agent meetings, turn ideas into kanban tasks, light up a desk ring when tools run, and generate cover images—all in one workflow.","datePublished":"2026-07-23","dateModified":"2026-07-23","author":{"@type":"Organization","name":"QwenPaw"},"publisher":{"@type":"Organization","name":"QwenPaw","url":"https://qwenpaw.agentscope.io"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://qwenpaw.agentscope.io/blog/qwenpaw-plugin-picks-1/"},"image":"https://img.alicdn.com/imgextra/i1/6000000004826/O1CN014843Da1lWMZIlKBgv_!!6000000004826-0-tbvideo.jpg"},{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://qwenpaw.agentscope.io/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://qwenpaw.agentscope.io/blog/"},{"@type":"ListItem","position":3,"name":"Fun QwenPaw Plugin Picks #1: Meetings, Tasks, Lights & Images","item":"https://qwenpaw.agentscope.io/blog/qwenpaw-plugin-picks-1/"}]}]13:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"$14"}}],"$L15"],["$L16","$L17","$L18","$L19","$L1a","$L1b"],"$L1c"]}],"p":"$@1d","v":null,"s":"$d"}}]]
+11:[["children",{"s":{"n":"slug","t":"d","k":"qwenpaw-plugin-picks-1","s":[]},"h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@12","v":"$10","s":"$d"},"c":"$Q13"}]]
+e:[["children",{"s":"blog","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L1f",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L21",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$22",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Fun QwenPaw Plugin Picks #1: Meetings, Tasks, Lights & Images | QwenPaw"}],["$","meta","1",{"name":"description","content":"With the right plugins, QwenPaw can host multi-agent meetings, turn ideas into kanban tasks, light up a desk ring when tools run, and generate cover images—all in one workflow."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-plugin-picks-1/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-plugin-picks-1/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-plugin-picks-1/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"Fun QwenPaw Plugin Picks #1: Meetings, Tasks, Lights & Images | QwenPaw"}],"$L23","$L24","$L25","$L26","$L27","$L28","$L29","$L2a","$L2b","$L2c","$L2d","$L2e","$L2f"]}]}],null]}],null]}],"p":"$@30","v":null,"s":"$d"}},"a":"$@31","u":"$@32","b":"O41qzXVnzekUEUANFz7pA"}
+33:"/_next/static/chunks/19lfi5b54m1v7.js"
+34:"/_next/static/chunks/3c4rvh37oxpn9.js"
+35:"/_next/static/chunks/3f1iwt2dixjv6.js"
+36:"/_next/static/chunks/2q7-6se3gi3zs.js"
+37:"/_next/static/chunks/36ujtm9u_vaa3.js"
+38:"/_next/static/chunks/29r5m_bpc9u56.js"
+39:I[82254,["$2","$3","$4","$5","$33","$34","$35","$36","$37","$38"],"default"]
+3b:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+3d:I[2639,["$2","$3","$4","$5"],"IconMark"]
+3a:T2774,If you still think of QwenPaw as “just a chatty AI assistant,” the Plugin Marketplace may change your mind.
+
+Once plugins are installed, QwenPaw can gather multiple agents for a meeting, turn the discussion into kanban tasks, light up a desk ring while tools run, and generate article covers and promo images. It stops being only a chat window and becomes an agent workbench for collaboration, execution, sensing, and creation.
+
+This is the first issue of **Fun QwenPaw Plugin Picks**. We chose four very different plugins that happen to form one complete workflow: TeamChat, Agent Kanban, AgentAura, and the OpenRouter Image Tool.
+
+> Compatibility note: As of July 23, 2026, the marketplace compatibility info for the versions below all includes QwenPaw 2.0. Plugins keep updating—always check the latest version shown on the detail page before installing.
+
+| Plugin                                                                                | Version checked | QwenPaw 2.0 | One-line highlight                                    |
+| ------------------------------------------------------------------------------------- | --------------- | ----------- | ----------------------------------------------------- |
+| [TeamChat](https://platform.agentscope.io/plugins/team_chat)                          | 5.0.18          | Supported   | Let an AI host organize multi-agent meetings          |
+| [Agent Kanban](https://platform.agentscope.io/plugins/agent-kanban)                   | 0.1.0           | Native      | Assign tasks to agents and watch them work live       |
+| [AgentAura](https://platform.agentscope.io/plugins/agentaura)                         | 0.3.0           | Supported   | Show agent status with a desktop pet or ring light    |
+| [OpenRouter Image Tool](https://platform.agentscope.io/plugins/openrouter-image-tool) | 2.0.0           | Native      | Generate and edit images in chat with multiple models |
+
+## 01 TeamChat: Invite Multiple Agents Into One Meeting Room
+
+When people use multiple agents, the usual approach is to chat with them one by one: a research agent finds sources, a writing agent drafts the article, then a review agent checks the content. The problem is that these conversations stay siloed, and a human still has to shuttle information around.
+
+TeamChat offers a more “in-the-room” style of collaboration: pick one agent as the host, then invite others into the session. After a human proposes the topic, the host breaks down the problem, coordinates turns, and keeps the discussion moving, while other agents contribute from different angles.
+
+It is more than several chat panes on one page. The plugin also supports brainstorming, multi-tab parallel sessions, viewpoint switching and comparison, meeting history, file collection, PPT replay, and round-table animation. If a discussion runs long, you can switch to another tab and come back later for the full result.
+
+For example, you can start a “QwenPaw plugin-picks article planning meeting”: a product agent chooses topics, a content agent designs the article structure, a technical agent verifies facts, and the host consolidates an actionable plan. What used to require copy-paste across chats becomes a real multi-agent meeting.
+
+**Best for:** People who regularly use multiple agents for content planning, proposal discussion, research analysis, or team decision-making.
+
+**Tip:** TeamChat is feature-rich. For the first try, focus on the main path—“choose a host → invite agents → start a discussion → review viewpoints.” Explore email, channels, music, and other extras later.
+
+## 02 Agent Kanban: After the Discussion, Agents Queue Up to Work
+
+The worst outcome of a discussion is not a lack of ideas—it is ideas stuck in chat history.
+
+Agent Kanban turns QwenPaw agent collaboration into a draggable task board with five stages: To Plan, Waiting for Schedule, In Progress, In Review, and Done. You can create tasks, assign agents, start execution, and watch what agents are doing through live streaming output.
+
+It also keeps important human-in-the-loop steps: when a tool call needs approval, you can confirm it during the task; after an agent finishes, the task does not quietly disappear—it moves to review for a human check. Besides status view, you can switch to Agent view and see what each agent owns.
+
+If TeamChat answers “let’s think together,” Agent Kanban answers “who does the work next.” After a meeting decides to publish a product article, you can split research, plugin trials, image generation, and final review into four cards and assign them to different agents.
+
+**Best for:** People who want to use QwenPaw for ongoing projects, content production, or multi-step tasks—not just one-off Q&A.
+
+**Tip:** Agent Kanban is still early at 0.1.0, great for exploring and showcasing QwenPaw 2.0 app plugins. Keep human review and result backups for important work.
+
+## 03 AgentAura: When AI Thinks, the Desk Light Knows
+
+AgentAura is the most “physical” plugin in this issue. It syncs QwenPaw runtime status to a standalone desktop-pet app or an ESP32 ring-light board, so agent activity is no longer only a tiny on-screen hint.
+
+When QwenPaw starts, receives a message, thinks, calls tools, waits for approval, finishes, or errors, AgentAura maps those events to different pet states or light effects. For example: rainbow on startup, yellow motion while busy/thinking, blue breathing when done, and red blinking on error.
+
+It looks like a fun desk toy, but it solves a real problem: during long-running tasks, you do not have to stare at the chat window. A glance at the light tells you whether it is running, waiting for confirmation, or already finished.
+
+### 22-second demo: How QwenPaw status lights up the ring
+
+![AgentAura QwenPaw demo](https://cloud.video.taobao.com/vod/rUz5A5UZbZqFCHEsxR3eEZ0CxCJT8WsDCiXv_WVRJTs.mp4)
+
+> Video note: Recorded on QwenPaw v1.1.12.post1 to show AgentAura’s cross-version status and light sync. AgentAura v0.3.0 checked in this article is marked compatible with both QwenPaw 1.x and 2.x in the marketplace.
+
+In the video, after QwenPaw receives a task and enters thinking/tool execution, the ring turns yellow; when the task completes, it switches to blue—turning the whole run into visible status feedback.
+
+AgentAura supports HTTP, UDP, and USB serial. Without hardware, you can start with the desktop-pet app; if you like DIY, connect an ESP32 and WS2812B ring board and build a real desk agent status light.
+
+**Best for:** Fans of desktop pets, smart hardware, and desk setups—or anyone who often lets agents run long background tasks.
+
+**Tip:** This plugin needs the most setup: install the pet app or prepare compatible hardware. For public or LAN connections, carefully configure access boundaries and authentication.
+
+## 04 OpenRouter Image Tool: Let QwenPaw Finish the Artwork
+
+You have the discussion and the task board. Next you need a usable cover image.
+
+The OpenRouter Image Tool lets QwenPaw call the OpenRouter Image API to generate and edit images in chat. It supports Google Gemini and OpenAI GPT Image models, can switch models by task, and handles resolution, aspect ratio, quality, transparent background, and reference images.
+
+In practice, you do not need to fill a long config form every time. Just tell QwenPaw: “Generate a 16:9 article cover about four agents collaborating around a task board, and leave title space on the right.” The agent organizes parameters, calls the model, and saves the result. For revisions, provide a reference image and describe what to change.
+
+For blogging, social content, or product demos, the real value is not “yet another image entry point,” but that image generation plugs into the agent workflow: an Agent Kanban “generate cover” card no longer requires switching to another website.
+
+**Best for:** Creators who frequently make article covers, product visuals, concept art, or reference-based edits.
+
+**Tip:** Prepare an OpenRouter API Key first; models may bill differently, and names/parameters can change. Do a low-cost small-image test before production use.
+
+## Connecting the Four Plugins Is What Makes This Issue Fun
+
+These four plugins are not isolated feature islands. Combined, they form a fairly complete agent workflow:
+
+1. Start a topic meeting in **TeamChat**, where multiple agents discuss goals, audience, and structure.
+2. Break confirmed work into **Agent Kanban** cards for research, writing, design, and review agents.
+3. During execution, use **AgentAura** pets or lights to see whether agents are thinking, waiting for approval, or done.
+4. Finish covers and visuals with the **OpenRouter Image Tool** and deliver the result.
+
+That is what makes the QwenPaw plugin ecosystem worth exploring: one plugin solves one concrete problem; several plugins together can change the whole way of working. Chat is only the entrance—the interesting part is when agents organize collaboration, drive tasks, and connect with both digital and physical environments.
+
+If you are just getting started, begin with TeamChat or Agent Kanban. If you care most about visual delight, AgentAura’s light sync is the biggest surprise. If you already need lots of images, the OpenRouter Image Tool shows practical value fastest.
+
+In the next issue, we will keep hunting Plugin Marketplace ideas that make QwenPaw more personal and more fun.
+
+---
+
+## Install & Safety Notes
+
+- All four plugins are available from the [AgentScope Platform Plugin Marketplace](https://platform.agentscope.io/plugins)—open each detail page to review and install.
+- As of the check date in this article, all four detail pages show a passed platform security scan. A scan is not absolute safety: plugins run inside the QwenPaw process, so still verify source and permissions.
+- Before installing, re-check QwenPaw compatibility, dependencies, and the latest version notes on the detail page.
+- AgentAura needs a desktop-pet app or compatible hardware; the OpenRouter Image Tool needs a separate API Key and may incur model usage costs.15:["$","$L39",null,{"slug":"qwenpaw-plugin-picks-1","initialPost":{"frontmatter":{"title":"Fun QwenPaw Plugin Picks #1: Meetings, Tasks, Lights & Images","date":"2026-07-23","tags":["Plugin Picks","TeamChat","Agent Kanban","AgentAura","OpenRouter"],"cover":"https://img.alicdn.com/imgextra/i1/6000000004826/O1CN014843Da1lWMZIlKBgv_!!6000000004826-0-tbvideo.jpg","excerpt":"With the right plugins, QwenPaw can host multi-agent meetings, turn ideas into kanban tasks, light up a desk ring when tools run, and generate cover images—all in one workflow.","related":{"heading":"Related Plugins","items":[{"label":"Plugin","name":"TeamChat","href":"https://platform.agentscope.io/plugins/team_chat","description":"Let an AI host organize meetings among multiple agents."},{"label":"Plugin","name":"Agent Kanban","href":"https://platform.agentscope.io/plugins/agent-kanban","description":"Assign tasks to agents and watch execution in real time."},{"label":"Plugin","name":"AgentAura","href":"https://platform.agentscope.io/plugins/agentaura","description":"Show live agent status through a desktop pet or ring light."},{"label":"Plugin","name":"OpenRouter Image Tool","href":"https://platform.agentscope.io/plugins/openrouter-image-tool","description":"Generate and edit images in chat with multiple models."}]}},"body":"$3a","readMinutes":11},"initialAdjacent":{"slug":"paw-git","title":"PawGit: Recoverable Agent Session State for QwenPaw","direction":"next"}}]
+16:["$","script","script-0",{"src":"/_next/static/chunks/19lfi5b54m1v7.js","async":true}]
+17:["$","script","script-1",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true}]
+18:["$","script","script-2",{"src":"/_next/static/chunks/3f1iwt2dixjv6.js","async":true}]
+19:["$","script","script-3",{"src":"/_next/static/chunks/2q7-6se3gi3zs.js","async":true}]
+1a:["$","script","script-4",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+1b:["$","script","script-5",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true}]
+1c:["$","$L3b",null,{"children":["$","$22",null,{"name":"Next.MetadataOutlet","children":"$@3c"}]}]
+23:["$","meta","10",{"property":"og:description","content":"With the right plugins, QwenPaw can host multi-agent meetings, turn ideas into kanban tasks, light up a desk ring when tools run, and generate cover images—all in one workflow."}]
+24:["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/blog/qwenpaw-plugin-picks-1/"}]
+25:["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}]
+26:["$","meta","13",{"property":"og:locale","content":"en_US"}]
+27:["$","meta","14",{"property":"og:image","content":"https://img.alicdn.com/imgextra/i1/6000000004826/O1CN014843Da1lWMZIlKBgv_!!6000000004826-0-tbvideo.jpg"}]
+28:["$","meta","15",{"property":"og:locale:alternate","content":"zh_CN"}]
+29:["$","meta","16",{"property":"og:type","content":"article"}]
+2a:["$","meta","17",{"name":"twitter:card","content":"summary_large_image"}]
+2b:["$","meta","18",{"name":"twitter:title","content":"Fun QwenPaw Plugin Picks #1: Meetings, Tasks, Lights & Images | QwenPaw"}]
+2c:["$","meta","19",{"name":"twitter:description","content":"With the right plugins, QwenPaw can host multi-agent meetings, turn ideas into kanban tasks, light up a desk ring when tools run, and generate cover images—all in one workflow."}]
+2d:["$","meta","20",{"name":"twitter:image","content":"https://img.alicdn.com/imgextra/i1/6000000004826/O1CN014843Da1lWMZIlKBgv_!!6000000004826-0-tbvideo.jpg"}]
+2e:["$","link","21",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+2f:["$","$L3d","22",{}]
+d:300
+3c:null
+32:true
+d:C
+31:0
+12:"$undefined"
+f:"$undefined"
+c:"$undefined"
+30:"$undefined"
+1d:"$undefined"

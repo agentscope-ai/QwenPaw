@@ -1,0 +1,169 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+1e:"ViewportBoundary"
+1f:I[93287,["$2","$3","$4","$5"],"$1e"]
+20:"MetadataBoundary"
+21:I[93287,["$2","$3","$4","$5"],"$20"]
+22:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+14:T4b0,[{"@context":"https://schema.org","@type":"BlogPosting","headline":"QwenPaw Multimodal Memory: Put Images to Work in Your Next Conversation","description":"From choosing a campaign photo to writing a photographer brief in a new conversation, see how QwenPaw saves images, discussion, and decisions as searchable memories with sources.","datePublished":"2026-10-27","dateModified":"2026-10-27","author":{"@type":"Organization","name":"QwenPaw Team"},"publisher":{"@type":"Organization","name":"QwenPaw","url":"https://qwenpaw.agentscope.io"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://qwenpaw.agentscope.io/blog/qwenpaw-multimodal-memory/"},"image":"https://img.alicdn.com/imgextra/i2/O1CN01qVVKgkcRb5D3OTaP_!!6000000005716-2-tps-1672-941.png"},{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://qwenpaw.agentscope.io/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://qwenpaw.agentscope.io/blog/"},{"@type":"ListItem","position":3,"name":"QwenPaw Multimodal Memory: Put Images to Work in Your Next Conversation","item":"https://qwenpaw.agentscope.io/blog/qwenpaw-multimodal-memory/"}]}]13:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"$14"}}],"$L15"],["$L16","$L17","$L18","$L19","$L1a","$L1b"],"$L1c"]}],"p":"$@1d","v":null,"s":"$d"}}]]
+11:[["children",{"s":{"n":"slug","t":"d","k":"qwenpaw-multimodal-memory","s":[]},"h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@12","v":"$10","s":"$d"},"c":"$Q13"}]]
+e:[["children",{"s":"blog","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L1f",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L21",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$22",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"QwenPaw Multimodal Memory: Put Images to Work in Your Next Conversation | QwenPaw"}],["$","meta","1",{"name":"description","content":"From choosing a campaign photo to writing a photographer brief in a new conversation, see how QwenPaw saves images, discussion, and decisions as searchable memories with sources."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-multimodal-memory/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-multimodal-memory/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/blog/qwenpaw-multimodal-memory/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"QwenPaw Multimodal Memory: Put Images to Work in Your Next Conversation | QwenPaw"}],"$L23","$L24","$L25","$L26","$L27","$L28","$L29","$L2a","$L2b","$L2c","$L2d","$L2e","$L2f"]}]}],null]}],null]}],"p":"$@30","v":null,"s":"$d"}},"a":"$@31","u":"$@32","b":"O41qzXVnzekUEUANFz7pA"}
+33:"/_next/static/chunks/19lfi5b54m1v7.js"
+34:"/_next/static/chunks/3c4rvh37oxpn9.js"
+35:"/_next/static/chunks/3f1iwt2dixjv6.js"
+36:"/_next/static/chunks/2q7-6se3gi3zs.js"
+37:"/_next/static/chunks/36ujtm9u_vaa3.js"
+38:"/_next/static/chunks/29r5m_bpc9u56.js"
+39:I[82254,["$2","$3","$4","$5","$33","$34","$35","$36","$37","$38"],"default"]
+3b:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+3d:I[2639,["$2","$3","$4","$5"],"IconMark"]
+3a:T2327,Today, you compare photos with QwenPaw, choose a campaign image, and agree on the copy direction. A few days later, you open a new conversation to write a photographer brief—then upload the photos and explain the choice all over again.
+
+A memory that only says “we chose photo A” leaves out the outfit, the bag, and why that photo suited the event. To help with a later task, memory needs to preserve both the image details and the decisions made around them.
+
+Building on its [file-based long-term memory](/blog/qwenpaw-long-term-memory), QwenPaw integrates [ReMe](https://github.com/agentscope-ai/ReMe)'s multimodal memory. When enabled, Auto Memory reads image-and-text sessions in the background, writes visual facts, user constraints, and reasons into Markdown notes, and keeps references to the original images and conversations.
+
+Follow a clothing brand's weekend pop-up from selecting a photo to saving the context and writing a brief in a new conversation.
+
+![Images and discussion within a session become memories, with links back to their sources](https://img.alicdn.com/imgextra/i4/O1CN01FZjxTO1kcwfMP8mPI_!!6000000004705-55-tps-1200-640.svg)
+
+## Start with a Weekend Pop-up
+
+Suppose you are planning a weekend pop-up for a clothing brand. You share two model photos with QwenPaw and ask for a campaign that feels like heading out for a weekend walk.
+
+QwenPaw recommends photo A, taken on the street, as the better fit. Photo B has more of an office look and is kept for other uses. After confirming the choice, the user shares an event poster and a venue photo to discuss the copy and arrangements, making clear that there will be no sale or giveaway.
+
+![The first image discussion compares two model photos and selects the campaign image](https://img.alicdn.com/imgextra/i2/O1CN01wkoJ8tirBGL4s7Ss_!!6000000004233-0-tps-2400-1354.jpg)
+
+## Remember the Image and the Discussion Around It
+
+Saving only the text might preserve “we chose A” without recording what the model is wearing or which bag she carries. Describing the image separately could lose the user's reason for choosing it.
+
+With image input enabled, ReMe Auto Memory sends conversation text and images together to a vision model. It preserves message order, the relative order of text and images within each message, and the speaker and timestamp. The model extracts facts and uses memory tools to create or update Markdown notes.
+
+For this event, the useful information includes:
+
+- **Image content:** the outfit, bag, and lighting, plus the time, location, and booking details on the poster.
+- **Explicit decisions:** use photo A for this campaign and keep photo B for other uses.
+- **User constraints:** the campaign should feel like a weekend walk; there is no sale or giveaway.
+- **Reason for the choice:** photo A's street setting and casual outfit better fit the event theme.
+
+These details become searchable text and enter the existing keyword and optional semantic retrieval workflow. A later text question can therefore find facts that originally appeared in an image.
+
+The model may miss or misread image details, so notes need references to the original images for later checks.
+
+## Reopen the Original Image to Check Details
+
+Today, you choose the campaign photo; tomorrow, you may need to check the bag's shape, which the summary may not have recorded.
+
+ReMe preserves image sources. Original Base64 image bytes are saved under `session/images/<session_id>/` by default, while HTTP(S) images retain their original addresses. The `session_dir` setting controls the actual directory; QwenPaw defaults to `mem_session/`. The extraction prompt asks for exact source references beside relevant visual facts. A note's `source_images` collects associated image sources, and `source_conversation` points to the source conversation. Later updates merge new image sources while retaining existing links.
+
+Here is the note format, using simplified paths and wording:
+
+```markdown
+---
+name: Weekend pop-up campaign image
+description: Photo selection and campaign copy requirements.
+source_conversation: "[[mem_session/dialog/popup-planning.jsonl]]"
+source_images:
+  - "[[mem_session/images/popup-planning/photo-a.jpg]]"
+---
+
+Use photo A for the campaign, with the theme of heading out for a weekend walk.
+The outfit, silver crossbody bag, and natural street light are visible in:
+[[mem_session/images/popup-planning/photo-a.jpg]].
+
+There is no sale or giveaway. Make this clear in the campaign copy.
+```
+
+When answering, the Agent can retrieve a memory excerpt, then open the full note, source conversation, or image as needed to check details omitted from the summary. Reopening an image requires an accessible source file or link and image-reading support in the current model and tools.
+
+## Write a Photographer Brief in a New Conversation
+
+After the background memory job finishes, open a new conversation under the same Agent without reuploading images. Ask QwenPaw for a short message to the photographer, reminding them which look to use, especially the outfit, bag, and lighting.
+
+QwenPaw uses the previously selected photo A. It recalls the green jacket, light-colored trousers, silver crossbody bag, and natural outdoor light, and puts them into a brief ready to forward.
+
+![The new conversation's photographer brief reuses the selected outfit, bag, and lighting](https://img.alicdn.com/imgextra/i2/O1CN018kGUFEWRjnC4s7Ss_!!6000000000381-0-tps-2400-1354.jpg)
+
+The new conversation also produces a social media announcement with the time, location, and booking details from the poster. The generated Markdown notes record the photo selection and poster discussion, with references to the original images and source conversations.
+
+## Enable Image Memory in QwenPaw
+
+For an Agent using the ReMe long-term memory backend, turn on **Include images in auto-memory** in memory settings. This switch is off by default and requires confirmed image-input and tool-calling support in the Agent's memory model. If image capability is unknown, confirm it in model settings first. A model temporarily selected for a chat does not change the memory model.
+
+![Image-memory configuration: enable Auto-memory and Include images in auto-memory](https://img.alicdn.com/imgextra/i1/O1CN01lbs7HYzP5FC6Pn1y_!!6000000007790-2-tps-3160-1534.png)
+
+Enable periodic auto-memory and choose an extraction interval. Share images and discuss them in chat, wait for the background task to finish and write its notes, then continue in a new conversation under the same Agent. Inspect the memory files to check the visual facts, reasons, and sources. See [long-term memory](/docs/memory) and [configuration](/docs/config) for the settings.
+
+## How Does It Perform on Long Image Histories?
+
+Can memory still find the right image details when the conversation history grows long? ReMe compared five methods on MemLens-256K. The charts below show the published LLM-Judge scores.
+
+<div class="blog-figure-grid">
+  <img src="https://img.alicdn.com/imgextra/i3/O1CN01y0PIU11haFUGGiIf0_!!6000000004293-55-tps-1000-520.svg" alt="MemLens-256K: LLM-Judge scores for five methods with Qwen3.6-35B-A3B" />
+  <img src="https://img.alicdn.com/imgextra/i1/O1CN018cHcp11dv52RQTh1J_!!6000000003797-55-tps-1000-520.svg" alt="MemLens-256K: LLM-Judge scores for five methods with Qwen3.8-Max" />
+</div>
+
+_Charts from the [ReMe image memory article](https://reme.agentscope.io/en/blog_20261009)._
+
+ReMe Image scores **53.44%** and **72.49%** on the two models, exceeding Full Context Image by **6.35** and **6.88 percentage points**, respectively.
+
+Of the original 195 cases, six triggered model-provider content moderation in at least one method. All methods use the same filtered **189/195 cases**. This compares complete systems: ReMe can retrieve source conversations, and the Image configuration can reopen source images; OpenViking retrieval in this evaluation is restricted to memory. The results apply to that experimental setup. See the [ReMe evaluation notes](https://reme.agentscope.io/en/memlens_256k_evaluation) for settings, exclusions, and reproduction comparisons.
+
+## Connect the Event's Memory from Start to Finish
+
+1. You upload photos and a poster, explaining the theme, choices, and constraints.
+2. Auto Memory processes the images and discussion together into Markdown notes in the background.
+3. The notes retain image and conversation references for checking details omitted from the summary.
+4. A new conversation under the same Agent retrieves those memories to continue writing the photographer brief or campaign copy.
+
+What carries forward is more than “we chose A”: it includes the visible details, the decision, and a way to check the sources. You can open the notes to inspect and correct what was saved.
+
+To narrow retrieval by project or person, continue with [Memory Tags](/blog/qwenpaw-memory-tags). For the full recording, consolidation, and retrieval workflow, see [long-term memory](/blog/qwenpaw-long-term-memory).15:["$","$L39",null,{"slug":"qwenpaw-multimodal-memory","initialPost":{"frontmatter":{"title":"QwenPaw Multimodal Memory: Put Images to Work in Your Next Conversation","date":"2026-10-27","author":"QwenPaw Team","tags":["Multimodal Memory","ReMe","Image Memory","Memory as File"],"cover":"https://img.alicdn.com/imgextra/i2/O1CN01qVVKgkcRb5D3OTaP_!!6000000005716-2-tps-1672-941.png","excerpt":"From choosing a campaign photo to writing a photographer brief in a new conversation, see how QwenPaw saves images, discussion, and decisions as searchable memories with sources."},"body":"$3a","readMinutes":10},"initialAdjacent":{"slug":"qwenpaw-developer-day-collection","title":"QwenPaw Developer Day Collection","direction":"next"}}]
+16:["$","script","script-0",{"src":"/_next/static/chunks/19lfi5b54m1v7.js","async":true}]
+17:["$","script","script-1",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true}]
+18:["$","script","script-2",{"src":"/_next/static/chunks/3f1iwt2dixjv6.js","async":true}]
+19:["$","script","script-3",{"src":"/_next/static/chunks/2q7-6se3gi3zs.js","async":true}]
+1a:["$","script","script-4",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+1b:["$","script","script-5",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true}]
+1c:["$","$L3b",null,{"children":["$","$22",null,{"name":"Next.MetadataOutlet","children":"$@3c"}]}]
+23:["$","meta","10",{"property":"og:description","content":"From choosing a campaign photo to writing a photographer brief in a new conversation, see how QwenPaw saves images, discussion, and decisions as searchable memories with sources."}]
+24:["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/blog/qwenpaw-multimodal-memory/"}]
+25:["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}]
+26:["$","meta","13",{"property":"og:locale","content":"en_US"}]
+27:["$","meta","14",{"property":"og:image","content":"https://img.alicdn.com/imgextra/i2/O1CN01qVVKgkcRb5D3OTaP_!!6000000005716-2-tps-1672-941.png"}]
+28:["$","meta","15",{"property":"og:locale:alternate","content":"zh_CN"}]
+29:["$","meta","16",{"property":"og:type","content":"article"}]
+2a:["$","meta","17",{"name":"twitter:card","content":"summary_large_image"}]
+2b:["$","meta","18",{"name":"twitter:title","content":"QwenPaw Multimodal Memory: Put Images to Work in Your Next Conversation | QwenPaw"}]
+2c:["$","meta","19",{"name":"twitter:description","content":"From choosing a campaign photo to writing a photographer brief in a new conversation, see how QwenPaw saves images, discussion, and decisions as searchable memories with sources."}]
+2d:["$","meta","20",{"name":"twitter:image","content":"https://img.alicdn.com/imgextra/i2/O1CN01qVVKgkcRb5D3OTaP_!!6000000005716-2-tps-1672-941.png"}]
+2e:["$","link","21",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+2f:["$","$L3d","22",{}]
+d:300
+3c:null
+32:true
+d:C
+31:0
+12:"$undefined"
+f:"$undefined"
+c:"$undefined"
+30:"$undefined"
+1d:"$undefined"

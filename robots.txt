@@ -1,0 +1,5 @@
+User-Agent: *
+Allow: /
+Disallow: /docs/search
+
+Sitemap: https://qwenpaw.agentscope.io/sitemap.xml

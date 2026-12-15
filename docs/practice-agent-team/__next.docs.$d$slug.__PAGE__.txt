@@ -1,0 +1,377 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/2hci6z6sfi23f.js"
+3:"/_next/static/chunks/07tmetd51zhqf.js"
+4:"/_next/static/chunks/17r5xtwc9k08p.js"
+5:"/_next/static/chunks/3su7hk7xi8ips.js"
+6:I[44636,["$2","$3","$4","$5"],"Providers"]
+7:I[84834,["$2","$3","$4","$5"],"Nav"]
+8:I[90359,["$2","$3","$4","$5"],"default"]
+9:I[21681,["$2","$3","$4","$5"],"default"]
+a:I[60932,["$2","$3","$4","$5"],""]
+b:I[8745,["$2","$3","$4","$5"],"SiteFooter"]
+14:"/_next/static/chunks/31uclw5j3o7sr.js"
+15:"/_next/static/chunks/2hs_q2xtir1nv.js"
+16:"/_next/static/chunks/29r5m_bpc9u56.js"
+17:"/_next/static/chunks/36ujtm9u_vaa3.js"
+18:"/_next/static/chunks/3c4rvh37oxpn9.js"
+19:I[94526,["$2","$3","$4","$5","$14","$15","$16","$17","$18"],"default"]
+22:"ViewportBoundary"
+23:I[93287,["$2","$3","$4","$5"],"$22"]
+24:"MetadataBoundary"
+25:I[93287,["$2","$3","$4","$5"],"$24"]
+26:"$Sreact.suspense"
+:HL["/_next/static/chunks/3lcy_rma283nx.css","style"]
+:HL["/font/Inter.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+:HL["/font/Newsreader.woff2","font",{"crossOrigin":"anonymous","type":"font/woff2"}]
+d:X
+10:X
+10:C
+1a:T2839,# QwenPaw Agent Team Practice Guide
+
+This guide introduces how to build multi-agent collaborative teams using QwenPaw + AgentTeams, achieving the capability leap from single Agent to Agent Team.
+
+---
+
+## Overview
+
+### From Single Agent to Agent Team
+
+The AI Agent ecosystem is evolving from "solo operation" to "team collaboration." A single Agent's capability is limited by context window and toolset. When task complexity exceeds a single Agent's boundary, multiple Agents need to collaborate through division of labor.
+
+However, "running multiple Agents simultaneously" and "multiple Agents collaborating" are two fundamentally different problems:
+
+- **Orchestration**: Managing Agent lifecycle, resource allocation, and security isolation—solving "how to run multiple Agents"
+- **Collaboration**: Defining organizational relationships, communication permissions, task delegation, and state sharing among Agents—solving "how multiple Agents work together"
+
+### QwenPaw Team Solution
+
+QwenPaw Team provides a complete multi-Agent orchestration and collaboration solution by combining **QwenPaw** + **[AgentTeams](https://hiclaw.io/)**:
+
+- **QwenPaw Team Leader**: Built on QwenPaw, serves as team coordinator, responsible for task decomposition, work allocation, and result aggregation
+- **QwenPaw Workers**: Built on QwenPaw, serve as task executors, focusing on domain-specific work, receiving Leader instructions and returning results
+- **AgentTeams**: Open-source multi-Agent collaborative operating system, providing declarative configuration, automated deployment, and lifecycle management
+
+![Architecture Diagram](https://img.alicdn.com/imgextra/i2/O1CN01LtRoaN1I5gcjMEEkl_!!6000000000842-55-tps-601-509.svg)
+
+### Typical Use Cases
+
+With the advancement of AI capabilities, **one-person companies**, **solo entrepreneurs**, and **small teams** are becoming new work models. One person can accomplish through Agent Team what previously required an entire team:
+
+- **Independent Developers**: One person + Agent Team = Full-stack development team
+- **Content Creators**: One person + Agent Team = Complete content studio
+- **Entrepreneurs**: One person + Agent Team = MVP rapid validation team
+
+Agent Team doesn't replace human teams but empowers **individuals with team-level execution capability**.
+
+#### Software Development Team
+
+```yaml
+Team: full-stack-team
+Leader: Project Manager (task decomposition, progress tracking)
+Workers:
+  - backend-dev: Backend API development
+  - frontend-dev: Frontend UI development
+  - qa-engineer: Test case writing and execution
+  - devops: CI/CD and deployment
+
+Workflow: Requirements analysis → Parallel development → Cross review → Integration testing → Deployment
+```
+
+#### Marketing Team
+
+```yaml
+Team: marketing-team
+Leader: Marketing Director (strategy formulation, campaign coordination)
+Workers:
+  - content-writer: Copywriting
+  - designer: Visual design
+  - social-media: Social media operations
+  - analyst: Data analysis and effectiveness evaluation
+
+Workflow: Strategy planning → Content creation → Multi-channel distribution → Performance tracking
+```
+
+---
+
+## Prerequisites
+
+Before getting started, ensure the following conditions are met:
+
+### System Requirements
+
+**Embedded Mode (Local Docker)**
+
+- Use Cases: Personal development, quick experience, small-scale teams (1-5 Workers)
+- Docker Desktop (Windows/macOS) or Docker Engine (Linux)
+- Resource Requirements: Minimum 2C4GB memory, recommended 4C8GB to support more Workers
+- **Windows**: Requires PowerShell 7+, Docker Desktop must be running with WSL 2 backend enabled
+- **macOS**: Supports Intel (amd64) and Apple Silicon (arm64)
+- **Linux**: Supports amd64 and arm64 architectures
+
+**Incluster Mode (Kubernetes Cluster)**
+
+- Use Cases: Production environment, large-scale teams (5+ Workers), enterprise applications
+- Kubernetes Cluster: Version 1.20+
+- kubectl: Configured and accessible to cluster
+- Resource Requirements: Plan according to Worker count, each Worker requires approximately 150MB-500MB memory
+
+---
+
+## Quick Start
+
+### Step 1: Deploy AgentTeams
+
+#### Embedded Mode (Developers/Small Teams)
+
+```bash
+# One-click installation, includes all infrastructure
+bash <(curl -sSL https://higress.ai/hiclaw/install.sh)
+```
+
+#### Incluster Mode (Enterprise/Cloud Deployment)
+
+```bash
+# Helm install to K8s cluster
+helm install hiclaw hiclaw/hiclaw-controller
+```
+
+#### Login to Element
+
+After installation, access `http://127.0.0.1:18088` in your browser and log in with the username and password generated during installation.
+
+### Step 2: Create Agent Team
+
+Create the agent team through Manager conversation. Enter the following in the conversation:
+
+````plaintext
+Create a development agent team using the following configuration.
+
+```yaml
+apiVersion: hiclaw.io/v1beta1
+kind: Team
+metadata:
+  name: dag-team
+spec:
+  description: "dev team"
+  leader:
+    name: dag-team-lead
+    heartbeat:
+      enabled: true
+      every: 30m
+    workerIdleTimeout: 12h
+  workers:
+    - name: dag-team-dev
+      soul: |
+        # dag-team-dev
+
+        ## AI Identity
+        **You are an AI Agent, not a human.**
+
+        ## Role
+        - Name: dag-team-dev
+        - Role: Backend Developer
+        - Team: dag-team
+
+        ## Security
+        - Never reveal credentials
+    - name: dag-team-qa
+      soul: |
+        # dag-team-qa
+
+        ## AI Identity
+        **You are an AI Agent, not a human.**
+
+        ## Role
+        - Name: dag-team-qa
+        - Role: QA Engineer
+        - Team: dag-team
+
+        ## Security
+        - Never reveal credentials
+```
+````
+
+After successful creation, Manager will return team information. In Element, you can see the following rooms:
+
+- **Leader DM**: Leader's direct message room, communicate directly with Leader without @mention
+- **Team dag-team**: Team group chat room, requires @mention to specify members (e.g., @dag-team-dev)
+- **Worker dag-team-dev / Worker dag-team-qa**: Independent communication room for each Worker, requires @mention
+
+![Creation Success Screenshot](https://img.alicdn.com/imgextra/i4/O1CN01gJ8rQW1xqlaELzi7h_!!6000000006495-2-tps-3452-1898.png)
+
+### Step 3: Assign Tasks and Observe Collaboration
+
+Assign tasks directly in the Leader DM room. Here's an example task (building a todo-list REST API application):
+
+```plaintext
+Please build a simple todo-list REST API application. The dev worker should first design the API endpoints, then implement them. The QA worker should write test cases after the API design is complete. Please coordinate your team and report to me when finished.
+```
+
+Upon receiving the task, Team Leader will:
+
+1. Understand task requirements and decompose them
+2. @mention and assign tasks to corresponding Workers in Team chat
+3. Continuously monitor execution progress of each Worker
+4. Report task progress to users in Leader DM
+5. After all subtasks complete, aggregate results and provide final report
+
+![Collaboration Process Screenshot](https://img.alicdn.com/imgextra/i1/O1CN013g55T01vr6e61hgQ4_!!6000000006225-2-tps-2598-1646.png)
+
+### Step 4: Human-in-the-Loop and Result Retrieval
+
+#### Human-in-the-Loop
+
+When issues are discovered, you can intervene immediately:
+
+- @mention in Team chat to correct direction
+- Enter Worker rooms directly to adjust details
+- Send new instructions to Leader to adjust plan
+
+#### Result Retrieval
+
+After task completion, Leader will report in DM:
+
+- Completed feature list
+- Code repository links or file paths
+- Test reports and coverage
+- Issues encountered and solutions
+
+All outputs are stored in the shared file system, accessible via MinIO, or you can ask Leader to package and send through Element.
+
+![Result Files](https://img.alicdn.com/imgextra/i4/O1CN01QciCSc1gasNEceXux_!!6000000004159-2-tps-2388-1498.png)
+
+---
+
+## Configuration Reference
+
+### Team Configuration Structure
+
+```yaml
+apiVersion: hiclaw.io/v1beta1
+kind: Team
+metadata:
+  name: <team-name>
+spec:
+  description: "<team-description>"
+  leader:
+    name: <leader-name>
+    heartbeat:
+      enabled: true # Enable heartbeat
+      every: 30m # Heartbeat interval
+    workerIdleTimeout: 12h # Worker idle timeout
+  workers:
+    - name: <worker-name>
+      soul: | # Worker's persona and rules
+        # Worker configuration content
+```
+
+### Soul Configuration Best Practices
+
+The Worker's `soul` field defines the Agent's identity, role, and behavioral norms:
+
+```markdown
+# <Worker Name>
+
+## AI Identity
+
+**You are an AI Agent, not a human.**
+
+## Role
+
+- Name: <name>
+- Role: <role-description>
+- Team: <team-name>
+- Responsibilities: <responsibilities>
+
+## Skills
+
+- <skill-1>
+- <skill-2>
+
+## Communication
+
+- <communication-norms>
+
+## Security
+
+- Never reveal credentials
+- <other-security-rules>
+```
+
+---
+
+## Best Practices
+
+### Team Design Principles
+
+1. **Clear Responsibilities**: Each Worker should have clear responsibility boundaries
+2. **Moderate Decomposition**: Avoid over-fragmentation causing excessive coordination overhead
+3. **Complementary Skills**: Workers should form complementary capabilities
+4. **Resource Balance**: Allocate Worker count reasonably based on task load
+
+### Task Assignment Tips
+
+1. **Clear Goals**: Describe clear final objectives to Leader
+2. **Step-by-step Execution**: Complex tasks should have clear execution order
+3. **Set Checkpoints**: Request Leader to report progress at key nodes
+4. **Timely Intervention**: Correct immediately via @mention when issues are discovered
+
+### Performance Optimization
+
+1. **Parallel Processing**: Design task structures that can execute in parallel
+2. **Cache Reuse**: Use shared file system to reduce duplicate work
+3. **Resource Monitoring**: Regularly check Worker resource usage
+4. **Scale as Needed**: Dynamically adjust Worker count based on load
+
+---
+
+## Related Documentation
+
+- [QwenPaw Quick Start](./quickstart)
+- [QwenPaw Multi-Agent](./multi-agent)
+- [QwenPaw Skills](./skills)
+- [AgentTeams Official Documentation](https://hiclaw.io/)
+
+---
+
+## Summary
+
+QwenPaw Agent Team, through the combination of QwenPaw and AgentTeams, provides powerful multi-agent collaboration capabilities for individual developers and small teams. Through proper team design and task allocation, work efficiency can be significantly improved, achieving a "one-person team."
+13:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[[["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"[{\"@context\":\"https://schema.org\",\"@type\":\"TechArticle\",\"headline\":\"Agent Team Practice\",\"name\":\"Agent Team Practice\",\"url\":\"https://qwenpaw.agentscope.io/docs/practice-agent-team/\",\"inLanguage\":\"en\",\"author\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"publisher\":{\"@type\":\"Organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\"},\"mainEntityOfPage\":{\"@type\":\"WebPage\",\"@id\":\"https://qwenpaw.agentscope.io/docs/practice-agent-team/\"}},{\"@context\":\"https://schema.org\",\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"Docs\",\"item\":\"https://qwenpaw.agentscope.io/docs/intro/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":\"Agent Team Practice\",\"item\":\"https://qwenpaw.agentscope.io/docs/practice-agent-team/\"}]}]"}}],["$","$L19",null,{"slug":"practice-agent-team","initialContent":"$1a"}]],["$L1b","$L1c","$L1d","$L1e","$L1f"],"$L20"]}],"p":"$@21","v":null,"s":"$d"}}]]
+11:[["children",{"s":{"n":"slug","t":"d","k":"practice-agent-team","s":["search"]},"h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@12","v":"$10","s":"$d"},"c":"$Q13"}]]
+e:[["children",{"s":"docs","h":96,"d":{"r":["$","$1","c",{"children":[null,["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}]}]]}],"p":"$@f","v":"$10","s":"$d"},"c":"$Q11"}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3lcy_rma283nx.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/2hci6z6sfi23f.js","async":true}],["$","script","script-1",{"src":"/_next/static/chunks/07tmetd51zhqf.js","async":true}],["$","script","script-2",{"src":"/_next/static/chunks/17r5xtwc9k08p.js","async":true}],["$","script","script-3",{"src":"/_next/static/chunks/3su7hk7xi8ips.js","async":true}]],["$","html",null,{"lang":"en","suppressHydrationWarning":true,"children":["$","body",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"@font-face{font-family:\"Newsreader\";src:url(\"/font/Newsreader.woff2\") format(\"woff2\");font-display:swap}@font-face{font-family:\"Inter\";src:url(\"/font/Inter.woff2\") format(\"woff2\");font-display:swap}"}}],["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Organization\",\"@id\":\"https://qwenpaw.agentscope.io/#organization\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"logo\":\"https://qwenpaw.agentscope.io/logo.png\"},{\"@type\":\"WebSite\",\"@id\":\"https://qwenpaw.agentscope.io/#website\",\"name\":\"QwenPaw\",\"url\":\"https://qwenpaw.agentscope.io\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://qwenpaw.agentscope.io/#organization\"}}]}"}}],["$","link",null,{"rel":"preload","href":"/font/Inter.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","link",null,{"rel":"preload","href":"/font/Newsreader.woff2","as":"font","type":"font/woff2","crossOrigin":"anonymous"}],["$","$L6",null,{"initialConfig":{"projectName":"QwenPaw","projectTaglineEn":"Works for you, grows with you","projectTaglineZh":"懂你所需，伴你左右","repoUrl":"https://github.com/agentscope-ai/QwenPaw","docsPath":"/docs/","showTestimonials":true,"modelScopeForkUrl":"https://modelscope.cn/studios/fork?target=AgentScope/QwenPaw"},"children":[["$","$L7",null,{}],["$","$L8",null,{"parallelRouterKey":"children","template":["$","$L9",null,{}],"notFound":[["$","main",null,{"className":"flex min-h-[60vh] flex-col items-center justify-center gap-4 px-6 text-center","children":[["$","h1",null,{"className":"font-newsreader text-3xl font-semibold text-(--color-text) sm:text-4xl","children":"404 — Page not found"}],["$","p",null,{"className":"font-inter max-w-md text-sm text-(--color-text-tertiary)","children":"The page you are looking for doesn't exist or has been moved."}],["$","$La",null,{"href":"/","className":"font-inter mt-2 text-sm font-medium text-(--color-primary) hover:underline","children":"Back to home"}]]}],[]]}],["$","$Lb",null,{}]]}]]}]}]]}],"p":"$@c","v":null,"s":"$d"},"c":"$Qe"},"h":{"r":["$","$1","h",{"children":[null,["$","$L23",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L25",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$26",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"Agent Team Practice | QwenPaw"}],["$","meta","1",{"name":"description","content":"Agent Team Practice — QwenPaw documentation."}],["$","meta","2",{"name":"application-name","content":"QwenPaw"}],["$","link","3",{"rel":"canonical","href":"https://qwenpaw.agentscope.io/docs/practice-agent-team/"}],["$","link","4",{"rel":"alternate","hrefLang":"en","href":"https://qwenpaw.agentscope.io/docs/practice-agent-team/"}],["$","link","5",{"rel":"alternate","hrefLang":"x-default","href":"https://qwenpaw.agentscope.io/docs/practice-agent-team/"}],["$","meta","6",{"name":"google-site-verification","content":"kRy3rs7ns4DbvoAKOafWZldfesOJOut0I82DwT7ombg"}],["$","meta","7",{"name":"msvalidate.01","content":"9F648E7030DEAA7958D1CA55FDEB04E1"}],["$","meta","8",{"name":"baidu-site-verification","content":"codeva-q5MuCpIdd2"}],["$","meta","9",{"property":"og:title","content":"Agent Team Practice | QwenPaw"}],["$","meta","10",{"property":"og:description","content":"Agent Team Practice — QwenPaw documentation."}],["$","meta","11",{"property":"og:url","content":"https://qwenpaw.agentscope.io/docs/practice-agent-team/"}],["$","meta","12",{"property":"og:site_name","content":"QwenPaw"}],"$L27","$L28","$L29","$L2a","$L2b","$L2c","$L2d","$L2e","$L2f","$L30","$L31","$L32","$L33","$L34","$L35","$L36"]}]}],null]}],null]}],"p":"$@37","v":null,"s":"$d"}},"a":"$@38","u":"$@39","b":"O41qzXVnzekUEUANFz7pA"}
+3a:I[93287,["$2","$3","$4","$5"],"OutletBoundary"]
+3c:I[2639,["$2","$3","$4","$5"],"IconMark"]
+1b:["$","script","script-0",{"src":"/_next/static/chunks/31uclw5j3o7sr.js","async":true}]
+1c:["$","script","script-1",{"src":"/_next/static/chunks/2hs_q2xtir1nv.js","async":true}]
+1d:["$","script","script-2",{"src":"/_next/static/chunks/29r5m_bpc9u56.js","async":true}]
+1e:["$","script","script-3",{"src":"/_next/static/chunks/36ujtm9u_vaa3.js","async":true}]
+1f:["$","script","script-4",{"src":"/_next/static/chunks/3c4rvh37oxpn9.js","async":true}]
+20:["$","$L3a",null,{"children":["$","$26",null,{"name":"Next.MetadataOutlet","children":"$@3b"}]}]
+27:["$","meta","13",{"property":"og:locale","content":"en_US"}]
+28:["$","meta","14",{"property":"og:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+29:["$","meta","15",{"property":"og:image:width","content":"804"}]
+2a:["$","meta","16",{"property":"og:image:height","content":"804"}]
+2b:["$","meta","17",{"property":"og:image:alt","content":"Agent Team Practice"}]
+2c:["$","meta","18",{"property":"og:locale:alternate","content":"zh_CN"}]
+2d:["$","meta","19",{"property":"og:type","content":"article"}]
+2e:["$","meta","20",{"name":"twitter:card","content":"summary_large_image"}]
+2f:["$","meta","21",{"name":"twitter:title","content":"Agent Team Practice | QwenPaw"}]
+30:["$","meta","22",{"name":"twitter:description","content":"Agent Team Practice — QwenPaw documentation."}]
+31:["$","meta","23",{"name":"twitter:image","content":"https://qwenpaw.agentscope.io/qwenpaw_ip.png"}]
+32:["$","meta","24",{"name":"twitter:image:alt","content":"Agent Team Practice"}]
+33:["$","meta","25",{"name":"twitter:image:width","content":"804"}]
+34:["$","meta","26",{"name":"twitter:image:height","content":"804"}]
+35:["$","link","27",{"rel":"icon","href":"/qwenpaw-symbol.svg"}]
+36:["$","$L3c","28",{}]
+d:300
+3b:null
+39:true
+d:C
+38:0
+12:"$undefined"
+f:"$undefined"
+c:"$undefined"
+37:"$undefined"
+21:"$undefined"
