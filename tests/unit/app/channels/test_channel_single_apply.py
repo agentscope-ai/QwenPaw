@@ -895,6 +895,16 @@ async def test_restart_channel_during_switching_waits_and_keeps_running(
             is True
         )
 
+        # An explicit retry may try B again, but must keep A on rejection.
+        start_calls.clear()
+        with pytest.raises(RuntimeError, match="LOGIN_REJECTED"):
+            await ws.channel_manager.restart_channel(KEY)
+        assert start_calls == ["[bad] ", "[switched] "]
+        _, retried_worker = await host.identity(ws)
+        assert retried_worker["config"]["bot_prefix"] == "[switched] "
+        status = ws.channel_manager.get_config_apply_status(KEY)
+        assert status["state"] == "failed" and status["rolled_back"]
+
         # Subsequent standalone restart retries cleanly once target recovers.
         fail_prefixes.clear()
         retried = await ws.channel_manager.restart_channel(KEY)
@@ -955,6 +965,72 @@ async def test_manual_restart_uses_config_saved_during_stop(host, monkeypatch):
     await eventually(lambda: not manager.has_pending_config_applies())
     logins = rows(host.ledger, "connected")
     assert [row["config"]["app_id"] for row in logins] == ["alpha", "beta"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["drain", "login", "rollback_failure"])
+async def test_rejected_save_during_restart_attempts_once(
+    host,
+    monkeypatch,
+    phase,
+):
+    """One rejected save should cause one login and one rollback attempt."""
+    ws = await host.workspace("alpha")
+    await host.loader.load_plugin_from_path(host.artifact())
+    manager = ws.channel_manager
+    channel, _ = await host.identity(ws)
+    stop, start = channel.stop, manager._start_owned
+    attempts = []
+    updated = load_agent_config(ws.agent_id)
+    getattr(updated.channels, KEY).app_id = "beta"
+
+    async def save_beta():
+        save_agent_config(ws.agent_id, updated)
+        await manager.apply_channel_config(
+            KEY,
+            updated,
+            show_tool_details=True,
+        )
+        await eventually(lambda: KEY in manager.switching_channels())
+
+    async def stop_alpha():
+        if phase != "login":
+            await save_beta()
+        return await stop()
+
+    async def start_account(candidate):
+        account = candidate._launch_spec.config["app_id"]
+        attempts.append(account)
+        if account == "beta":
+            raise RuntimeError("LOGIN_REJECTED")
+        if phase == "rollback_failure":
+            raise RuntimeError("RESTORE_FAILED")
+        if phase == "login" and len(attempts) == 1:
+            await save_beta()
+        await start(candidate)
+
+    monkeypatch.setattr(channel, "stop", stop_alpha)
+    monkeypatch.setattr(manager, "_start_owned", start_account)
+    with pytest.raises(RuntimeError, match="LOGIN_REJECTED"):
+        await manager.restart_channel(KEY)
+    await eventually(
+        lambda: not manager.has_pending_config_applies(),
+        timeout=30,
+    )
+    expected = ["alpha"] if phase == "login" else []
+    assert attempts == [*expected, "beta", "alpha"]
+    status = manager.get_config_apply_status(KEY)
+    assert status["state"] == "failed"
+    assert status["error"] == "LOGIN_REJECTED"
+    assert status["rolled_back"] is (phase != "rollback_failure")
+    assert (
+        getattr(load_agent_config(ws.agent_id).channels, KEY).app_id == "beta"
+    )
+    if phase == "rollback_failure":
+        assert not manager.has_channel(KEY)
+    else:
+        _, current = await host.identity(ws)
+        assert current["config"]["app_id"] == "alpha"
 
 
 @pytest.mark.asyncio

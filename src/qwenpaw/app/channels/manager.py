@@ -2360,11 +2360,30 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     applied = canonicalize_channel_config(cfg)
                     self._applied_channel_configs[key] = applied
                 else:
-                    await self._start_one_unlocked(
-                        key,
-                        config,
-                        replace_from=old,
-                    )
+                    try:
+                        await self._start_one_unlocked(
+                            key,
+                            config,
+                            replace_from=old,
+                        )
+                    except Exception as exc:
+                        if mark_applied and self._workspace_is_active():
+                            await self._rollback_failed_channel_start(
+                                key,
+                                old,
+                                self._applied_channel_configs.get(key, {}),
+                                canonicalize_channel_config(cfg),
+                                workspace_config=config,
+                                show_tool_details=(
+                                    pending.show_tool_details
+                                    if pending is not None
+                                    else None
+                                ),
+                                forced=False,
+                                interrupted_count=0,
+                                error=exc,
+                            )
+                        raise
                     applied = self._applied_channel_configs.get(key)
                 if applied is not None:
                     self._sync_workspace_channel_config(key, applied)
@@ -2726,6 +2745,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         channel: BaseChannel | None,
     ) -> str:
         """Update or cancel an active pending apply task for *key*."""
+        # A restart's disk recheck does not supply the global display flag.
+        if show_tool_details is None:
+            show_tool_details = pending.show_tool_details
         if (
             pending.target_cfg == target_cfg
             and pending.show_tool_details == show_tool_details
@@ -3127,7 +3149,11 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
     ) -> None:
         """Attempt rollback to *previous_applied* after a failed swap start."""
         rolled_back = False
-        if old is not None and channel_enabled(previous_applied):
+        if (
+            old is not None
+            and previous_applied != target_cfg
+            and channel_enabled(previous_applied)
+        ):
             rollback_config = self._build_single_channel_config(
                 workspace_config,
                 key,
@@ -3175,6 +3201,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
 
         async with lock:
             if not self._workspace_is_active():
+                return "done"
+            # A manual restart may have tried this save while we waited.
+            if self._failed_target_configs.get(key) == target_cfg:
                 return "done"
             old = self._find_channel(key)
             if old is not None and self._pending_channel_starts(old):
