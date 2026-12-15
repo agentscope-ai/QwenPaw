@@ -11,6 +11,7 @@ import React from "react";
 
 const mocks = vi.hoisted(() => ({
   installPlugin: vi.fn(),
+  confirm: vi.fn(),
   uploadPlugin: vi.fn(),
   readDirEntry: vi.fn(),
   success: vi.fn(),
@@ -65,6 +66,7 @@ const formStore = vi.hoisted(() => ({
 }));
 
 vi.mock("antd", () => ({
+  Modal: { confirm: mocks.confirm },
   Form: {
     useForm: () => [
       {
@@ -103,6 +105,47 @@ afterEach(() => {
 });
 
 describe("useInstallModal", () => {
+  it("keeps the selected Claude Agent ZIP when the notice is cancelled", async () => {
+    const { result } = renderHook(() => useInstallModal(vi.fn()));
+    const file = new File(["zip"], "renamed.zip");
+    act(() => {
+      result.current.openModal();
+      result.current.handleZipPicked({
+        target: { files: [file], value: "" },
+      } as unknown as React.ChangeEvent<HTMLInputElement>);
+    });
+    mocks.uploadPlugin.mockRejectedValueOnce({
+      code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
+      runtime: "claude-agent",
+    });
+    mocks.confirm.mockImplementationOnce(({ onCancel }) => onCancel());
+    await act(() => result.current.handleInstallLocal());
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(mocks.uploadPlugin).toHaveBeenCalledOnce();
+    expect(mocks.uploadPlugin).toHaveBeenCalledWith(file, "check");
+    expect(result.current.installOpen).toBe(true);
+    expect(result.current.localSel?.name).toBe(file.name);
+    expect(result.current.localInstalling).toBe(false);
+  });
+
+  it("cancels a Codex URL installation after the server identifies the CLI", async () => {
+    const { result } = renderHook(() => useInstallModal(vi.fn()));
+    const source = "https://example.com/download?plugin=42";
+    formStore.values = { source };
+    mocks.installPlugin.mockRejectedValueOnce({
+      code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
+      runtime: "codex",
+    });
+    mocks.confirm.mockImplementationOnce(({ onCancel }) => onCancel());
+    await act(() => result.current.handleInstallUrl());
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(mocks.installPlugin).toHaveBeenCalledOnce();
+    expect(mocks.installPlugin).toHaveBeenCalledWith(source, {
+      runtimeReview: "check",
+    });
+    expect(result.current.urlInstalling).toBe(false);
+  });
+
   it("opens and closes the modal", () => {
     const { result } = renderHook(() => useInstallModal(vi.fn()));
     expect(result.current.installOpen).toBe(false);
@@ -283,7 +326,7 @@ describe("useInstallModal", () => {
     await act(async () => {
       await result.current.handleInstallLocal();
     });
-    expect(mocks.uploadPlugin).toHaveBeenCalledWith(file);
+    expect(mocks.uploadPlugin).toHaveBeenCalledWith(file, "check");
     expect(onSuccess).toHaveBeenCalled();
     expect(mocks.success).toHaveBeenCalledWith(
       "pluginManager.installSuccess: localplug",
@@ -355,7 +398,9 @@ describe("useInstallModal", () => {
     await act(async () => {
       await result.current.handleInstallUrl();
     });
-    expect(mocks.installPlugin).toHaveBeenCalledWith("https://x.com/p");
+    expect(mocks.installPlugin).toHaveBeenCalledWith("https://x.com/p", {
+      runtimeReview: "check",
+    });
     expect(onSuccess).toHaveBeenCalled();
     act(() => {
       vi.advanceTimersByTime(900);

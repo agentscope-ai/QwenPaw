@@ -456,10 +456,10 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => {
   };
 });
 
-vi.mock("@/utils/agentBackend", () => ({
+vi.mock("@/utils/agentBackend", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/agentBackend")>()),
   requiresQwenPawModel: mockRequiresQwenPawModel,
   supportsAgentAttachments: vi.fn(() => true),
-  useBackendCapabilities: vi.fn(() => undefined),
 }));
 
 vi.mock("@/plugins/registry/useChatExtensions", () => ({
@@ -4228,9 +4228,10 @@ describe("ChatPage coverage", () => {
   it.each([
     { backend: "qwenpaw", handoff: false, legacyReplace: false },
     { backend: "codex", handoff: true, legacyReplace: false },
+    { backend: "claude-agent", handoff: true, legacyReplace: false },
     { backend: "qoder", handoff: false, legacyReplace: true },
   ])(
-    "uses the correct regenerate action for $backend",
+    "uses the correct regenerate action and approval control for $backend",
     async ({ backend, handoff, legacyReplace }) => {
       mockAgentBackend.mockReturnValue(backend);
       mockRequiresQwenPawModel.mockReturnValue(backend === "qwenpaw");
@@ -4240,7 +4241,13 @@ describe("ChatPage coverage", () => {
           label: backend,
           plugin_id: backend === "qwenpaw" ? null : backend,
           status: "available",
-          capabilities: { session_handoff: handoff },
+          capabilities: {
+            session_handoff: handoff,
+            approval_presets:
+              backend === "qwenpaw"
+                ? []
+                : [{ id: "ask", name: "Ask before changes", settings: {} }],
+          },
           config_fields: [],
         },
       ]);
@@ -4249,6 +4256,12 @@ describe("ChatPage coverage", () => {
         await screen.findByTestId("chat-ui");
         await act(async () => {});
 
+        expect(screen.queryByTestId("approval-toggle") !== null).toBe(
+          backend === "qwenpaw",
+        );
+        expect(screen.queryByTestId("harness-approval") !== null).toBe(
+          backend !== "qwenpaw",
+        );
         const actions = capturedOptions?.actions;
         expect(actions?.replace).toBe(legacyReplace);
         expect(actions?.right).toBe(false);

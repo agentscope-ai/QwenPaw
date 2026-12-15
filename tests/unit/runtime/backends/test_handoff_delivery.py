@@ -77,18 +77,18 @@ def test_gap_tracks_completed_turns_across_switches(catalog):
     assert gap(catalog, "codex") is None  # a new chat
     write(catalog, "t1", "codex", "Q1", "A1")
     assert gap(catalog, "codex") is None
-    assert gap(catalog, "claude-code") == 0  # first visit: everything
-    write(catalog, "t2", "claude-code", "Q2", "A2")
-    assert gap(catalog, "claude-code") is None
+    assert gap(catalog, "claude-agent") == 0  # first visit: everything
+    write(catalog, "t2", "claude-agent", "Q2", "A2")
+    assert gap(catalog, "claude-agent") is None
     assert gap(catalog, "codex") == 1
-    write(catalog, "t3", "claude-code", "继续", "A3")
-    assert gap(catalog, "claude-code") is None  # the same Harness, twice
+    write(catalog, "t3", "claude-agent", "继续", "A3")
+    assert gap(catalog, "claude-agent") is None  # the same Harness, twice
     assert gap(catalog, "codex") == 1
     write(catalog, "t4", "codex", "Q4", "A4")
     assert gap(catalog, "codex") is None  # caught up after switching back
-    assert gap(catalog, "claude-code") == 3
+    assert gap(catalog, "claude-agent") == 3
     write(catalog, "t5", "qwenpaw", "Q5", "A5")
-    assert gap(catalog, "codex") == 4 and gap(catalog, "claude-code") == 3
+    assert gap(catalog, "codex") == 4 and gap(catalog, "claude-agent") == 3
 
 
 async def test_preferences_preserve_legacy_routing_until_explicit_reset(
@@ -170,7 +170,7 @@ async def test_compact_advances_native_receipt_without_closing_gap(
     catalog, tmp_path
 ):
     write(catalog, "t1", "codex", "already seen", "A1", cwd=tmp_path)
-    write(catalog, "t2", "claude-code", "missing condition", "A2")
+    write(catalog, "t2", "claude-agent", "missing condition", "A2")
     runtime = await run_command(
         catalog,
         tmp_path,
@@ -222,10 +222,10 @@ async def test_sessionless_command_allows_first_send_but_not_lost_binding(
 async def test_only_dispatched_foreign_failure_opens_gap(catalog, status):
     write(catalog, "t1", "codex", "Q1", "A1")
     for turn, harness, dispatched, replaces in (
-        ("retry", "claude-code", True, "t1"),
-        ("draft", "claude-code", False, None),
+        ("retry", "claude-agent", True, "t1"),
+        ("draft", "claude-agent", False, None),
         ("own", "codex", True, None),
-        ("foreign", "claude-code", True, None),
+        ("foreign", "claude-agent", True, None),
     ):
         assert gap(catalog, "codex") is None
         catalog.start_turn(
@@ -339,10 +339,10 @@ def test_legacy_continuity_ends_at_first_foreign_dispatch(catalog):
     assert state()["legacy_codex"]
     write(catalog, "again", "codex", "continue", "next answer")
     assert state()["legacy_codex"] and state()["covered"] == 2
-    catalog.start_turn(**CHAT, turn_id="foreign", harness="claude-code")
+    catalog.start_turn(**CHAT, turn_id="foreign", harness="claude-agent")
     assert state()["legacy_codex"]
     catalog.record_delivery(
-        **CHAT, turn_id="foreign", phase="dispatch", data={"harness": "claude-code"}
+        **CHAT, turn_id="foreign", phase="dispatch", data={"harness": "claude-agent"}
     )
     assert not state()["legacy_codex"]
     catalog.finish_turn(**CHAT, turn_id="foreign", status="failed")
@@ -384,7 +384,7 @@ def test_a_harness_without_an_attachment_channel_is_told_where_files_are(tmp_pat
 
 async def test_plugin_receives_only_the_turns_it_missed(catalog):
     write(catalog, "t1", "codex", "Q1-from-codex-thread", "A1-from-codex-thread")
-    write(catalog, "t2", "claude-code", "Q2-missed", "A2-missed")
+    write(catalog, "t2", "claude-agent", "Q2-missed", "A2-missed")
     write(catalog, "t3", "qwenpaw", "Q3-missed", "A3-missed")
     assert gap(catalog, "codex") == 1
     received = await deliver(catalog, "继续", after_turn=gap(catalog, "codex"))
@@ -423,7 +423,7 @@ async def test_plugin_receives_only_the_turns_it_missed(catalog):
 
 async def test_history_becomes_thread_items_when_the_runtime_can_store_them(catalog):
     write(catalog, "t1", "codex", "Q1-own", "A1-own")
-    write(catalog, "t2", "claude-code", "Q2-missed", "A2-missed")
+    write(catalog, "t2", "claude-agent", "Q2-missed", "A2-missed")
     backend = InjectingBackend()
     received = await deliver(catalog, "继续", backend, after_turn=gap(catalog, "codex"))
     assert received == "继续"
@@ -448,7 +448,7 @@ async def test_history_becomes_thread_items_when_the_runtime_can_store_them(cata
 
 async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
     write(catalog, "t1", "codex", "Q1-own", "A1-own")
-    write(catalog, "t2", "claude-code", "Q2-missed", "A2-missed")
+    write(catalog, "t2", "claude-agent", "Q2-missed", "A2-missed")
     declined = InjectingBackend(accepts=False)
     received = await deliver(catalog, "继续", declined, after_turn=1)
     assert len(declined.injected) == 1
@@ -463,7 +463,7 @@ async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
 
 def test_an_interrupted_injection_is_remembered_until_the_thread_catches_up(catalog):
     write(catalog, "t1", "codex", "Q1", "A1")
-    write(catalog, "t2", "claude-code", "Q2", "A2")
+    write(catalog, "t2", "claude-agent", "Q2", "A2")
     assert not catalog.harness_resume_state(**CHAT, harness="codex")["injection_unconfirmed"]
     catalog.start_turn(**CHAT, turn_id="t3", harness="codex")
     catalog.upsert_message(**CHAT, turn_id="t3", ordinal=0, message=said("t3-q", "继续"))
@@ -477,6 +477,6 @@ def test_an_interrupted_injection_is_remembered_until_the_thread_catches_up(cata
     state = catalog.harness_resume_state(**CHAT, harness="codex")
     assert state["injection_unconfirmed"] and state["needs_handoff"] and state["covered"] == 1
     # Text delivery leaves no such doubt, and a completed turn settles it.
-    assert not catalog.harness_resume_state(**CHAT, harness="claude-code")["injection_unconfirmed"]
+    assert not catalog.harness_resume_state(**CHAT, harness="claude-agent")["injection_unconfirmed"]
     write(catalog, "t4", "codex", "继续", "A4")
     assert not catalog.harness_resume_state(**CHAT, harness="codex")["injection_unconfirmed"]

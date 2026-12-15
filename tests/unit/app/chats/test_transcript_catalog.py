@@ -1532,7 +1532,7 @@ def test_resuming_harness_uses_current_branch_and_generation(tmp_path):
     try:
         for harness, turn, replaces in (
             ("codex", "original", None),
-            ("claude-code", "revision", "original"),
+            ("claude-agent", "revision", "original"),
         ):
             catalog.start_turn(
                 **identity,
@@ -1556,7 +1556,7 @@ def test_resuming_harness_uses_current_branch_and_generation(tmp_path):
             catalog.finish_turn(**identity, turn_id=turn, status="completed")
         original = catalog.harness_resume_state(**identity, harness="codex")
         revised = catalog.harness_resume_state(
-            **identity, harness="claude-code"
+            **identity, harness="claude-agent"
         )
         assert (
             original["diverged"] and original["receipt"] == "original-native"
@@ -1582,7 +1582,7 @@ def test_resuming_harness_uses_current_branch_and_generation(tmp_path):
             is None
         )
         catalog.write_runtime_state(**identity, state={}, reset_context=True)
-        for harness in ("codex", "claude-code"):
+        for harness in ("codex", "claude-agent"):
             cleared = catalog.harness_resume_state(**identity, harness=harness)
             assert (
                 cleared["binding"]

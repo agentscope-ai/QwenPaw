@@ -61,6 +61,27 @@ def host_requirements(manifest) -> tuple[str, ...]:
     return resolve_optional_dependencies(manifest.optional_dependencies, groups)
 
 
+def harness_runtime_notice(loader, source_path):
+    """Review the extracted manifest without loading the incoming plugin."""
+    from packaging.requirements import Requirement
+
+    from .dependency_gate import is_requirement_satisfied
+
+    _, manifest = loader.read_source_manifest(source_path)
+    if manifest.id == "qwenpaw-harness-claude-agent":
+        # Show the proprietary CLI notice even if the SDK is already present.
+        return "claude-agent"
+    if manifest.id == "qwenpaw-harness-codex":
+        for value in host_requirements(manifest):
+            requirement = Requirement(value)
+            if (
+                requirement.name == "openai-codex"
+                and not is_requirement_satisfied(requirement)
+            ):
+                return "codex"
+    return None
+
+
 @contextmanager
 def requirements_file(requirements, path=None):
     """Adapt resolved declarations to the existing file-based installer.

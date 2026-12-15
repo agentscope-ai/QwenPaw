@@ -121,12 +121,12 @@ describe("SettingsCenter", () => {
       </Routes>,
       {
         initialEntries: [
-          "/settings/agent-providers?provider=claude-code&lang=zh#details",
+          "/settings/agent-providers?provider=claude-agent&lang=zh#details",
         ],
       },
     );
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "/settings/harness?lang=zh&harness=claude-code#details",
+      "/settings/harness?lang=zh&harness=claude-agent#details",
     );
   });
 

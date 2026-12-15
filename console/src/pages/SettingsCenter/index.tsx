@@ -243,7 +243,7 @@ const SETTINGS_GROUPS: SettingsGroupDefinition[] = [
         fallback: "Harness",
         descriptionKey: "harnessSettings.scope",
         descriptionFallback:
-          "Configure local runtimes and accounts for Codex, Claude Code and other harnesses",
+          "Configure local runtimes and accounts for Codex, Claude Agent and other harnesses",
         Component: HarnessSettingsPage,
         Icon: Plug,
       },

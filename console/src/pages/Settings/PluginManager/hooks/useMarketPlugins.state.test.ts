@@ -637,7 +637,7 @@ describe("useMarketPlugins install flow", () => {
     expect(hoisted.buildMarketDownloadUrl).toHaveBeenCalledWith(entry);
     expect(hoisted.installPlugin).toHaveBeenCalledWith(
       "https://example.com/plugin.zip",
-      { force: true },
+      { force: true, runtimeReview: "check" },
     );
     expect(onInstalled).toHaveBeenCalledWith(installed);
     expect(hoisted.message.success).toHaveBeenCalledWith(

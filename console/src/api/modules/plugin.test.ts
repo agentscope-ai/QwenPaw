@@ -50,6 +50,40 @@ describe("plugin module", () => {
     vi.clearAllMocks();
   });
 
+  it("forwards runtime review choices for installs, uploads and repairs", async () => {
+    global.fetch = vi.fn().mockImplementation(async () =>
+      mockResponse({
+        ok: false,
+        status: 409,
+        json: {
+          detail: {
+            code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
+            runtime: "codex",
+          },
+        },
+      }),
+    );
+    await expect(
+      installPlugin("source", { runtimeReview: "check" }),
+    ).rejects.toMatchObject({
+      code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
+      runtime: "codex",
+    });
+    await expect(
+      uploadPlugin(new File(["zip"], "renamed.zip"), "codex"),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      repairPluginDependencies("plugin", "claude-agent"),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([, init]) =>
+          new Headers(init?.headers).get("X-QwenPaw-Runtime-Review"),
+        ),
+    ).toEqual(["check", "codex", "claude-agent"]);
+  });
+
   it("confirmed interruption preserves force and source on install retry", async () => {
     const installed = { id: "plug", loaded: true };
     global.fetch = vi

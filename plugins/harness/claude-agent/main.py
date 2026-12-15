@@ -1,4 +1,4 @@
-"""Register the optional Claude Code SDK backend without starting the CLI."""
+"""Register the optional Claude Agent SDK backend without starting the CLI."""
 
 from qwenpaw.plugins.harnesses import (
     HarnessApprovalPreset,
@@ -9,26 +9,29 @@ from qwenpaw.plugins.harnesses import (
 
 
 def create_backend(context, settings):
-    from .adapter import ClaudeCodeBackend
+    from .adapter import ClaudeAgentBackend
 
-    return ClaudeCodeBackend(settings.get("binary"))
+    return ClaudeAgentBackend(settings.get("binary"))
 
 
 class Plugin:
     def register(self, context):
         context.register_harness(
             HarnessSpec(
-                id="claude-code",
-                label="Claude Code",
+                id="claude-agent",
+                label="Claude Agent",
                 create=create_backend,
-                description="Run Claude Code in the current chat's working directory.",
+                description="Run Claude Agent in the chat's working directory.",
                 instance_settings_keys=("binary",),
                 config_fields=(
                     {
                         "name": "binary",
                         "type": "text",
                         "label": "Claude Code executable",
-                        "help": "Leave empty to use the SDK's bundled CLI.",
+                        "help": (
+                            "Leave empty to use a local Claude Code CLI "
+                            "or fall back to the SDK's bundled CLI."
+                        ),
                     },
                 ),
                 capabilities=HarnessCapabilities(
@@ -43,7 +46,7 @@ class Plugin:
                     mcp_tool_allowlist=True,
                     commands=(
                         HarnessCommand(
-                            "compact", "Compact this Claude Code session"
+                            "compact", "Compact this Claude Agent session"
                         ),
                     ),
                     approval_presets=(

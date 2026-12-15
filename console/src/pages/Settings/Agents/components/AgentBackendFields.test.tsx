@@ -65,13 +65,13 @@ beforeAll(async () => {
       "../../../../../../plugins/harness/qoder/frontend/src/Settings.tsx"
     ](),
     modules[
-      "../../../../../../plugins/harness/claude-code/frontend/src/Settings.tsx"
+      "../../../../../../plugins/harness/claude-agent/frontend/src/Settings.tsx"
     ](),
   ]);
   vendorSettings = {
     codex: codex.Settings,
     qoder: qoder.Settings,
-    "claude-code": claude.Settings,
+    "claude-agent": claude.Settings,
   };
 });
 
@@ -279,7 +279,7 @@ describe("AgentBackendFields", () => {
   it.each([true, false])(
     "shows the shared Claude settings and CLI account controls (signed in: %s)",
     async (signedIn) => {
-      const Settings = vendorSettings["claude-code"];
+      const Settings = vendorSettings["claude-agent"];
       vendorFetch.mockImplementation(
         async () =>
           new Response(
@@ -287,6 +287,7 @@ describe("AgentBackendFields", () => {
               installed: true,
               authenticated: signedIn,
               runtime_path: "/sdk/claude",
+              runtime_source: "bundled",
               account: signedIn ? { email: "user@example.org" } : null,
               capabilities: {
                 qwenpaw_mcp_projection: true,
@@ -296,12 +297,22 @@ describe("AgentBackendFields", () => {
           ),
       );
       renderWithProviders(
-        <Settings backendId="claude-code" value={{}} onChange={vi.fn()} open />,
+        <Settings backendId="claude-agent" value={{}} onChange={vi.fn()} open />,
       );
       const path = await screen.findByText("/sdk/claude");
+      expect(screen.getByText(/proprietary Claude Code CLI/)).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "Anthropic terms" }),
+      ).toHaveAttribute(
+        "href",
+        "https://code.claude.com/docs/en/legal-and-compliance",
+      );
       expect(path).not.toBeVisible();
       fireEvent.click(path.closest("details")!.querySelector("summary")!);
       expect(path).toBeVisible();
+      expect(
+        screen.getByText(/Claude Code detected · Bundled with SDK/),
+      ).toBeVisible();
       expect(screen.getByText("QwenPaw capabilities")).toBeVisible();
       expect(screen.getByText("Tool allowlist supported")).toBeVisible();
       expect(
@@ -318,7 +329,7 @@ describe("AgentBackendFields", () => {
         expect(screen.getByText(/claude auth login/)).toBeVisible();
       }
       expect(vendorFetch.mock.calls.map(([path]) => path)).toEqual([
-        "/harnesses/claude-code/status",
+        "/harnesses/claude-agent/status",
       ]);
     },
   );

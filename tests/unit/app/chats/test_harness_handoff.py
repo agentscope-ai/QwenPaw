@@ -123,7 +123,7 @@ def test_handoff_is_plain_text_with_bounded_provenance(catalog):
         "records_of_one_regional_warehouse"
     )
     for n in range(1, 46):
-        harness = "claude-code" if n % 2 else "codex"
+        harness = "claude-agent" if n % 2 else "codex"
         write(
             catalog,
             f"t{n}",
@@ -280,7 +280,7 @@ def test_tool_result_carries_its_call_and_status(catalog):
     write(
         catalog,
         "work",
-        "claude-code",
+        "claude-agent",
         [
             called("ask", "Read", {"file_path": "notes"}, "r"),
             idle,
@@ -308,7 +308,7 @@ def test_tool_result_carries_its_call_and_status(catalog):
     assert by_ref["#1.1.134"] == (["role=assistant"], "[tool_call name=Other]\ninput={}")
     # The note and the provenance lines say what a record is, not which
     # assistant wrote it. Naming them made one provider refuse the turn.
-    for name in ("claude-code", "codex", "qwenpaw", "assistants"):
+    for name in ("claude-agent", "codex", "qwenpaw", "assistants"):
         assert name not in packet.lower()
     page = catalog.read_public_history(**CHAT, ref="#1.3.0")
     assert page["text"] == "no such file" and page["is_error"] is True
@@ -364,7 +364,7 @@ def test_tool_results_that_do_not_fit_are_folded_in_place(catalog):
         write(
             catalog,
             f"t{n}",
-            "claude-code",
+            "claude-agent",
             [
                 said(f"u{n}", f"读一下 records/batch-{n}.log，告诉我校验码。"),
                 called(f"c{n}", "Read", {"file_path": f"records/batch-{n}.log"}, f"k{n}"),
@@ -411,10 +411,10 @@ def test_built_in_agent_gets_history_under_the_original_roles(catalog, tmp_path)
     write(
         catalog,
         "offer",
-        "claude-code",
+        "claude-agent",
         [question, said("options", "方案一运行部署；方案二只核对报告。", "assistant")],
     )
-    write(catalog, "choice", "claude-code", [said("answer", "用第二个方案。")])
+    write(catalog, "choice", "claude-agent", [said("answer", "用第二个方案。")])
     write(catalog, "own", "qwenpaw", [said("local", "本地回合，不属于外部历史。")])
 
     def handoff(**arguments):
@@ -631,7 +631,7 @@ def test_requirement_events_from_the_earlier_candidate_are_left_alone(tmp_path):
     catalog = TranscriptCatalog(tmp_path)
     try:
         assert "必须保留回滚脚本。" in catalog.public_handoff(**CHAT, budget=2048)
-        write(catalog, "two", "claude-code", [said("u2", "不要改配置。")])
+        write(catalog, "two", "claude-agent", [said("u2", "不要改配置。")])
         assert catalog.read_public_history(**CHAT, ref="#1.0.0")["text"] == "必须保留回滚脚本。"
     finally:
         catalog.close()
@@ -669,7 +669,7 @@ def test_built_in_agent_is_handed_only_the_turns_it_missed(catalog):
         )
 
     write(catalog, "t1", "qwenpaw", [said("u1", "Q1-own"), said("a1", "A1-own", "assistant")])
-    write(catalog, "t2", "claude-code", [said("u2", "Q2-missed"), said("a2", "A2-missed", "assistant")])
+    write(catalog, "t2", "claude-agent", [said("u2", "Q2-missed"), said("a2", "A2-missed", "assistant")])
     write(catalog, "t3", "codex", [said("u3", "Q3-missed"), said("a3", "A3-missed", "assistant")])
     covered, parts = gap()
     assert covered == 1

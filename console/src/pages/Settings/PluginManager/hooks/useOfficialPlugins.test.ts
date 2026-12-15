@@ -1,12 +1,15 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   t: (key: string) => key,
-  message: { success: vi.fn(), error: vi.fn() },
+  message: { success: vi.fn(), error: vi.fn(), loading: vi.fn() },
   fetchPluginCatalog: vi.fn(),
   installPlugin: vi.fn(),
+  confirm: vi.fn(),
 }));
+
+vi.mock("antd", () => ({ Modal: { confirm: h.confirm } }));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: h.t }),
@@ -171,6 +174,84 @@ describe("useOfficialPlugins catalog load", () => {
 });
 
 describe("useOfficialPlugins handleInstall", () => {
+  it.each([
+    ["codex", true],
+    ["codex", false],
+    ["claude-agent", true],
+    ["claude-agent", false],
+  ] as const)(
+    "reviews %s before dependency installation (confirm: %s)",
+    async (runtime, accept) => {
+      const onInstalled = vi.fn();
+      const hide = vi.fn();
+      h.message.loading.mockReturnValue(hide);
+      h.installPlugin.mockRejectedValueOnce({
+        code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
+        runtime,
+      });
+      const { result } = renderHook(() => useOfficialPlugins({ onInstalled }));
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      let pending: Promise<void>;
+      await act(async () => {
+        pending = result.current.handleInstall(ENTRY);
+      });
+      expect(h.installPlugin).toHaveBeenCalledTimes(1);
+      expect(h.message.loading).not.toHaveBeenCalled();
+      const [dialog] = h.confirm.mock.calls[0];
+      const notice = render(dialog.content);
+      if (runtime === "codex") {
+        expect(dialog.title).toBe("Codex CLI");
+        expect(notice.getByText("pluginManager.codexCliNotice")).toBeVisible();
+      } else {
+        expect(dialog.title).toBe("Claude Agent");
+        expect(
+          notice.getByText("pluginManager.claudeAgentNotice"),
+        ).toBeVisible();
+        expect(
+          notice.getAllByRole("link").map((link) => link.getAttribute("href")),
+        ).toEqual([
+          "https://www.anthropic.com/legal/commercial-terms",
+          "https://code.claude.com/docs/en/legal-and-compliance",
+        ]);
+      }
+      await act(async () => {
+        if (accept) dialog.onOk();
+        else dialog.onCancel();
+        await pending;
+      });
+      expect(h.installPlugin).toHaveBeenCalledTimes(accept ? 2 : 1);
+      expect(h.installPlugin).toHaveBeenLastCalledWith(ENTRY.install_url, {
+        force: false,
+        runtimeReview: accept ? runtime : "check",
+      });
+      expect(h.message.loading).toHaveBeenCalledTimes(accept ? 1 : 0);
+      expect(hide).toHaveBeenCalledTimes(accept ? 1 : 0);
+      expect(onInstalled).toHaveBeenCalledTimes(accept ? 1 : 0);
+      expect(h.message.error).not.toHaveBeenCalled();
+      expect(result.current.installingId).toBeNull();
+    },
+  );
+
+  it("clears the runtime progress message when the installation fails", async () => {
+    const hide = vi.fn();
+    h.message.loading.mockReturnValue(hide);
+    h.installPlugin
+      .mockRejectedValueOnce({
+        code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
+        runtime: "codex",
+      })
+      .mockRejectedValueOnce(new Error("download failed"));
+    h.confirm.mockImplementationOnce(({ onOk }) => onOk());
+    const { result } = renderHook(() =>
+      useOfficialPlugins({ onInstalled: vi.fn() }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(() => result.current.handleInstall(ENTRY));
+    expect(hide).toHaveBeenCalledOnce();
+    expect(h.message.error).toHaveBeenCalledWith("download failed");
+    expect(result.current.installingId).toBeNull();
+  });
+
   it("installs without force for a fresh plugin, then notifies and reloads", async () => {
     const onInstalled = vi.fn();
     const { result } = renderHook(() => useOfficialPlugins({ onInstalled }));
@@ -179,6 +260,7 @@ describe("useOfficialPlugins handleInstall", () => {
       await result.current.handleInstall(ENTRY);
     });
     expect(h.installPlugin).toHaveBeenCalledWith(ENTRY.install_url, {
+      runtimeReview: "check",
       force: false,
     });
     expect(onInstalled).toHaveBeenCalledWith(RESULT);
@@ -199,6 +281,7 @@ describe("useOfficialPlugins handleInstall", () => {
       await result.current.handleInstall({ ...ENTRY, installed: true });
     });
     expect(h.installPlugin).toHaveBeenCalledWith(ENTRY.install_url, {
+      runtimeReview: "check",
       force: true,
     });
   });
@@ -212,6 +295,7 @@ describe("useOfficialPlugins handleInstall", () => {
       await result.current.handleInstall({ ...ENTRY, upgrade_available: true });
     });
     expect(h.installPlugin).toHaveBeenCalledWith(ENTRY.install_url, {
+      runtimeReview: "check",
       force: true,
     });
   });

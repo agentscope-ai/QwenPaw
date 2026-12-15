@@ -64,11 +64,11 @@ it.each([null, "existing-chat"])(
   "saves preferences without pinning a following chat (%s)",
   async (chat) => {
     const action = {
-      backend_id: "claude-code",
+      backend_id: "claude-agent",
       settings: { model: "small" },
       preferences_only: true,
     } as const;
-    vi.mocked(request).mockResolvedValue({ backend_id: null, settings: { "claude-code": { model: "small" } } });
+    vi.mocked(request).mockResolvedValue({ backend_id: null, settings: { "claude-agent": { model: "small" } } });
     const result = await saveBackend(
       "agent",
       "s",
@@ -77,7 +77,7 @@ it.each([null, "existing-chat"])(
       action,
     );
     expect(result.backend_id).toBeNull();
-    expect(result.settings["claude-code"]).toEqual({ model: "small" });
+    expect(result.settings["claude-agent"]).toEqual({ model: "small" });
     if (chat) {
       expect(request).toHaveBeenCalledWith("/chats/existing-chat/harness", {
         method: "PUT",
@@ -85,7 +85,7 @@ it.each([null, "existing-chat"])(
         body: JSON.stringify(action),
       });
     } else {
-      const context = { expected_session_backend: "claude-code" };
+      const context = { expected_session_backend: "claude-agent" };
       expect(
         withPendingBackend({ request_context: context }, "agent", "s"),
       ).toEqual({

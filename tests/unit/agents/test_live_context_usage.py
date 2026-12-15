@@ -97,7 +97,7 @@ async def test_harness_handoff_is_written_into_the_history_once(monkeypatch):
         name="external",
         role="assistant",
         content=[TextBlock(type="text", text="old bridge copy")],
-        metadata={"third_party_backend": "claude-code"},
+        metadata={"third_party_backend": "claude-agent"},
     )
     own = Msg(
         name="agent",

@@ -479,7 +479,7 @@ def test_legacy_profile_retains_each_backends_settings_after_round_trip(
     original = {"binary": "/custom/claude", "vendor_option": {"nested": True}}
     profile = AgentProfileConfig(
         id="bot", name="Bot", workspace_dir="/tmp/ws/bot",
-        backend="claude-code", backend_settings=original,
+        backend="claude-agent", backend_settings=original,
     )
 
     async def save(_id, update):
@@ -495,15 +495,15 @@ def test_legacy_profile_retains_each_backends_settings_after_round_trip(
     monkeypatch.setattr(agents, "schedule_agent_reload", lambda *args: None)
     for target, extra in (
         ("codex", {"backend_settings": {"binary": "/custom/codex"}}),
-        ("claude-code", {}),
-        ("claude-code", {}),
+        ("claude-agent", {}),
+        ("claude-agent", {}),
     ):
         response = client.put(
             "/api/agents/bot",
             json={"id": "bot", "name": "Bot", "backend": target, **extra},
         )
         assert response.status_code == 200, response.text
-        assert agent_backend_settings(profile, "claude-code") == original
+        assert agent_backend_settings(profile, "claude-agent") == original
         assert agent_backend_settings(profile, "codex") == {"binary": "/custom/codex"}
         assert target not in profile.other_backend_settings
 

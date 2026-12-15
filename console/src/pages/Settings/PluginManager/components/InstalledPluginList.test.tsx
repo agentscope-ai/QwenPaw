@@ -63,7 +63,7 @@ describe("installed plugin status", () => {
   it("shows the same marketplace actions for running harnesses and ordinary plugins", () => {
     const backends = [
       { id: "codex", label: "Codex" },
-      { id: "claude-code", label: "Claude Code" },
+      { id: "claude-agent", label: "Claude Agent" },
     ].map((backend) => ({
       ...backend,
       plugin_id: `qwenpaw-harness-${backend.id}`,

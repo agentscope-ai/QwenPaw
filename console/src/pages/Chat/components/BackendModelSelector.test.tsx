@@ -261,7 +261,7 @@ describe("BackendModelSelector", () => {
           {
             id: "a",
             backend: "qwenpaw",
-            backend_model_defaults: { "claude-code": { model: agentModel } },
+            backend_model_defaults: { "claude-agent": { model: agentModel } },
           },
         ],
       });
@@ -272,7 +272,7 @@ describe("BackendModelSelector", () => {
         });
         return (
           <BackendModelSelector
-            backendId="claude-code"
+            backendId="claude-agent"
             sessionControl={{
               values,
               save: async (change) => {
@@ -383,7 +383,7 @@ describe("BackendModelSelector", () => {
           })
         : Promise.resolve({ models: [{ ...models[1], name: "Claude model" }] }),
     );
-    const names = ["qwenpaw", "codex", "claude-code"];
+    const names = ["qwenpaw", "codex", "claude-agent"];
     const catalog = names.map((id) => ({
       id,
       label: id,
@@ -451,7 +451,7 @@ describe("BackendModelSelector", () => {
           name: "harnessSettings.restore",
         }),
       ).toBeNull();
-      for (const id of ["codex", "claude-code", "qwenpaw"]) {
+      for (const id of ["codex", "claude-agent", "qwenpaw"]) {
         const button = item(id);
         button.focus();
         fireEvent.click(button);
@@ -467,7 +467,7 @@ describe("BackendModelSelector", () => {
         expect(item(id)).toHaveFocus();
         expect(button).toHaveAttribute("aria-pressed", "true");
         expect(trigger).toHaveAttribute("aria-expanded", "true");
-        if (id === "claude-code") {
+        if (id === "claude-agent") {
           await waitFor(() =>
             expect(trigger).toHaveTextContent("Claude model"),
           );
@@ -476,7 +476,7 @@ describe("BackendModelSelector", () => {
         }
       }
       await waitFor(() => expect(trigger).toHaveTextContent("Qwen"));
-      fireEvent.click(item("claude-code"));
+      fireEvent.click(item("claude-agent"));
       fireEvent.click(
         within(dialog).getByRole("button", { name: "harnessSettings.restore" }),
       );

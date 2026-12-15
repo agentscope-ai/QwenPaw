@@ -1,4 +1,4 @@
-"""Claude Code sessions owned by the host's chat, account and worktree binding."""
+"""Claude Agent sessions owned by the host's chat, account and worktree binding."""
 
 import asyncio
 import hashlib
@@ -126,13 +126,55 @@ def _transcript(binding, cwd):
     return receipt, complete
 
 
-class ClaudeCodeBackend:
+def _install_dirs():
+    home = Path.home()
+    yield home / ".local/bin"
+    if os.name != "nt":
+        yield Path("/usr/local/bin")
+        yield Path("/opt/homebrew/bin")
+        yield Path("/usr/bin")
+        yield home / ".npm-global/bin"
+        yield home / ".yarn/bin"
+        yield home / "node_modules/.bin"
+        yield home / ".claude/local"
+
+
+def _resolve_cli(binary):
+    """Use one executable for the SDK and the CLI login probe."""
+    if binary:
+        return binary, "configured"
+
+    # Don't search the working directory or launch Windows shell wrappers.
+    name = "claude.exe" if os.name == "nt" else "claude"
+    for source, dirs in (
+        ("path", map(Path, os.get_exec_path())),
+        ("standalone", _install_dirs()),
+    ):
+        for directory in dirs:
+            candidate = directory / name
+            if (
+                candidate.is_absolute()
+                and candidate.is_file()
+                and os.access(candidate, os.X_OK)
+            ):
+                return str(candidate), source
+
+    bundled = files("claude_agent_sdk").joinpath("_bundled", name)
+    if bundled.is_file() and os.access(str(bundled), os.X_OK):
+        return str(bundled), "bundled"
+    raise CLINotFoundError()
+
+
+class ClaudeAgentBackend:
     def __init__(self, binary=None):
         self.binary = binary or None
 
-    def _options(self, context, *, thread=None, resume=False):
+    def _options(self, context, cli_path, *, thread=None, resume=False):
         common = dict(
-            cli_path=self.binary,
+            cli_path=cli_path,
+            # Image tool results can include the same base64 payload twice
+            # in one SDK event. Bound the frame without rejecting screenshots.
+            max_buffer_size=16 * 1024 * 1024,
             cwd=context.cwd,
             setting_sources=[],
             strict_mcp_config=True,
@@ -142,7 +184,7 @@ class ClaudeCodeBackend:
         policy = ClaudeToolPolicy(context)
         mode = context.settings.get("permission_mode") or "default"
         if mode not in {"default", "read-only"}:
-            raise SDKError("Unsupported Claude Code permission mode")
+            raise SDKError("Unsupported Claude Agent permission mode")
         tools = ["Read", "Glob", "Grep"]
         if mode == "default":
             tools.extend(["Edit", "Write", "Bash"])
@@ -163,8 +205,9 @@ class ClaudeCodeBackend:
             extra_args={"replay-user-messages": None},
         )
 
-    async def _info(self, context):
-        async with ClaudeSDKClient(options=self._options(context)) as client:
+    async def _info(self, context, cli_path):
+        options = self._options(context, cli_path)
+        async with ClaudeSDKClient(options=options) as client:
             return await client.get_server_info() or {}
 
     async def _login_status(self, path):
@@ -193,19 +236,11 @@ class ClaudeCodeBackend:
 
     async def status(self, context):
         try:
-            info = await self._info(context)
+            path, source = await asyncio.to_thread(_resolve_cli, self.binary)
+            info = await self._info(context, path)
         except CLINotFoundError:
             return HarnessStatus()
 
-        path = self.binary
-        source = "configured" if path else "auto"
-        if not path:
-            # The pinned SDK prefers its packaged executable. If it used a
-            # different installation, its public API does not expose the path.
-            name = "claude.exe" if os.name == "nt" else "claude"
-            bundled = files("claude_agent_sdk").joinpath("_bundled", name)
-            if bundled.is_file():
-                path, source = str(bundled), "bundled"
         account = info.get("account") or {}
         email = account.get("email")
         identity = {"email": email} if email else None
@@ -236,8 +271,10 @@ class ClaudeCodeBackend:
     async def models(self, context):
         # Inspect the selected model without applying a chat's effort override.
         # The discovery client is separate from any live conversation.
+        path, _ = await asyncio.to_thread(_resolve_cli, self.binary)
         options = replace(
-            self._options(context), model=context.settings.get("model") or None
+            self._options(context, path),
+            model=context.settings.get("model") or None,
         )
         async with ClaudeSDKClient(options=options) as client:
             info = await client.get_server_info() or {}
@@ -294,9 +331,13 @@ class ClaudeCodeBackend:
         return tuple(models)
 
     async def verify_thread(self, context, *, binding):
-        if _namespace(await self._info(context)) != binding.namespace:
+        path, _ = await asyncio.to_thread(_resolve_cli, self.binary)
+        return await self._verify_thread(context, binding, path)
+
+    async def _verify_thread(self, context, binding, path):
+        if _namespace(await self._info(context, path)) != binding.namespace:
             raise SDKError(
-                "The Claude Code account does not match the saved thread"
+                "The Claude Agent account does not match the saved thread"
             )
         transcript = await asyncio.to_thread(_transcript, binding, context.cwd)
         if (
@@ -305,22 +346,23 @@ class ClaudeCodeBackend:
             or (transcript[0] and not transcript[1])
         ):
             raise SDKError(
-                "The Claude Code project or branch no longer matches this chat"
+                "The Claude Agent project or branch no longer matches this chat"
             )
         return transcript
 
     @asynccontextmanager
     async def prepare_turn(self, context, binding):
+        path, _ = await asyncio.to_thread(_resolve_cli, self.binary)
         resume = binding is not None
         if resume:
-            await self.verify_thread(context, binding=binding)
+            await self._verify_thread(context, binding, path)
         thread = binding.thread_id if resume else str(uuid4())
-        options = self._options(context, thread=thread, resume=resume)
+        options = self._options(context, path, thread=thread, resume=resume)
         async with ClaudeSDKClient(options=options) as client:
             namespace = _namespace(await client.get_server_info() or {})
             if resume and namespace != binding.namespace:
                 raise SDKError(
-                    "Claude Code account changed while opening the session"
+                    "Claude Agent account changed while opening the session"
                 )
             yield HarnessPreparedTurn(
                 namespace or "unidentified-" + uuid4().hex,
@@ -339,7 +381,7 @@ class ClaudeCodeBackend:
     async def _submit(self, prepared, request, *, compact):
         if request.attachments:
             raise HarnessOperationNotSupportedError(
-                "Claude Code attachment transport is unavailable"
+                "Claude Agent attachment transport is unavailable"
             )
         receipt = request.delivery_id or str(uuid4())
         thread = prepared.thread_id
@@ -363,7 +405,7 @@ class ClaudeCodeBackend:
                 if message.subtype == "init":
                     if message.data.get("session_id") != thread:
                         raise SDKError(
-                            "Claude Code initialized a different session"
+                            "Claude Agent initialized a different session"
                         )
                     initialized = True
                 elif (
@@ -376,7 +418,7 @@ class ClaudeCodeBackend:
                 continue
             native_session = getattr(message, "session_id", None)
             if native_session and native_session != thread:
-                raise SDKError("Claude Code returned a different session")
+                raise SDKError("Claude Agent returned a different session")
             correlated = receipt == getattr(
                 message, "user_message_uuid", None
             ) or receipt in (
@@ -396,7 +438,7 @@ class ClaudeCodeBackend:
             if isinstance(message, ResultMessage):
                 if not initialized or not correlated or not accepted:
                     raise SDKError(
-                        "Claude Code did not confirm this input's terminal result"
+                        "Claude Agent did not confirm this input's terminal result"
                     )
                 if message.terminal_reason in {
                     "aborted_streaming",
@@ -423,11 +465,11 @@ class ClaudeCodeBackend:
                     or message.deferred_tool_use is not None
                 ):
                     raise SDKError(
-                        "Claude Code returned an unconfirmed terminal state"
+                        "Claude Agent returned an unconfirmed terminal state"
                     )
                 elif compact and not boundary:
                     raise SDKError(
-                        "Claude Code did not report a compaction boundary"
+                        "Claude Agent did not report a compaction boundary"
                     )
                 else:
                     if message.result and not saw_text and not compact:
@@ -488,12 +530,12 @@ class ClaudeCodeBackend:
                             text=output,
                             data={"is_error": bool(block.is_error)},
                         )
-        raise SDKError("Claude Code disconnected before confirming completion")
+        raise SDKError("Claude Agent disconnected before confirming completion")
 
     async def run_command(self, context, command, arguments):
         if command != "compact" or arguments or not context.thread_binding:
             raise HarnessOperationNotSupportedError(
-                "Open a Claude Code session before running /compact"
+                "Open a Claude Agent session before running /compact"
             )
         binding = context.thread_binding
         async with self.prepare_turn(context, binding) as prepared:
@@ -502,7 +544,7 @@ class ClaudeCodeBackend:
                 binding.thread_id,
             ):
                 raise SDKError(
-                    "The original Claude Code session cannot be compacted"
+                    "The original Claude Agent session cannot be compacted"
                 )
             boundary = None
             async for event in self._submit(
@@ -513,19 +555,19 @@ class ClaudeCodeBackend:
                 if event.kind == Kind.COMPLETED:
                     if boundary is None:
                         raise SDKError(
-                            "Claude Code did not confirm its compacted turn"
+                            "Claude Agent did not confirm its compacted turn"
                         )
                     return (
                         HarnessEvent(
                             Kind.TEXT_DELTA,
-                            text="Claude Code context compacted.",
+                            text="Claude Agent context compacted.",
                         ),
                         boundary,
                         event,
                     )
                 if event.kind in {Kind.ERROR, Kind.CANCELLED}:
                     return (event,)
-        raise SDKError("Claude Code compaction was not confirmed")
+        raise SDKError("Claude Agent compaction was not confirmed")
 
     async def history(self, context):
         # The host's session snapshot is the public display history.

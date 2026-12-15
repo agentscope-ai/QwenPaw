@@ -8,14 +8,14 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 sdk = pytest.importorskip("claude_agent_sdk")
-adapter = import_module("plugins.harness.claude-code.adapter")
+adapter = import_module("plugins.harness.claude-agent.adapter")
 
 
 async def test_catalog_uses_resolved_identity_and_per_model_effort(
     monkeypatch,
     tmp_path,
 ):
-    backend = adapter.ClaudeCodeBackend()
+    backend = adapter.ClaudeAgentBackend("/custom/claude")
     rows = [
         {"value": "small", "displayName": "Small", "resolvedModel": "a"},
         {"value": "default", "resolvedModel": "b", "displayName": "Default"},
@@ -40,6 +40,7 @@ async def test_catalog_uses_resolved_identity_and_per_model_effort(
     factory = Mock(return_value=manager)
     monkeypatch.setattr(adapter, "ClaudeSDKClient", factory)
     small, default, large = await backend.models(ctx)
+    assert factory.call_args.kwargs["options"].cli_path == "/custom/claude"
     assert factory.call_args.kwargs["options"].model == "large"
     assert factory.call_args.kwargs["options"].effort is None
     assert (
@@ -67,54 +68,78 @@ async def test_catalog_uses_resolved_identity_and_per_model_effort(
 
 
 def test_effort_is_passed_to_new_and_resumed_cli_sessions(tmp_path):
-    backend = adapter.ClaudeCodeBackend()
+    backend = adapter.ClaudeAgentBackend()
     ctx = SimpleNamespace(
         settings={"model": "large", "reasoning_effort": "max"},
         cwd=tmp_path,
         runtime_capabilities=None,
     )
     for resume in (False, True):
-        options = backend._options(ctx, thread="session", resume=resume)
+        options = backend._options(
+            ctx, "/custom/claude", thread="session", resume=resume
+        )
+        assert options.cli_path == "/custom/claude"
         assert (options.model, options.effort) == ("large", "max")
+        assert options.max_buffer_size >= 1_178_241  # Observed screenshot event
     del ctx.settings["reasoning_effort"]
-    assert backend._options(ctx, thread="session").effort is None
+    assert backend._options(ctx, "/custom/claude", thread="session").effort is None
 
 
-async def test_status_reports_runtime_and_only_public_identity(
+async def test_runtime_discovery_is_shared_by_status_and_turns(
     tmp_path, monkeypatch
 ):
-    bundled = (
-        tmp_path
-        / "_bundled"
-        / ("claude.exe" if adapter.os.name == "nt" else "claude")
+    name = "claude.exe" if adapter.os.name == "nt" else "claude"
+    local, standalone, bundled = (
+        tmp_path / root / name for root in ("bin", "install", "_bundled")
     )
-    bundled.parent.mkdir()
-    bundled.touch()
+    for executable in (local, standalone, bundled):
+        executable.parent.mkdir()
+        executable.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(local.parent))
+    monkeypatch.setattr(adapter, "_install_dirs", lambda: [standalone.parent])
     monkeypatch.setattr(adapter, "files", lambda package: tmp_path)
-    backend = adapter.ClaudeCodeBackend()
+    backend = adapter.ClaudeAgentBackend()
+    ctx = SimpleNamespace(cwd=tmp_path, settings={}, runtime_capabilities=None)
+    manager = AsyncMock()
+    client = manager.__aenter__.return_value
+    client.get_server_info.return_value = {"models": []}
+    factory = Mock(return_value=manager)
+    monkeypatch.setattr(adapter, "ClaudeSDKClient", factory)
+    login = AsyncMock(return_value={"loggedIn": True})
+    monkeypatch.setattr(backend, "_login_status", login)
+
+    async def check(path, source):
+        status = await backend.status(ctx)
+        assert (status.runtime_path, status.runtime_source) == (str(path), source)
+        assert factory.call_args.kwargs["options"].cli_path == str(path)
+        login.assert_awaited_with(str(path))
+        async with backend.prepare_turn(ctx, None):
+            assert factory.call_args.kwargs["options"].cli_path == str(path)
+
+    await check(local, "path")
+    local.unlink()
+    await check(standalone, "standalone")
+    standalone.unlink()
+    await check(bundled, "bundled")
+    bundled.unlink()
+    assert not (await backend.status(ctx)).installed
+
+
+async def test_status_reports_configured_path_and_only_public_identity(
+    monkeypatch,
+):
+    backend = adapter.ClaudeAgentBackend("/custom/claude")
     info = {"account": {"email": "user@example.org", "token": "fixture"}}
     probe = AsyncMock(return_value=info)
     monkeypatch.setattr(backend, "_info", probe)
     status = await backend.status(None)
-    assert (
-        status.account == {"email": "user@example.org"}
-        and status.authenticated
-    )
-    assert (status.runtime_source, status.runtime_path) == (
-        "bundled",
-        str(bundled),
-    )
-    bundled.unlink()
-    probe.return_value = {}
-    status = await backend.status(None)
-    assert status.installed and not status.authenticated
-    assert status.runtime_path is None and status.account is None
-    backend.binary = "/custom/claude"
-    status = await backend.status(None)
+    assert status.account == {"email": "user@example.org"}
+    assert status.authenticated
     assert (status.runtime_source, status.runtime_path) == (
         "configured",
         backend.binary,
     )
+    probe.assert_awaited_once_with(None, backend.binary)
     probe.side_effect = sdk.CLINotFoundError("missing")
     status = await backend.status(None)
     assert not status.installed and not status.authenticated
@@ -132,7 +157,7 @@ async def test_status_reports_runtime_and_only_public_identity(
 async def test_status_uses_cli_when_sdk_omits_identity(
     monkeypatch, output, authenticated, account, unknown
 ):
-    backend = adapter.ClaudeCodeBackend()
+    backend = adapter.ClaudeAgentBackend()
     backend.binary = "/test/claude"
     monkeypatch.setattr(backend, "_info", AsyncMock(return_value={"models": []}))
     process = SimpleNamespace(
@@ -227,7 +252,7 @@ async def test_final_result_must_confirm_current_input(
                 user_message_uuid=receipt,
             )
 
-    backend = adapter.ClaudeCodeBackend()
+    backend = adapter.ClaudeAgentBackend()
     prepared = adapter.HarnessPreparedTurn("owner", "bound-thread", Session())
     stream = backend.run_turn(
         None, adapter.HarnessRunRequest("Review", (), "mine", prepared=prepared)
@@ -294,7 +319,7 @@ async def test_only_confirmed_provider_failure_carries_diagnostics(
                 user_message_uuid="mine",
             )
 
-    stream = adapter.ClaudeCodeBackend().run_turn(
+    stream = adapter.ClaudeAgentBackend().run_turn(
         None,
         adapter.HarnessRunRequest("Review", (), "mine",
             prepared=adapter.HarnessPreparedTurn("owner", "thread", Session())),
