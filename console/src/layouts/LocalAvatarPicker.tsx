@@ -1,13 +1,27 @@
 import { useRef, useState } from "react";
-import { message } from "antd";
+import { useStore } from "zustand";
+import { Button, message } from "antd";
 import { Check, ImagePlus, Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { DEFAULT_AVATAR, useLocalAvatar } from "../stores/localAvatarStore";
+import {
+  DEFAULT_AVATAR,
+  useLocalAvatar,
+  useWelcomeAvatar,
+} from "../stores/localAvatarStore";
+import { DEFAULT_WELCOME_AVATAR } from "../pages/Chat/welcomeText";
 import { SharedModal } from "../components/interaction/SharedModal";
 import menu from "./sidebarSettingsPanel.module.less";
 import styles from "./localAvatarPicker.module.less";
 
-export default function LocalAvatarPicker() {
+interface LocalAvatarPickerProps {
+  welcome?: boolean;
+  disabled?: boolean;
+}
+
+export default function LocalAvatarPicker({
+  welcome = false,
+  disabled = false,
+}: LocalAvatarPickerProps) {
   const { t } = useTranslation();
   const {
     selected,
@@ -16,7 +30,11 @@ export default function LocalAvatarPicker() {
     select,
     upload: uploadAvatar,
     loadHistory,
-  } = useLocalAvatar();
+  } = useStore(welcome ? useWelcomeAvatar : useLocalAvatar);
+  const defaultAvatar = welcome ? DEFAULT_WELCOME_AVATAR : DEFAULT_AVATAR;
+  const pickerLabel = t(
+    welcome ? "settingsCenter.appearance.changeAvatar" : "sidebar.changeAvatar",
+  );
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
@@ -90,6 +108,13 @@ export default function LocalAvatarPicker() {
       setBusy(false);
     }
   };
+  const openPicker = () => {
+    setOpen(true);
+    setBusy(true);
+    void loadHistory()
+      .catch(() => message.error(t("sidebar.avatarLoadFailed")))
+      .finally(() => setBusy(false));
+  };
   return (
     <>
       <SharedModal
@@ -97,7 +122,7 @@ export default function LocalAvatarPicker() {
         styles={{ mask: { background: "rgb(0 0 0 / 16%)" } }}
         open={open}
         onCancel={() => setOpen(false)}
-        title={t("sidebar.changeAvatar")}
+        title={pickerLabel}
         footer={null}
         width={360}
         centered
@@ -139,28 +164,28 @@ export default function LocalAvatarPicker() {
                 disabled={busy}
                 onClick={() => void choose(value)}
               >
-                <img src={value ? images[value] : DEFAULT_AVATAR} alt="" />
+                <img src={value ? images[value] : defaultAvatar} alt="" />
                 {selected === value && <Check size={13} />}
               </button>
             ))}
           </div>
         </div>
       </SharedModal>
-      <button
-        type="button"
-        data-press
-        className={menu.menuItem}
-        onClick={() => {
-          setOpen(true);
-          setBusy(true);
-          void loadHistory()
-            .catch(() => message.error(t("sidebar.avatarLoadFailed")))
-            .finally(() => setBusy(false));
-        }}
-      >
-        <ImagePlus size={16} />
-        <span>{t("sidebar.changeAvatar")}</span>
-      </button>
+      {welcome ? (
+        <Button htmlType="button" disabled={disabled} onClick={openPicker}>
+          {pickerLabel}
+        </Button>
+      ) : (
+        <button
+          type="button"
+          data-press
+          className={menu.menuItem}
+          onClick={openPicker}
+        >
+          <ImagePlus size={16} />
+          <span>{pickerLabel}</span>
+        </button>
+      )}
     </>
   );
 }

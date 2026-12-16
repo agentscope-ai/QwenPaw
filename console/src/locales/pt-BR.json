@@ -3665,10 +3665,12 @@
     },
     "pages": {
       "general": "Geral",
+      "appearance": "Aparência",
       "navigation": "Barra lateral"
     },
     "descriptions": {
       "general": "Idioma, tema e comportamento do aplicativo",
+      "appearance": "Personalize a tela de boas-vindas do chat",
       "navigation": "Visibilidade da barra lateral",
       "agents": "Perfis do QwenPaw, Codex e Qoder",
       "models": "Provedores, credenciais e catálogo de modelos",
@@ -3747,7 +3749,57 @@
     "preview": "Prévia",
     "previewCaption": "Alterações salvas automaticamente",
     "removeEntry": "Remover {{name}}",
-    "sidebarPreview": "Itens visíveis"
+    "sidebarPreview": "Itens visíveis",
+    "appearance": {
+      "welcomeTitle": "Tela de boas-vindas do chat",
+      "welcomeHint": "Deixe um campo em branco para usar o texto padrão no seu idioma. Plugins podem substituir esta prévia.",
+      "changeAvatar": "Alterar o avatar de boas-vindas",
+      "greeting": "Título de boas-vindas",
+      "description": "Descrição de boas-vindas",
+      "prompts": "Prompts sugeridos",
+      "promptLimit": "Insira até 6 prompts, um por linha, com no máximo 160 caracteres cada.",
+      "backgroundTitle": "Fundo da tela de boas-vindas",
+      "backgroundModes": {
+        "light": "Modo claro",
+        "dark": "Modo escuro"
+      },
+      "backgroundStyles": {
+        "plain": "Simples",
+        "tint": "Tom da cor de destaque",
+        "gradient": "Gradiente suave",
+        "custom": "Cor personalizada"
+      },
+      "backgroundColors": {
+        "light": "Cor de fundo no modo claro",
+        "dark": "Cor de fundo no modo escuro"
+      },
+      "layoutTitle": "Layout da tela de boas-vindas",
+      "showAvatar": "Mostrar avatar",
+      "layoutFields": {
+        "avatar_size": "Tamanho do avatar",
+        "greeting_size": "Tamanho do título",
+        "alignment": "Alinhamento",
+        "stacking": "Posição do avatar",
+        "spacing": "Espaçamento"
+      },
+      "layoutOptions": {
+        "small": "Pequeno",
+        "medium": "Médio",
+        "large": "Grande",
+        "center": "Centralizado",
+        "left": "À esquerda",
+        "above": "Acima do título",
+        "beside": "Ao lado do título",
+        "compact": "Compacto",
+        "comfortable": "Moderado",
+        "spacious": "Amplo"
+      },
+      "preview": "Prévia",
+      "reset": "Redefinir configurações de boas-vindas",
+      "saved": "Configurações de boas-vindas salvas",
+      "loadFailed": "Não foi possível carregar as configurações de boas-vindas.",
+      "saveFailed": "Não foi possível salvar as configurações de boas-vindas."
+    }
   },
   "chat": {
     "recoveryExhausted": "A reconexão automática foi interrompida após várias falhas. Atualize a página para tentar novamente.",

@@ -2168,11 +2168,17 @@ def test_legacy_pawapp_grant_is_static_only(tmp_path):
         )
 
 
-def test_hub_avatar_identity_is_scoped_to_authenticated_user(hub_client):
+@pytest.mark.parametrize(
+    "endpoint",
+    ["/api/profile/avatars", "/api/profile/welcome-appearance/avatar"],
+)
+def test_hub_avatar_identity_is_scoped_to_authenticated_user(
+    hub_client,
+    endpoint,
+):
     """Avatar storage belongs to the Hub account, not its runtime."""
     owner_token = _register(hub_client, "avatar-owner")
     _, member_token = _create_user(hub_client, "avatar-member")
-    endpoint = "/api/profile/avatars"
     data = (
         Path(__file__).resolve().parents[3]
         / "console/public/qwenpaw-avatar.gif"
@@ -2185,6 +2191,13 @@ def test_hub_avatar_identity_is_scoped_to_authenticated_user(hub_client):
     )
     assert uploaded.status_code == 200
     identifier = uploaded.json()["selected"]
+    other_endpoint = (
+        "/api/profile/welcome-appearance/avatar"
+        if endpoint == "/api/profile/avatars"
+        else "/api/profile/avatars"
+    )
+    other = hub_client.get(other_endpoint, headers=_headers(owner_token))
+    assert other.json() == {"selected": None, "history": []}
     assert (
         hub_client.get(
             f"{endpoint}/{identifier}",
@@ -2221,6 +2234,44 @@ def test_hub_avatar_identity_is_scoped_to_authenticated_user(hub_client):
             headers=_headers(owner_token),
         ).json()["selected"]
         is None
+    )
+
+
+def test_hub_welcome_appearance_is_scoped_to_authenticated_user(hub_client):
+    owner_token = _register(hub_client, "welcome-owner")
+    _, member_token = _create_user(hub_client, "welcome-member")
+    endpoint = "/api/profile/welcome-appearance"
+    defaults = {
+        "greeting": None,
+        "description": None,
+        "prompts": None,
+        "layout": None,
+        "background": None,
+    }
+    custom = {
+        "greeting": "Owner's chat",
+        "description": "Welcome!",
+        "prompts": ["Plan my week"],
+        "layout": None,
+        "background": None,
+    }
+    assert hub_client.get(endpoint).status_code == 401
+    assert hub_client.put(endpoint, json=custom).status_code == 401
+    assert (
+        hub_client.put(
+            endpoint,
+            headers=_headers(owner_token),
+            json=custom,
+        ).json()
+        == custom
+    )
+    assert (
+        hub_client.get(endpoint, headers=_headers(owner_token)).json()
+        == custom
+    )
+    assert (
+        hub_client.get(endpoint, headers=_headers(member_token)).json()
+        == defaults
     )
 
 

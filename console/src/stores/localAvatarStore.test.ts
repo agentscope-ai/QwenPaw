@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_AVATAR, useLocalAvatar } from "./localAvatarStore";
 import { avatarApi, type AvatarProfile } from "../api/modules/avatars";
-vi.mock("../api/modules/avatars", () => ({
+vi.mock("../api/modules/avatars", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/modules/avatars")>()),
   avatarApi: {
     get: vi.fn(),
     select: vi.fn(),

@@ -69,6 +69,13 @@ vi.mock("@/plugins/PluginContext", () => ({
   usePlugins: () => ({ loading: registry.pluginLoading }),
 }));
 
+// AppearanceSettings has its own dedicated test file; stub it here so its
+// transitive imports (ChatWelcome, welcomeAppearanceApi, configProvider)
+// do not interfere with SettingsCenter rendering assertions.
+vi.mock("./AppearanceSettings", () => ({
+  default: () => <div data-testid="appearance-settings-stub" />,
+}));
+
 import SettingsCenter from ".";
 
 function LocationProbe() {
