@@ -87,6 +87,32 @@ def test_preserves_blockquoted_fence_but_repairs_surrounding_prose():
     assert normalize_cjk_emphasis(source) == expected
 
 
+def test_repairs_prose_after_a_fenced_list_item_in_a_blockquote():
+    source = (
+        "> - ```python\n"
+        '>   print("**粗体。**后文")\n'
+        ">   ```\n"
+        "\n"
+        "**正文。**后文"
+    )
+    assert normalize_cjk_emphasis(source) == source.replace("正文。**", "正文**。")
+
+
+def test_preserves_tab_indented_fence_in_a_blockquote():
+    source = "> \t~~~python\n" '> print("**粗体。**后文")\n' "> ~~~\n" "> **正文。**后文"
+    assert normalize_cjk_emphasis(source) == source.replace("正文。**", "正文**。")
+
+
+def test_ordered_list_fence_preserves_crlf_and_following_quoted_prose():
+    source = (
+        "> 10. ~~~python\r\n"
+        '>     print("**粗体。**后文")\r\n'
+        ">     ~~~\r\n"
+        "> **正文。**后文"
+    )
+    assert normalize_cjk_emphasis(source) == source.replace("正文。**", "正文**。")
+
+
 def test_unclosed_nested_fence_ends_with_its_blockquote():
     source = "> > ```md\n" "> > **代码。**后文\n" "> **引用。**后文\n" "**正文。**后文"
     expected = source.replace("引用。**", "引用**。").replace("正文。**", "正文**。")
