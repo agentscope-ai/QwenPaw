@@ -251,6 +251,37 @@ describe("ResponseArtifactList", () => {
     ).toBeInTheDocument();
   });
 
+  it("skips batch paths that the preview would reinterpret", () => {
+    const paths = [
+      "/tmp/spec.md",
+      "docs/Report #3.md",
+      "/tmp/spec%20draft.md",
+      "~/spec#notes.md",
+      "/tmp/spec?draft.md",
+      "C:/docs/spec#notes.md",
+      " spec.md",
+      "draft.md ",
+    ];
+    const actions = paths.map((file_path) => ({
+      tool: "edit_file",
+      args: { file_path },
+    }));
+    const results = paths.map((_, step) => ({
+      step,
+      tool_name: "edit_file",
+      ok: true,
+    }));
+    render(
+      <ResponseArtifactList
+        messages={[batch(actions, { ok: true, results })]}
+      />,
+    );
+    expect(screen.getAllByRole("button").map((card) => card.title)).toEqual([
+      "docs/Report #3.md",
+      "/tmp/spec.md",
+    ]);
+  });
+
   it("matches successful batch steps by index and tool, not by position", () => {
     const actions = [
       "skipped.md",

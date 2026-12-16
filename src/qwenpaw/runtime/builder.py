@@ -253,6 +253,10 @@ class AgentBuilder:
             if skill.name not in preloaded_skills
         ]
         ctx.extras["preloaded_skills"] = list(preloaded_skills.values())
+        # Code Mode exposes run_code, not the individual tools in its catalog.
+        ctx.extras["direct_tool_names"] = (
+            () if coding else tuple(self._tool_name(tool) for tool in tools)
+        )
         return make_toolkit(skills_or_loaders=viewer_skills)
 
     @staticmethod
@@ -679,6 +683,7 @@ class AgentBuilder:
                 "agent_config": agent_config,
                 "active_model_info": ctx_extras.get(f"active_model_info"),
                 "driver_prompt_hints": self._get_driver_prompt_hints(ctx),
+                "direct_tool_names": ctx_extras.get("direct_tool_names", ()),
                 "preloaded_skills": preloaded_skills,
             },
         )

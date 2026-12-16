@@ -14,6 +14,7 @@ Contributors read configuration from ``ctx.extras``:
 * ``env_context``       — ``ctx.extras.get("env_context")``
 * ``agent_config``      — ``ctx.extras.get("agent_config")``
 * ``driver_prompt_hints`` — ``ctx.extras.get("driver_prompt_hints", [])``
+* ``direct_tool_names`` — tools available for direct calls this turn
 * ``preloaded_skills`` — successfully preloaded AgentScope Skills
 """
 
@@ -434,6 +435,50 @@ class ScrollContextContributor(SyncPromptContributor):
         return build_scroll_system_prompt(language)
 
 
+class ConsoleFileDeliveryContributor(SyncPromptContributor):
+    """Explain how to surface a requested shell edit in a direct chat."""
+
+    name = "console_file_delivery"
+    priority = 89
+
+    def contribute_sync(self, ctx: "HookContext") -> str | None:
+        request = getattr(ctx, "request", None)
+        if getattr(request, "channel", None) != "console":
+            return None
+        # Other agents and scheduled jobs also use the Console transport.
+        origin = getattr(request, "request_context", None) or {}
+        if (
+            not isinstance(origin, dict)
+            or origin.get("_spawn_subagent")
+            or origin.get("root_agent_id")
+            or origin.get("source") not in (None, "chat")
+        ):
+            return None
+        for meta in (
+            getattr(request, "channel_meta", None),
+            origin.get("channel_meta"),
+        ):
+            if meta is not None and (
+                not isinstance(meta, dict) or meta.get("is_group")
+            ):
+                return None
+        tools = ctx.extras.get("direct_tool_names", ())
+        if not {"execute_shell_command", "send_file_to_user"}.issubset(tools):
+            return None
+        return (
+            "### Console file cards\n\n"
+            "Shell commands alone produce no file cards. Only if the user "
+            "explicitly asks to see or receive the updated file in this chat "
+            "and you verified that `execute_shell_command` changed that exact "
+            "file, announce the send, follow all approval requirements and "
+            "call `send_file_to_user` directly once with its verified path. "
+            "Skip this fallback for checks alone, failed edits, temporary or "
+            "internal files, or ambiguous paths (%, #, ?, surrounding spaces). "
+            "Do not resend a file already shown by a successful write, edit, "
+            "append, reported batch step or send in this reply."
+        )
+
+
 class EnvContextContributor(SyncPromptContributor):
     """Append the environment context block (time / session / OS)."""
 
@@ -507,6 +552,7 @@ _ALL_CONTRIBUTORS = (
     CodingModeContributor,
     ScrollContextContributor,
     DriverPolicyHintContributor,
+    ConsoleFileDeliveryContributor,
     EnvContextContributor,
     PreloadedSkillsContributor,
 )
@@ -531,6 +577,7 @@ __all__ = [
     "CodingModeContributor",
     "ScrollContextContributor",
     "DriverPolicyHintContributor",
+    "ConsoleFileDeliveryContributor",
     "EnvContextContributor",
     "PreloadedSkillsContributor",
     "build_default_prompt_manager",

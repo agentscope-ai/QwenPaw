@@ -237,8 +237,16 @@ function batchFileChanges(actions: unknown, output: unknown) {
     const primary = record(action.arguments);
     const args =
       primary && Object.keys(primary).length ? primary : record(action.args);
-    const path = args && firstString(args, ["file_path"]);
-    if (path && !path.includes("${")) changes.push({ toolName, path });
+    const path = args?.file_path;
+    // The preview trims its input; never retarget a literal file name.
+    if (
+      typeof path === "string" &&
+      path &&
+      path === path.trim() &&
+      !path.includes("${")
+    ) {
+      changes.push({ toolName, path });
+    }
   }
   return changes;
 }
@@ -292,9 +300,13 @@ function extractResponseArtifacts(messages: unknown): ResponseArtifact[] {
       const { path } = change;
       const target = targetForPath(path);
       if (!target) continue;
-      // Batch arguments are literal file names. Never link to a different
-      // workspace file after targetForPath decodes a percent escape.
-      if (isBatch && target.source === "workspace" && path.includes("%"))
+      // Batch paths are literal names. Both previews decode escapes, and
+      // attachment paths also become part of a URL rather than a query value.
+      if (
+        isBatch &&
+        (path.includes("%") ||
+          (target.source === "attachment" && /[?#]/.test(path)))
+      )
         continue;
       const name = path.replace(/\\/g, "/").split("/").pop() || "file";
       const id = `${target.source}:${target.path}`;
