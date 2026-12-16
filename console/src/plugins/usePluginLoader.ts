@@ -72,11 +72,14 @@ function resolveUrl(pluginId: string, apiPath: string): string {
 }
 
 async function fetchFrontendPlugins(
-  pawAppId?: string,
-): Promise<FrontendPluginInfo[]> {
-  const query = pawAppId ? `?pawapp_id=${encodeURIComponent(pawAppId)}` : "";
+  options: { pawAppId?: string; startup?: boolean; signal?: AbortSignal } = {},
+): Promise<{ plugins: FrontendPluginInfo[]; pending: boolean }> {
+  const { pawAppId, startup, signal } = options;
+  let query = startup ? "?startup=1" : "";
+  if (pawAppId) query = `?pawapp_id=${encodeURIComponent(pawAppId)}`;
   const response = await fetch(getApiUrl(`/frontend_plugin${query}`), {
     headers: authHeaders(),
+    ...(startup && { cache: "no-store", signal }),
   });
   if (!response.ok) {
     if (pawAppId && response.status === 503) {
@@ -87,7 +90,16 @@ async function fetchFrontendPlugins(
     }
     throw new Error(`Failed to list frontend plugins (${response.status})`);
   }
-  return response.json();
+  const data = await response.json();
+  // Ordinary requests and older servers return a plain list.
+  return Array.isArray(data) ? { plugins: data, pending: false } : data;
+}
+
+async function fetchPluginById(id: string, expectedType?: "app") {
+  const { plugins } = await fetchFrontendPlugins(
+    expectedType === "app" ? { pawAppId: id } : undefined,
+  );
+  return plugins.find((plugin) => plugin.id === id);
 }
 
 function canExecute(plugin: FrontendPluginInfo): boolean {
@@ -153,11 +165,7 @@ export async function checkPawAppFrontend(
   entryPage: string,
 ): Promise<void> {
   if (hasPawAppRoute(appId, entryPage)) return;
-  const plugins = await fetchFrontendPlugins(appId);
-  requirePawAppFrontend(
-    appId,
-    plugins.find((plugin) => plugin.id === appId),
-  );
+  requirePawAppFrontend(appId, await fetchPluginById(appId, "app"));
 }
 
 async function executePluginScript(plugin: FrontendPluginInfo): Promise<void> {
@@ -175,9 +183,7 @@ async function executePluginScript(plugin: FrontendPluginInfo): Promise<void> {
   await loadHostUiDependencies();
   if (started !== revision) {
     if (!harness) {
-      const current = (await fetchFrontendPlugins()).find(
-        (item) => item.id === plugin.id,
-      );
+      const current = await fetchPluginById(plugin.id);
       if (current && canExecute(current)) return executePluginScript(current);
     }
     throw new Error(`Plugin became unavailable before execution: ${plugin.id}`);
@@ -201,21 +207,9 @@ export async function loadAllPlugins(
 ): Promise<PluginLoadSummary> {
   watchChanges();
   const started = revision;
-  let plugins: FrontendPluginInfo[];
-  let pending = false;
+  let snapshot;
   try {
-    const response = await fetch(getApiUrl("/frontend_plugin?startup=1"), {
-      headers: authHeaders(),
-      cache: "no-store",
-      signal,
-    });
-    if (!response.ok) {
-      throw new Error(`Failed to list frontend plugins (${response.status})`);
-    }
-    const snapshot = await response.json();
-    // Older servers ignore the query parameter and return a plain list.
-    if (Array.isArray(snapshot)) plugins = snapshot;
-    else ({ plugins, pending } = snapshot);
+    snapshot = await fetchFrontendPlugins({ startup: true, signal });
   } catch (error) {
     if (signal?.aborted) return { loaded: 0, failed: [], pending: false };
     console.warn("[PluginLoader] failed to fetch plugin list:", error);
@@ -226,6 +220,7 @@ export async function loadAllPlugins(
   await refreshHarnessCatalog().catch(() => {});
   if (signal?.aborted || started !== revision)
     return { loaded: 0, failed: [], pending: true };
+  const { plugins, pending } = snapshot;
   const loadable = plugins.filter(
     (plugin) => !executedPlugins.has(plugin.id) && canExecute(plugin),
   );
@@ -261,13 +256,9 @@ function loadFrontendPlugin(
   }
 
   const promise = (async () => {
-    let plugin = options.startup;
-    if (!plugin) {
-      const plugins = await fetchFrontendPlugins(
-        options.expectedType === "app" ? pluginId : undefined,
-      );
-      plugin = plugins.find((item) => item.id === pluginId);
-    }
+    const plugin =
+      options.startup ??
+      (await fetchPluginById(pluginId, options.expectedType));
     try {
       if (options.expectedType === "app")
         requirePawAppFrontend(pluginId, plugin);
