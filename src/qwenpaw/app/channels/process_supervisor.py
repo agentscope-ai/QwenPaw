@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ..base_path import get_runtime_base_path
 from ...channel_protocol.artifacts import code_root_digest
 from ...shutdown import CHANNEL_SHUTDOWN_SECONDS
 from ...plugins.execution.bootstrap import validate_private_environment
@@ -330,6 +331,7 @@ class ChannelProcess(PluginProcess):
             plugin_id=spec.plugin_id,
             workspace_id=spec.workspace_id,
             sdk_workspace_id=spec.sdk_workspace_id,
+            sdk_base_path=get_runtime_base_path(),
         )
         for name in ("sdk_storage_root", "sdk_media_root"):
             value = getattr(spec, name)

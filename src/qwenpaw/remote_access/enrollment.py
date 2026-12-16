@@ -11,7 +11,7 @@ import time
 import uuid
 import base64
 from dataclasses import dataclass, replace
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from .platform_client import (
     PLATFORM_OAUTH_CLIENT_ID,
@@ -98,6 +98,7 @@ class RelayEnrollmentService:
         platform_url: str,
         name: str,
         callback_origin: str,
+        callback_base_path: str = "",
     ) -> RelayEnrollmentStatus:
         """Start login without overwriting an existing binding."""
         async with self._lock:
@@ -138,7 +139,8 @@ class RelayEnrollmentService:
             ):
                 raise ValueError("Invalid Console callback origin")
             redirect_uri = (
-                f"{origin.scheme}://{origin.netloc}/callback/{nonce}"
+                f"{origin.scheme}://{origin.netloc}"
+                f"{quote(callback_base_path)}/callback/{nonce}"
             )
             query = urlencode(
                 {
