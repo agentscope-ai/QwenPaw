@@ -219,7 +219,12 @@ async def _save_channel_updates_async(request, agent_id, updates):
 
     async def persist():
         saved = await run_sync_io(_save_channel_updates, agent_id, updates)
-        schedule_agent_reload(request, agent_id)
+        schedule_agent_reload(
+            request,
+            agent_id,
+            target_channels=set(updates),
+            prefer_channel_apply=True,
+        )
         return saved
 
     return await run_async_to_completion(persist())
@@ -295,6 +300,15 @@ async def list_channel_types(request: Request) -> List[str]:
     return list(await list_channel_schemas(request))
 
 
+def _attach_config_apply_statuses(result: dict, manager: Any) -> None:
+    """Attach optional per-channel config_apply status dicts onto *result*."""
+    get_status = getattr(manager, "get_config_apply_status", None)
+    if not callable(get_status):
+        return
+    for key, row in result.items():
+        row["config_apply"] = get_status(key)
+
+
 @router.get("/channels/schemas", summary="Get editable channel schemas")
 async def list_channel_schemas(request: Request) -> dict:
     from ...channel_protocol.management import MANAGEMENT_CAPABILITIES
@@ -322,6 +336,7 @@ async def list_channel_schemas(request: Request) -> dict:
                 ready.add(key)
     manager = getattr(agent, "channel_manager", None)
     if manager is not None:
+        _attach_config_apply_statuses(result, manager)
         for key, row in result.items():
             if row.get("process_mode") != "runner_process":
                 continue
@@ -888,6 +903,8 @@ async def put_channel(
                 on_saved=lambda: schedule_agent_reload(
                     request,
                     scope.workspace_id,
+                    target_channels={channel_name},
+                    prefer_channel_apply=True,
                 ),
             )
         except ManagementError as error:
