@@ -21,6 +21,14 @@ const isLocalTimestamp = (id: string): boolean => /^\d+-[a-z0-9]+$/.test(id);
 
 let agentRefreshPromise: Promise<void> | null = null;
 
+// Only server responses certify startup status. Keep the latest snapshot
+// separate from the persisted list, which can also change through local edits.
+let lastAgentRefresh = { version: 0, agents: [] as AgentSummary[] };
+
+export function getLastAgentRefresh() {
+  return lastAgentRefresh;
+}
+
 interface AgentStore {
   selectedAgent: string;
   agents: AgentSummary[];
@@ -104,6 +112,10 @@ export const useAgentStore = create<AgentStore>()(
         }
 
         agentRefreshPromise = agentsApi.listAgents().then((response) => {
+          lastAgentRefresh = {
+            version: lastAgentRefresh.version + 1,
+            agents: response.agents,
+          };
           set({ agents: response.agents });
         });
         try {

@@ -1284,10 +1284,10 @@ export default function SessionProjectDirectory({
     </div>
   );
 
-  // Saving an existing chat replaces all bindings. New chats can still
-  // choose a directory while their agent defaults are loading.
+  // Saving an existing chat or Agent defaults replaces all bindings.
+  // New chats can choose a path while their defaults are loading.
   const panel =
-    chatId && !info ? (
+    (chatId || multiAgentDefault) && !info ? (
       <div className={styles.emptyState}>
         {loadFailed ? (
           <Button onClick={() => loadDirectory()}>{t("common.retry")}</Button>

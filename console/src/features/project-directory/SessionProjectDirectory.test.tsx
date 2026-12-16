@@ -797,6 +797,52 @@ describe("SessionProjectDirectory new-task Agent default", () => {
     expect(mockSetAgentDirs).not.toHaveBeenCalled();
   });
 
+  it("protects inline Agent defaults until retry restores all bindings", async () => {
+    const user = userEvent.setup();
+    const paths = ["/projects/alpha", "/projects/beta"];
+    mockGetAgentDirs
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({
+        project_dirs: paths.map((path) => ({
+          path,
+          label: null,
+          exists: true,
+          nested_with: null,
+          is_workspace: false,
+        })),
+        source: "agent",
+        workspace_dir: "/projects/workspace",
+      });
+    renderWithProviders(
+      <SessionProjectDirectory
+        scope={{ kind: "agent", agentId: "default" }}
+        multiAgentDefault
+        inline
+      />,
+    );
+
+    const retry = await screen.findByRole("button", { name: "common.retry" });
+    expect(
+      screen.queryByPlaceholderText("projectDirectory.pathPlaceholder"),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "common.apply" })).toBeNull();
+    expect(mockSetAgentDirs).not.toHaveBeenCalled();
+    await user.click(retry);
+    const list = within(await screen.findByRole("list"));
+    for (const path of paths)
+      expect(list.getByTitle(path)).toHaveTextContent(path);
+    await user.type(
+      screen.getByPlaceholderText("projectDirectory.pathPlaceholder"),
+      "/projects/custom{Enter}",
+    );
+    await waitFor(() =>
+      expect(mockSetAgentDirs).toHaveBeenCalledWith(
+        ["/projects/custom", ...paths].map((path) => ({ path, label: null })),
+      ),
+    );
+    expect(mockSetAgentDirs).toHaveBeenCalledTimes(1);
+  });
+
   it("renders the Agent default editor inline without another trigger", async () => {
     renderWithProviders(
       <SessionProjectDirectory

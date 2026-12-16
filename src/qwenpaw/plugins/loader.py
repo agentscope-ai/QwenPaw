@@ -4974,9 +4974,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
 
         if mode is not UnloadMode.SHUTDOWN:
             self.registry.assert_memory_backends_not_in_use(plugin_id)
-
-        if ignored_files is None:
-            ignored_files = await unrelated_module_files(record.source_path)
+            if ignored_files is None:
+                ignored_files = await unrelated_module_files(
+                    record.source_path,
+                )
 
         cloudpaw_cleanup = None
         if plugin_id == "cloudpaw":
