@@ -1,7 +1,7 @@
 {
-  "release": "piccolo-v1",
-  "upstream_commit": "f4d8af608a6b39946406f9439edfb6e83ca6a923",
-  "patch_sha256": "e20000f7b4bcfd6fc497db93cfc9f5d3a8a88f961b4d30098152ebe21ba5ebca",
+  "release": "piccolo-v2",
+  "upstream_commit": "1579b02545274244eb159d204218d8dfab37baf0",
+  "patch_sha256": "2f3b84301125516c8a95a52433af0fd36677e6f213b6749a2c5ea9c81a05fe4c",
   "base_url": "https://download.qwenpaw.agentscope.io/files/models/llama_cpp",
   "targets": [
     {

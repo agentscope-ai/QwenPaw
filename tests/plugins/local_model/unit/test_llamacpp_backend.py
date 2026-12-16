@@ -1469,6 +1469,31 @@ def test_resolve_server_port_rejects_unavailable_port(
         downloader._resolve_server_port(43110)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX address reuse")
+def test_fixed_port_can_be_reused_after_server_closes_connection() -> None:
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(2)
+        host, port = listener.getsockname()
+        assert not LlamaCppBackend._is_port_available(port)
+        with socket.create_connection((host, port), timeout=2) as client:
+            connection, _ = listener.accept()
+            # The server closes first, leaving its address in TIME_WAIT.
+            connection.close()
+            assert client.recv(1) == b""
+
+    assert LlamaCppBackend._is_port_available(port)
+
+
+def test_fixed_port_rejects_a_wildcard_bind() -> None:
+    with socket.socket() as reserved:
+        reserved.bind(("0.0.0.0", 0))
+        port = reserved.getsockname()[1]
+        assert not LlamaCppBackend._is_port_available(port)
+
+
 def test_is_port_available_uses_exclusive_bind_on_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
