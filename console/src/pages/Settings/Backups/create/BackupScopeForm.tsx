@@ -1,11 +1,16 @@
 /**
  * Controlled form section for choosing what to include in a backup.
- * Handles the full/partial radio toggle and the four partial-mode checkboxes
- * (agents, global config, skill pool, secrets). Extracted from CreateBackupModal
- * so it can be unit-tested and potentially reused independently.
+ * Handles full/partial scope and the optional conversation history setting.
  */
 import { Checkbox } from "antd";
-import { Check, Folder, Settings2, Library, KeyRound } from "lucide-react";
+import {
+  Check,
+  Folder,
+  Settings2,
+  Library,
+  KeyRound,
+  MessagesSquare,
+} from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import NumberFlow from "@number-flow/react";
 import { PolicySelector } from "@/components/interaction/PolicySelector";
@@ -20,6 +25,7 @@ export interface ScopeFormValue {
   globalConfig: boolean;
   includeSkillPool: boolean;
   includeSecrets: boolean;
+  includeSessionHistory: boolean;
 }
 
 interface Props {
@@ -40,10 +46,12 @@ export default function BackupScopeForm({ value, onChange, agents }: Props) {
     onChange({ ...value, ...partial });
 
   const full = value.backupMode === "full";
+  const hasAgents = (full ? agents.length : value.selectedAgents.length) > 0;
   const reduced = useReducedMotion();
   const choices = [
     {
       key: "agents",
+      fixed: full,
       label: t("backup.scopeAgents"),
       icon: Folder,
       checked: value.selectedAgents.length > 0,
@@ -51,7 +59,16 @@ export default function BackupScopeForm({ value, onChange, agents }: Props) {
         set({ selectedAgents: checked ? agents.map((a) => a.id) : [] }),
     },
     {
+      key: "history",
+      fixed: false,
+      label: t("backup.includeSessionHistory"),
+      icon: MessagesSquare,
+      checked: hasAgents && value.includeSessionHistory,
+      change: (checked: boolean) => set({ includeSessionHistory: checked }),
+    },
+    {
       key: "global",
+      fixed: full,
       label: t("backup.scopeGlobalConfig"),
       icon: Settings2,
       checked: value.globalConfig,
@@ -59,6 +76,7 @@ export default function BackupScopeForm({ value, onChange, agents }: Props) {
     },
     {
       key: "skills",
+      fixed: full,
       label: t("backup.scopeSkillPool"),
       icon: Library,
       checked: value.includeSkillPool,
@@ -66,6 +84,7 @@ export default function BackupScopeForm({ value, onChange, agents }: Props) {
     },
     {
       key: "secrets",
+      fixed: full,
       label: t("backup.scopeSecrets"),
       icon: KeyRound,
       checked: value.includeSecrets,
@@ -96,15 +115,16 @@ export default function BackupScopeForm({ value, onChange, agents }: Props) {
           <div
             key={choice.key}
             className={styles.scopeItem}
-            data-selected={full || choice.checked || undefined}
+            data-selected={choice.fixed || choice.checked || undefined}
           >
             <div className={styles.choiceRow}>
               <choice.icon size={17} aria-hidden="true" />
-              {full ? (
+              {choice.fixed ? (
                 <span className={styles.choiceLabel}>{choice.label}</span>
               ) : (
                 <Checkbox
                   checked={choice.checked}
+                  disabled={choice.key === "history" && !hasAgents}
                   indeterminate={
                     choice.key === "agents" &&
                     value.selectedAgents.length > 0 &&
@@ -124,7 +144,7 @@ export default function BackupScopeForm({ value, onChange, agents }: Props) {
                   / {agents.length}
                 </span>
               )}
-              {full && (
+              {choice.fixed && (
                 <Check
                   size={16}
                   className={styles.included}
@@ -159,8 +179,11 @@ export default function BackupScopeForm({ value, onChange, agents }: Props) {
               </AnimatePresence>
             )}
             {choice.key === "secrets" && (
-              <p className={styles.secretsHint}>
-                {t("backup.scopeSecretsHint")}
+              <p className={styles.scopeHint}>{t("backup.scopeSecretsHint")}</p>
+            )}
+            {choice.key === "history" && (
+              <p className={styles.scopeHint}>
+                {t("backup.includeSessionHistoryHint")}
               </p>
             )}
           </div>

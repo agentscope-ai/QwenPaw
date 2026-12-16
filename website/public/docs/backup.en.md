@@ -10,12 +10,12 @@
 
 A backup is a single zip file (stored at `~/.qwenpaw.backups/<backup_id>.zip`) that may contain up to four kinds of content:
 
-| Module               | Path                                | Actual content                                                                                                                                                                                                            |
-| -------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Agent workspaces** | `~/.qwenpaw/workspaces/<agent_id>/` | Every file inside each agent's workspace, including persona, memory, skills, chat history, channel config, plus public mail configuration, local mail indexes, and `credentials.yaml` with encrypted mailbox credentials. |
-| **Global settings**  | `~/.qwenpaw/config.json`            | Runtime parameters, security rules, and other global settings.                                                                                                                                                            |
-| **Skill pool**       | `~/.qwenpaw/skill_pool/`            | The globally shared skill repository.                                                                                                                                                                                     |
-| **Secrets**          | `~/.qwenpaw.secret/`                | **LLM provider configuration (including API keys)**, plus environment variables used by tools and skills.                                                                                                                 |
+| Module               | Path                                | Actual content                                                                                                                                                                                             |
+| -------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Agent workspaces** | `~/.qwenpaw/workspaces/<agent_id>/` | Agent workspace files, including persona, memory, skills, optional chat history, channel config, public mail configuration, local mail indexes, and `credentials.yaml` with encrypted mailbox credentials. |
+| **Global settings**  | `~/.qwenpaw/config.json`            | Runtime parameters, security rules, and other global settings.                                                                                                                                             |
+| **Skill pool**       | `~/.qwenpaw/skill_pool/`            | The globally shared skill repository.                                                                                                                                                                      |
+| **Secrets**          | `~/.qwenpaw.secret/`                | **LLM provider configuration (including API keys)**, plus environment variables used by tools and skills.                                                                                                  |
 
 > **Not packaged**: local model weights (too large — re-download on the target machine), runtime caches, and temporary files.
 
@@ -37,13 +37,21 @@ A backup ID has the format `qwenpaw-<version>-<timestamp>-<short8>`, which makes
 
 ### Conversation history protection
 
-Instance backup preserves a complete, consistent copy of every selected
-agent's conversation history without requiring you to stop the service. If
-history cannot be saved completely, the backup fails with an error rather than
-reporting success for an archive that silently omitted conversations.
+**Include conversation history** is on by default. When it is on, QwenPaw
+checks conversation data for each selected agent without stopping the service.
+If the history cannot be saved completely, the backup fails with an error.
+
+Turn this option off in either backup mode if you only need the workspace
+files, settings, skills, and memory. QwenPaw skips the conversation index,
+current and legacy session stores, the Scroll history database, offloaded
+conversation messages, and session checkpoints before making snapshots. This
+avoids copying that data during backup and extracting it during restore.
 
 During restore, QwenPaw checks conversation history again before replacing the
 workspace. If the check fails, the existing workspace remains unchanged.
+Restoring a backup without conversation history still replaces the selected
+workspaces: any existing conversation history in those workspaces is removed.
+The optional pre-restore safety backup continues to include history.
 
 ---
 
@@ -51,10 +59,10 @@ workspace. If the check fails, the existing workspace remains unchanged.
 
 Console → **Settings → Backup**. Click **Create Backup** in the top-right corner. The dialog creates a **Full backup** by default; you can also switch to a **Partial backup**:
 
-| Mode               | Behavior                                                                                                                                                                                                 |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Full backup**    | **Packages all four kinds of content in one click**: every agent workspace + global settings + skill pool + **secrets**. No checkboxes to tick, but the dialog explicitly warns about sensitive content. |
-| **Partial backup** | Tick exactly what to include: ① agent workspaces (and pick which agents), ② global settings, ③ skill pool, ④ secrets. **Secrets are unchecked by default** to avoid leaking credentials by accident.     |
+| Mode               | Behavior                                                                                                                                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Full backup**    | **Packages all four kinds of content in one click**: every agent workspace + global settings + skill pool + **secrets**. Conversation history can be omitted. The dialog warns about sensitive content. |
+| **Partial backup** | Tick exactly what to include: ① agent workspaces (and pick which agents), ② global settings, ③ skill pool, ④ secrets. **Secrets are unchecked by default** to avoid leaking credentials by accident.    |
 
 > Even a "Full backup" only covers the four kinds of static assets above — local model weights are never included and must be re-downloaded on the target machine.
 
