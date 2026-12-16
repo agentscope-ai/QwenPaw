@@ -82,22 +82,38 @@ function exactSamePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
-/** Keep local additions, removals and ordering without dropping new bindings
- *  or restoring paths removed elsewhere. Use fresh labels for shared paths. */
+function sameBindings(a: ProjectDirEntry[], b: ProjectDirEntry[]) {
+  return (
+    a.length === b.length &&
+    a.every(
+      (entry, index) =>
+        exactSamePath(entry.path, b[index].path) &&
+        (entry.label ?? "") === (b[index].label ?? ""),
+    )
+  );
+}
+
+/** Replay local additions and removals on the latest server order. Only an
+ *  explicit promotion can move a surviving path ahead of the new primary. */
 function mergeDirectoryEdits(
   previous: ProjectDirEntry[],
   draft: ProjectDirEntry[],
   latest: ProjectDirEntry[],
+  promotedPath: string | null,
 ) {
-  const find = (list: ProjectDirEntry[], entry: ProjectDirEntry) =>
-    list.find((item) => exactSamePath(item.path, entry.path));
-  const edited = draft
-    .filter((entry) => !find(previous, entry) || find(latest, entry))
-    .map((entry) => find(latest, entry) ?? entry);
-  return [
-    ...edited,
-    ...latest.filter((entry) => !find(previous, entry) && !find(draft, entry)),
+  const has = (list: ProjectDirEntry[], entry: ProjectDirEntry) =>
+    list.some((item) => exactSamePath(item.path, entry.path));
+  const merged = [
+    ...latest.filter((entry) => !has(previous, entry) || has(draft, entry)),
+    ...draft.filter((entry) => !has(previous, entry) && !has(latest, entry)),
   ];
+  if (promotedPath) {
+    const index = merged.findIndex((entry) =>
+      exactSamePath(entry.path, promotedPath),
+    );
+    if (index > 0) merged.unshift(...merged.splice(index, 1));
+  }
+  return merged;
 }
 
 interface SessionProjectDirectoryProps {
@@ -205,10 +221,10 @@ export default function SessionProjectDirectory({
     previous: ProjectDirEntry[];
     draft: ProjectDirEntry[];
   } | null>(null);
-  // Applied lists share an array; local edits replace only `dirs`.
+  const promotedPathRef = useRef<string | null>(null);
   // Read the latest edit state when a confirmation request finishes.
   editsRef.current =
-    open && dirs !== appliedDirs
+    open && !sameBindings(dirs, appliedDirs)
       ? { previous: appliedDirs, draft: dirs }
       : null;
   // A folder the user single-clicked and has not bound yet. Deliberately not
@@ -241,9 +257,19 @@ export default function SessionProjectDirectory({
     ) => {
       const primary = next[0];
       const edits = preserveEdits && editsRef.current;
-      setDirs(
-        edits ? mergeDirectoryEdits(edits.previous, edits.draft, next) : next,
-      );
+      const promoted = edits ? promotedPathRef.current : null;
+      const merged = edits
+        ? mergeDirectoryEdits(edits.previous, edits.draft, next, promoted)
+        : next;
+      // Retire an explicit choice once confirmed or removed by the server.
+      promotedPathRef.current =
+        promoted &&
+        merged[0] &&
+        exactSamePath(merged[0].path, promoted) &&
+        (!primary || !exactSamePath(primary.path, promoted))
+          ? promoted
+          : null;
+      setDirs(merged);
       setAppliedDirs(next);
       setInfo({
         project_dir: primary?.path ?? "",
@@ -473,17 +499,7 @@ export default function SessionProjectDirectory({
    *  an identical list still has to be PUT, because that is what pins it as
    *  this chat's own override. */
   const isNoopSave = useMemo(
-    () =>
-      info?.source === "session" &&
-      bindableDirs.length === appliedDirs.length &&
-      bindableDirs.every((entry, index) => {
-        const applied = appliedDirs[index];
-        return (
-          !!applied &&
-          exactSamePath(entry.path, applied.path) &&
-          (entry.label ?? "") === (applied.label ?? "")
-        );
-      }),
+    () => info?.source === "session" && sameBindings(bindableDirs, appliedDirs),
     [appliedDirs, bindableDirs, info?.source],
   );
 
@@ -614,19 +630,21 @@ export default function SessionProjectDirectory({
 
   const removeAt = (index: number) => {
     setListError(null);
+    if (index === 0) promotedPathRef.current = null;
     setDirs((current) => current.filter((_, i) => i !== index));
   };
 
   /** Move an entry to the front: relative paths then resolve from it. */
   const makePrimary = (index: number) => {
+    if (index <= 0 || index >= dirs.length) return;
     setListError(null);
-    setDirs((current) => {
-      if (index <= 0 || index >= current.length) return current;
-      const next = [...current];
-      const [moved] = next.splice(index, 1);
-      next.unshift(moved);
-      return next;
-    });
+    const next = [...dirs];
+    const [moved] = next.splice(index, 1);
+    promotedPathRef.current =
+      appliedDirs[0] && exactSamePath(moved.path, appliedDirs[0].path)
+        ? null
+        : moved.path;
+    setDirs([moved, ...next]);
   };
 
   /** Commit the given list. Index 0 becomes the server's primary.
@@ -874,6 +892,7 @@ export default function SessionProjectDirectory({
     setOpen(next);
     if (next) return;
     if (isListScope) {
+      promotedPathRef.current = null;
       setDirs(appliedDirs);
       setPendingPath("");
       updateSyncAsAgentDefault(false);

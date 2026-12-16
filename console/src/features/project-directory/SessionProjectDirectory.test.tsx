@@ -1118,6 +1118,78 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
     },
   );
 
+  it.each([
+    { edit: "none", remote: "BA", expected: "BA" },
+    { edit: "append", remove: "C", remote: "BA", expected: "BA" },
+    { edit: "append", remote: "BA", expected: "BAC" },
+    { edit: "append", remote: "BCA", expected: "BCA" },
+    { edit: "promote", remote: "ABD", expected: "BAD" },
+    { edit: "promote", remote: "DA", expected: "DA" },
+    { edit: "none", remove: "A", remote: "DAB", expected: "DB" },
+    { edit: "promote", remove: "B", remote: "DAB", expected: "DA" },
+  ])(
+    "merges server order on retry ($edit, remove $remove, $remote -> $expected)",
+    async ({ edit, remove, remote, expected }) => {
+      const user = userEvent.setup();
+      const paths: Record<string, string> = {
+        A: "/projects/alpha",
+        B: "/projects/beta",
+        C: "/projects/custom",
+        D: "/projects/external",
+      };
+      renderWithProviders(
+        <SessionProjectDirectory scope={sessionScope} inline />,
+      );
+      const input = await getPathInput();
+      if (edit === "append") {
+        await user.type(input, paths.C);
+        await user.click(
+          screen.getByRole("button", { name: "projectDirectory.add" }),
+        );
+      }
+      if (edit === "promote") {
+        await user.click(
+          screen.getByRole("button", { name: "projectDirectory.makePrimary" }),
+        );
+      }
+      if (remove) {
+        const row = screen.getByTitle(paths[remove]).closest("li")!;
+        await user.click(
+          within(row).getByRole("button", { name: "projectDirectory.remove" }),
+        );
+      }
+      mockGetProjectDirs
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce({
+          project_dirs: [...remote].map((key) => ({
+            ...boundDirs[0],
+            path: paths[key],
+          })),
+          source: "session",
+        });
+      await act(async () =>
+        notifyProjectDirectoryChanged(sessionScope, { preserveTabs: true }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "common.retry" }),
+      );
+      const rows = await screen.findAllByRole("listitem");
+      expect(rows).toHaveLength(expected.length);
+      rows.forEach((row, i) =>
+        expect(within(row).getByTitle(paths[expected[i]])).toBeInTheDocument(),
+      );
+      await user.click(screen.getByRole("button", { name: "common.apply" }));
+      if (expected === remote) {
+        expect(mockSetProjectDirs).not.toHaveBeenCalled();
+      } else {
+        expect(mockSetProjectDirs).toHaveBeenCalledWith(
+          "chat-1",
+          [...expected].map((key) => ({ path: paths[key], label: null })),
+        );
+      }
+    },
+  );
+
   it("cancels a save if the directory list changes during confirmation", async () => {
     const user = userEvent.setup();
     let confirm!: () => void;
