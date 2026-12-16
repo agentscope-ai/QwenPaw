@@ -27,8 +27,9 @@ def test_server_setup_keeps_runtime_mode_and_channel_host_port(
     runtime_id,
     expected_mode,
 ) -> None:
-    from qwenpaw.cli import app_cmd
+    from qwenpaw.app import base_path
     from qwenpaw.app.server_context import HOST_PORT_ENV
+    from qwenpaw.cli import app_cmd
 
     monkeypatch.setenv("QWENPAW_RUNTIME_MODE", "shared")
     monkeypatch.setenv(HOST_PORT_ENV, "1111")
@@ -45,7 +46,9 @@ def test_server_setup_keeps_runtime_mode_and_channel_host_port(
     )
     monkeypatch.setattr(app_cmd, "setup_logger", lambda *_: None)
     monkeypatch.setattr(app_cmd, "warn_unelevated_sandbox", lambda: None)
+    monkeypatch.setattr(base_path, "_server_base_path", None)
     monkeypatch.setenv("QWENPAW_BASE_PATH", "/review-mount")
+    base_path.initialize_server_base_path()
 
     app_cmd.configure_server_process("0.0.0.0", 8765, "info", ())
 

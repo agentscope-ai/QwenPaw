@@ -17,6 +17,7 @@ from qwenpaw.agents.tools import agent_management
 from qwenpaw.agents.memory.proactive.proactive_responder import (
     send_proactive_message_via_http,
 )
+from qwenpaw.app import base_path
 from qwenpaw.app.auth import RuntimeBoundaryMiddleware
 from qwenpaw.cli import http as cli_http
 from qwenpaw.cli import doctor_cmd, plugin_commands, update_cmd
@@ -221,7 +222,9 @@ def test_explicit_cli_endpoint_never_receives_token(monkeypatch, arguments):
 @pytest.mark.parametrize("target", [None, "http://127.0.0.1:9002/api/"])
 @pytest.mark.asyncio
 async def test_async_agent_requests_scope_token(monkeypatch, target, mount):
+    monkeypatch.setattr(base_path, "_server_base_path", None)
     monkeypatch.setenv("QWENPAW_BASE_PATH", mount)
+    base_path.initialize_server_base_path()
     seen = []
 
     def respond(request):
@@ -413,7 +416,9 @@ async def test_proactive_request_auth_stream_and_total_timeout(
     caplog,
     slow_stream,
 ):
+    monkeypatch.setattr(base_path, "_server_base_path", None)
     monkeypatch.setenv("QWENPAW_BASE_PATH", "/paw/api/")
+    base_path.initialize_server_base_path()
     seen = []
     closed = []
 
