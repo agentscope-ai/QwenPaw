@@ -235,13 +235,14 @@ def _kill_process_tree_win32(pid: int) -> None:
     Logs failures instead of silently swallowing them.
     """
     try:
-        result = subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            timeout=10,
-            check=False,
-        )
+        with tempfile.TemporaryFile() as sink:
+            result = subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                stdout=sink,
+                stderr=subprocess.PIPE,
+                timeout=10,
+                check=False,
+            )
         if result.returncode != 0:
             stderr_text = result.stderr.decode(
                 "utf-8",
@@ -800,10 +801,11 @@ def _execute_subprocess_sync(
             stdout_file, stdout_path = _open_temp_output("qwenpaw_out_")
             stderr_file, stderr_path = _open_temp_output("qwenpaw_err_")
 
+        stdin_sink = tempfile.TemporaryFile()
         proc = subprocess.Popen(  # pylint: disable=consider-using-with
             wrapped,
             shell=False,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin_sink,
             stdout=stdout_file,
             stderr=stderr_file,
             text=False,
@@ -811,6 +813,11 @@ def _execute_subprocess_sync(
             env=env,
             creationflags=_windows_shell_creationflags(),
         )
+        # The child inherited the (empty) stdin file; drop the parent handle
+        # so reads by the child hit EOF. A plain temp file is used instead of
+        # subprocess.DEVNULL because AppContainer runtimes cannot open the
+        # NUL device ([Errno 13] Permission denied).
+        stdin_sink.close()
 
         guard = watch_shell_process(
             proc.pid,
