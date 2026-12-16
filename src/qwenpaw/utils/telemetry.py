@@ -18,6 +18,7 @@ from typing import Any, Callable
 from ..__version__ import __version__ as QWENPAW_VERSION
 from ..constant import EnvVarLoader
 from .io_utils import get_sync_path_lock, write_json_atomic
+from .platform import display_os_release
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,7 @@ def get_environment_info() -> dict[str, Any]:
         "qwenpaw_version": _safe_get(lambda: QWENPAW_VERSION, "unknown"),
         "install_method": _safe_get(_detect_install_method, "unknown"),
         "os": _safe_get(platform.system, "unknown"),
-        "os_version": _safe_get(platform.release, "unknown"),
+        "os_version": _safe_get(display_os_release, "unknown"),
         "python_version": (
             f"{sys.version_info.major}." f"{sys.version_info.minor}"
         ),
