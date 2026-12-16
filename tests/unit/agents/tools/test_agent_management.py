@@ -187,6 +187,30 @@ def test_resolve_agent_api_base_url_uses_last_api(monkeypatch):
     assert result == "http://192.168.1.8:18088"
 
 
+def test_resolve_agent_api_base_url_brackets_ipv6_host(monkeypatch):
+    monkeypatch.setattr(
+        agent_management,
+        "read_last_api",
+        lambda: ("::1", 18765),
+    )
+
+    result = agent_management.resolve_agent_api_base_url()
+
+    assert result == "http://[::1]:18765"
+
+
+def test_resolve_agent_api_base_url_keeps_bracketed_ipv6_host(monkeypatch):
+    monkeypatch.setattr(
+        agent_management,
+        "read_last_api",
+        lambda: ("[::1]", 18765),
+    )
+
+    result = agent_management.resolve_agent_api_base_url()
+
+    assert result == "http://[::1]:18765"
+
+
 def test_resolve_agent_api_base_url_falls_back_to_default(monkeypatch):
     monkeypatch.setattr(agent_management, "read_last_api", lambda: None)
 
