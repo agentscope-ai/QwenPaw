@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 from qwenpaw.agents.memory.action_provider import MemoryActionProvider
 from qwenpaw.agents.memory.reme_embedding import (
     EmbeddingReindexUnavailableError,
+    MemoryReindexConflictError,
 )
 from qwenpaw.agents.memory.reme_tags import TagIndexUnavailableError
 from qwenpaw.app.agent_startup import AgentStartupStatus
@@ -647,7 +648,9 @@ def test_rebuild_memory_index_rejects_concurrent_run(
     agent_config = AgentProfileConfig(id="bot", name="Bot")
     memory_manager = MagicMock(spec=MemoryActionProvider)
     memory_manager.run_action = AsyncMock(
-        side_effect=RuntimeError("Memory index rebuild is already running"),
+        side_effect=MemoryReindexConflictError(
+            "Memory index rebuild is already running",
+        ),
     )
     manager_mock.get_agent = AsyncMock(
         return_value=MagicMock(memory_manager=memory_manager),
@@ -666,6 +669,10 @@ def test_rebuild_memory_index_rejects_concurrent_run(
         response = client.post("/api/agents/bot/memory/reindex")
 
     assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "code": "memory_reindex_conflict",
+        "message": "Memory index rebuild is already running",
+    }
 
 
 def test_rebuild_memory_index_rejects_disabled_embedding(
@@ -772,6 +779,41 @@ def test_undo_pending_embedding_reindex_restores_indexed_config(
     assert response.status_code == 200
     assert response.json()["model_name"] == "indexed-model"
     memory_manager.run_action.assert_awaited_once_with("undo_reindex")
+
+
+def test_undo_rejects_concurrent_reindex(
+    client,
+    fake_config,
+    manager_mock,
+):
+    agent_config = AgentProfileConfig(id="bot", name="Bot")
+    memory_manager = MagicMock(spec=MemoryActionProvider)
+    memory_manager.run_action = AsyncMock(
+        side_effect=MemoryReindexConflictError(
+            "Memory index rebuild is already running",
+        ),
+    )
+    manager_mock.get_agent = AsyncMock(
+        return_value=MagicMock(memory_manager=memory_manager),
+    )
+
+    with (
+        patch(
+            "qwenpaw.app.routers.agents.load_config",
+            return_value=fake_config,
+        ),
+        patch(
+            "qwenpaw.app.routers.agents.load_agent_config",
+            return_value=agent_config,
+        ),
+    ):
+        response = client.post("/api/agents/bot/memory/reindex/undo")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "code": "memory_reindex_conflict",
+        "message": "Memory index rebuild is already running",
+    }
 
 
 def test_undo_pending_embedding_reindex_rejects_unknown_agent(

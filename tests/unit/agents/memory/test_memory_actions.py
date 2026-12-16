@@ -3,6 +3,7 @@
 """Tests for optional memory actions exposed by ReMe."""
 
 from contextlib import asynccontextmanager
+import asyncio
 import shlex
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,6 +12,7 @@ import pytest
 from reme.config import parse_kwargs
 
 from qwenpaw.agents.memory.reme_light_memory_manager import (
+    MemoryReindexConflictError,
     ReMeLightMemoryManager,
     _validate_reme_action_kwargs,
 )
@@ -358,4 +360,115 @@ async def test_run_action_routes_host_managed_embedding_actions() -> None:
     assert restored.success is True
     assert restored.answer == {"model_name": "indexed"}
     embedding.rebuild_index.assert_awaited_once_with("embedding")
+    embedding.undo_reindex.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_host_maintenance_conflict_does_not_wait_for_lease() -> None:
+    manager = _manager_with_jobs(
+        {
+            "reindex": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "scope": {
+                            "type": "string",
+                            "enum": ["all", "bm25", "embedding", "tag"],
+                        },
+                    },
+                },
+            ),
+        },
+    )
+    lease_entered = asyncio.Event()
+    release_lease = asyncio.Event()
+    lease_calls = 0
+
+    @asynccontextmanager
+    async def lease():
+        nonlocal lease_calls
+        lease_calls += 1
+        if lease_calls == 1:
+            lease_entered.set()
+            await release_lease.wait()
+        yield
+
+    manager._reme_job_lease = lease
+    embedding = SimpleNamespace(
+        rebuild_index=AsyncMock(
+            return_value=SimpleNamespace(success=True, answer="rebuilt"),
+        ),
+        undo_reindex=AsyncMock(return_value={"model_name": "indexed"}),
+    )
+    manager._embedding_service = lambda: embedding
+
+    first = asyncio.create_task(manager.run_action("reindex", scope="all"))
+    await lease_entered.wait()
+    with pytest.raises(MemoryReindexConflictError):
+        await asyncio.wait_for(
+            manager.run_action("reindex", scope="tag"),
+            timeout=0.05,
+        )
+
+    release_lease.set()
+    completed = await first
+    assert completed.answer == "rebuilt"
+    embedding.rebuild_index.assert_awaited_once_with("all")
+
+
+@pytest.mark.asyncio
+async def test_host_maintenance_rejects_concurrent_reindex_and_undo() -> None:
+    manager = _manager_with_jobs(
+        {
+            "reindex": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "scope": {
+                            "type": "string",
+                            "enum": ["all", "bm25", "embedding", "tag"],
+                        },
+                    },
+                },
+            ),
+        },
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def rebuild(scope):
+        started.set()
+        await release.wait()
+        return SimpleNamespace(success=True, answer=scope)
+
+    embedding = SimpleNamespace(
+        rebuild_index=AsyncMock(side_effect=rebuild),
+        undo_reindex=AsyncMock(return_value={"model_name": "indexed"}),
+    )
+    manager._embedding_service = lambda: embedding
+
+    first = asyncio.create_task(manager.run_action("reindex", scope="tag"))
+    await started.wait()
+
+    with pytest.raises(MemoryReindexConflictError):
+        await asyncio.wait_for(
+            manager.run_action("reindex", scope="embedding"),
+            timeout=0.05,
+        )
+    with pytest.raises(MemoryReindexConflictError):
+        await asyncio.wait_for(
+            manager.run_action("undo_reindex"),
+            timeout=0.05,
+        )
+    assert manager.is_reindexing is True
+    embedding.rebuild_index.assert_awaited_once_with("tag")
+    embedding.undo_reindex.assert_not_awaited()
+
+    release.set()
+    completed = await first
+    assert completed.answer == "tag"
+    assert manager.is_reindexing is False
+
+    restored = await manager.run_action("undo_reindex")
+    assert restored.success is True
     embedding.undo_reindex.assert_awaited_once_with()
