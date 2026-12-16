@@ -1,0 +1,767 @@
+--- a/console/node_modules/marked/lib/marked.esm.js
++++ b/console/node_modules/marked/lib/marked.esm.js
+@@ -175,6 +175,8 @@
+ var _punctuationOrSpaceGfmStrongEm = /(?!~)[\s\p{P}\p{S}]/u;
+ var _notPunctuationOrSpaceGfmStrongEm = /(?:[^\s\p{P}\p{S}]|~)/u;
+ var blockSkip = /\[[^[\]]*?\]\((?:\\.|[^\\\(\)]|\((?:\\.|[^\\\(\)])*\))*\)|`[^`]*?`|<[^<>]*?>/g;
++var blockSkipSource = blockSkip.source;
++var blockSkipFlags = blockSkip.flags;
+ var emStrongLDelimCore = /^(?:\*+(?:((?!\*)punct)|[^\s*]))|^_+(?:((?!_)punct)|([^\s_]))/;
+ var emStrongLDelim = edit(emStrongLDelimCore, "u").replace(/punct/g, _punctuation).getRegex();
+ var emStrongLDelimGfm = edit(emStrongLDelimCore, "u").replace(/punct/g, _punctuationGfmStrongEm).getRegex();
+@@ -185,6 +187,135 @@
+   "^[^_*]*?\\*\\*[^_*]*?_[^_*]*?(?=\\*\\*)|[^_]+(?=[^_])|(?!_)punct(_+)(?=[\\s]|$)|notPunctSpace(_+)(?!_)(?=punctSpace|$)|(?!_)punctSpace(_+)(?=notPunctSpace)|[\\s](_+)(?!_)(?=punct)|(?!_)punct(_+)(?!_)(?=punct)",
+   "gu"
+ ).replace(/notPunctSpace/g, _notPunctuationOrSpace).replace(/punctSpace/g, _punctuationOrSpace).replace(/punct/g, _punctuation).getRegex();
++
++// Independent correctness probe. Intrinsics are captured once, never replaced.
++// Unknown rule, iterator, regex, or masking customization disables the index.
++const indexSafeGetDescriptor = Object.getOwnPropertyDescriptor;
++const indexSafeGetPrototype = Object.getPrototypeOf;
++const indexSafeOwnKeys = Reflect.ownKeys;
++const indexSafeApply = Reflect.apply;
++const indexSafeRegExpPrototype = RegExp.prototype;
++const indexSafeSourceGetter = indexSafeGetDescriptor(RegExp.prototype, "source").get;
++const indexSafeFlagGetters = ["hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky"]
++  .map(key => [key, indexSafeGetDescriptor(RegExp.prototype, key)?.get])
++  .filter(([, getter]) => getter);
++const indexSafeDescriptorRecords = [];
++function indexSafeRemember(owner, key) {
++  indexSafeDescriptorRecords.push({ owner, key, descriptor: indexSafeGetDescriptor(owner, key) });
++}
++for (const key of ["exec", "test", "constructor", "source", "flags", Symbol.match, Symbol.matchAll, Symbol.replace]) indexSafeRemember(RegExp.prototype, key);
++for (const [key] of indexSafeFlagGetters) indexSafeRemember(RegExp.prototype, key);
++indexSafeRemember(RegExp, Symbol.species);
++for (const key of ["matchAll", "replace", "repeat", "slice", "includes", "codePointAt", Symbol.iterator]) indexSafeRemember(String.prototype, key);
++indexSafeRemember(String, "fromCodePoint");
++const indexSafeIteratorRecords = [];
++function indexSafeRememberIterator(iterator) {
++  for (let object = indexSafeGetPrototype(iterator); object; object = indexSafeGetPrototype(object)) {
++    indexSafeIteratorRecords.push({ object, prototype: indexSafeGetPrototype(object) });
++    indexSafeRemember(object, "next");
++    indexSafeRemember(object, Symbol.iterator);
++  }
++}
++indexSafeRememberIterator(indexSafeApply(String.prototype[Symbol.iterator], "", []));
++indexSafeRememberIterator(indexSafeApply(RegExp.prototype[Symbol.matchAll], /(?:)/g, [""]));
++function indexSafeSameDescriptor(current, original) {
++  if (!current || !original) return current === original;
++  return current.value === original.value && current.get === original.get && current.set === original.set
++    && current.writable === original.writable && current.enumerable === original.enumerable
++    && current.configurable === original.configurable;
++}
++function indexSafeRuntimeIntact() {
++  for (const { owner, key, descriptor } of indexSafeDescriptorRecords) {
++    if (!indexSafeSameDescriptor(indexSafeGetDescriptor(owner, key), descriptor)) return false;
++  }
++  for (const { object, prototype } of indexSafeIteratorRecords) {
++    if (indexSafeGetPrototype(object) !== prototype) return false;
++  }
++  return true;
++}
++function indexSafeSlots(rule) {
++  return {
++    source: indexSafeApply(indexSafeSourceGetter, rule, []),
++    flags: indexSafeFlagGetters.map(([, getter]) => indexSafeApply(getter, rule, []))
++  };
++}
++const indexSafeRules = new Map(
++  [emStrongLDelim, emStrongLDelimGfm, emStrongRDelimAst, emStrongRDelimAstGfm, emStrongRDelimUnd, blockSkip]
++    .map(rule => [rule, indexSafeSlots(rule)])
++);
++function indexSafeRuleIntact(rule) {
++  const original = indexSafeRules.get(rule);
++  if (!original || indexSafeGetPrototype(rule) !== indexSafeRegExpPrototype) return false;
++  // Descriptor inspection does not execute custom exec/source/flags getters.
++  const keys = indexSafeOwnKeys(rule);
++  if (keys.length !== 1 || keys[0] !== "lastIndex") return false;
++  if (!indexSafeGetDescriptor(rule, "lastIndex")?.writable) return false;
++  const current = indexSafeSlots(rule);
++  if (current.source !== original.source) return false;
++  for (let index = 0; index < current.flags.length; index++) {
++    if (current.flags[index] !== original.flags[index]) return false;
++  }
++  return true;
++}
++
++// Demand guard: trust is needed only for the *future* native R scan.
++// All prior matches and iterator effects have already updated delimTotal.
++// No L rule or L invocation provenance is required.
++const indexDemandSlice = String.prototype.slice;
++const indexDemandMaskIndexOf = String.prototype.indexOf;
++function indexDemandRole(rule, marker) {
++  return marker === "*" ? rule === emStrongRDelimAst || rule === emStrongRDelimAstGfm
++    : marker === "_" && rule === emStrongRDelimUnd;
++}
++function indexDemandNativeFuture(rule, marker) {
++  return indexDemandRole(rule, marker) && indexSafeRuntimeIntact() && indexSafeRuleIntact(rule);
++}
++
++// Cached indexes have already passed the complete construction guard above.
++// Only the native future R scan and its delimiter-string iteration remain.
++const indexDemandFutureEmptyArgs = [];
++const indexDemandFutureExec = indexSafeGetDescriptor(indexSafeRegExpPrototype, "exec").value;
++const indexDemandFutureStringPrototype = String.prototype;
++const indexDemandFutureIteratorKey = Symbol.iterator;
++const indexDemandFutureFactory = indexSafeGetDescriptor(indexDemandFutureStringPrototype, indexDemandFutureIteratorKey).value;
++const indexDemandFutureIteratorPrototype = indexSafeGetPrototype(indexSafeApply(indexDemandFutureFactory, "", indexDemandFutureEmptyArgs));
++const indexDemandFutureNext = indexSafeGetDescriptor(indexDemandFutureIteratorPrototype, "next").value;
++// Eight distinct native getter call sites; older engines retain the filtered loop.
++const indexDemandFutureHasAllFlags = indexSafeFlagGetters.length === 8;
++const indexDemandFutureHasIndicesGetter = indexSafeFlagGetters[0]?.[1];
++const indexDemandFutureGlobalGetter = indexSafeFlagGetters[1]?.[1];
++const indexDemandFutureIgnoreCaseGetter = indexSafeFlagGetters[2]?.[1];
++const indexDemandFutureMultilineGetter = indexSafeFlagGetters[3]?.[1];
++const indexDemandFutureDotAllGetter = indexSafeFlagGetters[4]?.[1];
++const indexDemandFutureUnicodeGetter = indexSafeFlagGetters[5]?.[1];
++const indexDemandFutureUnicodeSetsGetter = indexSafeFlagGetters[6]?.[1];
++const indexDemandFutureStickyGetter = indexSafeFlagGetters[7]?.[1];
++function indexDemandCachedNativeFuture(rule, marker) {
++  if (!indexDemandRole(rule, marker)
++      || indexSafeGetPrototype(rule) !== indexSafeRegExpPrototype
++      || indexSafeGetDescriptor(rule, "exec") !== undefined
++      || indexSafeGetDescriptor(indexSafeRegExpPrototype, "exec")?.value !== indexDemandFutureExec
++      || !indexSafeGetDescriptor(rule, "lastIndex")?.writable
++      || indexSafeGetDescriptor(indexDemandFutureStringPrototype, indexDemandFutureIteratorKey)?.value !== indexDemandFutureFactory
++      || indexSafeGetDescriptor(indexDemandFutureIteratorPrototype, "next")?.value !== indexDemandFutureNext) return false;
++  const original = indexSafeRules.get(rule);
++  if (!original || indexSafeApply(indexSafeSourceGetter, rule, indexDemandFutureEmptyArgs) !== original.source) return false;
++  if (indexDemandFutureHasAllFlags) {
++    return indexSafeApply(indexDemandFutureHasIndicesGetter, rule, indexDemandFutureEmptyArgs) === original.flags[0]
++      && indexSafeApply(indexDemandFutureGlobalGetter, rule, indexDemandFutureEmptyArgs) === original.flags[1]
++      && indexSafeApply(indexDemandFutureIgnoreCaseGetter, rule, indexDemandFutureEmptyArgs) === original.flags[2]
++      && indexSafeApply(indexDemandFutureMultilineGetter, rule, indexDemandFutureEmptyArgs) === original.flags[3]
++      && indexSafeApply(indexDemandFutureDotAllGetter, rule, indexDemandFutureEmptyArgs) === original.flags[4]
++      && indexSafeApply(indexDemandFutureUnicodeGetter, rule, indexDemandFutureEmptyArgs) === original.flags[5]
++      && indexSafeApply(indexDemandFutureUnicodeSetsGetter, rule, indexDemandFutureEmptyArgs) === original.flags[6]
++      && indexSafeApply(indexDemandFutureStickyGetter, rule, indexDemandFutureEmptyArgs) === original.flags[7];
++  }
++  for (let index = 0; index < indexSafeFlagGetters.length; index++) {
++    if (indexSafeApply(indexSafeFlagGetters[index][1], rule, indexDemandFutureEmptyArgs) !== original.flags[index]) return false;
++  }
++  return true;
++}
++
+ var anyPunctuation = edit(/\\(punct)/, "gu").replace(/punct/g, _punctuation).getRegex();
+ var autolink = edit(/^<(scheme:[^\s\x00-\x1f<>]*|email)>/).replace("scheme", /[a-zA-Z][a-zA-Z0-9+.-]{1,31}/).replace("email", /[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+(@)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+(?![-_])/).getRegex();
+ var _inlineComment = edit(_comment).replace("(?:-->|$)", "-->").getRegex();
+@@ -384,6 +515,126 @@
+     return node;
+   }).join("\n");
+ }
++// Index an upper bound on how much delimiter balance can fall in any suffix.
++// Possible closers add their full width; only runs that are definitely opener-only
++// (whitespace before, non-whitespace after) subtract it. Ambiguous runs stay
++// neutral or positive. Count GFM's '~' as both word and punctuation to cover the
++// normal and pedantic rules as well.
++function countClosingMarkers(source, marker) {
++  const runs = marker === "*" ? /\*+/g : /_+/g;
++  const eventStarts = [];
++  const deltas = [];
++  const canSubtractOpeners = !source.includes(marker === "*" ? "__" : "**");
++  const splitPairStarts = [];
++  const splitPairCounts = [0];
++  for (const run of source.matchAll(runs)) {
++    const start = run.index;
++    if (start === 0) continue;
++    const end = start + run[0].length;
++    const precedingPair = source.codePointAt(start - 2);
++    const before = precedingPair > 0xFFFF
++      ? String.fromCodePoint(precedingPair)
++      : source[start - 1];
++    const after = end < source.length
++      ? String.fromCodePoint(source.codePointAt(end))
++      : "";
++    if (precedingPair > 0xFFFF && before !== "~" && _punctuation.test(before)
++        && end < source.length && !_punctuationOrSpace.test(after)) {
++      // Treat this as neutral in the ordinary context, but as a possible
++      // closer when a suffix starts on its preceding low surrogate.
++      splitPairStarts.push(start);
++      splitPairCounts.push(splitPairCounts[splitPairCounts.length - 1] + run[0].length);
++      continue;
++    }
++    if (/\s/.test(before)) {
++      if (canSubtractOpeners && end < source.length && !/\s/.test(after)) {
++        // Definite opener-only run: whitespace before, non-space after.
++        eventStarts.push(start);
++        deltas.push(-run[0].length);
++      }
++      continue;
++    }
++    if (before !== "~" && _punctuation.test(before)
++        && end < source.length && !_punctuationOrSpace.test(after)) {
++      continue;
++    }
++    // Every possible closer is counted, even if it may also open.
++    eventStarts.push(start);
++    deltas.push(run[0].length);
++  }
++  const prefix = new Array(deltas.length + 1);
++  prefix[0] = 0;
++  for (let index = 0; index < deltas.length; index++) {
++    prefix[index + 1] = prefix[index] + deltas[index];
++  }
++  const maxRemaining = new Array(prefix.length);
++  let suffixMax = prefix[prefix.length - 1];
++  maxRemaining[prefix.length - 1] = 0;
++  for (let index = prefix.length - 2; index >= 0; index--) {
++    suffixMax = Math.max(prefix[index], suffixMax);
++    maxRemaining[index] = suffixMax - prefix[index];
++  }
++  return { eventStarts, prefix, maxRemaining, splitPairStarts, splitPairCounts };
++}
++
++function remainingClosingMarkers({ eventStarts, prefix, maxRemaining, splitPairStarts, splitPairCounts }, offset) {
++  let left = 0, right = eventStarts.length;
++  while (left < right) {
++    const middle = left + Math.floor((right - left) / 2);
++    if (eventStarts[middle] < offset) left = middle + 1;
++    else right = middle;
++  }
++  let maximumDrop = maxRemaining[left];
++  // A negative event at the exact scan boundary may rely on a preceding
++  // character that the native suffix does not contain. Treat that one as 0.
++  if (eventStarts[left] === offset && prefix[left + 1] < prefix[left]) {
++    maximumDrop = maxRemaining[left + 1];
++  }
++  // A suffix aligned to the low surrogate can make this one delimiter run
++  // close-capable. Add its width as a safe upper bound on the prefix maximum.
++  const boundary = offset + 1;
++  left = 0;
++  right = splitPairStarts.length;
++  while (left < right) {
++    const middle = left + Math.floor((right - left) / 2);
++    if (splitPairStarts[middle] < boundary) left = middle + 1;
++    else right = middle;
++  }
++  if (splitPairStarts[left] === boundary) {
++    maximumDrop += splitPairCounts[left + 1] - splitPairCounts[left];
++  }
++  return maximumDrop;
++}
++
++// Iterator-consuming emStrong probes. No iterator factory/prototype guards:
++// GetIterator and its cached next method remain observable on every call.
++// Scope excludes nonterminating iterators and allocation/resource exhaustion.
++// A spread array's length saturates at 2^32 - 1; later numeric properties do
++// not grow length. Keep consuming finite iterators even past that boundary.
++function emStrongIteratorCount(str) {
++  let count = 0;
++  for (const value of str) {
++    count++;
++  }
++  return count > 0xffffffff ? 0xffffffff : count;
++}
++function emStrongFirstIteratorValueLength(str) {
++  let first;
++  let hasFirst = false;
++  for (const value of str) {
++    if (!hasFirst) {
++      first = value;
++      hasFirst = true;
++    }
++  }
++  // Read length only after exhaustion. An empty iteration must still consult
++  // index 0 on a fresh array, preserving Array.prototype[0]'s getter receiver.
++  return (hasFirst ? first : [][0]).length;
++}
++
++// Keep at most one masked inline scope per tokenizer.
++const emStrongIndexes = /* @__PURE__ */ new WeakMap();
++
+ var _Tokenizer = class {
+   options;
+   rules;
+@@ -904,15 +1155,60 @@
+     if (match[3] && prevChar.match(this.rules.other.unicodeAlphaNumeric)) return;
+     const nextChar = match[1] || match[2] || "";
+     if (!nextChar || !prevChar || this.rules.inline.punctuation.exec(prevChar)) {
+-      const lLength = [...match[0]].length - 1;
++      const lLength = emStrongIteratorCount(match[0]) - 1;
+       let rDelim, rLength, delimTotal = lLength, midDelimTotal = 0;
+-      const endReg = match[0][0] === "*" ? this.rules.inline.emStrongRDelimAst : this.rules.inline.emStrongRDelimUnd;
++      const marker = match[0][0];
++      const endReg = marker === "*" ? this.rules.inline.emStrongRDelimAst : this.rules.inline.emStrongRDelimUnd;
++      // Preserve stock ordering, including custom lastIndex setters and slice.
+       endReg.lastIndex = 0;
+-      maskedSrc = maskedSrc.slice(-1 * src.length + lLength);
+-      while ((match = endReg.exec(maskedSrc)) != null) {
++      const slice = maskedSrc.slice;
++      const scan = indexSafeApply(slice, maskedSrc, [-1 * src.length + lLength]);
++      const canIndex = typeof src === "string" && typeof maskedSrc === "string"
++        && typeof scan === "string" && slice === indexDemandSlice && indexDemandRole(endReg, marker);
++      // Never introduce extra length reads on unsupported input/slice objects.
++      const offset = canIndex ? maskedSrc.length - scan.length : 0;
++      let cache = canIndex ? emStrongIndexes.get(this) : undefined;
++      if (cache?.source !== maskedSrc) cache = undefined;
++      let closingMarkers = cache?.[marker];
++      if (closingMarkers && endReg.lastIndex === 0
++          && remainingClosingMarkers(closingMarkers, offset) < delimTotal
++          && indexDemandCachedNativeFuture(endReg, marker)) {
++        endReg.lastIndex = 0;
++        return;
++      }
++      let matches = 0;
++      while (true) {
++        if (canIndex && matches === (closingMarkers ? 1 : 16)) {
++          matches = 0;
++          // This boundary is after complete processing of the previous match,
++          // before Get(endReg, "exec") for the next one. A self-restoring prior
++          // callback is harmless: its balance and cursor changes are included.
++          let cursor = endReg.lastIndex;
++          if (typeof cursor === "number" && cursor >= 0 && cursor <= scan.length && cursor % 1 === 0) {
++            // A Unicode regexp starting on a low surrogate may resume at the
++            // preceding high surrogate. Include it conservatively.
++            if (cursor > 0 && scan[cursor] >= "\uDC00" && scan[cursor] <= "\uDFFF"
++                && scan[cursor - 1] >= "\uD800" && scan[cursor - 1] <= "\uDBFF") cursor--;
++            let trusted = false;
++            if (!closingMarkers && indexDemandNativeFuture(endReg, marker)) {
++              cache ??= { source: maskedSrc };
++              closingMarkers = cache[marker] = countClosingMarkers(maskedSrc, marker);
++              emStrongIndexes.set(this, cache);
++              trusted = true;
++            }
++            if (closingMarkers && remainingClosingMarkers(closingMarkers, offset + cursor) < delimTotal
++                && (trusted || indexDemandCachedNativeFuture(endReg, marker))) {
++              endReg.lastIndex = 0;
++              return;
++            }
++          }
++        }
++        match = endReg.exec(scan);
++        if (match == null) break;
++        matches++;
+         rDelim = match[1] || match[2] || match[3] || match[4] || match[5] || match[6];
+         if (!rDelim) continue;
+-        rLength = [...rDelim].length;
++        rLength = emStrongIteratorCount(rDelim);
+         if (match[3] || match[4]) {
+           delimTotal += rLength;
+           continue;
+@@ -925,7 +1221,7 @@
+         delimTotal -= rLength;
+         if (delimTotal > 0) continue;
+         rLength = Math.min(rLength, rLength + delimTotal + midDelimTotal);
+-        const lastCharLength = [...match[0]][0].length;
++        const lastCharLength = emStrongFirstIteratorValueLength(match[0]);
+         const raw = src.slice(0, lLength + match.index + lastCharLength + rLength);
+         if (Math.min(lLength, rLength) % 2) {
+           const text2 = raw.slice(1, -1);
+@@ -1290,6 +1586,17 @@
+   inlineTokens(src, tokens = []) {
+     let maskedSrc = src;
+     let match = null;
++    const inlineStartExtensions = this.options.extensions?.startInline;
++    let activeInlineStartExtensions = inlineStartExtensions;
++    if (inlineStartExtensions) {
++      const applicableStartExtensions = inlineStartExtensions.filter((getStartIndex) => {
++        const sentinels = getStartIndex.markdownStartSentinels;
++        return !Array.isArray(sentinels) || sentinels.length === 0 || sentinels.some((sentinel) => src.includes(sentinel));
++      });
++      if (applicableStartExtensions.length !== inlineStartExtensions.length) {
++        activeInlineStartExtensions = applicableStartExtensions;
++      }
++    }
+     if (this.tokens.links) {
+       const links = Object.keys(this.tokens.links);
+       if (links.length > 0) {
+@@ -1303,8 +1610,30 @@
+     while ((match = this.tokenizer.rules.inline.anyPunctuation.exec(maskedSrc)) != null) {
+       maskedSrc = maskedSrc.slice(0, match.index) + "++" + maskedSrc.slice(this.tokenizer.rules.inline.anyPunctuation.lastIndex);
+     }
+-    while ((match = this.tokenizer.rules.inline.blockSkip.exec(maskedSrc)) != null) {
+-      maskedSrc = maskedSrc.slice(0, match.index) + "[" + "a".repeat(match[0].length - 2) + "]" + maskedSrc.slice(this.tokenizer.rules.inline.blockSkip.lastIndex);
++    const indexMaskTokenizer = this.tokenizer;
++    const indexMaskRules = indexMaskTokenizer.rules;
++    const indexMaskInlineRules = indexMaskRules.inline;
++    let indexBlockSkipRule = indexMaskInlineRules.blockSkip;
++    // The hint only avoids unnecessary guards. With no hint, retain the
++    // complete stock exec loop, including all custom rules and callbacks.
++    if (typeof maskedSrc === "string"
++        && (indexSafeApply(indexDemandMaskIndexOf, maskedSrc, ["["]) !== -1
++          || indexSafeApply(indexDemandMaskIndexOf, maskedSrc, ["\x60"]) !== -1
++          || indexSafeApply(indexDemandMaskIndexOf, maskedSrc, ["<"]) !== -1)
++        && indexBlockSkipRule === blockSkip
++        && indexSafeGetDescriptor(this, "tokenizer")?.value === indexMaskTokenizer
++        && indexSafeGetDescriptor(indexMaskTokenizer, "rules")?.value === indexMaskRules
++        && indexSafeGetDescriptor(indexMaskRules, "inline")?.value === indexMaskInlineRules
++        && indexSafeGetDescriptor(indexMaskInlineRules, "blockSkip")?.value === indexBlockSkipRule
++        && indexSafeRuntimeIntact()
++        && indexSafeRuleIntact(indexBlockSkipRule) && indexBlockSkipRule.lastIndex === 0) {
++      maskedSrc = maskedSrc.replace(blockSkip, (value) => "[" + "a".repeat(value.length - 2) + "]");
++    } else {
++      // Preserve the original loop's rule lookup count and callback ordering.
++      while ((match = indexBlockSkipRule.exec(maskedSrc)) != null) {
++        maskedSrc = maskedSrc.slice(0, match.index) + "[" + "a".repeat(match[0].length - 2) + "]" + maskedSrc.slice(this.tokenizer.rules.inline.blockSkip.lastIndex);
++        indexBlockSkipRule = this.tokenizer.rules.inline.blockSkip;
++      }
+     }
+     let keepPrevChar = false;
+     let prevChar = "";
+@@ -1381,11 +1710,11 @@
+         continue;
+       }
+       let cutSrc = src;
+-      if (this.options.extensions?.startInline) {
++      if (activeInlineStartExtensions?.length) {
+         let startIndex = Infinity;
+         const tempSrc = src.slice(1);
+         let tempStart;
+-        this.options.extensions.startInline.forEach((getStartIndex) => {
++        activeInlineStartExtensions.forEach((getStartIndex) => {
+           tempStart = getStartIndex.call({ lexer: this }, tempSrc);
+           if (typeof tempStart === "number" && tempStart >= 0) {
+             startIndex = Math.min(startIndex, tempStart);
+@@ -2186,4 +2515,3 @@
+   use,
+   walkTokens
+ };
+-//# sourceMappingURL=marked.esm.js.map
+--- /dev/null
++++ b/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/balancedRenderCache.js
+@@ -0,0 +1,154 @@
++import React from 'react';
++import parseHtml from 'html-react-parser';
++
++// Experimental, opt-in renderer cache. Full Marked parsing still happens first.
++// The caller must attest that DOMPurify has no hooks, persistent setConfig,
++// observable Trusted Types policy, or changing shared state. This is stronger
++// than the single-DOM return-mode compatibility policy. Default is fallback.
++const states = new WeakMap();
++const nativeTags = ['p', 'strong', 'em', 'br'];
++const MAX_ENTRIES = 256;
++const MAX_CHARACTERS = 1024 * 1024;
++function plainData(value) {
++  if (!value || typeof value !== 'object') return false;
++  const proto = Object.getPrototypeOf(value);
++  if (proto !== Object.prototype && proto !== null) return false;
++  return Reflect.ownKeys(value).every(key => typeof key === 'string' && 'value' in Object.getOwnPropertyDescriptor(value, key));
++}
++function configSignature(config) {
++  if (!plainData(config)) return null;
++  const entries = [];
++  for (const key of Object.keys(config).sort()) {
++    if (key !== 'ADD_TAGS' && key !== 'ADD_ATTR') return null;
++    const values = config[key];
++    if (!Array.isArray(values) || Object.getPrototypeOf(values) !== Array.prototype) return null;
++    for (let i = 0; i < values.length; i++) {
++      const descriptor = Object.getOwnPropertyDescriptor(values, String(i));
++      if (!descriptor || !('value' in descriptor) || typeof descriptor.value !== 'string') return null;
++    }
++    entries.push([key, values]);
++  }
++  return JSON.stringify(entries);
++}
++export function balancedRenderEligibleOptions(options) {
++  if (!plainData(options)) return false;
++  const components = options.components;
++  if (components != null && (!plainData(components) || nativeTags.some(tag => components[tag]))) return false;
++  const streaming = options.streaming;
++  if (streaming != null && (!plainData(streaming) || streaming.enableAnimation)) return false;
++  return options.dompurifyConfig == null || configSignature(options.dompurifyConfig) !== null;
++}
++
++// Scan already-rendered HTML, accepting only a balanced native inline grammar.
++// A br is a boundary only when it is a direct p child. Delimiters in Markdown
++// are never parsed or paired here, and strong/em may freely span any br.
++export function balancedHTMLPlan(html) {
++  if (typeof html !== 'string') return null;
++  const plan = [];
++  const stack = [];
++  let pos = 0, start = 0, chunks = null;
++  while (pos < html.length) {
++    const open = html.indexOf('<', pos);
++    if (open < 0) break;
++    if (!stack.length && !/^[\t\n ]*$/.test(html.slice(pos, open))) return null;
++    const end = html.indexOf('>', open + 1);
++    if (end < 0) return null;
++    const token = html.slice(open, end + 1);
++    if (token === '<p>') {
++      if (stack.length) return null;
++      if (open > pos) plan.push({ text: html.slice(pos, open) });
++      stack.push('p');
++      chunks = [];
++      start = end + 1;
++    } else if (token === '<strong>' || token === '<em>') {
++      if (!stack.length) return null;
++      stack.push(token.slice(1, -1));
++    } else if (token === '</strong>' || token === '</em>') {
++      if (stack.pop() !== token.slice(2, -1)) return null;
++    } else if (token === '</p>') {
++      if (stack.length !== 1 || stack.pop() !== 'p') return null;
++      if (open > start) chunks.push(html.slice(start, open));
++      plan.push({ chunks });
++      chunks = null;
++    } else if (/^<br[\t\n\f\r ]*\/?[\t\n\f\r ]*>$/.test(token)) {
++      if (!stack.length) return null;
++      if (stack.length === 1) {
++        chunks.push(html.slice(start, end + 1));
++        start = end + 1;
++      }
++    } else return null;
++    pos = end + 1;
++  }
++  if (stack.length || !/^[\t\n ]*$/.test(html.slice(pos))) return null;
++  if (pos < html.length) plan.push({ text: html.slice(pos) });
++  return plan.length ? plan : null;
++}
++
++export function tryRenderBalancedHTML(renderer, purify, html, policy = {}) {
++  const miss = reason => ({ matched: false, reason });
++  if (!policy.statelessPurify || purify.isSupported !== true) return miss('purify-state');
++  if (!balancedRenderEligibleOptions(renderer.options)) return miss('renderer-options');
++  const plan = balancedHTMLPlan(html);
++  if (!plan) return miss('html-grammar');
++  const config = renderer.configureDOMPurify();
++  const signature = configSignature(config);
++  if (signature === null) return miss('purify-config');
++  // The stateless attestation makes units independent of Renderer identity.
++  // Keep one bounded configuration generation per purifier so remounted
++  // Renderers can reuse the same immutable native React children.
++  let state = states.get(purify);
++  if (!state || state.signature !== signature) {
++    state = { signature, units: new Map(), characters: 0 };
++    states.set(purify, state);
++  }
++  // Units and groups share the same FIFO and character budget. A group holds
++  // at most sixteen already-sanitized units; its key accounts for their source.
++  const remember = (key, value) => {
++    if (key.length > MAX_CHARACTERS) return;
++    while (state.units.size >= MAX_ENTRIES || state.characters + key.length > MAX_CHARACTERS) {
++      const oldest = state.units.keys().next().value;
++      state.characters -= oldest.length;
++      state.units.delete(oldest);
++    }
++    state.units.set(key, value);
++    state.characters += key.length;
++  };
++  const output = [];
++  let hits = 0, misses = 0, groupHits = 0;
++  for (let index = 0; index < plan.length; index++) {
++    const item = plan[index];
++    if ('text' in item) { output.push(item.text); continue; }
++    const children = [];
++    for (let start = 0; start < item.chunks.length; start += 16) {
++      const end = Math.min(start + 16, item.chunks.length);
++      // JSON distinguishes every chunk boundary and both cache namespaces.
++      const groupKey = 'g:' + JSON.stringify(item.chunks.slice(start, end));
++      let group = state.units.get(groupKey);
++      if (group) { hits += end - start; groupHits++; }
++      else {
++        const members = [];
++        for (let chunkIndex = start; chunkIndex < end; chunkIndex++) {
++          const chunk = item.chunks[chunkIndex];
++          const key = 'u:' + chunk;
++          let cached = state.units.get(key);
++          if (cached) hits++;
++          else {
++            misses++;
++            const sanitized = purify.sanitize(`<p>${chunk}</p>`, config);
++            const parsed = parseHtml(sanitized);
++            if (!React.isValidElement(parsed) || parsed.type !== 'p' || Object.keys(parsed.props).some(key => key !== 'children')) return miss('purified-wrapper');
++            cached = { children: parsed.props.children };
++            remember(key, cached);
++          }
++          members.push(React.createElement(React.Fragment, { key: chunkIndex - start }, cached.children));
++        }
++        group = { children: members };
++        remember(groupKey, group);
++      }
++      children.push(React.createElement(React.Fragment, { key: start / 16 }, group.children));
++    }
++    output.push(React.createElement('p', { key: index }, children));
++  }
++  policy.onRoute?.({ route: 'balanced-cache', hits, misses, groupHits, entries: state.units.size, characters: state.characters });
++  return { matched: true, node: output };
++}
+--- a/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/Renderer.js
++++ b/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/Renderer.js
+@@ -1,3 +1,4 @@
++import { tryRenderBalancedHTML } from "./balancedRenderCache.js";
+ import DOMPurify from 'dompurify';
+ import parseHtml, { domToReact } from 'html-react-parser';
+ import React from 'react';
+@@ -221,6 +222,8 @@
+     if (typeof DOMPurify.sanitize !== 'function') {
+       return null;
+     }
++    const cachedNative = tryRenderBalancedHTML(this, createPatchedDOMPurify(), htmlString, { statelessPurify: true });
++    if (cachedNative.matched) return cachedNative.node;
+     const unclosedTags = this.detectUnclosedTags(htmlString);
+     const cidRef = {
+       current: 0,
+--- a/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/detectUnclosedComponentTags.js
++++ b/console/node_modules/@ant-design/x-markdown/es/XMarkdown/core/detectUnclosedComponentTags.js
+@@ -97,6 +97,9 @@
+   const openTagIndexes = {};
+   let pos = 0;
+   while (pos < html.length) {
++    const nextTagStart = html.indexOf('<', pos);
++    if (nextTagStart === -1) break;
++    pos = nextTagStart;
+     const afterComment = skipComment(html, pos);
+     if (afterComment !== pos) {
+       pos = afterComment;
+@@ -105,10 +108,6 @@
+     const afterCDATA = skipCDATA(html, pos);
+     if (afterCDATA !== pos) {
+       pos = afterCDATA;
+-      continue;
+-    }
+-    if (html[pos] !== '<') {
+-      pos++;
+       continue;
+     }
+     const closingTag = parseClosingTag(html, pos);
+--- a/console/node_modules/antd-style/es/hooks/useAntdTheme.js
++++ b/console/node_modules/antd-style/es/hooks/useAntdTheme.js
+@@ -1,4 +1,3 @@
+-import _objectSpread from "@babel/runtime/helpers/esm/objectSpread2";
+ import { useMemo } from 'react';
+ import { useAntdStylish } from "./useAntdStylish";
+ import { useAntdToken } from "./useAntdToken";
+@@ -6,8 +5,6 @@
+   var token = useAntdToken();
+   var stylish = useAntdStylish();
+   return useMemo(function () {
+-    return _objectSpread(_objectSpread({}, token), {}, {
+-      stylish: stylish
+-    });
++    return { ...token, stylish };
+   }, [token, stylish]);
+ };
+\ No newline at end of file
+--- a/console/node_modules/antd-style/es/factories/createUseTheme.js
++++ b/console/node_modules/antd-style/es/factories/createUseTheme.js
+@@ -1,4 +1,3 @@
+-import _objectSpread from "@babel/runtime/helpers/esm/objectSpread2";
+ import { useContext, useMemo } from 'react';
+ import { DEFAULT_THEME_CONTEXT } from "../functions/setupStyled";
+ import { useAntdTheme } from "../hooks/useAntdTheme";
+@@ -23,19 +22,13 @@
+     // 否则其他情况下都优先使用 antd 的 prefixCls
+     var prefixCls = outPrefixCls && outPrefixCls !== 'ant' ? outPrefixCls : antdPrefixCls;
+     var initTheme = useMemo(function () {
+-      return _objectSpread(_objectSpread(_objectSpread(_objectSpread({}, antdTheme), themeState), defaultCustomTheme), {}, {
+-        prefixCls: prefixCls,
+-        iconPrefixCls: iconPrefixCls
+-      });
++      return { ...antdTheme, ...themeState, ...defaultCustomTheme, prefixCls, iconPrefixCls };
+     }, [antdTheme, themeState, defaultCustomTheme, prefixCls, iconPrefixCls]);
+ 
+     //  如果是个空值，说明没有套 Provider，返回 antdTheme 的默认值
+     if (!styledTheme || Object.keys(styledTheme).length === 0) {
+       return initTheme;
+     }
+-    return _objectSpread(_objectSpread({}, styledTheme), {}, {
+-      prefixCls: prefixCls,
+-      iconPrefixCls: iconPrefixCls
+-    });
++    return { ...styledTheme, prefixCls, iconPrefixCls };
+   };
+ };
+\ No newline at end of file
+--- a/console/node_modules/@agentscope-ai/design/lib/antd/styles/index.style.js
++++ b/console/node_modules/@agentscope-ai/design/lib/antd/styles/index.style.js
+@@ -1,6 +1,6 @@
+ var _templateObject;
+ function _taggedTemplateLiteral(strings, raw) { if (!raw) { raw = strings.slice(0); } return Object.freeze(Object.defineProperties(strings, { raw: { value: Object.freeze(raw) } })); }
+-import createGlobalStyle from "../../libs/createStyle";
++import createGlobalStyle, { __dshIndexStyleElement } from "../../libs/createStyle";
+ import React from 'react';
+ 
+ // 导入各个组件的样式
+@@ -48,9 +48,14 @@
+   var TreeStyle = useTreeStyle();
+ 
+   // 返回组合组件
+-  return function IndexStyleComponent() {
+-    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(BaseStyle), /*#__PURE__*/React.createElement(AlertStyle), /*#__PURE__*/React.createElement(BreadcrumbStyle), /*#__PURE__*/React.createElement(ButtonStyle), /*#__PURE__*/React.createElement(DropdownStyle), /*#__PURE__*/React.createElement(FloatButtonStyle), /*#__PURE__*/React.createElement(InputNumberStyle), /*#__PURE__*/React.createElement(InputSearchStyle), /*#__PURE__*/React.createElement(MessageStyle), /*#__PURE__*/React.createElement(NotificationStyle), /*#__PURE__*/React.createElement(PopoverStyle), /*#__PURE__*/React.createElement(RadioStyle), /*#__PURE__*/React.createElement(SegmentStyle), /*#__PURE__*/React.createElement(SelectStyle), /*#__PURE__*/React.createElement(SliderStyle), /*#__PURE__*/React.createElement(TableStyle), /*#__PURE__*/React.createElement(TooltipStyle), /*#__PURE__*/React.createElement(TreeStyle));
+-  };
++  var __dshStyleGeneration = React.useRef(0);
++  __dshStyleGeneration.current += 1;
++  return React.useMemo(function () {
++    return function IndexStyleComponent() {
++      var __dshGeneration = __dshStyleGeneration.current;
++    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/__dshIndexStyleElement(BaseStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(AlertStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(BreadcrumbStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(ButtonStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(DropdownStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(FloatButtonStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(InputNumberStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(InputSearchStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(MessageStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(NotificationStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(PopoverStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(RadioStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(SegmentStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(SelectStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(SliderStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(TableStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(TooltipStyle, __dshGeneration), /*#__PURE__*/__dshIndexStyleElement(TreeStyle, __dshGeneration));
++    };
++  }, [BaseStyle, AlertStyle, BreadcrumbStyle, ButtonStyle, DropdownStyle, FloatButtonStyle, InputNumberStyle, InputSearchStyle, MessageStyle, NotificationStyle, PopoverStyle, RadioStyle, SegmentStyle, SelectStyle, SliderStyle, TableStyle, TooltipStyle, TreeStyle]);
+ };
+ 
+ // 默认导出
+--- a/console/node_modules/@agentscope-ai/design/lib/libs/createStyle/index.js
++++ b/console/node_modules/@agentscope-ai/design/lib/libs/createStyle/index.js
+@@ -1,7 +1,17 @@
+ import { useCommonConfig } from "../../config";
+ import { createGlobalStyle as originCreateGlobalStyle } from 'antd-style';
+-import { useRef } from 'react';
++import { createElement as __dshCreateStyleElement, useRef } from 'react';
++import { __dshMarkGlobalStyleGeneration } from 'antd-style/es/factories/createGlobalStyle';
+ import { jsx as _jsx } from "react/jsx-runtime";
++// Register the actual React props object, after createElement copies config.
++// Only the 18 index-style elements use this transport; ordinary wrapper props
++// remain ignored, including getters named __dshGlobalStyleGeneration.
++var __dshIndexStyleGenerations = new WeakMap();
++export function __dshIndexStyleElement(Style, generation) {
++  var element = __dshCreateStyleElement(Style, { __dshGlobalStyleGeneration: generation });
++  __dshIndexStyleGenerations.set(element.props, generation);
++  return element;
++}
+ export default function createGlobalStyle() {
+   for (var _len = arguments.length, styles = new Array(_len), _key = 0; _key < _len; _key++) {
+     styles[_key] = arguments[_key];
+@@ -13,7 +23,22 @@
+       blPrefix = _useCommonConfig.blPrefix;
+     // @ts-ignore
+     var Style = originCreateGlobalStyle.apply(void 0, styles);
+-    var ref = useRef(function () {
++    var ref = useRef(function (__dshProps) {
++      var __dshGeneration = __dshIndexStyleGenerations.get(__dshProps);
++      if (__dshGeneration !== undefined) {
++        var __dshCleanStyleProps = {
++          sparkPrefix: sparkPrefix,
++          antPrefix: antPrefix,
++          blPrefix: blPrefix
++        };
++        var __dshElement = _jsx(Style, {
++          sparkPrefix: sparkPrefix,
++          antPrefix: antPrefix,
++          blPrefix: blPrefix,
++          __dshGlobalStyleGeneration: __dshGeneration
++        });
++        return __dshMarkGlobalStyleGeneration(__dshElement, __dshGeneration, __dshCleanStyleProps);
++      }
+       // @ts-ignore
+       return /*#__PURE__*/_jsx(Style
+       // @ts-ignore
+--- a/console/node_modules/antd-style/es/factories/createGlobalStyle.js
++++ b/console/node_modules/antd-style/es/factories/createGlobalStyle.js
+@@ -6,6 +6,13 @@
+ /**
+  * 创建全局样式
+  */
++// The metadata is keyed by the actual element.props identity. Merely passing
++// a similarly named user prop never opts a factory instance into this path.
++var __dshGlobalStyleGenerations = new WeakMap();
++export function __dshMarkGlobalStyleGeneration(element, generation, styleProps) {
++  __dshGlobalStyleGenerations.set(element.props, { generation: generation, styleProps: styleProps });
++  return element;
++}
+ export var createGlobalStyleFactory = function createGlobalStyleFactory(useTheme) {
+   return function () {
+     for (var _len = arguments.length, styles = new Array(_len), _key = 0; _key < _len; _key++) {
+@@ -13,6 +20,14 @@
+     }
+     return /*#__PURE__*/memo(function (props) {
+       var theme = useTheme();
++      var __dshGeneration = __dshGlobalStyleGenerations.get(props);
++      if (__dshGeneration !== undefined) {
++        return /*#__PURE__*/_jsx(Global, {
++          styles: serializeStyles(styles, undefined, _objectSpread(_objectSpread({}, __dshGeneration.styleProps), {}, {
++            theme: theme
++          }))
++        }, __dshGeneration.generation);
++      }
+       return /*#__PURE__*/_jsx(Global, {
+         styles: serializeStyles(styles, undefined, _objectSpread(_objectSpread({}, props), {}, {
+           theme: theme

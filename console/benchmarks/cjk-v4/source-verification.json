@@ -1,0 +1,69 @@
+{
+  "checkedAt": "2026-12-06T11:27:32.183310+00:00",
+  "records": [
+    {
+      "variant": "latest",
+      "revision": "84915a2f2b3b7a5532876204fd315311e287ac3a",
+      "url": "https://raw.githubusercontent.com/agentscope-ai/QwenPaw/84915a2f2b3b7a5532876204fd315311e287ac3a/console/src/components/ChatMarkdown/ChatMarkdown.tsx",
+      "path": "chrome-three-source-20261206\\latest\\ChatMarkdown.tsx",
+      "sha256": "46e80194d8693bc5bdc99fafd5c2e19a6905dd0849d7b0979a5da4cfd173daab",
+      "existingLocalMatches": true
+    },
+    {
+      "variant": "latest",
+      "revision": "84915a2f2b3b7a5532876204fd315311e287ac3a",
+      "url": "https://raw.githubusercontent.com/agentscope-ai/QwenPaw/84915a2f2b3b7a5532876204fd315311e287ac3a/console/src/utils/markdownCjkStrong.ts",
+      "path": "chrome-three-source-20261206\\latest\\markdownCjkStrong.ts",
+      "sha256": "50a7f5ba1c3f12ad1f5f07d338173b88cf06d8ea4c9dff2f1351a7124d39897d",
+      "existingLocalMatches": true
+    },
+    {
+      "variant": "latest",
+      "revision": "84915a2f2b3b7a5532876204fd315311e287ac3a",
+      "url": "https://raw.githubusercontent.com/agentscope-ai/QwenPaw/84915a2f2b3b7a5532876204fd315311e287ac3a/console/package-lock.json",
+      "path": "chrome-three-source-20261206\\latest\\package-lock.json",
+      "sha256": "68103c1a7869e1e52f0d03dabc18543693ab5366dcff9ab5685819e59b8c68df",
+      "existingLocalMatches": true
+    },
+    {
+      "variant": "latest",
+      "revision": "84915a2f2b3b7a5532876204fd315311e287ac3a",
+      "url": "https://raw.githubusercontent.com/agentscope-ai/QwenPaw/84915a2f2b3b7a5532876204fd315311e287ac3a/console/package.json",
+      "path": "chrome-three-source-20261206\\latest\\package.json",
+      "sha256": "c0b24f122a228a6843a7ad3e2b5a9ea1affc9980d458370f876b1c89139cea06",
+      "existingLocalMatches": true
+    },
+    {
+      "variant": "6ff",
+      "revision": "6ff68c0819d18a08a7858f3a003479731369989d",
+      "url": "https://raw.githubusercontent.com/agentscope-ai/QwenPaw/6ff68c0819d18a08a7858f3a003479731369989d/console/src/components/ChatMarkdown/ChatMarkdown.tsx",
+      "path": "chrome-three-source-20261206\\6ff\\ChatMarkdown.tsx",
+      "sha256": "46e80194d8693bc5bdc99fafd5c2e19a6905dd0849d7b0979a5da4cfd173daab",
+      "existingLocalMatches": true
+    },
+    {
+      "variant": "6ff",
+      "revision": "6ff68c0819d18a08a7858f3a003479731369989d",
+      "url": "https://raw.githubusercontent.com/agentscope-ai/QwenPaw/6ff68c0819d18a08a7858f3a003479731369989d/console/src/utils/markdownCjkStrong.ts",
+      "path": "chrome-three-source-20261206\\6ff\\markdownCjkStrong.ts",
+      "sha256": "c47806c617744eb8b5afd38e2477d71e1468784030be15d4ae8847e9d25d61c9",
+      "existingLocalMatches": true
+    },
+    {
+      "variant": "6ff",
+      "revision": "6ff68c0819d18a08a7858f3a003479731369989d",
+      "url": "https://raw.githubusercontent.com/agentscope-ai/QwenPaw/6ff68c0819d18a08a7858f3a003479731369989d/console/package-lock.json",
+      "path": "chrome-three-source-20261206\\6ff\\package-lock.json",
+      "sha256": "68103c1a7869e1e52f0d03dabc18543693ab5366dcff9ab5685819e59b8c68df",
+      "existingLocalMatches": true
+    },
+    {
+      "variant": "6ff",
+      "revision": "6ff68c0819d18a08a7858f3a003479731369989d",
+      "url": "https://raw.githubusercontent.com/agentscope-ai/QwenPaw/6ff68c0819d18a08a7858f3a003479731369989d/console/package.json",
+      "path": "chrome-three-source-20261206\\6ff\\package.json",
+      "sha256": "c0b24f122a228a6843a7ad3e2b5a9ea1affc9980d458370f876b1c89139cea06",
+      "existingLocalMatches": false
+    }
+  ]
+}
