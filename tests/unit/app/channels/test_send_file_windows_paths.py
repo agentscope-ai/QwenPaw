@@ -13,7 +13,9 @@ import shutil
 import sys
 import threading
 import types
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import unquote
 
 from PIL import Image
 
@@ -34,8 +36,10 @@ from qwenpaw.agents import model_factory as mf
 from qwenpaw.agents.tools import send_file
 from qwenpaw.agents.tools.file_io import _path_to_file_url
 from qwenpaw.agents.tools.send_file import send_file_to_user
+from qwenpaw.agents.utils import image_freezing as image_freezing_mod
 from qwenpaw.agents.utils import message_processing as mp
 from qwenpaw.agents.utils.image_freezing import freeze_local_images_async
+from qwenpaw.app.channels import utils as channel_utils_mod
 from qwenpaw.app.channels.isolated_proxy import (
     ChannelDeliveryError,
     IsolatedChannelProxy,
@@ -297,8 +301,10 @@ async def test_verbatim_sibling(tmp_path, workspace, suffix):
     ordinary.write_bytes(b"ordinary")
     exact = workspace / f"notes{suffix}"
     exact.write_bytes(b"exact")
+    staged_copy: Path | None = None
     try:
         raw = str(tmp_path / f"ws" / exact.name)
+        assert Path(file_url_to_local_path(raw)).read_bytes() == b"exact"
         url = mp._local_file_url(raw)
         assert Path(file_url_to_local_path(url)).read_bytes() == b"exact"
         assert (
@@ -307,13 +313,16 @@ async def test_verbatim_sibling(tmp_path, workspace, suffix):
         assert ordinary.read_bytes() == b"ordinary"
         block = await _prepare(exact)
         assert block.name == exact.name
-        assert _local(block).read_bytes() == b"exact"
+        staged_copy = _local(block)
+        assert staged_copy.read_bytes() == b"exact"
         await _deliver(workspace, block, b"exact")
         result = mf._read_local_media(
             mf._file_url_to_path(str(block.source.url)),
         )
         assert base64.b64decode(result.encoded) == b"exact"
     finally:
+        if staged_copy is not None:
+            staged_copy.unlink(missing_ok=True)
         exact.unlink(missing_ok=True)
     qq = QQMedia(MagicMock(), {f"workspace_dir": str(workspace)})
     with pytest.raises(QQDeliveryError) as exc:
@@ -563,13 +572,39 @@ def test_channel_url_decoding(host, encoded, actual):
     assert file_url_to_local_path(f"https://example.com/?/C:/file") is None
 
 
+def test_file_url_unc_host_preserved_cross_platform(monkeypatch):
+    """Non-localhost file:// URI keeps UNC host across POSIX and Windows."""
+    url = f"file://server/share/pic.png"
+    assert mf._file_url_to_path(url) == f"//server/share/pic.png"
+
+    monkeypatch.setattr(
+        channel_utils_mod,
+        f"os",
+        SimpleNamespace(name=f"posix"),
+    )
+    monkeypatch.setattr(channel_utils_mod, f"url2pathname", unquote)
+    assert file_url_to_local_path(url) == f"//server/share/pic.png"
+    frozen_path = image_freezing_mod._local_path_from_url(url)
+    assert frozen_path is not None
+    assert frozen_path.as_posix() == f"//server/share/pic.png"
+
+
 @windows
 def test_explicit_windows_paths():
     short = f"C:\\demo\\report.txt"
     long = str(Path(f"C:/").joinpath(*([f"a" * 36] * 9), f"report.txt"))
     extended = to_windows_extended_path(long)
     assert file_url_to_local_path(to_windows_extended_path(short)) == short
+    assert file_url_to_local_path(f"  file:///C:/demo/report.txt  ") == short
     assert file_url_to_local_path(f"file:///?/C:/demo/report.txt") == short
+    assert (
+        file_url_to_local_path(f"file://server/share/pic.png")
+        == f"\\\\server\\share\\pic.png"
+    )
+    assert (
+        file_url_to_local_path(f"C:\\demo\\notes ")
+        == f"\\\\?\\C:\\demo\\notes "
+    )
     assert file_url_to_local_path(extended) == extended
     assert file_url_to_local_path(_path_to_file_url(extended)) == long
     with pytest.raises(ValueError, match=f"device path"):
@@ -703,13 +738,6 @@ async def test_long_staged_name(tmp_path, workspace, legacy_windows):
         assert not state.parent.exists()
     finally:
         source.unlink(missing_ok=True)
-
-
-def test_qq_plugin_version_bumped():
-    manifest = json.loads(
-        (_QQ_PLUGIN_DIR / f"plugin.json").read_text(encoding=f"utf-8"),
-    )
-    assert manifest[f"version"] == f"0.1.4"
 
 
 @pytest.fixture

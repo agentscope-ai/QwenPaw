@@ -29,9 +29,8 @@ from ...utils.io_utils import (
     run_sync_io,
     write_text_atomic_async,
 )
-from ...utils.media_paths import path_to_file_url
+from ...utils.media_paths import path_to_file_url as _path_to_file_url
 
-_path_to_file_url = path_to_file_url
 _USER_FILE_MODE = 0o644
 
 

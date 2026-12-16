@@ -431,11 +431,18 @@ def file_url_to_local_path(url: str) -> Optional[str]:
     if not url or not isinstance(url, str):
         return None
     left_trimmed = url.lstrip()
+    if not left_trimmed:
+        return None
     if left_trimmed.startswith((f"\\\\?\\", f"//?/")):
         s = left_trimmed.rstrip(f"\r\n\t")
         s = strip_windows_verbatim_prefix(s, preserve_long_paths=True)
+    elif os.name == f"nt" and not left_trimmed.lower().startswith(
+        (f"file:", f"http:", f"https:"),
+    ):
+        s = left_trimmed.rstrip(f"\r\n\t")
+        s = normalize_windows_verbatim_file_url(s)
     else:
-        s = url.strip()
+        s = left_trimmed.strip()
         s = normalize_windows_verbatim_file_url(s)
     if not s:
         return None
@@ -456,9 +463,12 @@ def file_url_to_local_path(url: str) -> Optional[str]:
                 parsed.netloc if ":" in parsed.netloc else f"{parsed.netloc}:"
             )
             path = f"{drive}{path}"
-        elif path and parsed.netloc and not is_localhost and os.name == "nt":
-            # UNC: file://server/share/… → \\server\share\…
-            path = f"\\\\{parsed.netloc}{path}"
+        elif path and parsed.netloc and not is_localhost:
+            if os.name == "nt":
+                # UNC: file://server/share/… → \\server\share\…
+                path = f"\\\\{parsed.netloc}{path}"
+            else:
+                path = f"//{parsed.netloc}{path}"
         return _preserve_windows_verbatim_path(path) if path else None
     if parsed.scheme in ("http", "https"):
         return None
