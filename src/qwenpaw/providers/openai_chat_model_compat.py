@@ -25,8 +25,10 @@ from .adapters.usage import (
 from .completion_reason import CompletionReasonMixin
 
 from .tool_tag_parser import (
+    ParsedToolCall,
+    StreamingToolCallEvent,
     StreamingToolCallParser,
-    _parse_single_tool_call,
+    _StreamClock,
 )
 from ..utils.tool_call_extra import (
     attach_transient_tool_call_extra,
@@ -34,6 +36,39 @@ from ..utils.tool_call_extra import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _visible_stream_text(
+    events: list[StreamingToolCallEvent],
+    source: str,
+    candidates: list[tuple[str, ParsedToolCall]],
+    first_call_position: int | None,
+) -> tuple[str, int | None]:
+    """Apply one stream's events: collect validated calls and return the
+    text visible under the response-wide visibility rule (#9052 review).
+
+    Only validated calls suppress text, and visibility is decided from
+    the original arrival position of the text, so a fragment buffered
+    before a call still gets delivered when it resolves later. The same
+    logic drives live streaming and finalization.
+    """
+    delivered = ""
+    for event in events:
+        if event.kind == "tool_call":
+            call = event.call
+            if call is None:  # the parser never emits calls without one
+                continue
+            candidates.append((source, call))
+            if (
+                first_call_position is None
+                or event.position < first_call_position
+            ):
+                first_call_position = event.position
+        elif (
+            first_call_position is None or event.position < first_call_position
+        ):
+            delivered += event.text
+    return delivered, first_call_position
 
 
 def _battr(block: Any, key: str, default: Any = None) -> Any:
@@ -982,13 +1017,19 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         # when the provider never emitted native tool calls, so a markup
         # tail after a native call cannot duplicate it. An unterminated
         # call is dropped — incomplete calls must not execute.
-        text_parser = StreamingToolCallParser()
-        think_parser = StreamingToolCallParser()
-        # One ordered collection with the source attached per candidate:
-        # the stream order (and per-source id prefixes) is preserved at
-        # commit time without separate delivery queues.
-        candidates: list[tuple[str, str]] = []
-        tool_seen = False
+        # One shared arrival clock: positions record where each fragment
+        # or completed call arrived in the response across both streams,
+        # so a held fragment can be compared against a call completed
+        # later (#9052 review).
+        clock = _StreamClock()
+        text_parser = StreamingToolCallParser(clock)
+        think_parser = StreamingToolCallParser(clock)
+        # Validated calls in completion order; the earliest call position
+        # decides text visibility response-wide. Only validated calls
+        # suppress text, so an invalid block neither executes nor hides
+        # the reply around it.
+        candidates: list[tuple[str, ParsedToolCall]] = []
+        first_call_position: int | None = None
         native_seen = False
         # Original identity for synthetic chunks (#9052 review): the base
         # stream accumulator adopts every non-last chunk's id, so a fresh
@@ -1093,13 +1134,12 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     events = think_parser.feed(
                         _battr(block, "thinking") or "",
                     )
-                    delivered = ""
-                    for event in events:
-                        if event.kind == "tool_call":
-                            candidates.append(("thinking", event.body))
-                            tool_seen = True
-                        elif not tool_seen:
-                            delivered += event.text
+                    delivered, first_call_position = _visible_stream_text(
+                        events,
+                        "thinking",
+                        candidates,
+                        first_call_position,
+                    )
                     _bset(block, "thinking", delivered)
                 elif btype == "text":
                     last_text_block_id = (
@@ -1107,13 +1147,12 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     )
                     text = _battr(block, "text") or ""
                     events = text_parser.feed(text)
-                    delivered = ""
-                    for event in events:
-                        if event.kind == "tool_call":
-                            candidates.append(("text", event.body))
-                            tool_seen = True
-                        elif not tool_seen:
-                            delivered += event.text
+                    delivered, first_call_position = _visible_stream_text(
+                        events,
+                        "text",
+                        candidates,
+                        first_call_position,
+                    )
                     _bset(block, "text", delivered)
                     # Text delivered after a recovered call stays
                     # suppressed, so a fully suppressed block disappears.
@@ -1127,58 +1166,44 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
 
             yield parsed
 
-        # The stream is complete. Each recovered candidate validates once,
-        # independently, and commits in stream order as one extra chunk —
-        # but only when the provider never emitted a native tool call, so
-        # a markup tail after a native call cannot duplicate it. Invalid
-        # bodies are dropped, never executed; an unterminated call never
-        # became a candidate. Synthetic chunks reuse the original response
-        # id: the base stream accumulator adopts every non-last chunk's
-        # id, so a fresh id here would overwrite the real response id.
-        think_tail = "".join(
-            event.text
-            for event in think_parser.finalize()
-            if event.kind == "text" and not tool_seen
+        # The stream is complete. Finalization follows the same delivery
+        # rules as live streaming (#9052 review): held text resolves with
+        # its original arrival position, so a fragment buffered before a
+        # call is still delivered. Recovered candidates commit in
+        # completion order — but only when the provider never emitted a
+        # native tool call, so a markup tail after a native call cannot
+        # duplicate it. Unterminated calls were never emitted. Synthetic
+        # chunks reuse the original response id: the base stream
+        # accumulator adopts every non-last chunk's id, so a fresh id here
+        # would overwrite the real response id.
+        think_tail, first_call_position = _visible_stream_text(
+            think_parser.finalize(),
+            "thinking",
+            candidates,
+            first_call_position,
         )
-        text_tail = "".join(
-            event.text
-            for event in text_parser.finalize()
-            if event.kind == "text" and not tool_seen
+        text_tail, first_call_position = _visible_stream_text(
+            text_parser.finalize(),
+            "text",
+            candidates,
+            first_call_position,
         )
         if not native_seen:
             recovered_tool_calls: list[ToolCallBlock] = []
-            for source, body in candidates:
-                try:
-                    parsed_call = _parse_single_tool_call(body)
-                    if parsed_call is None:
-                        raise ValueError("unparseable body")
-                    id_prefix = (
-                        "think_call_" if source == "thinking" else "text_call_"
-                    )
-                    call_id = (
-                        f"{id_prefix}{next_think_tool_call_id}"
-                        if source == "thinking"
-                        else f"{id_prefix}{next_text_tool_call_id}"
-                    )
-                    block = ToolCallBlock(
+            for source, parsed_call in candidates:
+                if source == "thinking":
+                    call_id = f"think_call_{next_think_tool_call_id}"
+                    next_think_tool_call_id += 1
+                else:
+                    call_id = f"text_call_{next_text_tool_call_id}"
+                    next_text_tool_call_id += 1
+                recovered_tool_calls.append(
+                    ToolCallBlock(
                         id=call_id,
                         name=parsed_call.name,
                         input=parsed_call.raw_arguments,
-                    )
-                except Exception as exc:  # noqa: BLE001 — isolate each
-                    logger.warning(
-                        "Streamed tool-call recovery dropped an invalid "
-                        "%s call body (%r): %s",
-                        source,
-                        body[:120],
-                        exc,
-                    )
-                    continue
-                if source == "thinking":
-                    next_think_tool_call_id += 1
-                else:
-                    next_text_tool_call_id += 1
-                recovered_tool_calls.append(block)
+                    ),
+                )
             if recovered_tool_calls:
                 recovered_response = ChatResponse(
                     content=recovered_tool_calls,

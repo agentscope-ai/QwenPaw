@@ -907,3 +907,216 @@ async def test_delivery_is_invariant_to_chunk_boundaries() -> None:
     text, tools = results[0]
     assert text == "Let me check."
     assert tools == [("web_search", tool_args)]
+
+
+def _char_split(content: str) -> list[str]:
+    return list(content)
+
+
+async def test_xml_parameter_with_quote_keeps_boundary() -> None:
+    """XML parameter values are not JSON: a ``"`` inside a value must not
+    corrupt the close-tag boundary, and following calls still recover."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    markup = (
+        "<tool_call>\n<function=write>\n"
+        '<parameter=query>27" monitor</parameter>\n'
+        "</function>\n</tool_call>\n"
+        '<tool_call>{"name":"after","arguments":{}}</tool_call>'
+    )
+
+    for parts in ([markup], _char_split(markup)):
+        responses = await model.parse_stream_for_test(
+            datetime.now(),
+            FakeAsyncStream([_make_chunk(content=part) for part in parts]),
+        )
+        blocks = [
+            block
+            for response in responses
+            for block in response.content
+            if isinstance(block, ToolCallBlock)
+        ]
+        assert [block.name for block in blocks] == ["write", "after"], parts
+        assert json.loads(blocks[0].input) == {"query": '27" monitor'}
+
+
+async def test_literal_close_tag_inside_xml_parameter_is_value() -> None:
+    """A ``</tool_call>`` inside an XML parameter value belongs to the
+    value when the value closes explicitly (#9052 review)."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    markup = (
+        "<tool_call>\n<function=w>\n"
+        "<parameter=content>see </tool_call> tag</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+
+    for parts in ([markup], _char_split(markup)):
+        responses = await model.parse_stream_for_test(
+            datetime.now(),
+            FakeAsyncStream([_make_chunk(content=part) for part in parts]),
+        )
+        blocks = [
+            block
+            for response in responses
+            for block in response.content
+            if isinstance(block, ToolCallBlock)
+        ]
+        assert [block.name for block in blocks] == ["w"], parts
+        assert json.loads(blocks[0].input) == {
+            "content": "see </tool_call> tag",
+        }
+
+
+async def test_invalid_call_does_not_suppress_the_reply() -> None:
+    """Only validated calls affect text visibility: an invalid block in
+    thinking must not hide the reply around it (#9052 review)."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.call_stream_for_test(
+        FakeAsyncStream(
+            [
+                _make_chunk(
+                    reasoning_content='<tool_call>{"name": 42}</tool_call>',
+                ),
+                _make_chunk(content="Answer."),
+            ],
+        ),
+    )
+
+    assert _recovered_names(responses) == []
+    finals = [response for response in responses if response.is_last]
+    assert len(finals) == 1
+    text_blocks = [
+        block for block in finals[0].content if isinstance(block, TextBlock)
+    ]
+    assert [block.text for block in text_blocks] == ["Answer."]
+
+
+async def test_text_held_before_a_thinking_call_is_still_delivered() -> None:
+    """A buffered fragment keeps its original position: the held ``<`` of
+    ``1 <`` precedes the thinking call and survives finalization."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.call_stream_for_test(
+        FakeAsyncStream(
+            [
+                _make_chunk(content="1 <"),
+                _make_chunk(
+                    reasoning_content=(
+                        '<tool_call>{"name":"check","arguments":{}}'
+                        "</tool_call>"
+                    ),
+                ),
+            ],
+        ),
+    )
+
+    # The dedicated recovery chunk carries the call once; the SDK's
+    # accumulated final chunk carries it again by contract, so scope the
+    # name assertion to the non-last chunks.
+    recovered = _recovered_names(
+        [response for response in responses if not response.is_last],
+    )
+    assert recovered == ["check"]
+    finals = [response for response in responses if response.is_last]
+    assert len(finals) == 1
+    text_blocks = [
+        block for block in finals[0].content if isinstance(block, TextBlock)
+    ]
+    assert [block.text for block in text_blocks] == ["1 <"]
+    final_calls = [
+        block
+        for block in finals[0].content
+        if isinstance(block, ToolCallBlock)
+    ]
+    assert [block.name for block in final_calls] == ["check"]
+
+
+async def test_prose_mentioning_the_tag_is_literal() -> None:
+    """Ordinary prose that merely mentions ``<tool_call>`` neither
+    executes nor swallows a subsequent real call (#9052 review)."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream(
+            [
+                _make_chunk(
+                    content="Start with <tool_call> and supply the name. ",
+                ),
+                _make_chunk(
+                    content=(
+                        '<tool_call>{"name":"real","arguments":{}}'
+                        "</tool_call>"
+                    ),
+                ),
+            ],
+        ),
+    )
+
+    assert _recovered_names(responses) == ["real"]
+    leaked = "".join(_leaked_texts(responses))
+    assert "Start with <tool_call> and supply the name." in leaked
+
+
+async def test_fenced_markdown_example_is_not_executed() -> None:
+    """A tool-call example inside a Markdown code fence stays literal."""
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    markup = (
+        "Example:\n"
+        "```xml\n"
+        '<tool_call>{"name":"fenced","arguments":{}}</tool_call>\n'
+        "```\n"
+        "Done"
+    )
+
+    responses = await model.parse_stream_for_test(
+        datetime.now(),
+        FakeAsyncStream([_make_chunk(content=markup)]),
+    )
+
+    assert _recovered_names(responses) == []
+    leaked = "".join(_leaked_texts(responses))
+    assert '<tool_call>{"name":"fenced","arguments":{}}</tool_call>' in leaked
+    assert leaked.endswith("Done")
