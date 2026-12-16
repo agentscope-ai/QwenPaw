@@ -1248,11 +1248,13 @@ class IsolatedChannelProxy(BaseChannel):
         )
         orig_handle = clean_meta.pop(f"response_handle", None)
         decoded = None
+        malformed_target = False
         if isinstance(replay_to_handle, str):
             try:
                 decoded = decode_reply_target(replay_to_handle)
             except ProtocolValidationError:
                 decoded = None
+                malformed_target = True
         if decoded is not None:
             return replay_to_handle, clean_meta
         user_id = self._target_identity_str(source_meta.get(f"user_id"))
@@ -1265,7 +1267,9 @@ class IsolatedChannelProxy(BaseChannel):
                 ),
                 clean_meta,
             )
-        if orig_handle and replay_to_handle == orig_handle:
+        if malformed_target or (
+            orig_handle and replay_to_handle == orig_handle
+        ):
             raise ValueError(f"OUTBOUND_TARGET_UNKNOWN")
         return replay_to_handle, clean_meta
 

@@ -354,8 +354,8 @@ async def test_prepare_replay_strips_runtime_state_and_replays(
                 f"prepare": False,
                 f"completion_reaction": False,
             }
-        if method == f"channel.run.notify":
-            return {f"status": f"ok"}
+        if method == f"channel.run.event":
+            return {f"status": f"complete"}
         if method == f"channel.send":
             if fail_first_send[f"active"]:
                 fail_first_send[f"active"] = False
@@ -369,7 +369,9 @@ async def test_prepare_replay_strips_runtime_state_and_replays(
             return {f"status": f"ok"}
         raise AssertionError(f"Unexpected RPC: {method}")
 
+    diagnostics: list[str] = []
     _wire_proxy(proxy, monkeypatch, fake_call)
+    monkeypatch.setattr(proxy, f"_record_diagnostic", diagnostics.append)
 
     orig_run_loop = proxy._run_process_loop
 
@@ -406,6 +408,8 @@ async def test_prepare_replay_strips_runtime_state_and_replays(
     )
     req.channel_meta = dict(payload[f"meta"])
     await proxy._consume_request(req, payload)
+    assert diagnostics == [f"EVENT_DELIVERY_FAILED"]
+    assert any(method == f"channel.run.event" for method, _ in rpc_calls)
 
     raw_to_handle = captured[f"to_handle"]
     raw_meta = captured[f"send_meta"]
@@ -527,7 +531,7 @@ def test_prepare_replay_rebuilds_legacy_ephemeral_and_malformed_handles(
 def test_prepare_replay_rejects_unrecoverable_ephemeral_handle(
     tmp_path,
 ) -> None:
-    """Ephemeral to_handle without user_id or session_id raises ValueError."""
+    """Ephemeral or malformed targets without identity raise ValueError."""
     proxy = _build_proxy(tmp_path)
 
     with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
@@ -547,6 +551,18 @@ def test_prepare_replay_rejects_unrecoverable_ephemeral_handle(
                 f"user_id": True,
                 f"session_id": False,
             },
+        )
+
+    with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
+        proxy.prepare_replay(
+            f"qwenpaw-target:v1:not-json",
+            {f"chat_id": f"99"},
+        )
+
+    with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
+        proxy.prepare_replay(
+            f"qwenpaw-target:v2:{{}}",
+            None,
         )
 
 
