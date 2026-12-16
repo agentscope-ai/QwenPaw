@@ -1236,7 +1236,7 @@ class IsolatedChannelProxy(BaseChannel):
         return meta.get(f"response_handle") or f""
 
     def prepare_replay(self, to_handle, meta=None):
-        """Prepare a replayable target handle and wire-safe metadata.
+        """Prepare a replayable target handle and cleaned metadata.
 
         Drops ephemeral response handles and runtime state while preserving
         platform routing fields and enforcing the _reply_unknown fence.
@@ -1257,9 +1257,23 @@ class IsolatedChannelProxy(BaseChannel):
                 malformed_target = True
         if decoded is not None:
             return replay_to_handle, clean_meta
+        ephemeral_prefixes = (
+            (f"{self.channel}:reply:", f"sdk:reply:")
+            if self.channel
+            else (f"sdk:reply:",)
+        )
+        needs_rebuild = (
+            not isinstance(replay_to_handle, str)
+            or not replay_to_handle.strip()
+            or malformed_target
+            or (bool(orig_handle) and replay_to_handle == orig_handle)
+            or replay_to_handle.strip().startswith(ephemeral_prefixes)
+        )
+        if not needs_rebuild:
+            return replay_to_handle, clean_meta
         user_id = self._target_identity_str(source_meta.get(f"user_id"))
         session_id = self._target_identity_str(source_meta.get(f"session_id"))
-        if user_id or session_id:
+        if user_id.strip() or session_id.strip():
             return (
                 self.to_handle_from_target(
                     user_id=user_id,
@@ -1267,11 +1281,7 @@ class IsolatedChannelProxy(BaseChannel):
                 ),
                 clean_meta,
             )
-        if malformed_target or (
-            orig_handle and replay_to_handle == orig_handle
-        ):
-            raise ValueError(f"OUTBOUND_TARGET_UNKNOWN")
-        return replay_to_handle, clean_meta
+        raise ValueError(f"OUTBOUND_TARGET_UNKNOWN")
 
     def get_on_reply_sent_args(self, request, to_handle):
         return request.user_id, request.session_id

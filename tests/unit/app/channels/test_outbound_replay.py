@@ -567,7 +567,7 @@ def test_prepare_replay_rejects_unrecoverable_ephemeral_handle(
 
 
 def test_prepare_replay_preserves_native_direct_to_handle(tmp_path) -> None:
-    """Native direct-send handles pass through unchanged when no identity."""
+    """Native direct-send handles stay intact even with meta identities."""
     proxy = _build_proxy(tmp_path)
 
     handle, clean_meta = proxy.prepare_replay(
@@ -594,6 +594,104 @@ def test_prepare_replay_preserves_native_direct_to_handle(tmp_path) -> None:
     handle3, clean_meta3 = proxy.prepare_replay(f"12345", None)
     assert handle3 == f"12345"
     assert clean_meta3 == {}
+
+    tg_handle, tg_meta = proxy.prepare_replay(
+        f"telegram:-100123:77",
+        {
+            f"user_id": f"42",
+            f"session_id": f"my-cron",
+            f"response_handle": f"telegram:reply:open-1",
+            f"_response_policy": (f"telegram:reply:open-1", ResponsePolicy()),
+        },
+    )
+    assert tg_handle == f"telegram:-100123:77"
+    assert tg_meta == {f"user_id": f"42", f"session_id": f"my-cron"}
+
+    discord_proxy = _build_proxy(tmp_path, channel_key=f"discord")
+    dc_handle, dc_meta = discord_proxy.prepare_replay(
+        f"discord:ch:999",
+        {
+            f"user_id": f"111",
+            f"response_handle": f"discord:reply:open-2",
+            f"_reply_failed": True,
+        },
+    )
+    assert dc_handle == f"discord:ch:999"
+    assert dc_meta == {f"user_id": f"111"}
+
+    feishu_proxy = _build_proxy(tmp_path, channel_key=f"feishu")
+    fs_handle, fs_meta = feishu_proxy.prepare_replay(
+        f"oc_group_123",
+        {f"user_id": f"ou_456"},
+    )
+    assert fs_handle == f"oc_group_123"
+    assert fs_meta == {f"user_id": f"ou_456"}
+
+
+@pytest.mark.parametrize(
+    f"ephemeral_handle",
+    [f"telegram:reply:old-uuid", f"sdk:reply:old-uuid"],
+)
+def test_prepare_replay_ephemeral_prefix_without_meta_response_handle(
+    tmp_path,
+    ephemeral_handle,
+) -> None:
+    """Ephemeral prefix handles without response_handle rebuild or fail."""
+    proxy = _build_proxy(tmp_path)
+
+    rebuilt, clean_meta = proxy.prepare_replay(
+        ephemeral_handle,
+        {f"user_id": f"u9", f"session_id": f"tg:99", f"chat_id": f"99"},
+    )
+    assert decode_reply_target(rebuilt) == {
+        f"user_id": f"u9",
+        f"session_id": f"tg:99",
+    }
+    assert clean_meta == {
+        f"user_id": f"u9",
+        f"session_id": f"tg:99",
+        f"chat_id": f"99",
+    }
+
+    with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
+        proxy.prepare_replay(ephemeral_handle, {f"chat_id": f"99"})
+
+    with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
+        proxy.prepare_replay(
+            ephemeral_handle,
+            {f"user_id": f"   ", f"session_id": f"\t"},
+        )
+
+
+@pytest.mark.parametrize(f"blank_handle", [f"", f"   ", None])
+def test_prepare_replay_empty_or_blank_to_handle(
+    tmp_path,
+    blank_handle,
+) -> None:
+    """Empty, whitespace, or None to_handle rebuilds or rejects cleanly."""
+    proxy = _build_proxy(tmp_path)
+
+    rebuilt, clean_meta = proxy.prepare_replay(
+        blank_handle,
+        {f"user_id": f"u1", f"session_id": f"tg:1", f"_reply_failed": True},
+    )
+    assert decode_reply_target(rebuilt) == {
+        f"user_id": f"u1",
+        f"session_id": f"tg:1",
+    }
+    assert clean_meta == {f"user_id": f"u1", f"session_id": f"tg:1"}
+
+    with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
+        proxy.prepare_replay(blank_handle, {f"chat_id": f"1"})
+
+    with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
+        proxy.prepare_replay(
+            blank_handle,
+            {f"user_id": f"  ", f"session_id": f"   "},
+        )
+
+    with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
+        proxy.prepare_replay(blank_handle, None)
 
 
 def test_prepare_replay_enforces_reply_unknown_fence(tmp_path) -> None:
