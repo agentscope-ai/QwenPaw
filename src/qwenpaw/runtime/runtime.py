@@ -21,14 +21,8 @@ from contextlib import aclosing
 from typing import Any, AsyncGenerator
 
 from .._session_request import is_ephemeral_request
-from .._session_signals import (
-    TRANSCRIPT_RECORDING_READY_KEY,
-    TRANSCRIPT_TURN_ID_CONTEXT_KEY,
-    TURN_COMMIT_KEY,
-)
 from ..exceptions import ConfigurationException
 from ..utils.daily_telemetry import record_agent_activity
-from ..utils.io_utils import run_async_to_completion
 from .builder import AgentBuilder
 from .envelope import Envelope
 from .executor import AgentExecutor
@@ -385,7 +379,6 @@ class Runtime:
          also be promoted to a first-class ``HookContext`` field.
         """
         request = getattr(ctx, "request", None)
-        request_context = getattr(request, "request_context", None)
         if is_ephemeral_request(request):
             return
 

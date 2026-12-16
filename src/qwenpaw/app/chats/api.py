@@ -20,8 +20,6 @@ from fastapi import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-from qwenpaw.schemas import Message
-
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...plugins.registry import PluginRegistry
 from ..task_tracker import RunUnavailableError
@@ -66,12 +64,6 @@ from ...services.project_directory import (
     agent_project_dirs_from_config,
     resolve_effective_project_dirs,
     session_project_dirs_raw_from_meta,
-)
-from .session import SafeJSONSession
-from .timeline import (
-    merge_timeline_messages,
-    order_timeline_messages,
-    pending_timeline_messages,
 )
 from ...providers.thinking import ThinkingPreference
 from ...schemas import Message, Role, TextContent
@@ -381,8 +373,6 @@ async def _delete_chats(workspace, mgr, chat_ids: list[str]) -> bool:
         async with workspace.task_tracker.prevent_new_runs(chat_ids):
             catalog = await mgr.list_chats(archived=None)
             targets = [chat for chat in catalog if chat.id in chat_ids]
-            for chat_id in chat_ids:
-                await workspace.task_tracker.request_stop(chat_id)
             await _close_background_results(workspace, chat_ids)
             data_targets = _unshared_chat_data_targets(targets, catalog)
             identities = [
@@ -494,6 +484,9 @@ async def _delete_chats(workspace, mgr, chat_ids: list[str]) -> bool:
                             "Delete failed; please retry",
                         ) from exc
 
+                    # A failed mapping deletion must leave the Chat usable.
+                    for chat in targets:
+                        workspace.task_tracker.release_input_context(chat.id)
                     if operation_id is not None:
                         try:
                             await run_sync_io(
@@ -792,7 +785,6 @@ async def _close_background_results(workspace, chat_ids: list[str]) -> None:
     tracker = workspace.task_tracker
     owners = getattr(tracker, "background_results", {})
     for chat_id in chat_ids:
-        tracker.release_input_context(chat_id)
         results = owners.get(chat_id)
         if results is not None:
             await results.close()

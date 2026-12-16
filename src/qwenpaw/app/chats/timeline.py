@@ -305,10 +305,13 @@ class ChatTimelineJournal:
         view = self.conversation_view()
         for message in messages:
             view.observe_message(message)
-        await self._append_messages(messages)
+        visible = agentscope_msg_to_message(messages)
+        await self._append_messages(
+            messages, voice_turn=(f"voice:{turn_id}", visible)
+        )
         view.mark_saved(messages)
         await self._workspace.chat_manager.touch_chat(self._chat.id)
-        return agentscope_msg_to_message(messages)
+        return visible
 
     async def append_speech_transcript(
         self, input_id: str, transcript: dict
@@ -347,7 +350,12 @@ class ChatTimelineJournal:
         )
         await self._append_messages([message])
 
-    async def _append_messages(self, messages: list[Msg]) -> None:
+    async def _append_messages(
+        self,
+        messages: list[Msg],
+        *,
+        voice_turn: tuple[str, list[Message]] | None = None,
+    ) -> None:
         serialized = [message.model_dump(mode="json") for message in messages]
 
         def append(state: dict[str, Any]) -> None:
@@ -372,6 +380,7 @@ class ChatTimelineJournal:
             append,
             self._chat.user_id,
             self._chat.channel,
+            voice_turn=voice_turn,
         )
 
     async def reconcile(self) -> int:

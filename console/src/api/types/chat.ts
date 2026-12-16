@@ -59,7 +59,7 @@ export interface HistorySteer {
   receipts_by_turn: Record<string, SteerReceipt[]>;
 }
 
-export interface ChatHistory extends ChatSpec {
+export interface ChatHistory extends Partial<ChatSpec> {
   steer_scope?: string | null;
   steer?: HistorySteer | null;
   turn_fork_capabilities?: Record<string, boolean>;

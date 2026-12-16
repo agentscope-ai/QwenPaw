@@ -739,7 +739,11 @@ class TestGetActiveModels:
         monkeypatch.setattr(
             providers_mod,
             f"load_agent_config",
-            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+            MagicMock(
+                return_value=SimpleNamespace(
+                    active_model=agent_slot, active_realtime_model=None
+                )
+            ),
         )
         result = await providers_mod.get_active_models(
             request=MagicMock(),
@@ -772,7 +776,11 @@ class TestGetActiveModels:
         monkeypatch.setattr(
             providers_mod,
             f"load_agent_config",
-            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+            MagicMock(
+                return_value=SimpleNamespace(
+                    active_model=agent_slot, active_realtime_model=None
+                )
+            ),
         )
         result = await providers_mod.get_active_models(
             request=MagicMock(),
@@ -823,7 +831,11 @@ class TestGetActiveModels:
         monkeypatch.setattr(
             providers_mod,
             f"load_agent_config",
-            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+            MagicMock(
+                return_value=SimpleNamespace(
+                    active_model=agent_slot, active_realtime_model=None
+                )
+            ),
         )
         result = await providers_mod.get_active_models(
             request=MagicMock(),
@@ -872,7 +884,11 @@ class TestGetActiveModels:
         monkeypatch.setattr(
             providers_mod,
             f"load_agent_config",
-            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+            MagicMock(
+                return_value=SimpleNamespace(
+                    active_model=agent_slot, active_realtime_model=None
+                )
+            ),
         )
         with pytest.raises(
             ProviderError,
@@ -954,7 +970,11 @@ class TestGetActiveModels:
         monkeypatch.setattr(
             providers_mod,
             f"load_agent_config",
-            MagicMock(return_value=SimpleNamespace(active_model=agent_slot)),
+            MagicMock(
+                return_value=SimpleNamespace(
+                    active_model=agent_slot, active_realtime_model=None
+                )
+            ),
         )
         result = await providers_mod.get_active_models(
             request=MagicMock(),

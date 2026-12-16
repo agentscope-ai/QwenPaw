@@ -165,7 +165,9 @@ async def _mutate_session_file(
         except FileNotFoundError:
             states = {}
         result = mutator(states)
-        await write_json_atomic_async(path, states, indent=None)
+        await write_json_atomic_async(
+            path, states, indent=None, retry_windows_replace=True
+        )
     return result
 
 
@@ -496,8 +498,11 @@ class SafeJSONSession:
         mutator: Callable[[dict[str, Any]], _T],
         user_id: str = "",
         channel: str = "",
+        *,
+        voice_turn: tuple[str, list[Message]] | None = None,
     ) -> _T:
         """Atomically read, mutate and replace one complete session state."""
+        del voice_turn  # JSON sessions project history from the state itself.
         session_save_path = await run_sync_io(
             self._get_save_path,
             session_id,
@@ -1320,6 +1325,27 @@ class DatabaseSession:
         state = dict(snapshot.state)
         state["_context_generation"] = snapshot.context_generation
         return state
+
+    async def mutate_session_state(
+        self,
+        session_id: str,
+        mutator: Callable[[dict[str, Any]], _T],
+        user_id: str = "",
+        channel: str = "",
+        *,
+        voice_turn: tuple[str, list[Message]] | None = None,
+    ) -> _T:
+        """Commit the journal and any visible voice turn together."""
+        identity = dict(
+            session_id=session_id, user_id=user_id, channel=channel
+        )
+        await self.ensure_legacy_migrated(**identity)
+        return await run_sync_io(
+            self._catalog.mutate_runtime_state,
+            **identity,
+            mutator=mutator,
+            voice_turn=voice_turn,
+        )
 
     async def update_session_state(
         self,

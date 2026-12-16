@@ -71,9 +71,9 @@ def test_atomic_commit_retries_only_same_replace(tmp_path, winerror):
     with patch("qwenpaw.utils.io_utils.os.replace", transient), patch(
         "qwenpaw.utils.io_utils.time.sleep"
     ) as delay:
-        write_text_atomic(path, "new")
+        write_text_atomic(path, "new", retry_windows_replace=True)
     assert attempts[0] == attempts[1]
-    delay.assert_called_once_with(0.01)
+    delay.assert_called_once_with(0.05)
     assert path.read_text(encoding="utf-8") == "new"
 
 
@@ -90,9 +90,9 @@ def test_atomic_commit_permanent_access_error_is_bounded(tmp_path):
     ) as delay, pytest.raises(
         PermissionError, match="permanently denied"
     ):
-        write_text_atomic(path, "new")
-    assert replace.call_count == 4
-    assert delay.call_count == 3
+        write_text_atomic(path, "new", retry_windows_replace=True)
+    assert replace.call_count == 3
+    assert delay.call_count == 2
     assert path.read_text(encoding="utf-8") == "old"
     assert not list(tmp_path.glob(".state.txt.*.tmp"))
 

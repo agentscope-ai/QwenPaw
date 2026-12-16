@@ -1369,7 +1369,7 @@ class ProviderManagerPersistenceMixin(
                 model.model_copy(deep=True)
                 for model in provider.realtime_models
             ]
-        if hasattr(builtin, "max_inline_media_bytes"):
+        if hasattr(declared, "max_inline_media_bytes"):
             declared.max_inline_media_bytes = provider.max_inline_media_bytes
 
         declared_model_ids = {model.id for model in declared.models}

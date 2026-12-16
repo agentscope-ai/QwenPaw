@@ -395,11 +395,13 @@ async def _attach_reconnect(
     tracker: Any,
     chat_id: str,
     _materialized: bool,
+    *,
+    lifecycle: bool = False,
 ) -> tuple[list[str] | ReplayPrefix, asyncio.Queue | None]:
     """Attach with standard envelope events, including durable replay."""
     # Both client versions understand response/message envelopes. FIFO
     # recovery must not depend on the optional materialization flag.
-    attached = await tracker.attach_materialized(chat_id)
+    attached = await tracker.attach_materialized(chat_id, lifecycle=lifecycle)
     if attached is None:
         return [], None
     replay_prefix, queue = attached
@@ -525,6 +527,7 @@ async def post_console_chat(
             tracker,
             chat.id,
             materialized_replay,
+            lifecycle=True,
         )
         if queue is None:
             # The run finished (or never existed): reply with an
@@ -557,16 +560,6 @@ async def post_console_chat(
         # ContextVarsSetupHook (from the chat meta persisted above);
         # the router no longer pre-resolves or injects them.
 
-        if first_text and chat.name == name:
-            asyncio.create_task(
-                generate_and_update_title(
-                    workspace=workspace,
-                    chat_id=chat.id,
-                    user_message=first_text,
-                    placeholder_name=name,
-                    request=native_payload,
-                ),
-            )
         try:
             submission = await ChatRunCoordinator.submit(
                 workspace,
@@ -576,11 +569,23 @@ async def post_console_chat(
                     origin="keyboard",
                 ),
             )
+        except RunUnavailableError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OverflowError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
         queue = submission.events
+        if submission.status == "started" and first_text and chat.name == name:
+            asyncio.create_task(
+                generate_and_update_title(
+                    workspace=workspace,
+                    chat_id=chat.id,
+                    user_message=first_text,
+                    placeholder_name=name,
+                    request=native_payload,
+                ),
+            )
 
     relay_run = request.headers.get("X-QwenPaw-Relay-Run")
     if relay_run:
@@ -598,6 +603,13 @@ async def post_console_chat(
         )
         try:
             try:
+                if is_reconnect and getattr(queue, "run_id", ""):
+                    start = {
+                        "type": "run_started",
+                        "run_id": queue.run_id,
+                        "replay": True,
+                    }
+                    yield f"data: {json.dumps(start)}\n\n"
                 if hasattr(replay_prefix, "__aiter__"):
                     async for event_data in replay_prefix:
                         yield event_data

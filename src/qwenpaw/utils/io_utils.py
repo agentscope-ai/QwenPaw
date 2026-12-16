@@ -365,23 +365,6 @@ def write_text_atomic(
                 pass
 
 
-def _replace_atomic(source: Path, target: Path) -> None:
-    """Bound transient Windows sharing failures at the commit boundary only."""
-    delays = (0.01, 0.02, 0.04)
-    for attempt in range(len(delays) + 1):
-        try:
-            os.replace(source, target)
-            return
-        except OSError as exc:
-            if (
-                os.name != "nt"
-                or getattr(exc, "winerror", None) not in {5, 32}
-                or attempt == len(delays)
-            ):
-                raise
-            time.sleep(delays[attempt])
-
-
 def _open_atomic_temp(
     target: Path,
     encoding: str,
@@ -521,6 +504,7 @@ async def write_json_atomic_async(
     indent: int | None = 2,
     sort_keys: bool = False,
     new_file_mode: int = 0o600,
+    retry_windows_replace: bool = False,
 ) -> None:
     """Serialize and atomically replace JSON off the event loop.
 
@@ -534,6 +518,7 @@ async def write_json_atomic_async(
         indent=indent,
         sort_keys=sort_keys,
         new_file_mode=new_file_mode,
+        retry_windows_replace=retry_windows_replace,
     )
 
 

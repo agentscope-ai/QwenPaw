@@ -262,6 +262,17 @@ def session_state_to_messages(state: dict) -> List[Message]:
         memory_raw = agent_raw.get("memory") or {}
         if memory_raw:
             memories, _summary = parse_legacy_memory_state(memory_raw)
+    if "chat_timeline" in state:
+        from .timeline import (
+            merge_timeline_messages,
+            order_timeline_messages,
+            pending_timeline_messages,
+        )
+
+        merged = merge_timeline_messages(
+            memories, pending_timeline_messages(state)
+        )
+        return order_timeline_messages(agentscope_msg_to_message(merged))
     return agentscope_msg_to_message(memories)
 
 
@@ -830,6 +841,10 @@ def agentscope_msg_to_message(
             distinct_assistant_block = (
                 role == "assistant"
                 and bool(block.get("id"))
+                and (
+                    bool(raw_block_metadata)
+                    or bool((msg.metadata or {}).get("run_id"))
+                )
                 and current_message is not None
                 and current_message.id != block_message_id
             )
@@ -886,17 +901,21 @@ def agentscope_msg_to_message(
                 continue
 
             elif btype == "thinking":
-                # The stream emits one item per reasoning block, including
-                # adjacent blocks in the same persisted assistant Msg.
-                if current_message:
-                    results.append(current_message.completed())
-                current_message = Message(
-                    id=block_message_id,
-                    type=MessageType.REASONING,
-                    role=role,
-                )
-                current_message.metadata = block_metadata
-                current_type = MessageType.REASONING
+                # Only tracked reply blocks have individual stream identities.
+                if (
+                    distinct_assistant_block
+                    or current_type != MessageType.REASONING
+                    or current_message.metadata != block_metadata
+                ):
+                    if current_message:
+                        results.append(current_message.completed())
+                    current_message = Message(
+                        id=block_message_id,
+                        type=MessageType.REASONING,
+                        role=role,
+                    )
+                    current_message.metadata = block_metadata
+                    current_type = MessageType.REASONING
 
                 text_content = TextContent(
                     delta=False,

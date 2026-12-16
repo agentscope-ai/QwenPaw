@@ -27,10 +27,7 @@ import {
 } from "../turnUsage";
 import { takeChatHistoryPrefetch } from "../chatRoutePrefetch";
 import { useTurnUsageStore } from "../turnUsageStore";
-import {
-  extractClientMessageId,
-  QWENPAW_CLIENT_MESSAGE_ID_KEY,
-} from "../../../utils/clientMessageId";
+import { extractClientMessageId } from "../../../utils/clientMessageId";
 import { useMessageQueueStore } from "../../../stores/messageQueueStore";
 import {
   boundHistoryRows,
@@ -500,47 +497,6 @@ const extractTextFromContent = (content: unknown): string => {
     .join("\n");
 };
 
-function resolveContentItemUrl(c: ContentItem): ContentItem {
-  if (c.type === "image" && c.image_url) {
-    return { ...c, image_url: toDisplayUrl(c.image_url as string) };
-  }
-  if (c.type === "audio" && c.data) {
-    return { ...c, data: toDisplayUrl(c.data as string) };
-  }
-  if (c.type === "video" && c.video_url) {
-    return { ...c, video_url: toDisplayUrl(c.video_url as string) };
-  }
-  if (c.type === "file" && (c.file_url || c.file_id)) {
-    return {
-      ...c,
-      file_url: toDisplayUrl((c.file_url as string) || (c.file_id as string)),
-      file_name: (c.filename as string) || (c.file_name as string) || "file",
-    };
-  }
-  return c;
-}
-
-/** Map backend message content to request card content (text + image + file). */
-function contentToRequestParts(
-  content: unknown,
-): Array<Record<string, unknown>> {
-  if (typeof content === "string") {
-    return [{ type: "text", text: content, status: "created" }];
-  }
-  if (!Array.isArray(content)) {
-    return [{ type: "text", text: String(content || ""), status: "created" }];
-  }
-  const parts = (content as ContentItem[])
-    .map(resolveContentItemUrl)
-    .map((c) => ({ ...c, status: "created" }));
-
-  if (parts.length === 0) {
-    return [{ type: "text", text: "", status: "created" }];
-  }
-
-  return parts;
-}
-
 function normalizeOutputMessageContent(content: unknown): unknown {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return content;
@@ -601,11 +557,11 @@ function toolCallId(msg: Message): string | undefined {
 /** Build a user card (AgentScopeRuntimeRequestCard) from a user message. */
 export function buildUserCard(
   msg: Message,
-  historyIndex = 0,
+  id = stableBackendMessageId(msg, 0),
 ): IAgentScopeRuntimeWebUIMessage {
   const contentParts = contentToRequestParts(msg.content);
   return {
-    id: stableBackendMessageId(msg, historyIndex),
+    id,
     role: "user",
     cards: [
       {
@@ -628,7 +584,7 @@ export function buildUserCard(
 }
 
 /** Terminal state stamped on a user message by the backend when a turn ended. */
-type TurnTerminal = { status?: string; error?: unknown };
+type TurnTerminal = { status?: string; error?: unknown; finished_at?: string };
 
 /**
  * Build an assistant response card (AgentScopeRuntimeResponseCard)
@@ -636,10 +592,16 @@ type TurnTerminal = { status?: string; error?: unknown };
  */
 export const buildResponseCard = (
   outputMessages: OutputMessage[],
-  historyIndex = 0,
-  groupOrdinal = 0,
   terminal?: TurnTerminal,
-  semanticKey?: string,
+  stableId = outputMessages.length
+    ? stableBackendMessageId(outputMessages[0], 0)
+    : "empty",
+  turnId?: string,
+  userTimestamp = 0,
+  history = false,
+  steerScope?: string | null,
+  canFork = false,
+  steerReceipts?: SteerReceipt[],
 ): IAgentScopeRuntimeWebUIMessage => {
   const fallbackNow = Math.floor(Date.now() / 1000);
   const maxSeq = outputMessages.reduce(
@@ -665,13 +627,7 @@ export const buildResponseCard = (
   }));
 
   const turnUsage = extractTurnUsageFromOutputMessages(outputMessages);
-  const cardId = semanticKey
-    ? `runtime-response-group-${stableHash(semanticKey)}`
-    : `runtime-response-${
-        outputMessages.length
-          ? stableBackendMessageId(outputMessages[0], historyIndex)
-          : `terminal-${historyIndex}`
-      }-${groupOrdinal}`;
+  const cardId = turnId ? `history-turn:${turnId}` : stableId;
 
   return {
     id: cardId,
@@ -680,7 +636,7 @@ export const buildResponseCard = (
       {
         code: CARD_RESPONSE,
         data: {
-          id: `response_${cardId}`,
+          id: turnId ? `history-response:${turnId}` : `response_${cardId}`,
           output: normalizedMessages,
           metadata: {
             turn_id: turnId,
@@ -734,6 +690,12 @@ function getTurnState(message: Message) {
     | undefined;
 }
 
+function userPartId(userParts: Map<string, number>, id: string) {
+  const part = (userParts.get(id) ?? 0) + 1;
+  userParts.set(id, part);
+  return part > 1 ? `${id}-part-${part}` : id;
+}
+
 /**
  * Convert flat backend messages into the card-based format expected by
  * the @agentscope-ai/chat component.
@@ -751,6 +713,111 @@ export const convertMessages = (
   forkCapabilities: Record<string, boolean> = {},
   steer?: HistorySteer | null,
 ): IAgentScopeRuntimeWebUIMessage[] => {
+  const sourceMessages = history
+    ? messages.map((message) => {
+        const metadata =
+          message.metadata &&
+          typeof message.metadata === "object" &&
+          !Array.isArray(message.metadata)
+            ? (message.metadata as Record<string, unknown>)
+            : {};
+        return {
+          ...message,
+          metadata: {
+            ...metadata,
+            qwenpaw_history: true,
+          },
+        };
+      })
+    : messages;
+  // Paged transcript fragments must retain their turn identity for
+  // merging, steering and forks. Live Voice groups can span user inputs.
+  if (
+    messages.some((message) => getTranscriptPosition(message)) ||
+    (history && !messages.some(semanticGroupId))
+  ) {
+    const result: IAgentScopeRuntimeWebUIMessage[] = [];
+    const userParts = new Map<string, number>();
+    const len = sourceMessages.length;
+    let i = 0;
+
+    while (i < len) {
+      let terminal:
+        | { status?: string; error?: unknown; finished_at?: string }
+        | undefined;
+      let userTimestamp = 0;
+      let turnId: string | undefined;
+      let userId: string | undefined;
+      if (
+        sourceMessages[i].role === ROLE_USER &&
+        (sourceMessages[i].metadata as Record<string, unknown> | undefined)
+          ?.input_kind !== "steer"
+      ) {
+        const user = sourceMessages[i++];
+        userId = historyMessageId(user);
+        if (userId) userId = userPartId(userParts, userId);
+        userTimestamp = parseTimestamp(user);
+        terminal = getTurnState(user);
+        turnId = getTranscriptPosition(user)?.turn_id;
+        result.push(buildUserCard(user, userId));
+      }
+      const startIdx = i;
+      turnId ??= getTranscriptPosition(sourceMessages[i])?.turn_id;
+      while (
+        i < len &&
+        (sourceMessages[i].role !== ROLE_USER ||
+          (sourceMessages[i].metadata as Record<string, unknown> | undefined)
+            ?.input_kind === "steer")
+      ) {
+        const candidateTurnId = getTranscriptPosition(sourceMessages[i])
+          ?.turn_id;
+        if (turnId && candidateTurnId && candidateTurnId !== turnId) break;
+        terminal ??= getTurnState(sourceMessages[i]);
+        i++;
+      }
+      const outputMsgs = sourceMessages.slice(startIdx, i).map(toOutputMessage);
+      if (
+        outputMsgs.length ||
+        terminal?.status === "failed" ||
+        terminal?.status === "running" ||
+        terminal?.status === "canceled"
+      ) {
+        const firstOutputId = outputMsgs.length
+          ? historyMessageId(sourceMessages[startIdx])
+          : undefined;
+        const replyId = userId
+          ? `reply-to-${userId}`
+          : firstOutputId
+          ? `reply-from-${firstOutputId}`
+          : undefined;
+        result.push(
+          buildResponseCard(
+            outputMsgs,
+            terminal,
+            replyId,
+            turnId,
+            userTimestamp,
+            history,
+            steerScope,
+            turnId ? forkCapabilities[turnId] === true : false,
+            turnId ? steer?.receipts_by_turn[turnId] : undefined,
+          ),
+        );
+      }
+    }
+
+    return history
+      ? result.map((message) => ({ ...message, history: true }))
+      : result;
+  }
+
+  const cards = projectVoiceMessages(sourceMessages);
+  return history ? cards.map((card) => ({ ...card, history: true })) : cards;
+};
+
+function projectVoiceMessages(
+  messages: Message[],
+): IAgentScopeRuntimeWebUIMessage[] {
   type OutputGroup = {
     kind: "output";
     historyIndex: number;
@@ -896,9 +963,11 @@ export const convertMessages = (
   });
 
   const groupOrdinals = new Map<string, number>();
+  const userParts = new Map<string, number>();
   return entries.map((entry) => {
     if (entry.kind === "user") {
-      return buildUserCard(entry.message, entry.historyIndex);
+      const id = stableBackendMessageId(entry.message, entry.historyIndex);
+      return buildUserCard(entry.message, userPartId(userParts, id));
     }
     const groupId = entry.messages.length
       ? stableBackendMessageId(entry.messages[0], entry.historyIndex)
@@ -907,13 +976,13 @@ export const convertMessages = (
     groupOrdinals.set(groupId, ordinal + 1);
     return buildResponseCard(
       entry.messages,
-      entry.historyIndex,
-      ordinal,
       entry.terminal,
-      entry.semanticKey,
+      entry.semanticKey
+        ? `runtime-response-group-${stableHash(entry.semanticKey)}`
+        : `runtime-response-${groupId}-${ordinal}`,
     );
   });
-};
+}
 
 type ResponseCardData = Record<string, unknown> & {
   output?: OutputMessage[];

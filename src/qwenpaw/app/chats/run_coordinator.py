@@ -8,17 +8,12 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from ...config.config import load_agent_config
 from ...constant import (
     CHAT_CONVERSATION_CONTEXT_KEY,
     QWENPAW_CLIENT_MESSAGE_ID_KEY,
     QWENPAW_RECEIVED_AT_KEY,
 )
 from ...runtime.reply_cycle import TIMELINE_ORDER_METADATA_KEY
-from ...services.project_directory import (
-    resolve_effective_project_dir,
-    session_project_dir,
-)
 from ..task_tracker import RunInput
 from .background_results import ChatBackgroundResults
 from .conversation_view import ConversationItem
@@ -112,24 +107,24 @@ class ChatRunCoordinator:
 
     @staticmethod
     async def _console_payload(
-        workspace: Any,
+        timeline: ChatTimelineJournal,
         chat: ChatSpec,
         request: ChatInputRequest,
     ) -> dict[str, Any]:
-        agent_config = await asyncio.to_thread(
-            load_agent_config,
-            workspace.agent_id,
-        )
-        project_dir, project_source = await asyncio.to_thread(
-            resolve_effective_project_dir,
-            workspace.workspace_dir,
-            agent_config.project_dir,
-            session_project_dir(chat.meta),
-        )
         request_context = dict(request.request_context)
         request_context["input_origin"] = request.origin
-        request_context["project_dir"] = str(project_dir)
-        request_context["project_dir_source"] = project_source
+        if request.origin == "speech":
+            # Attach model-only prior context from the live view (which
+            # includes speech not yet folded into Agent state) without
+            # waiting for the active run or history reconciliation. The
+            # input's order excludes later arrivals.
+            prior = await timeline.read_context(
+                turn_id=request.client_message_id,
+                order=request.message_metadata[TIMELINE_ORDER_METADATA_KEY],
+                max_turns=20,
+                max_chars=16_000,
+            )
+            request_context[CHAT_CONVERSATION_CONTEXT_KEY] = prior
         if is_realtime_voice_chat(chat):
             request_context["source"] = "realtime_voice"
 
@@ -193,25 +188,7 @@ class ChatRunCoordinator:
         metadata[QWENPAW_RECEIVED_AT_KEY] = received_at
         metadata[TIMELINE_ORDER_METADATA_KEY] = timeline_order
         request = replace(request, message_metadata=metadata)
-        if request.origin == "speech":
-            # Attach model-only prior context from the live view (which
-            # includes speech not yet folded into Agent state) without
-            # waiting for the active run or history reconciliation. The
-            # input's order excludes later arrivals.
-            prior = await timeline.read_context(
-                turn_id=request.client_message_id,
-                order=timeline_order,
-                max_turns=20,
-                max_chars=16_000,
-            )
-            request = replace(
-                request,
-                request_context={
-                    **request.request_context,
-                    CHAT_CONVERSATION_CONTEXT_KEY: prior,
-                },
-            )
-        payload = await cls._console_payload(workspace, chat, request)
+        payload = await cls._console_payload(timeline, chat, request)
         # Do not recreate a background owner after deletion during preparation.
         workspace.task_tracker.input_context(chat.id)
         results = workspace.task_tracker.background_results.get(chat.id)

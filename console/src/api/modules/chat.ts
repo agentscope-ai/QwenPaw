@@ -139,7 +139,12 @@ export const chatApi = {
     const query = searchParams.toString();
     return request<ChatSpec>(
       `/chats/${encodeURIComponent(chatId)}/spec${query ? `?${query}` : ""}`,
-      { signal: options?.signal },
+      {
+        signal: options?.signal,
+        headers: options?.agentId
+          ? { "X-Agent-Id": options.agentId }
+          : undefined,
+      },
     );
   },
 

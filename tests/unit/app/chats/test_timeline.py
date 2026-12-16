@@ -6,7 +6,8 @@ import pytest
 from agentscope.message import Msg, TextBlock
 from agentscope.state import AgentState
 
-from qwenpaw.app.chats.session import SafeJSONSession
+from qwenpaw.app.chats.session import DatabaseSession, SafeJSONSession
+from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.chats.timeline import (
     ChatTimelineJournal,
     order_timeline_messages,
@@ -380,3 +381,62 @@ def test_durable_block_occurrences_interleave_with_voice_messages():
         "补充要求已接收",
         "任务已完成",
     ]
+
+
+@pytest.mark.asyncio
+async def test_database_voice_journal_survives_agent_save_and_restart(
+    tmp_path,
+):
+    journal, workspace, chat = build_journal(tmp_path)
+    identity = dict(
+        session_id=chat.session_id, user_id=chat.user_id, channel=chat.channel
+    )
+    catalog = TranscriptCatalog(tmp_path)
+    workspace.session = DatabaseSession(
+        catalog=catalog, legacy_save_dir=str(tmp_path / "sessions")
+    )
+    try:
+        orders = await asyncio.gather(
+            *(journal.reserve_order() for _ in range(4))
+        )
+        assert sorted(orders) == [1, 2, 3, 4]
+        for answer in ("", "answer"):
+            visible = await journal.append_voice_exchange(
+                "spoken", "question", answer, timeline_order=1
+            )
+        await journal.append_speech_transcript(
+            "spoken", {"final": True, "text": "question"}
+        )
+        agent = AgentState(session_id=chat.session_id)
+        await workspace.session.save_session_state(
+            **identity,
+            agent=SimpleNamespace(
+                state_dict=lambda: {"state": agent.model_dump(mode="json")}
+            ),
+        )
+        assert await journal.reconcile() == 3
+    finally:
+        await journal.conversation_view().close()
+        catalog.close()
+
+    catalog = TranscriptCatalog(tmp_path)
+    try:
+        page = catalog.get_page(**identity)
+        assert [msg.id for msg in page.messages] == [msg.id for msg in visible]
+        assert [msg.content[0].text for msg in page.messages] == [
+            "question",
+            "answer",
+        ]
+        restored = DatabaseSession(
+            catalog=catalog, legacy_save_dir=str(tmp_path / "sessions")
+        )
+        state = await restored.get_session_state_dict(**identity)
+        context = AgentState.model_validate(state["agent"]["state"]).context
+        assert [msg.id for msg in context] == [
+            "spoken",
+            "spoken_assistant",
+            "speech_transcript:spoken:final",
+        ]
+        assert state["chat_timeline"] == {"next_order": 6}
+    finally:
+        catalog.close()

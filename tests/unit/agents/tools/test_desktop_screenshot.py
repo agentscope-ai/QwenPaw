@@ -20,7 +20,10 @@ from qwenpaw.agents.tools.desktop_screenshot import (
     desktop_screenshot,
 )
 from qwenpaw.agents.tools.send_file import send_file_to_user
-from qwenpaw.agents.utils.image_freezing import freeze_local_images
+from qwenpaw.agents.utils.image_freezing import (
+    freeze_image_bytes,
+    freeze_local_images,
+)
 from qwenpaw.providers.capping_formatter import MAX_INLINE_MEDIA_BYTES
 
 
@@ -87,7 +90,10 @@ async def test_desktop_screenshot_freezes_local_image(tmp_path, oversized):
     assert isinstance(result.content[0].source, Base64Source)
     first_data = result.content[0].source.data
     assert image_path.read_bytes() == original
-    preview = base64.b64decode(first_data)
+    assert base64.b64decode(first_data) == original
+    preview_block, error = freeze_image_bytes(original, image_path.name)
+    assert error is None
+    preview = base64.b64decode(preview_block.source.data)
     assert len(preview) <= MAX_INLINE_MEDIA_BYTES
     if oversized:
         assert len(original) > MAX_INLINE_MEDIA_BYTES

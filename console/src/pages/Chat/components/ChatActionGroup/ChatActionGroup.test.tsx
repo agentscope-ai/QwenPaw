@@ -4,6 +4,11 @@ import { renderWithProviders } from "@/test/common_setup";
 
 import ChatActionGroup from "./index";
 
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
 describe("ChatActionGroup", () => {
   it("renders without crash", () => {
     expect(() => renderWithProviders(<ChatActionGroup />)).not.toThrow();

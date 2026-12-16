@@ -138,12 +138,6 @@ def freeze_image_bytes(
     encoded = base64.b64encode(frozen_bytes).decode("ascii")
     if max_bytes is None:
         max_bytes = MAX_INLINE_MEDIA_BYTES
-    if len(frozen_bytes) > max_bytes:
-        try:
-            encoded, _ = resize_base64_image(encoded, 0, max_bytes=max_bytes)
-        except ValueError as exc:
-            return None, f"Error: cannot prepare {display_name} preview: {exc}"
-
     if max_bytes <= 0:
         return (
             None,
@@ -151,6 +145,12 @@ def freeze_image_bytes(
             f"{len(frozen_bytes)} bytes and exceeds the "
             f"{max_bytes}-byte image limit.",
         )
+
+    if len(frozen_bytes) > max_bytes:
+        try:
+            encoded, _ = resize_base64_image(encoded, 0, max_bytes=max_bytes)
+        except ValueError as exc:
+            return None, f"Error: cannot prepare {display_name} preview: {exc}"
 
     return (
         DataBlock(

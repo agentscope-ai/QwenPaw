@@ -65,6 +65,7 @@ from ...providers.hub_managed import (
 )
 from ...providers.model_selection import resolve_disabled_provider_fallback
 from ...utils.io_utils import run_sync_io
+from ...utils.logging import sanitize_log_value
 from ...providers.openrouter_provider import OpenRouterProvider
 from ...config.config import ModelSlotConfig, ModelType
 
@@ -1097,7 +1098,7 @@ async def _resolve_effective_agent_model(
     agent_id: Optional[str],
     *,
     is_hub: bool,
-) -> tuple[str | None, ModelSlotConfig | None]:
+) -> tuple[str | None, tuple[ModelSlotConfig | None, ModelSlotConfig | None]]:
     """Load the target agent ID and configured model for effective scope.
 
     In Hub mode agent lookup errors (e.g. 404/403) propagate instead of
@@ -1108,7 +1109,7 @@ async def _resolve_effective_agent_model(
         if target_agent_id is None:
             workspace = await get_agent_for_request(request)
             target_agent_id = workspace.agent_id
-        return target_agent_id, await _load_agent_model(
+        return target_agent_id, await _load_agent_model_slots(
             request,
             target_agent_id,
         )
@@ -1117,7 +1118,7 @@ async def _resolve_effective_agent_model(
         if target_agent_id is None:
             workspace = await get_agent_for_request(request)
             target_agent_id = workspace.agent_id
-        return target_agent_id, await _load_agent_model(
+        return target_agent_id, await _load_agent_model_slots(
             request,
             target_agent_id,
         )
@@ -1133,7 +1134,7 @@ async def _resolve_effective_agent_model(
             exc,
             exc_info=True,
         )
-        return target_agent_id, None
+        return target_agent_id, (None, None)
 
 
 @router.put(
@@ -1177,11 +1178,13 @@ async def get_active_models(
     is_hub = hub_mode()
     if scope == f"global":
         global_slot = await _resolve_global_model_slot(manager, is_hub=is_hub)
-        return await _slot_active_models_info(
+        info = await _slot_active_models_info(
             manager,
             global_slot,
             is_hub=is_hub,
         )
+        info.active_realtime_voice = manager.get_active_realtime_model()
+        return info
 
     if scope == f"agent":
         if not agent_id:
@@ -1189,32 +1192,36 @@ async def get_active_models(
                 status_code=400,
                 detail=f"agent_id is required when scope is 'agent'",
             )
-        return _active_models_info(
+        return await run_sync_io(
+            _active_models_info,
             manager,
             *await _load_agent_model_slots(request, agent_id),
         )
 
-    target_agent_id, agent_model = await _resolve_effective_agent_model(
+    target_agent_id, slots = await _resolve_effective_agent_model(
         request,
         agent_id,
         is_hub=is_hub,
     )
+    agent_model, realtime = slots
     if agent_model and target_agent_id is not None:
-        return await _effective_agent_models_info(
+        info = await _effective_agent_models_info(
             manager,
             target_agent_id,
             agent_model,
             is_hub=is_hub,
         )
-        agent_llm = agent_realtime = None
-
-    global_model = await _resolve_global_model_slot(manager, is_hub=is_hub)
-    logger.info(f"Returning global model: %s", global_model)
-    return await _slot_active_models_info(
-        manager,
-        global_model,
-        is_hub=is_hub,
+    else:
+        global_model = await _resolve_global_model_slot(manager, is_hub=is_hub)
+        info = await _slot_active_models_info(
+            manager,
+            global_model,
+            is_hub=is_hub,
+        )
+    info.active_realtime_voice = (
+        realtime or manager.get_active_realtime_model()
     )
+    return info
 
 
 @router.put(

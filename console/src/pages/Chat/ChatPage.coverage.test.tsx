@@ -2121,6 +2121,7 @@ describe("ChatPage coverage", () => {
     expect(parsed).toEqual({ object: "message", type: "heartbeat" });
     expect(mockUpdateMessage).toHaveBeenCalledWith(
       expect.objectContaining({ id: "voice-input-1", role: "user" }),
+      undefined,
     );
   });
 

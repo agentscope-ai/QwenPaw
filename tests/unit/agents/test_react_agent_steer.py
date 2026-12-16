@@ -111,6 +111,8 @@ async def test_model_boundary_reads_updates_without_releasing_queue(
     from qwenpaw.runtime.input_context import ChatInputContext
 
     agent = object.__new__(QwenPawAgent)
+    agent.name = "assistant"
+    agent._request_context = {}
     mailbox = agent._run_input_mailbox = RunInputMailbox()
     source = mailbox.input_context = ChatInputContext()
     agent._reply_cycle_context = ReplyCycleContext("run", "original")
@@ -648,6 +650,8 @@ async def test_reasoning_does_not_advance_input_before_exit_decision(
 ):
     mailbox = RunInputMailbox()
     agent = object.__new__(QwenPawAgent)
+    agent.name = "assistant"
+    agent._request_context = {}
     agent._run_input_mailbox = mailbox
     agent._context_manager = None
     agent._inject_pending_hints = AsyncMock()
@@ -709,6 +713,8 @@ async def test_reasoning_preserves_cycle_until_exit_boundary(
     """
     mailbox = RunInputMailbox()
     agent = object.__new__(QwenPawAgent)
+    agent.name = "assistant"
+    agent._request_context = {}
     agent._run_input_mailbox = mailbox
     agent._context_manager = None
 
@@ -798,6 +804,7 @@ async def test_empty_public_reply_is_diagnosed_without_retry_or_queue_loss(
     mailbox = RunInputMailbox()
     agent = object.__new__(QwenPawAgent)
     agent.name = "assistant"
+    agent._request_context = {}
     agent._run_input_mailbox = mailbox
     agent._context_manager = None
     agent._inject_pending_hints = AsyncMock()
@@ -966,6 +973,8 @@ async def test_new_queue_cycle_defers_steer_until_its_first_model_request(
     mailbox = RunInputMailbox()
     mailbox.submit(run_input("long task", "task", mode="queue"))
     agent = object.__new__(QwenPawAgent)
+    agent.name = "assistant"
+    agent._request_context = {}
     agent._run_input_mailbox = mailbox
     agent._context_manager = None
     agent._reply_cycle_context = ReplyCycleContext("run-1", "initial")

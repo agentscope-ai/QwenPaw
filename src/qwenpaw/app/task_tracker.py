@@ -70,17 +70,19 @@ class _SubscriberQueue(asyncio.Queue):
         super().__init__(maxsize=maxsize)
         self._text_size = 0
         self.run_task: asyncio.Future | None = None
+        self.lifecycle = True
+        self.run_id = ""
 
-    def put_nowait(self, item: str | None) -> None:
-        size = len(item or "") * 4
+    def put_nowait(self, item: Any) -> None:
+        size = len(item) * 4 if isinstance(item, str) else 0
         if self._text_size + size > 8 * 1024 * 1024:
             raise asyncio.QueueFull
         super().put_nowait(item)
         self._text_size += size
 
-    def get_nowait(self) -> str | None:
+    def get_nowait(self) -> Any:
         item = super().get_nowait()
-        self._text_size -= len(item or "") * 4
+        self._text_size -= len(item) * 4 if isinstance(item, str) else 0
         return item
 
 
@@ -287,24 +289,28 @@ class _RunState:
     persistence: SessionSaveResult = field(default_factory=SessionSaveResult)
     on_finished: Callable[[str, datetime], Awaitable[Any]] | None = None
 
-    def publish(self, event: Any) -> None:
-        """Buffer *event* and fan it out; caller holds the tracker lock."""
-        self.buffer.append(event)
-        for queue in self.queues:
-            queue.put_nowait(event)
+    input_events: list[InputStateEvent] = field(default_factory=list)
+    successful: bool = False
 
-    def replay_queue(self, prefix: Any = ()) -> asyncio.Queue:
-        """Subscribe a new queue pre-filled with this run's replay."""
-        queue: asyncio.Queue = asyncio.Queue()
-        for event in prefix:
-            queue.put_nowait(event)
-        queue.put_nowait(RunStarted(self.run_id, replay=True))
-        for event in self.buffer:
-            if not isinstance(event, RunStarted):
+    def publish(self, event: Any) -> None:
+        """Fold SSE for reconnect and retain input facts for Voice observers."""
+        if isinstance(event, str):
+            self.replay.append(event, replay_receipt.get())
+        elif isinstance(event, InputStateEvent):
+            self.input_events.append(event)
+        self.broadcast(event)
+
+    def broadcast(self, event: Any) -> None:
+        """Detach slow subscribers without blocking the producer."""
+        for queue in self.queues.copy():
+            if not isinstance(event, str) and event is not None:
+                if not getattr(queue, "lifecycle", True):
+                    continue
+            try:
                 queue.put_nowait(event)
-        queue.put_nowait(REPLAY_END_SSE)
-        self.queues.append(queue)
-        return queue
+            except asyncio.QueueFull:
+                TaskTracker._reset_slow_subscriber(queue)
+                self.queues.remove(queue)
 
 
 async def _await_finishing(task: asyncio.Future) -> None:
@@ -355,6 +361,8 @@ class TaskTracker:
 
     def input_context(self, run_key: str) -> ChatInputContext:
         """Return the Chat input source shared across successive runs."""
+        if run_key in self._blocked_runs:
+            raise RunUnavailableError("Conversation deletion in progress")
         if run_key in self._retired_chats:
             raise RuntimeError("This Chat has been released")
         return self._input_contexts.setdefault(run_key, ChatInputContext())
@@ -398,11 +406,11 @@ class TaskTracker:
         self,
         state: _RunState,
         *,
-        include_replay_end: bool,
+        prefix: tuple = (),
     ) -> asyncio.Queue:
         """Create a bounded subscriber from the replay snapshot."""
         replay = list(state.replay.replay())
-        marker_count = 1 if include_replay_end else 0
+        marker_count = len(prefix) + bool(state.run_id) + 1
         if state.replay.requires_resync or (
             len(replay) + marker_count > self._subscriber_queue_max
             or sum(map(len, replay)) * 4 > 8 * 1024 * 1024 - 1024
@@ -413,10 +421,14 @@ class TaskTracker:
         queue: asyncio.Queue = _SubscriberQueue(
             maxsize=self._subscriber_queue_max,
         )
+        queue.run_task = state.task
+        for event in prefix:
+            queue.put_nowait(event)
+        if state.run_id:
+            queue.put_nowait(RunStarted(state.run_id, replay=True))
         for sse in replay:
             queue.put_nowait(sse)
-        if include_replay_end:
-            queue.put_nowait(REPLAY_END_SSE)
+        queue.put_nowait(REPLAY_END_SSE)
         state.queues.append(queue)
         return queue
 
@@ -446,18 +458,6 @@ class TaskTracker:
             queue.get_nowait()
         queue.put_nowait(RECONNECT_REQUIRED_SSE)
         queue.put_nowait(_SENTINEL)
-
-    def _broadcast(self, state: _RunState, event: str | None) -> None:
-        """Offer one event without allowing subscribers to block the run."""
-        retained: list[asyncio.Queue] = []
-        for queue in state.queues:
-            try:
-                queue.put_nowait(event)
-            except asyncio.QueueFull:
-                self._reset_slow_subscriber(queue)
-                continue
-            retained.append(queue)
-        state.queues = retained
 
     @staticmethod
     def _is_running(state: _RunState) -> bool:
@@ -750,8 +750,10 @@ class TaskTracker:
                 if include_finished
                 else ()
             )
-            if state is not None and not state.task.done():
-                return state.replay_queue(outcomes)
+            if state is not None and self._is_running(state):
+                return self._attach_queue(state, prefix=outcomes)
+            if state is not None and not include_finished:
+                return self._completed_queue(state)
             if not include_finished:
                 return None
             queue: asyncio.Queue = asyncio.Queue()
@@ -764,6 +766,7 @@ class TaskTracker:
         run_key: str,
         *,
         expected_task: asyncio.Future | None = None,
+        lifecycle: bool = False,
     ) -> tuple[list[str] | ReplayPrefix, asyncio.Queue] | None:
         """Atomically subscribe, then materialize the fixed replay prefix.
 
@@ -788,9 +791,15 @@ class TaskTracker:
                 maxsize=self._subscriber_queue_max,
             )
             queue.run_task = state.task
+            queue.lifecycle = lifecycle
+            queue.run_id = state.run_id
             if self._is_running(state):
                 state.queues.append(queue)
             else:
+                if lifecycle:
+                    for outcome in self._outcomes.get(run_key, ()):
+                        if outcome.run_id == state.run_id:
+                            queue.put_nowait(outcome)
                 queue.put_nowait(_SENTINEL)
 
         try:
@@ -821,9 +830,8 @@ class TaskTracker:
             queue: asyncio.Queue = asyncio.Queue()
             # Typed observers need current execution facts even when attached
             # after the first reply boundary, but do not replay tool output.
-            for event in state.buffer:
-                if isinstance(event, InputStateEvent):
-                    queue.put_nowait(event)
+            for event in state.input_events:
+                queue.put_nowait(event)
             state.queues.append(queue)
             state.named_subscribers[subscriber_id] = queue
             return queue, state.run_id
@@ -950,6 +958,12 @@ class TaskTracker:
         """
         while True:
             async with self._lock:
+                manager = getattr(owner, "chat_manager", None)
+                can_start = getattr(manager, "can_start_run", None)
+                if run_key in self._blocked_runs or (
+                    can_start is not None and not await can_start(run_key)
+                ):
+                    raise RunUnavailableError("Conversation was deleted")
                 # Preparation can outlive Chat deletion, including while
                 # waiting for the preceding run to finish.
                 self.input_context(run_key)
@@ -968,7 +982,7 @@ class TaskTracker:
                                 )
                             if accepted_sse:
                                 state.publish(accepted_sse)
-                        return state.replay_queue(), status, state.run_id
+                        return self._attach_queue(state), status, state.run_id
                 else:
                     queue, _ = self._start_locked(
                         run_key,
@@ -976,6 +990,9 @@ class TaskTracker:
                         stream_fn,
                         owner,
                         [accepted_sse] if accepted_sse else None,
+                        on_finished=getattr(
+                            manager, "mark_chat_finished", None
+                        ),
                         initial_input_id=run_input.idempotency_key,
                         reserve_timeline_order=reserve_timeline_order,
                     )
@@ -990,6 +1007,12 @@ class TaskTracker:
         while True:
             await owner.refresh_runtime()
             async with self._lock:
+                if (
+                    run_key in self._blocked_runs
+                    or run_key in self._retired_chats
+                ):
+                    work.delivery = "cancelled"
+                    return work.delivery
                 if work.delivery in {
                     "cancelled",
                     "queued",
@@ -1072,10 +1095,16 @@ class TaskTracker:
         """
         while True:
             async with self._lock:
+                if run_key in self._blocked_runs or (
+                    can_start is not None and not await can_start()
+                ):
+                    raise RunUnavailableError(
+                        "Conversation was deleted or deletion needs retry",
+                    )
                 state = self._runs.get(run_key)
                 if state is not None and not state.task.done():
                     if state.mailbox.accepting:
-                        return state.replay_queue(), False
+                        return self._attach_queue(state), False
                     # The Agent has committed its final result and closed the
                     # mailbox, but the producer still needs to flush the last
                     # SSE events. Wait outside the tracker lock, then create a
@@ -1090,6 +1119,8 @@ class TaskTracker:
                         owner,
                         initial_events,
                         on_finished=on_finished,
+                        channel_id=channel_id,
+                        channel_handoff_safe=channel_handoff_safe,
                     )
 
             await _await_finishing(finishing_task)
@@ -1102,24 +1133,27 @@ class TaskTracker:
         owner: object | None,
         initial_events: list[str] | None,
         *,
+        channel_id: str | None = None,
+        channel_handoff_safe: bool = False,
         initial_input_id: str | None = None,
         reserve_timeline_order: Callable[[], Awaitable[int]] | None = None,
         on_finished: Callable[[str, datetime], Awaitable[Any]] | None = None,
     ) -> tuple[asyncio.Queue, bool]:
         """Create a run while the caller holds :attr:`lock`."""
-        my_queue: asyncio.Queue = asyncio.Queue()
+        my_queue = _SubscriberQueue(maxsize=self._subscriber_queue_max)
         run_id = uuid4().hex
-        initial_buffer = [RunStarted(run_id), *(initial_events or [])]
-        for event in initial_buffer:
-            my_queue.put_nowait(event)
         run = _RunState(
             task=asyncio.Future(),  # placeholder, replaced below
             run_id=run_id,
             queues=[my_queue],
-            buffer=initial_buffer,
+            channel_id=channel_id,
+            channel_handoff_safe=channel_handoff_safe,
             owner=owner,
             on_finished=on_finished,
         )
+        run.broadcast(RunStarted(run_id))
+        for event in initial_events or ():
+            run.publish(event)
         run.mailbox.input_context = self.input_context(run_key)
         results = self.background_results.get(run_key)
         result_input = (
@@ -1197,6 +1231,7 @@ class TaskTracker:
         tracker_ref = weakref.ref(self)
 
         async def _producer() -> None:
+            replay_receipt.set(None)
             start_time = datetime.now(timezone.utc)
             outcome = RunOutcome(run_id, "completed")
 
@@ -1213,6 +1248,9 @@ class TaskTracker:
                         run.reply_cycle.snapshot.responds_to_input_ids
                     )
                 async for sse in stream_fn(payload):
+                    terminal = _response_success(sse)
+                    if terminal is not None:
+                        run.successful = terminal
                     error = _stream_error(sse)
                     if error:
                         outcome = RunOutcome(run_id, "failed", error)
@@ -1240,6 +1278,7 @@ class TaskTracker:
                     await tracker._finish_run(run_key, run, outcome)
 
         run.task = _create_task(_producer())
+        my_queue.run_task = run.task
         self._runs[run_key] = run
 
         def cancelled_before_start(task: asyncio.Task) -> None:
@@ -1262,7 +1301,8 @@ class TaskTracker:
             run_key, {}
         ).items():
             queue: asyncio.Queue = asyncio.Queue()
-            for event in run.buffer:
+            queue.put_nowait(RunStarted(run_id))
+            for event in run.input_events:
                 queue.put_nowait(event)
             run.queues.append(queue)
             run.named_subscribers[identity] = queue
@@ -1322,16 +1362,19 @@ class TaskTracker:
                     )
             if run.reply_cycle is not None:
                 run.reply_cycle.finish_run(outcome.status)
-            run.finish_time = datetime.now(timezone.utc)
-            self._global_last_finish_at = run.finish_time
+            finish_time = datetime.now(timezone.utc)
             final_outcome = replace(
                 outcome,
                 persistence=run.persistence.status,
             )
 
-        if run.on_finished is not None:
+        if (
+            run.successful
+            and outcome.status == "completed"
+            and run.on_finished is not None
+        ):
             try:
-                await run.on_finished(run_key, run.finish_time)
+                await run.on_finished(run_key, finish_time)
             except Exception:  # pylint: disable=broad-except
                 logger.exception(
                     "run completion callback failed run_key=%s",
@@ -1344,11 +1387,17 @@ class TaskTracker:
             self._outcomes.move_to_end(run_key)
             while len(self._outcomes) > 256:
                 self._outcomes.popitem(last=False)
-            for queue in run.queues:
-                queue.put_nowait(final_outcome)
-                queue.put_nowait(_SENTINEL)
+            run.finish_time = finish_time
+            self._global_last_finish_at = finish_time
+            run.broadcast(final_outcome)
+            run.broadcast(_SENTINEL)
+            run.queues.clear()
+            run.named_subscribers.clear()
             if self._runs.get(run_key) is run:
-                self._runs.pop(run_key)
+                if run.start_time is None:
+                    self._runs.pop(run_key)
+                else:
+                    self._retain_completed_locked(run_key, run)
 
     async def stream_from_queue(
         self,
@@ -1361,7 +1410,10 @@ class TaskTracker:
     ) -> AsyncGenerator[str, None]:
         """Render SSE data, excluding internal execution outcomes."""
         stream = self.stream_events_from_queue(
-            queue, run_key, cancel_run=cancel_run, recover_overflow=recover_overflow
+            queue,
+            run_key,
+            cancel_run=cancel_run,
+            recover_overflow=recover_overflow,
         )
         try:
             async for event in stream:
@@ -1429,6 +1481,7 @@ class TaskTracker:
                         attached = await self.attach_materialized(
                             run_key,
                             expected_task=queue.run_task,
+                            lifecycle=queue.lifecycle,
                         )
                         if attached is not None:
                             prefix, replacement = attached

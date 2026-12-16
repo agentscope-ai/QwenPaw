@@ -2701,7 +2701,10 @@ class QwenPawAgent(Agent):
         )
         if stored_msg is not None and stored_msg.id == self.state.reply_id:
             self._attach_model_completion(stored_msg)
-        if not has_answer_content(outgoing_msg.content):
+        if (
+            not has_answer_content(outgoing_msg.content)
+            and getattr(self, "_reply_cycle_context", None) is None
+        ):
             raise RuntimeError(
                 f"The model returned an empty answer. "
                 f"Please retry or switch models.",

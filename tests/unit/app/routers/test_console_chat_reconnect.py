@@ -79,7 +79,7 @@ def console_workspace(tmp_path):
 
     session_state = {}
 
-    async def mutate_session_state(_session_id, mutation, *_args):
+    async def mutate_session_state(_session_id, mutation, *_args, **_kwargs):
         return mutation(session_state)
 
     workspace_mock.session = MagicMock(name="Session")
@@ -226,6 +226,8 @@ async def test_reconnect_with_active_run_replays_buffer_and_marker(
     )
 
     iterator = response.body_iterator
+    start = json.loads((await anext(iterator))[len("data: ") :])
+    assert start["type"] == "run_started" and start["replay"] is True
     assert await anext(iterator) == "data: first\n\n"
     await iterator.aclose()
     assert (await hub.sync_runs(node_id, []))["runs"] == [run_id]
@@ -339,10 +341,12 @@ async def test_reconnect_can_request_one_materialized_replay_snapshot(
     finally:
         release.set()
 
-    snapshot = json.loads(received[0][len("data: ") :])
+    start = json.loads(received[0][len("data: ") :])
+    assert start["type"] == "run_started" and start["replay"] is True
+    snapshot = json.loads(received[1][len("data: ") :])
     assert snapshot["object"] == "response"
     assert snapshot["output"][0]["content"][0]["text"] == "partial"
-    assert json.loads(received[1][len("data: ") :]) == {
+    assert json.loads(received[2][len("data: ") :]) == {
         "type": "replay_end",
     }
 
@@ -370,14 +374,6 @@ async def test_new_message_is_admitted_to_active_run(
         console,
         "_persist_pending_project_dirs",
         AsyncMock(side_effect=lambda _ws, chat, _payload: chat),
-    )
-    monkeypatch.setattr(
-        "qwenpaw.app.chats.run_coordinator.load_agent_config",
-        lambda _agent_id: SimpleNamespace(project_dir=None),
-    )
-    monkeypatch.setattr(
-        "qwenpaw.app.chats.run_coordinator.resolve_effective_project_dir",
-        lambda *_args: (tmp_path, "workspace"),
     )
 
     request = Request(

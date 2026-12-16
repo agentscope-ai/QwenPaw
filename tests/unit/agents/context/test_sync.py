@@ -12,9 +12,9 @@ import json
 import logging
 import threading
 from concurrent.futures import CancelledError
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from agentscope.message import Msg, TextBlock, ToolCallBlock, ToolResultBlock
