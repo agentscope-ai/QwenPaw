@@ -185,6 +185,9 @@ async def read_file(  # pylint: disable=too-many-return-statements
     try:
         content = await read_file_safe(file_path)
         all_lines = content.split("\n")
+        # A trailing newline ends the last line; it does not start a new one.
+        if len(all_lines) > 1 and all_lines[-1] == "":
+            all_lines.pop()
         total = len(all_lines)
 
         # Determine read range
