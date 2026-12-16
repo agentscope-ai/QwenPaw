@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PluginProvider, usePlugins } from "./PluginContext";
+import { chatExtensions } from "./registry/chatExtensions";
 import { routeRegistry } from "./registry/store";
 import { harnessRegistry } from "./harnesses";
 import { loadHostUiDependencies } from "./hostUiDependencies";
 import {
+  ensureFrontendPlugin,
   loadAllPlugins,
   loadPawApp,
   PawAppStartingError,
@@ -12,6 +16,10 @@ import {
   resetPawAppLoaderForTests,
 } from "./usePluginLoader";
 
+vi.mock("./hostSdk/install", () => ({ installHostSdk: vi.fn() }));
+vi.mock("../components/Chat/ToolCards/registerBuiltinCards", () => ({
+  registerBuiltinCards: vi.fn(),
+}));
 vi.mock("./hostUiDependencies", () => ({
   loadHostUiDependencies: vi.fn(async () => undefined),
 }));
@@ -35,6 +43,13 @@ function plugin(id: string, type: string) {
   };
 }
 
+async function advanceStartup(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await vi.dynamicImportSettled();
+  });
+}
+
 describe("frontend plugin loader", () => {
   beforeEach(() => {
     resetPawAppLoaderForTests();
@@ -50,6 +65,10 @@ describe("frontend plugin loader", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    chatExtensions.disposeAll("partial");
     URL.createObjectURL = originalCreateObjectUrl;
     URL.revokeObjectURL = originalRevokeObjectUrl;
     delete (globalThis as typeof globalThis & { __registerNotes?: () => void })
@@ -71,10 +90,93 @@ describe("frontend plugin loader", () => {
     await expect(loadAllPlugins()).resolves.toEqual({
       loaded: 2,
       failed: [],
+      pending: false,
     });
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(fetchMock.mock.calls[1][0]).toContain("/agents/backends");
     expect(loadHostUiDependencies).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers from a failed list and loads each frontend as it activates", async () => {
+    vi.useFakeTimers();
+    const early = plugin("early", "frontend");
+    const late = plugin("late", "frontend");
+    const snapshots = [
+      new Response(null, { status: 503 }),
+      jsonResponse({ pending: true, plugins: [] }),
+      jsonResponse({
+        pending: true,
+        plugins: [early, { ...late, status: "registered" }],
+      }),
+      jsonResponse({ pending: false, plugins: [early, late] }),
+    ];
+    const scripts: string[] = [];
+    let requests = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const path = String(url);
+      if (path.endsWith("/frontend_plugin?startup=1"))
+        return snapshots[requests++];
+      if (path.endsWith("/agents/backends"))
+        return jsonResponse({ backends: [] });
+      scripts.push(path);
+      return new Response("export default true");
+    });
+    const { result } = renderHook(usePlugins, { wrapper: PluginProvider });
+    await advanceStartup(1000);
+    expect(result.current.loading).toBe(false);
+    await advanceStartup(6000);
+    expect(scripts).toEqual([expect.stringContaining("/early/files/")]);
+    await advanceStartup(3000);
+    expect(scripts).toHaveLength(2);
+    expect(scripts[1]).toContain("/late/files/");
+    await advanceStartup(6000);
+    expect(requests).toBe(4);
+  });
+
+  it("cleans up partial registrations before retrying a failed script", async () => {
+    vi.stubGlobal("registerButton", () =>
+      chatExtensions.addSenderPrefix("partial", { id: "edit", node: "Edit" }),
+    );
+    const plugins = [plugin("partial", "frontend")];
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ pending: true, plugins }))
+      .mockResolvedValueOnce(jsonResponse({ backends: [] }))
+      .mockResolvedValueOnce(new Response(""))
+      .mockResolvedValueOnce(jsonResponse({ pending: false, plugins }))
+      .mockResolvedValueOnce(jsonResponse({ backends: [] }))
+      .mockResolvedValueOnce(new Response(""));
+    const script = "data:text/javascript,globalThis.registerButton()";
+    vi.mocked(URL.createObjectURL)
+      .mockReturnValueOnce(`${script};throw new Error('failed')`)
+      .mockReturnValueOnce(script);
+    expect((await loadAllPlugins()).failed).toHaveLength(1);
+    expect((await loadAllPlugins()).loaded).toBe(1);
+    expect(chatExtensions.getListSnapshot()["sender.prefix"]).toHaveLength(1);
+  });
+
+  it("stops startup retries on unmount or timeout", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) =>
+        String(url).endsWith("/agents/backends")
+          ? jsonResponse({ backends: [] })
+          : jsonResponse({ pending: true, plugins: [] }),
+      );
+    const first = renderHook(usePlugins, { wrapper: PluginProvider });
+    await advanceStartup(1000);
+    first.unmount();
+    fetchMock.mockClear();
+    await advanceStartup(6000);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    renderHook(usePlugins, { wrapper: PluginProvider });
+    await advanceStartup(1000);
+    vi.setSystemTime(Date.now() + 300_000);
+    await advanceStartup(3000);
+    fetchMock.mockClear();
+    await advanceStartup(6000);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("waits for shared UI dependencies before evaluating a plugin", async () => {
@@ -91,9 +193,11 @@ describe("frontend plugin loader", () => {
 
     const loading = loadAllPlugins();
     await vi.waitFor(() => expect(loadHostUiDependencies).toHaveBeenCalled());
+    const concurrent = ensureFrontendPlugin("tools");
     expect(URL.createObjectURL).not.toHaveBeenCalled();
     ready();
-    await expect(loading).resolves.toEqual({ loaded: 1, failed: [] });
+    await concurrent;
+    await expect(loading).resolves.toMatchObject({ loaded: 1, failed: [] });
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
   });
 
@@ -117,7 +221,7 @@ describe("frontend plugin loader", () => {
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (url) => {
         const path = String(url);
-        if (path.endsWith("/frontend_plugin")) {
+        if (path.endsWith("/frontend_plugin?startup=1")) {
           return jsonResponse([
             {
               ...plugin("active-harness", "general"),
@@ -152,7 +256,11 @@ describe("frontend plugin loader", () => {
         return new Response("export default true");
       });
 
-    await expect(loadAllPlugins()).resolves.toEqual({ loaded: 1, failed: [] });
+    await expect(loadAllPlugins()).resolves.toEqual({
+      loaded: 1,
+      failed: [],
+      pending: false,
+    });
     const scripts = fetchMock.mock.calls
       .map(([url]) => String(url))
       .filter((url) => url.includes("/files/"));
