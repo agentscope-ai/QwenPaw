@@ -20,7 +20,14 @@ import time
 import uuid
 
 from .io_utils import get_sync_path_lock, run_sync_io, write_json_atomic
-from .media_paths import local_media_path
+from .media_paths import (
+    comparison_path,
+    local_media_path,
+    strip_windows_verbatim_prefix,
+    to_windows_extended_path,
+    windows_io_path,
+    windows_path_has_verbatim_component,
+)
 
 OUTBOUND_MEDIA_TTL_SECONDS = 7 * 86400
 OUTBOUND_MEDIA_MAX_BYTES = 512 * 1024 * 1024
@@ -29,10 +36,14 @@ logger = logging.getLogger(__name__)
 
 
 def _root(workspace: Path, *, create: bool = False) -> Path:
-    workspace = workspace.resolve()
+    workspace = Path(windows_io_path(str(workspace))).resolve()
     if create:
         workspace.mkdir(parents=True, exist_ok=True)
     root = workspace / "media" / "outbound"
+    # Descendants can exceed MAX_PATH even under a short workspace.
+    # Keep one namespace for staging, locking, pinning and cleanup.
+    if os.name == f"nt":
+        root = Path(to_windows_extended_path(str(root)))
     for directory in (root.parent, root):
         if directory.is_symlink():
             raise ValueError("Outbound media directory must not be a symlink")
@@ -71,6 +82,34 @@ def _read_state(directory: Path) -> dict:
     ):
         raise ValueError("Invalid outbound media expiry")
     return state
+
+
+def resolve_history_media(path: str) -> str:
+    """Recover legacy directory URLs only for validated outbound entries.
+
+    Call from a worker thread. A missing or invalid snapshot stays a
+    directory so the caller can report the attachment as unavailable.
+    """
+    path = windows_io_path(path)
+    candidate = Path(path)
+    entry = candidate.parent if candidate.name == f"data" else candidate
+    if (
+        entry.parent.name != f"outbound"
+        or entry.parent.parent.name != f"media"
+        or not re.fullmatch(r"[0-9a-f]{32}", entry.name)
+        or not candidate.is_dir()
+    ):
+        return path
+    if os.name == f"nt":
+        entry = Path(to_windows_extended_path(str(entry)))
+    try:
+        state = _read_state(entry)
+    except (OSError, ValueError, KeyError, TypeError):
+        return path
+    payload = entry / f"data" / state[f"name"]
+    if payload.parent.is_symlink() or payload.is_symlink():
+        return path
+    return str(payload) if payload.is_file() else path
 
 
 def _remove(directory: Path, name: str) -> None:
@@ -131,7 +170,7 @@ def _cleanup(root: Path) -> tuple[int, int]:
 
 def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
     name = path.name
-    path = path.resolve(strict=True)
+    path = Path(windows_io_path(str(path))).resolve(strict=True)
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise ValueError("Outbound media source must be a regular file")
@@ -147,9 +186,13 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
             before.st_ino,
         ):
             raise ValueError("Outbound media source must be a regular file")
-        resolved = path.resolve()
-        if resolved.is_relative_to(workspace.resolve()):
-            return resolved
+        root_path = Path(windows_io_path(str(workspace))).resolve()
+        root_view = comparison_path(root_path)
+        inside = comparison_path(path).is_relative_to(root_view)
+        if inside and not (
+            os.name == f"nt" and windows_path_has_verbatim_component(str(path))
+        ):
+            return path
         root = _root(workspace, create=True)
         with get_sync_path_lock(root):
             total, count = _cleanup(root)
@@ -182,8 +225,14 @@ def _stage(path: Path, workspace: Path, created: list[Path]) -> Path:
                         "expires_at": time.time() + OUTBOUND_MEDIA_TTL_SECONDS,
                         "pending": [],
                     },
+                    retry_windows_replace=True,
                 )
-                return destination
+                return Path(
+                    strip_windows_verbatim_prefix(
+                        str(destination),
+                        preserve_long_paths=True,
+                    ),
+                )
             except BaseException:
                 _remove(directory, name)
                 raise
@@ -226,15 +275,18 @@ def _update(
                 local := local_media_path(locator)
             ):
                 continue
-            path = Path(local).absolute()
+            path = Path(windows_io_path(local)).absolute()
             # Merely seeing a local URL grants nothing. Only exact snapshot
             # locations with our metadata can acquire a lifecycle pin.
             directory = path.parent.parent
             if (
-                directory.parent != root
+                comparison_path(directory.parent) != comparison_path(root)
                 or path.parent.name != "data"
-                or path.is_symlink()
             ):
+                continue
+            directory = root / directory.name
+            path = directory / f"data" / path.name
+            if path.is_symlink():
                 continue
             if path.parent.is_symlink():
                 raise ValueError("Invalid outbound media directory")
@@ -251,7 +303,11 @@ def _update(
                 pins.discard(delivery_id)
                 state["expires_at"] = time.time() + OUTBOUND_MEDIA_TTL_SECONDS
             state["pending"] = sorted(pins)
-            write_json_atomic(directory / ".state.json", state)
+            write_json_atomic(
+                directory / f".state.json",
+                state,
+                retry_windows_replace=True,
+            )
 
 
 async def update_outbound_media(
@@ -263,7 +319,6 @@ async def update_outbound_media(
 ) -> None:
     """Pin before IPC, or release after a definitive platform outcome."""
     if workspace_dir is not None:
-        root = Path(workspace_dir).absolute() / "media" / "outbound"
         candidates = []
         pending_parts = list(content_parts)
         while pending_parts:
@@ -279,10 +334,12 @@ async def update_outbound_media(
                 local := local_media_path(locator)
             ):
                 continue
-            path = Path(local).absolute()
+            # Filter by layout only. The worker checks the resolved root.
+            path = Path(local)
             if (
                 path.parent.name == "data"
-                and path.parent.parent.parent == root
+                and path.parent.parent.parent.name == f"outbound"
+                and path.parent.parent.parent.parent.name == f"media"
                 and re.fullmatch(r"[0-9a-f]{32}", path.parent.parent.name)
             ):
                 candidates.append(part)

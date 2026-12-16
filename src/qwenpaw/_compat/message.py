@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 from urllib.parse import unquote
 
@@ -28,7 +28,14 @@ from agentscope.message import (
     URLSource,
 )
 
-from ..utils.media_paths import media_basename
+from ..utils.media_paths import (
+    encode_local_path_for_file_url,
+    media_basename,
+    normalize_windows_verbatim_file_url,
+    path_to_file_url,
+    strip_windows_verbatim_prefix,
+    windows_io_path,
+)
 
 _MODALITY_DEFAULT_MIME = {
     "image": "image/*",
@@ -38,33 +45,22 @@ _MODALITY_DEFAULT_MIME = {
 
 
 def _ensure_url_scheme(url: str) -> str:
-    """Prepend ``file://`` when *url* is an absolute local path.
-
-    Handles Unix paths (``/``, ``~``), Windows drive paths
-    (e.g. ``C:\\`` or ``C:/``) and Windows UNC paths
-    (e.g. ``\\\\server\\share\\x.png`` → ``file://server/share/x.png``).
-
-    Always ``unquote()`` first so percent-encoded non-ASCII characters
-    (e.g. ``%E6%B5%8B%E8%AF%95`` → ``测试``) resolve to the real
-    filename on disk.  Encode ``#`` after normalization so it cannot
-    become a URI fragment, while leaving non-ASCII characters readable.
-    """
-    if url.startswith(("/", "~")):
-        resolved = str(Path(unquote(url)).expanduser().resolve())
-    elif len(url) >= 3 and url[1] == ":" and url[2] in ("/", "\\"):
-        resolved = str(Path(unquote(url)).resolve())
-    elif url.startswith("\\\\"):
-        resolved = unquote(url)
-    else:
+    """Accept legacy encoded paths while preferring an existing literal."""
+    if url[:7].lower() == f"file://":
+        return normalize_windows_verbatim_file_url(url)
+    clean = strip_windows_verbatim_prefix(url)
+    if (
+        not clean.startswith((f"/", f"~"))
+        and not PureWindowsPath(clean).is_absolute()
+    ):
         return url
-
-    resolved = resolved.replace("\\", "/").replace("#", "%23")
-    if resolved.startswith("//"):
-        # UNC path: \\server\share\... -> file://server/share/...
-        return "file://" + resolved.lstrip("/")
-    if not resolved.startswith("/"):
-        resolved = "/" + resolved
-    return "file://" + resolved
+    path = Path(windows_io_path(url)).expanduser()
+    if f"%" in url and not path.exists():
+        path = Path(windows_io_path(unquote(url))).expanduser()
+    if clean.startswith((f"\\\\", f"//")):
+        share = strip_windows_verbatim_prefix(str(path)).replace(f"\\", f"/")
+        return f"file:{encode_local_path_for_file_url(share)}"
+    return path_to_file_url(str(path.resolve()))
 
 
 def _coerce_source(
