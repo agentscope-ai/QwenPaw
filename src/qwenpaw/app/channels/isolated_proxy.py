@@ -35,7 +35,10 @@ from qwenpaw.channel_protocol.host import (
 from qwenpaw.channel_protocol.rpc import JSONRPC_INTERNAL_ERROR
 from qwenpaw.channel_protocol.normalization import normalize_inbound_event
 from qwenpaw.channel_protocol.completed_text import project_completed_text
-from qwenpaw.channel_protocol.targets import encode_reply_target
+from ...channel_protocol.targets import (
+    decode_reply_target,
+    encode_reply_target,
+)
 from qwenpaw.channel_protocol.response_policy import (
     ResponsePolicy,
     SendFormatPolicy,
@@ -1209,12 +1212,62 @@ class IsolatedChannelProxy(BaseChannel):
     def to_handle_from_target(self, *, user_id, session_id):
         return encode_reply_target(user_id=user_id, session_id=session_id)
 
+    @staticmethod
+    def _target_identity_str(value):
+        """Normalize a target identity field to str, rejecting booleans."""
+        if value is None or isinstance(value, bool):
+            return f""
+        return value if isinstance(value, str) else str(value)
+
     def get_to_handle_from_request(self, request):
-        meta = getattr(request, "channel_meta", None) or {}
-        return meta.get("response_handle") or self.to_handle_from_target(
-            user_id=request.user_id,
-            session_id=request.session_id,
+        """Return a stable, replayable outbound target for the request."""
+        user_id = self._target_identity_str(
+            getattr(request, f"user_id", f""),
         )
+        session_id = self._target_identity_str(
+            getattr(request, f"session_id", f""),
+        )
+        if user_id or session_id:
+            return self.to_handle_from_target(
+                user_id=user_id,
+                session_id=session_id,
+            )
+        meta = getattr(request, f"channel_meta", None) or {}
+        return meta.get(f"response_handle") or f""
+
+    def prepare_replay(self, to_handle, meta=None):
+        """Prepare a replayable target handle and wire-safe metadata.
+
+        Drops ephemeral response handles and runtime state while preserving
+        platform routing fields and enforcing the _reply_unknown fence.
+        """
+        source_meta = meta or {}
+        replay_to_handle, clean_meta = super().prepare_replay(
+            to_handle,
+            source_meta,
+        )
+        orig_handle = clean_meta.pop(f"response_handle", None)
+        decoded = None
+        if isinstance(replay_to_handle, str):
+            try:
+                decoded = decode_reply_target(replay_to_handle)
+            except ProtocolValidationError:
+                decoded = None
+        if decoded is not None:
+            return replay_to_handle, clean_meta
+        user_id = self._target_identity_str(source_meta.get(f"user_id"))
+        session_id = self._target_identity_str(source_meta.get(f"session_id"))
+        if user_id or session_id:
+            return (
+                self.to_handle_from_target(
+                    user_id=user_id,
+                    session_id=session_id,
+                ),
+                clean_meta,
+            )
+        if orig_handle and replay_to_handle == orig_handle:
+            raise ValueError(f"OUTBOUND_TARGET_UNKNOWN")
+        return replay_to_handle, clean_meta
 
     def get_on_reply_sent_args(self, request, to_handle):
         return request.user_id, request.session_id
@@ -1300,8 +1353,12 @@ class IsolatedChannelProxy(BaseChannel):
                         **fields,
                     )
             finally:
-                if not meta.get("_reply_unknown"):
-                    meta.pop("response_handle", None)
+                # _response_scope already finished this ephemeral route; drop
+                # it and its non-serializable policy cache unless delivery is
+                # unknown.
+                if not meta.get(f"_reply_unknown"):
+                    meta.pop(f"response_handle", None)
+                    meta.pop(f"_response_policy", None)
         return await self._send_operation_owned(
             to_handle,
             meta,
@@ -2117,8 +2174,12 @@ class IsolatedChannelProxy(BaseChannel):
                         meta,
                     )
             finally:
-                if not meta.get("_reply_unknown"):
-                    meta.pop("response_handle", None)
+                # _response_scope already finished this ephemeral route; drop
+                # it and its non-serializable policy cache unless delivery is
+                # unknown.
+                if not meta.get(f"_reply_unknown"):
+                    meta.pop(f"response_handle", None)
+                    meta.pop(f"_response_policy", None)
         return await self._send_parts_owned(to_handle, normalized, meta)
 
     async def _send_parts_owned(self, to_handle, parts, meta):
