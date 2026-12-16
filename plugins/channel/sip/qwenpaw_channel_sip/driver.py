@@ -101,8 +101,9 @@ class SIPDriver(SharedResponseDriver):
             if decoded
             else params["to_handle"]
         )
-        call_id = target.removeprefix("sip:")
-        route = platform.target(call_id)
+        call_id = target.removeprefix(f"sip:")
+        with self.target_resolution():
+            route = platform.target(call_id)
         handle = await self._new_route(route)
         return {"response_handle": handle}
 

@@ -134,7 +134,11 @@ class ChannelRuntime:
         )
 
     def peer(self, transport):
-        from .errors import RPC_LIFECYCLE_ERROR, RpcError
+        from .errors import (
+            ProtocolValidationError,
+            RPC_LIFECYCLE_ERROR,
+            RpcError,
+        )
         from .outbound_budget import (
             OUTBOUND_METHODS,
             await_send,
@@ -150,20 +154,46 @@ class ChannelRuntime:
                     return super().register_method(method, handler)
 
                 async def execute(params, request):
-                    with send_budget(getattr(runtime, "_send_timeout", 120.0)):
-                        if getattr(handler, "_channel_effect_budget", False):
-                            return await handler(params, request)
-                        try:
-                            return await await_send(handler(params, request))
-                        except TimeoutError as exc:
+                    try:
+                        with send_budget(
+                            getattr(runtime, f"_send_timeout", 120.0),
+                        ):
+                            if getattr(
+                                handler,
+                                f"_channel_effect_budget",
+                                False,
+                            ):
+                                return await handler(params, request)
+                            try:
+                                return await await_send(
+                                    handler(params, request),
+                                )
+                            except TimeoutError as exc:
+                                raise RpcError(
+                                    RPC_LIFECYCLE_ERROR,
+                                    f"outbound result unknown",
+                                    data={
+                                        f"reason_code": (
+                                            f"PLATFORM_RESULT_UNKNOWN"
+                                        ),
+                                        f"retryable": False,
+                                    },
+                                ) from exc
+                    except ValueError as exc:
+                        if (
+                            method == f"channel.response.open"
+                            and not isinstance(exc, ProtocolValidationError)
+                            and exc.args == (f"OUTBOUND_TARGET_UNKNOWN",)
+                        ):
                             raise RpcError(
                                 RPC_LIFECYCLE_ERROR,
-                                "outbound result unknown",
+                                f"outbound target unavailable",
                                 data={
-                                    "reason_code": "PLATFORM_RESULT_UNKNOWN",
-                                    "retryable": False,
+                                    f"reason_code": f"OUTBOUND_TARGET_UNKNOWN",
+                                    f"retryable": False,
                                 },
                             ) from exc
+                        raise
 
                 return super().register_method(method, execute)
 

@@ -4,10 +4,12 @@
 import hashlib
 
 from qwenpaw.plugins.channel_workers import (
+    ChannelDeliveryError,
     ChannelDriver,
     ChannelResponse,
     ChannelSendResult,
     ChannelWorkerContext,
+    ReplyTarget,
 )
 
 
@@ -15,6 +17,19 @@ class MailboxDriver(ChannelDriver):
     async def start(self, ch: ChannelWorkerContext) -> None:
         await ch.storage.awrite_json("status.json", {"connected": True})
         await ch.report_status("connected")
+
+    async def resolve_target(
+        self,
+        ch: ChannelWorkerContext,
+        target: ReplyTarget,
+    ) -> ReplyTarget:
+        """Reject unroutable targets with a determinate delivery error."""
+        if not (target.key or target.session_id or target.user_id):
+            raise ChannelDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            )
+        return target
 
     async def send(
         self,

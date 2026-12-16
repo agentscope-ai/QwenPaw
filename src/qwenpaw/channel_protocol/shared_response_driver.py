@@ -345,18 +345,28 @@ class SharedResponseDriver:
         ):
             raise ValueError("SCHEMA_MISMATCH")
         self._require_connected()
-        handle = params["response_handle"]
-        if await self._archived(handle):
-            raise ResponseStateError(
-                "RESPONSE_CLOSED",
-                "response route is closed",
-            )
-        async with self._lock(handle):
-            self._route_attrs(handle)
-            policy = self.response_policy(handle)
-            if not isinstance(policy, ResponsePolicy):
-                raise ValueError("SCHEMA_MISMATCH")
-            return policy.to_mapping()
+        handle = params[f"response_handle"]
+        try:
+            if await self._archived(handle):
+                raise ResponseStateError(
+                    f"RESPONSE_CLOSED",
+                    f"response route is closed",
+                )
+            async with self._lock(handle):
+                self._route_attrs(handle)
+                policy = self.response_policy(handle)
+                if not isinstance(policy, ResponsePolicy):
+                    raise ValueError(f"SCHEMA_MISMATCH")
+                return policy.to_mapping()
+        except ResponseStateError as exc:
+            raise RpcError(
+                RPC_LIFECYCLE_ERROR,
+                exc.message,
+                data={
+                    f"reason_code": exc.reason_code,
+                    f"retryable": exc.retryable,
+                },
+            ) from exc
 
     def _identity(self, value):
         identity = self._context.identity
