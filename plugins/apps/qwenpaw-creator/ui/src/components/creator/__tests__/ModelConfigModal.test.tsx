@@ -548,7 +548,10 @@ describe("ModelConfigModal configuration lifecycle", () => {
     expect(toggle).not.toBeChecked();
   });
 
-  it("tests a non-Bailian key without enabling the model or borrowing the LLM key", async () => {
+  it("keeps the reuse switch visible off-Bailian and still tests its own key", async () => {
+    // A saved reuse flag cannot take effect outside the wan channel, so the
+    // switch stays on screen and its credential field stays typeable instead
+    // of locking the section behind a control the user never sees.
     const { calls } = installMockFetch(
       configRoutes(
         {
@@ -559,17 +562,18 @@ describe("ModelConfigModal configuration lifecycle", () => {
       ),
     );
     render(<ModelConfigModal open onClose={vi.fn()} />);
-    const toggle = await openVideoCard();
-    expect(
-      screen.queryByRole("checkbox", { name: /复用.*API Key/ }),
-    ).not.toBeInTheDocument();
+    await openVideoCard();
+    const reuse = (await screen.findByRole("checkbox", {
+      name: /复用.*API Key/,
+    })) as HTMLInputElement;
+    expect(reuse).toBeChecked();
+    expect(screen.getByDisplayValue("video-key")).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: /测试连通性/ }));
     await waitFor(() =>
       expect(
         calls.find((call) => call.url.endsWith("/models/test"))?.body,
       ).toMatchObject({ type: "video", api_key: "video-key" }),
     );
-    expect(toggle).not.toBeChecked();
   });
 
   it("maps every protocol option to a label key present in both locales", () => {
