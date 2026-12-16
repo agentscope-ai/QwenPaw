@@ -3,6 +3,7 @@
 """Tests for DoomLoopGate reset behaviour."""
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -90,6 +91,65 @@ def test_reset_clears_history(gate):
     assert len(gate._ensure_state().history) == 2
     gate.reset_turn()
     assert len(gate._ensure_state().history) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_window", [True, False])
+@pytest.mark.parametrize(
+    ("views", "final_action"),
+    [
+        (["page1", "page2", "page3", "page4"], StopAction.BYPASS),
+        (
+            ["page1", "page2", "page1", "page2"],
+            StopAction.INTERRUPT_AND_CONTINUE,
+        ),
+        (["same"] * 4, StopAction.INTERRUPT_AND_CONTINUE),
+    ],
+)
+async def test_computer_use_checks_the_observation_that_owned_the_id(
+    gate,
+    views,
+    final_action,
+    explicit_window,
+):
+    msg = SimpleNamespace(content=[])
+    ctx = {"agent": SimpleNamespace(state=SimpleNamespace(context=[msg]))}
+    args = {"action": "press_key", "key": "UP"}
+    if explicit_window:
+        args["window_id"] = "42"
+    for i, view in enumerate(views):
+        msg.content.extend(
+            [
+                SimpleNamespace(
+                    type="tool_result",
+                    id=f"prev-{i}",
+                    name="computer_use",
+                    metadata={
+                        "computer_use_view": {
+                            "window_id": "42",
+                            "signature": view,
+                        }
+                    },
+                ),
+                {
+                    "type": "tool_call",
+                    "name": "computer_use",
+                    "id": f"click-{i}",
+                    "input": json.dumps(args),
+                },
+            ]
+        )
+        result = await gate.check(ctx)
+    assert result.action == final_action
+
+
+@pytest.mark.asyncio
+async def test_new_action_on_a_previously_visited_view(gate):
+    gate.record("computer_use", "next", "two")
+    for view in ("four", "three", "two"):
+        gate.record("computer_use", "back", view)
+        result = await gate.check({})
+        assert result.action == StopAction.BYPASS
 
 
 def test_reset_clears_counters(gate):

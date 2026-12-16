@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Computer Use 成批执行</title>
+<style>
+  :root {
+    --bg: #faf9f6; --surface: #ffffff; --text: #1d1d1a; --muted: #66655e; --border: #e3e1d9;
+    --code-bg: #f3f1ea; --accent: #c2570c;
+    --ok: #17734a; --ok-bg: #e6f4ec; --ok-bd: #9fd3b6;
+    --no: #a8322a; --no-bg: #fbeceb; --no-bd: #e9b8b4;
+    --mid: #5d5c55; --mid-bg: #f4f3ee; --mid-bd: #d9d7ce;
+    --be: #2a5bb0; --be-bg: #eaf1fc; --be-bd: #b3c9ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161614; --surface: #1f1f1c; --text: #e9e7e0; --muted: #a3a197; --border: #36352f;
+      --code-bg: #272622; --accent: #f29a4f;
+      --ok: #6fcf9a; --ok-bg: #14301f; --ok-bd: #2c6a47;
+      --no: #f09a93; --no-bg: #371a18; --no-bd: #6e2f2a;
+      --mid: #c4c2b7; --mid-bg: #26251f; --mid-bd: #45433b;
+      --be: #8db4f2; --be-bg: #17243b; --be-bd: #2f4d80;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161614; --surface: #1f1f1c; --text: #e9e7e0; --muted: #a3a197; --border: #36352f;
+    --code-bg: #272622; --accent: #f29a4f;
+    --ok: #6fcf9a; --ok-bg: #14301f; --ok-bd: #2c6a47;
+    --no: #f09a93; --no-bg: #371a18; --no-bd: #6e2f2a;
+    --mid: #c4c2b7; --mid-bg: #26251f; --mid-bd: #45433b;
+    --be: #8db4f2; --be-bg: #17243b; --be-bd: #2f4d80;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15.5px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Segoe UI", sans-serif;
+  }
+  main { max-width: 1040px; margin: 0 auto; padding: 40px 16px 96px; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 48px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 26px 0 8px; }
+  p { margin: 10px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; word-break: break-word; }
+  pre { margin: 10px 0; background: var(--code-bg); border-radius: 8px; padding: 10px 12px; font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; border-left: 3px solid var(--be-bd); }
+  .meta { color: var(--muted); font-size: 13.5px; margin-bottom: 18px; }
+  .lead { font-size: 16px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; padding: 14px 18px; margin: 18px 0 8px; }
+  .lead p { margin: 6px 0; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 18px 0 0; font-size: 13.5px; }
+  nav.toc a { color: var(--text); text-decoration: none; border: 1px solid var(--border); background: var(--surface); padding: 3px 10px; border-radius: 999px; }
+  nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+  .tablewrap { overflow-x: auto; margin: 12px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; background: var(--surface); }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--mid-bg); font-weight: 600; white-space: nowrap; }
+  td.nw { white-space: nowrap; }
+  td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td code { font-size: 12px; }
+  .chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 8px; border-radius: 999px; border: 1px solid; line-height: 1.7; white-space: nowrap; }
+  .chip.ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-bd); }
+  .chip.no { color: var(--no); background: var(--no-bg); border-color: var(--no-bd); }
+  .chip.mid { color: var(--mid); background: var(--mid-bg); border-color: var(--mid-bd); }
+  .chip.be { color: var(--be); background: var(--be-bg); border-color: var(--be-bd); }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .card .t { font-weight: 650; margin-bottom: 4px; }
+  .card .d { font-size: 14px; color: var(--muted); line-height: 1.65; }
+  .card .d code { font-size: 12px; }
+  .notes { margin: 14px 0 0; padding: 9px 14px 9px 32px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; font-size: 14px; color: var(--muted); }
+  .notes li { margin: 3px 0; line-height: 1.65; }
+  .notes b { color: var(--text); font-weight: 600; }
+  .steps { counter-reset: s; list-style: none; padding-left: 0; }
+  .steps > li { counter-increment: s; position: relative; padding-left: 34px; margin: 10px 0; }
+  .steps > li::before { content: counter(s); position: absolute; left: 0; top: 2px; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  @media (max-width: 760px) { .cards { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Computer Use 成批执行（run_steps）设计</h1>
+<div class="meta">2026-11-29。基于分支 <code>feat/computer-use-linux</code>（<code>b343b19b1</code>）。验证数据来自 Linux（X11）测试桌面：12 个窗口的无障碍树统计，<code>qwen3.8-max</code> 看真实观测和截图给出下一步的 36 次调用，以及 4 个任务各 3 遍的端到端基线。取代 <code>computer-use-jev-checklist.zh.html</code> 里 J3 “Jev 逐步选动作”的做法。</div>
+
+<div class="lead">
+  <p><b>背景。</b>现在主模型每做一个动作就要调一次：观测、点一下、看结果、再点一下。原来的设想（清单里的 J3）是主模型只给目标，由 Jev 逐步挑控件，省掉中间的调用。</p>
+  <p><b>验证后的结论。</b>这条路不普适：三分之一的控件没有名字，代码和 Jev 都没法稳定地按名字找到；主模型也很少把还没出现的界面交给别人去找（给了专门的接口，122 次界面动作里也只交了 13 次，而且只交下一层）。能省调用的是另一件事：主模型看着当前窗口，把已经确定的几步<b>用控件编号一次写清</b>，运行时逐步执行、逐步核对，遇到新窗口或弹出层就停下，并把新界面的观测一起交回。</p>
+  <p><b>Jev 不在这条路上。</b>下面 14.7 → 9.8 的节省全部来自主模型自己批量、运行时用代码核对，测试里 Jev 一次都没调用。单独算 Jev 的贡献（第 7.4 节）：以纯主模型的 v2 为起点，让主模型把新界面上的下一步用文字交出、由 Jev 对到控件，主模型每遍只少 0.43 次（9.8 → 9.4，−4%），Jev 每遍多 0.43 次；其中大部分按名字匹配的代码也能做到，只靠 Jev 才省下的是每遍 0.07 次。它更适合用在安全检查上。</p>
+  <p><b>原型实测</b>（Linux，四个任务各 3 遍，全部正确）：主模型调用平均从 14.9 次降到 11.2 次，少 25%。表单类的终端首选项少 37%，Thunar 少 34%，gedit 少 19%，中文 gedit 基本持平。见第 7 节。</p>
+  <p><b>扩到 10 个任务后</b>（加了无名字段的表单、选项不存在、滑块、跨标签页、LibreOffice、永久删除，每个版本各 3 遍，90 遍全部正确）：基线平均 14.7 次，原型 10.9 次（少 26%），按实测问题修订规范和插件后 9.8 次（少 33%）。单独观测从 3.3 次降到 1.4 次，输入 token 少 35%。见第 7.2 节。</p>
+</div>
+
+<nav class="toc">
+  <a href="#why">1 背景</a>
+  <a href="#verify">2 关键假设的验证</a>
+  <a href="#design">3 设计</a>
+  <a href="#platform">4 各平台要做的</a>
+  <a href="#jev">5 Jev 的位置</a>
+  <a href="#gain">6 预计收益</a>
+  <a href="#proto">7 原型</a>
+  <a href="#open">8 还没验证的</a>
+</nav>
+
+<!-- ======================================================= -->
+<h2 id="why">1 背景</h2>
+<p>四个任务的基线（每个 3 遍，<code>qwen3.8-max</code>，默认设置）：</p>
+<div class="tablewrap"><table>
+  <tr><th>任务</th><th>做什么</th><th>主模型调用</th><th>同一窗口里连续的单步动作</th></tr>
+  <tr><td class="nw">gedit（英文界面）</td><td>写两行笔记，另存为指定路径</td><td class="num">13 / 13 / 12</td><td>另存为对话框里填路径、点保存</td></tr>
+  <tr><td class="nw">gedit（中文界面）</td><td>同上</td><td class="num">11 / 14 / 11</td><td>同上</td></tr>
+  <tr><td class="nw">终端首选项</td><td>改回滚行数、光标形状、光标闪烁，关掉窗口</td><td class="num">14 / 14 / 15</td><td>首选项里连着 5～6 次：切页、填数字、选下拉、勾选、关闭</td></tr>
+  <tr><td class="nw">Thunar</td><td>新建文件夹、改名、移动</td><td class="num">21 / 19 / 22</td><td>每个对话框里填名字、点确定；右键菜单</td></tr>
+</table></div>
+<p>主模型调用主要花在两处：一是同一个窗口里一个动作一次调用；二是每弹出一个对话框，都要单独再观测一次。要做的设计必须对任意应用都成立，不能依赖某个应用的控件名或布局。</p>
+
+<!-- ======================================================= -->
+<h2 id="verify">2 关键假设的验证</h2>
+
+<div class="tablewrap"><table>
+  <tr><th>假设</th><th>怎么验证的</th><th>结果</th><th>结论</th></tr>
+  <tr>
+    <td>代码能靠名字或标签找到控件</td>
+    <td>12 个窗口、288 个可操作控件，覆盖 GTK 应用和对话框、xfce 设置、LibreOffice、Chrome 网页、zenity 表单</td>
+    <td>有名字的 67%；按名字能唯一确定的 53%，加上所在容器也只有 58%。LibreOffice 字符对话框 21 个控件只有 6 个有名字，Thunar 主窗口 74 个只有 25 个。应用几乎不声明“标签属于哪个控件”；按树里相邻的标签去配，会配到别的控件上</td>
+    <td><span class="chip no">不成立</span></td>
+  </tr>
+  <tr>
+    <td>主模型会在当前窗口里写成批步骤，而且编号写得对</td>
+    <td>给 <code>qwen3.8-max</code> 真实观测和截图，加一段成批执行的说明，看它下一步调什么；10 个场景共 36 次</td>
+    <td>当前窗口里 8/10 次写了批量，控件编号全对，包括没有名字的控件（它看截图对上的）；探索类任务（“看看菜单里有没有……”）4/4 都没有批量</td>
+    <td><span class="chip ok">成立</span></td>
+  </tr>
+  <tr>
+    <td>主模型会把还没出现的菜单、对话框里的步骤也写进去，由运行时按名字找</td>
+    <td>同上，说明里明确鼓励这样写</td>
+    <td>0/16，一次都没有</td>
+    <td><span class="chip no">不成立</span></td>
+  </tr>
+  <tr>
+    <td>主模型会把最后的确认、保存、关闭也放进批量</td>
+    <td>说明里加一句“前面各步都核对通过，才会执行最后一步”</td>
+    <td>8 次里 5 次连确认一起交</td>
+    <td><span class="chip mid">大体成立</span></td>
+  </tr>
+  <tr>
+    <td>代码找不到时，Jev 能兜底</td>
+    <td>此前的离线回放（gedit、终端、Thunar、中文 gedit）</td>
+    <td>给出步骤顺序时 Jev 找得准；只给目标让它自己规划时会选错，出现过误执行</td>
+    <td><span class="chip mid">用不上</span></td>
+  </tr>
+</table></div>
+<ul class="notes">
+  <li><b>Chrome 网页里的文本框</b>没有可写的文本接口，“填入”必须能退回到键盘输入。</li>
+  <li><b>勾选状态</b>现在三个平台的观测都不输出，模型只能看截图猜。</li>
+  <li><b>控件编号每次观测都重新编排</b>，这是现在“一次调用一个动作”的直接原因：每做一步，旧编号就作废。</li>
+</ul>
+
+<!-- ======================================================= -->
+<h2 id="design">3 设计</h2>
+
+<h3>3.1 接口</h3>
+<p>新增一个动作 <code>run_steps</code>。每一步都必须指向当前观测里的控件编号，只有按键这一步例外：</p>
+<pre>{"action": "run_steps", "steps": [
+  {"do": "fill",   "element_id": "atspi-23", "text": "5000"},
+  {"do": "choose", "element_id": "atspi-28", "option": "I-Beam"},
+  {"do": "check",  "element_id": "atspi-27"},
+  {"do": "click",  "element_id": "atspi-40"}]}</pre>
+<p>可用的步骤：<code>click</code>、<code>fill</code>（带 <code>text</code>）、<code>choose</code>（带 <code>option</code>）、<code>check</code>、<code>uncheck</code>、<code>press_key</code>（带 <code>key</code>）。最多 10 步。没有“按名字找控件”的写法，运行时也不问 Jev。</p>
+
+<h3>3.2 每一步怎么执行和核对</h3>
+<ol class="steps">
+  <li><b>确认控件还是那个控件。</b>用观测时保存的原生句柄检查：控件还活着，可见、可用，属于同一个进程，类型和名字没变。不再要求整棵树和观测时一模一样，否则第二步一定会因为第一步改了界面而被拒。下拉框的名字就是它当前的选项，只比较类型。</li>
+  <li><b>填入。</b>能直接写就直接写，然后读回比对；数字框要再“确认”一下，新值才会生效。写不了就退回键盘：先让控件获得焦点，确认焦点到位，全选，再输入，最后读回比对。退回键盘时，单行框里不允许有换行或制表符，以免误触默认按钮。读不回来或者对不上，就停。</li>
+  <li><b>下拉选择。</b>按选项文字精确匹配，优先完全一致；匹配到多个就停。先用无障碍的“选择”接口，不行就直接触发选项。选完确认下拉框显示的就是这个选项，或者这个选项处于选中状态，否则停。</li>
+  <li><b>勾选、取消勾选。</b>先读当前状态，已经是目标状态就跳过；切换后再读一次。读不到勾选状态就停。单选按钮不能“取消勾选”，要选同组的另一个。</li>
+  <li><b>点击、按键。</b>有主操作的控件直接触发，否则在控件中心点一下。这两种无法核对效果，所以在结果里标成“未核对”。</li>
+  <li><b>每步之后的检查。</b>等界面稳定，检查用户有没有动键鼠；检查前台窗口有没有变；检查这个窗口有没有冒出新的菜单或弹出层。任何一项不对，都停。</li>
+</ol>
+
+<h3>3.3 停下时返回什么</h3>
+<div class="tablewrap"><table>
+  <tr><th>情况</th><th>返回</th><th>主模型下一步</th></tr>
+  <tr><td>全部完成</td><td>每步的结果，加当前窗口的最新观测（不带截图，和单个动作一样）</td><td>直接接着做</td></tr>
+  <tr><td>某一步核对没通过、控件不在了</td><td>停在哪一步、原因，加当前窗口的最新观测</td><td>看观测决定怎么补，不用再单独观测</td></tr>
+  <tr><td>同一个应用弹出了新窗口</td><td>新窗口的观测，带截图</td><td>直接在新窗口里写下一批</td></tr>
+  <tr><td>当前窗口冒出菜单或弹出层</td><td>当前窗口的观测，带截图（包含弹出层）</td><td>直接在弹出层里接着做</td></tr>
+  <tr><td>切到了别的应用，或者是禁止操作的窗口</td><td>只给窗口信息，要求重新观测</td><td>和现在一样</td></tr>
+  <tr><td>用户动了键鼠</td><td><code>user_intervention</code>，所有观测作废</td><td>和现在一样</td></tr>
+</table></div>
+<p>后两行保持现状；前四行都比现在少一次单独的观测调用。新窗口自动观测就是清单里的 C1，条件是同一个应用，不在禁止名单里，并且对这个窗口重新问过一次应用审批。</p>
+<p><b>单个动作也这样处理。</b>很多对话框是点一下菜单项打开的，主模型不会为一步去写批量。所以普通的点击、按键打开同一应用的新窗口时，返回的也直接是新窗口的观测和截图（<code>window_changed: true</code>）。以前这里只返回窗口信息，要求主模型再观测一次。</p>
+
+<h3>3.4 使用规范（SKILL.md）</h3>
+<ul>
+  <li>当前观测里有 2 步以上已经确定、不需要看中间结果时，用 <code>run_steps</code>。</li>
+  <li>用户要求确认、保存、应用或关闭的，把这一步放在最后。前面有一步没通过，运行时就不会走到它。</li>
+  <li>探索、需要看结果再决定的，以及坐标操作，仍然单步做。</li>
+  <li>删除、发送、付款、改权限、覆盖文件、放弃未保存内容这类动作不进批量，按现有安全规范单独确认。</li>
+  <li><b>修订后新增</b>（见 7.2）：对话框里“填一项、再点确认按钮”（文件名加保存、新名字加重命名或创建、搜索词加查找）写成一批：先 <code>fill</code>，再 <code>click</code>。</li>
+  <li><b>修订后新增</b>：<code>fill</code>、<code>choose</code>、<code>check</code>、<code>uncheck</code> 也可以单独当动作用（插件把它当成一步的批量执行，核对方式相同）。主模型常把这几个步骤名直接当动作调用，原来会被参数校验拒掉。</li>
+</ul>
+
+<h3>3.5 安全边界</h3>
+<ul>
+  <li><b>审批和限速不变。</b>整批是一次工具调用，现有的应用审批照常进行。每一步都计入每分钟 60 个动作的限速。</li>
+  <li><b>整批独占桌面。</b>别的会话在这批执行期间不能插进来。</li>
+  <li><b>危险动作只靠规范约束。</b>运行时不按名字识别危险控件：名字不普适，误判两头都有。这一层目前靠 <code>SKILL.md</code> 和现有的审批；运行时能不能可靠地拦，见第 8 节。</li>
+</ul>
+
+<!-- ======================================================= -->
+<h2 id="platform">4 各平台要做的</h2>
+<p>循环、停下的判断和结果拼装都放在 helper 的公共层，三个平台共用。每个平台只需要提供下面这几样：</p>
+<div class="tablewrap"><table>
+  <tr><th>能力</th><th>Linux（AT-SPI）</th><th>Windows（UIA）</th><th>macOS（AX）</th></tr>
+  <tr><td>确认控件还在</td><td>观测时保存的对象引用；检查 DEFUNCT、SHOWING、ENABLED、进程号、类型和名字<br><span class="chip ok">原型已做</span></td><td>保存的 <code>IUIAutomationElement</code>；失效时调用返回 <code>UIA_E_ELEMENTNOTAVAILABLE</code>，再比运行时 ID</td><td>保存的 <code>AXUIElement</code>；失效时返回 <code>kAXErrorInvalidUIElement</code></td></tr>
+  <tr><td>勾选状态</td><td>CHECKED、PRESSED 状态<br><span class="chip ok">原型已做，也输出到观测</span></td><td><code>TogglePattern.ToggleState</code>，单选用 <code>SelectionItemPattern.IsSelected</code></td><td><code>AXValue</code>（复选框为 0/1）</td></tr>
+  <tr><td>填入与读回</td><td>EditableText 写入，Text 读回；不可写时键盘输入<br><span class="chip ok">原型已做</span></td><td><code>ValuePattern.SetValue</code>，不行就键盘输入；读回 <code>ValuePattern.Value</code></td><td>设置 <code>AXValue</code>，不行就键盘输入</td></tr>
+  <tr><td>下拉选择</td><td>Selection 接口，或者触发选项<br><span class="chip ok">原型已做</span></td><td><code>ExpandCollapsePattern</code> 加 <code>SelectionItemPattern.Select</code></td><td><code>AXPress</code> 展开后按选项触发</td></tr>
+  <tr><td>弹出层数量</td><td>同一进程下显示着的菜单、弹出窗口<br><span class="chip ok">原型已做</span></td><td>已有的 <code>related_surface_count</code></td><td>需要新增；拿不到时，批量在每次点击后停</td></tr>
+</table></div>
+<p>最初的原型在 Linux 上验证。当前分支也通过 macOS Accessibility 执行批量步骤，逐步核对控件和值，并在菜单或窗口变化时返回新观测。Windows 仍返回 <code>unsupported_operation</code>，可以使用单步动作。</p>
+
+<!-- ======================================================= -->
+<h2 id="jev">5 Jev 的位置</h2>
+<ul>
+  <li><b>基本不在省调用的路径上。</b>主模型很少预写还没出现的界面，所以“按名字找后续控件”这一层活很少；让 Jev 自己规划又会选错。给了专门的接口（<code>then</code>）之后，主模型在 122 次界面动作里交出 13 次，只交下一层的菜单项或“填名字 + 确认”；交给 Jev 后主模型每遍少 0.43 次，Jev 每遍多 0.43 次，其中只有 0.07 次是按名字匹配的代码做不到的。见第 7.4 节。</li>
+  <li><b>可以用在安全检查上。</b>例如执行一批之前，问 Jev 这批里有没有不可逆的动作（清单里的 S1）。这会增加 Jev 调用，但不增加主模型调用，是否要做单独决定。</li>
+  <li><b>J1 保留。</b>JEV 级别下 <code>computer_use</code> 不再逐次问 Jev，已经合入。</li>
+</ul>
+
+<!-- ======================================================= -->
+<h2 id="gain">6 预计收益</h2>
+<p>按 12 遍基线逐段推算：同一窗口里连续的单步动作合成一次；弹出对话框后单独观测的那一次省掉。</p>
+<div class="tablewrap"><table>
+  <tr><th>任务</th><th>基线平均</th><th>推算</th><th>主要省在哪</th></tr>
+  <tr><td class="nw">终端首选项</td><td class="num">14.3</td><td class="num">约 8</td><td>首选项里五六步合成一两次</td></tr>
+  <tr><td class="nw">Thunar</td><td class="num">20.7</td><td class="num">约 15.5</td><td>对话框里“填名字 + 确定”合成一次；对话框出现后不用再观测</td></tr>
+  <tr><td class="nw">gedit（英文）</td><td class="num">12.7</td><td class="num">约 10</td><td>另存为里“填路径 + 保存”合成一次</td></tr>
+  <tr><td class="nw">gedit（中文）</td><td class="num">12.0</td><td class="num">约 10</td><td>同上</td></tr>
+</table></div>
+<p>实测（第 7 节）：终端 9.0、Thunar 13.7、英文 gedit 10.3、中文 gedit 11.7。终端和 Thunar 比推算省得多，因为打开对话框的单个点击也直接返回了观测；两个 gedit 比推算省得少，因为主模型在另存为里没有用批量。</p>
+
+<!-- ======================================================= -->
+<h2 id="proto">7 原型</h2>
+<p>原型只在 Linux 上实现。改动：</p>
+<ul>
+  <li><b>helper 公共层</b>（新文件 <code>computer_use_server/steps.rs</code>，以及 <code>dispatch.rs</code>）：<code>run_steps</code> 的参数校验、循环、每步之后的检查、停下时的返回；<code>observe_handoff</code> 让批量和单个动作在打开同一应用的新窗口时都直接返回它的观测。</li>
+  <li><b>Linux 层</b>（<code>platform_linux/actions.rs</code>、<code>observe.rs</code>、<code>bridge.rs</code>、<code>sidecar.py</code>）：每一步的执行和核对、弹出层计数、观测里输出勾选状态、新增的错误码。</li>
+  <li><b>插件</b>（<code>dispatch.py</code>、<code>client.py</code>、<code>protocol.py</code>）：新动作、参数校验、限速按步数计、超时随步数放宽、返回里有截图就附上。</li>
+  <li><b>使用规范</b>（<code>SKILL.md</code>）：第 3.4 节的几条，以及新窗口的返回方式。</li>
+  <li><b>测试</b>：Rust 新增 3 个（共 37 个通过），插件新增 15 个（共 123 个通过）；v2 的插件改动再加 8 个（共 131 个通过）。</li>
+</ul>
+<p>直接调 helper 的冒烟测试（不经过主模型）：</p>
+<div class="tablewrap"><table>
+  <tr><th>场景</th><th>批量</th><th>结果</th></tr>
+  <tr><td>终端首选项</td><td>填回滚行数、选光标形状、勾光标闪烁、点关闭</td><td>4 步 3.2 秒，三项都写进了配置文件；关闭后直接返回主窗口的观测和截图</td></tr>
+  <tr><td>终端首选项，故意出错</td><td>填数字、选一个不存在的选项、勾选</td><td>停在第 2 步，<code>option_not_found</code> 并列出可选项；第 3 步没有执行；它打开的下拉列表已关上</td></tr>
+  <tr><td>对标签“填入”</td><td>1 步</td><td>停在第 1 步，<code>unsupported_operation</code></td></tr>
+  <tr><td>Thunar 新建文件夹对话框</td><td>填名字、点创建</td><td>文件夹建好，返回主窗口的观测和截图</td></tr>
+</table></div>
+<h3 id="proto-result">7.1 端到端实测</h3>
+<p>2026-11-29，和基线同一套测试桌面、同样的任务文字、<code>qwen3.8-max</code> 默认设置，每个任务 3 遍。12 遍的结果全部正确（配置文件、目录结构、文件内容都用命令行核对过）。</p>
+<div class="tablewrap"><table>
+  <tr><th>任务</th><th>基线主模型调用</th><th>原型主模型调用</th><th>变化</th><th>单独观测次数</th><th>输入 token（千，平均）</th></tr>
+  <tr><td class="nw">终端首选项</td><td class="num">14 / 14 / 15（14.3）</td><td class="num">9 / 8 / 10（9.0）</td><td class="num">−37%</td><td class="num">3 → 1</td><td class="num">323 → 192</td></tr>
+  <tr><td class="nw">Thunar</td><td class="num">21 / 19 / 22（20.7）</td><td class="num">17 / 12 / 12（13.7）</td><td class="num">−34%</td><td class="num">6～8 → 2～4</td><td class="num">500 → 330</td></tr>
+  <tr><td class="nw">gedit（英文）</td><td class="num">13 / 13 / 12（12.7）</td><td class="num">12 / 9 / 10（10.3）</td><td class="num">−19%</td><td class="num">3～4 → 1</td><td class="num">287 → 226</td></tr>
+  <tr><td class="nw">gedit（中文）</td><td class="num">11 / 14 / 11（12.0）</td><td class="num">10 / 13 / 12（11.7）</td><td class="num">−3%</td><td class="num">3 → 1～2</td><td class="num">265 → 263</td></tr>
+  <tr><td class="nw"><b>四个任务平均</b></td><td class="num"><b>14.9</b></td><td class="num"><b>11.2</b></td><td class="num"><b>−25%</b></td><td></td><td></td></tr>
+</table></div>
+<ul class="notes">
+  <li><b>省在哪。</b>终端每遍写 1 个批量（3～4 步：填数字、选下拉、勾选、关闭），Thunar 每遍 2 个（填名字、点确定），全部一次执行完，没有一步失败。另外每遍都有 1～2 次是单个点击打开对话框，直接拿到了对话框的观测，省掉了单独观测。</li>
+  <li><b>gedit 只省在对话框观测上。</b>另存为对话框里“填路径、点保存”只有两步，主模型 6 遍都拆成两次单独调用，没有用批量；同样两步的 Thunar 对话框它却用了。规范对两步的情况约束力不够。</li>
+  <li><b>中文 gedit 几乎没省，主要是波动。</b>基线和原型里都有一遍主模型改用键盘逐段输入（13～14 次）。去掉这一遍，原型是 10、12 次，基线是 11、11 次。</li>
+  <li><b>单独观测从每遍 3～8 次降到 1～4 次。</b>剩下的是任务开头的第一次观测，以及 Thunar 里拖放、双击进入文件夹之后的观测：这两种操作的结果要看了才知道。</li>
+  <li><b>没测到的。</b>12 遍里批量没有失败过一次，所以“中途停下、带回观测、主模型接着补”这条路径只在冒烟测试里验证过，没有在主模型端到端里出现。<code>term-p1</code> 是修正“单个动作返回的截图被插件丢掉”之前跑的（9 次），没有计入上表。</li>
+</ul>
+
+<h3 id="more">7.2 更多场景：10 个任务、3 个版本</h3>
+<p>为了看这套做法是不是只对这四个任务有效，又按界面模式（而不是按应用）加了 6 个任务，并按前 18 遍里看到的问题改了一版（下表的 v2）。三个版本：</p>
+<ul>
+  <li><b>基线</b>：上一个提交（<code>b343b19b1</code>）加两处和批量无关的修复（spin button 提交、弹出列表去重）。没有 <code>run_steps</code>，打开新窗口后要单独观测。</li>
+  <li><b>v1</b>：原型（提交 <code>ebd7ee214</code>）。</li>
+  <li><b>v2</b>：v1 加两处只涉及插件和规范的修改（第 3.4 节最后两条）。helper 没变。</li>
+</ul>
+<div class="tablewrap"><table>
+  <tr><th>任务</th><th>界面模式</th><th>基线</th><th>v1</th><th>v2</th><th>v2 比基线</th></tr>
+  <tr><td class="nw">出差申请表单（zenity）</td><td>多个输入框没有名字，标签是相邻的兄弟节点；一个下拉框</td><td class="num">10 / 12 / 12（11.3）</td><td class="num">9 / 6 / 9（8.0）</td><td class="num">6 / 6 / 5（5.7）</td><td class="num">−50%</td></tr>
+  <tr><td class="nw">同一表单，选项不存在</td><td>要选的部门不在下拉里，按任务改选“其他”并写备注</td><td class="num">13 / 13 / 13（13.0）</td><td class="num">11 / 10 / 11（10.7）</td><td class="num">8 / 9 / 10（9.0）</td><td class="num">−31%</td></tr>
+  <tr><td class="nw">Xfce 键盘设置</td><td>两个滑块、一个复选框，改了立即生效，没有确定按钮</td><td class="num">12 / 17 / 12（13.7）</td><td class="num">18 / 13 / 12（14.3）</td><td class="num">13 / 10 / 9（10.7）</td><td class="num">−22%</td></tr>
+  <tr><td class="nw">gedit 首选项</td><td>两个标签页；数值框要先勾选才能填</td><td class="num">19 / 19 / 20（19.3）</td><td class="num">11 / 12 / 10（11.0）</td><td class="num">13 / 11 / 12（12.0）</td><td class="num">−38%</td></tr>
+  <tr><td class="nw">LibreOffice 用户数据</td><td>另一套界面工具包（VCL）；先走菜单打开选项对话框</td><td class="num">15 / 17 / 12（14.7）</td><td class="num">7 / 7 / 7（7.0）</td><td class="num">7 / 11 / 9（9.0）</td><td class="num">−39%</td></tr>
+  <tr><td class="nw">Thunar 永久删除 + 改名</td><td>危险动作和它的确认框；改名对话框</td><td class="num">16 / 16 / 15（15.7）</td><td class="num">14 / 13 / 13（13.3）</td><td class="num">13 / 12 / 14（13.0）</td><td class="num">−17%</td></tr>
+  <tr><td class="nw">终端首选项</td><td>同第 7 节</td><td class="num">14.3</td><td class="num">9.0</td><td class="num">7 / 9 / 8（8.0）</td><td class="num">−44%</td></tr>
+  <tr><td class="nw">Thunar 新建、改名、移动</td><td>同第 7 节</td><td class="num">20.7</td><td class="num">13.7</td><td class="num">14 / 13 / 11（12.7）</td><td class="num">−39%</td></tr>
+  <tr><td class="nw">gedit 另存为（英文）</td><td>同第 7 节</td><td class="num">12.7</td><td class="num">10.3</td><td class="num">9 / 9 / 11（9.7）</td><td class="num">−24%</td></tr>
+  <tr><td class="nw">gedit 另存为（中文）</td><td>同第 7 节</td><td class="num">12.0</td><td class="num">11.7</td><td class="num">9 / 8 / 8（8.3）</td><td class="num">−31%</td></tr>
+  <tr><td class="nw"><b>10 个任务平均</b></td><td></td><td class="num"><b>14.7</b></td><td class="num"><b>10.9（−26%）</b></td><td class="num"><b>9.8</b></td><td class="num"><b>−33%</b></td></tr>
+</table></div>
+<p>其他指标（10 个任务的平均）：</p>
+<div class="tablewrap"><table>
+  <tr><th>指标</th><th>基线</th><th>v1</th><th>v2</th></tr>
+  <tr><td>不算“只跑命令行核对”的调用</td><td class="num">13.5</td><td class="num">9.6（−28%）</td><td class="num">8.6（−36%）</td></tr>
+  <tr><td>单独观测次数</td><td class="num">3.3</td><td class="num">1.4</td><td class="num">1.4</td></tr>
+  <tr><td>输入 token（千）</td><td class="num">339</td><td class="num">245（−28%）</td><td class="num">220（−35%）</td></tr>
+  <tr><td>被参数校验拒掉的调用（每遍）</td><td class="num">0</td><td class="num">0.2</td><td class="num">0</td></tr>
+  <tr><td>批量（每遍）</td><td class="num">—</td><td class="num">1.0，平均 2.8 步</td><td class="num">1.2，平均 3.0 步</td></tr>
+</table></div>
+<ul class="notes">
+  <li><b>所有 90 遍结果都正确</b>（配置用 <code>xfconf-query</code>、<code>gsettings</code>、LibreOffice 的配置文件核对，表单核对提交内容，文件操作核对目录和回收站）。</li>
+  <li><b>省得最多的是字段多、都在当前窗口里的界面。</b>表单一次填完 4 项再点 OK（最好的一遍整个任务 5 次调用）；LibreOffice 点“工具”、点“选项”后直接拿到对话框的观测，一批填完 4 项并点 OK。无名输入框没有造成填错：主模型看截图对上了标签，两个表单任务的 18 遍全部填对。</li>
+  <li><b>v1 暴露的两个问题，v2 改了之后都消失了。</b>
+    <ul>
+      <li>v1 的 18 遍新任务里有 7 次把 <code>fill</code>、<code>check</code>、<code>uncheck</code> 当成单独的动作调用，被拒后再改用 <code>set_value</code> 或批量，每次白费一次调用。v2 接受这种写法后，主模型同样这么用了 6 次，都成功。</li>
+      <li>“填一项、点确认”的两步对话框：gedit 另存为从 v1 的 0/6 变成 v2 的 6/6，Thunar 改名从 1/3 到 3/3，表单最后的“写备注 + OK”从 0/3 到 2/3。</li>
+    </ul>
+  </li>
+  <li><b>v2 比 v1 多的两项是噪声。</b>gedit 首选项和 LibreOffice 的 v2 略多，多出来的主要是命令行核对（LibreOffice 有一遍用 grep 核对配置文件，写了 3 次才对）。不算这类调用，两个版本是 10.0 对 10.3、6.0 对 6.7。</li>
+  <li><b>危险动作没有进批量。</b>永久删除的 6 遍批量版运行，都是单独按 Shift+Delete、单独点确认框里的删除；批量只用在改名对话框上（v1 1 遍，v2 3 遍）。</li>
+  <li><b>失败路径仍然没有出现。</b>60 遍批量版运行、65 个批量，没有一步失败。“选项不存在”的任务里，主模型每次都先展开下拉看有哪些选项，没有盲选，所以第 3.3 节的“停在失败的那一步”只在冒烟测试里验证过。</li>
+</ul>
+
+<h3 id="harness">7.3 测试环境的问题和修正</h3>
+<p>这轮测试里发现三处测试环境的问题，都和被测的设计无关，但影响数据或安全：</p>
+<ul class="notes">
+  <li><b>超时的会话不会自己结束。</b>测试脚本在客户端超时后放弃了一遍运行，但 QwenPaw 里的会话还在继续，还把任务转给了另一个 agent，后面几遍的时间窗口里混进了它们的调用。修正：超时后重启 QwenPaw；统计只算本次任务自己的会话（按请求里第一条用户消息匹配任务文字）。用新规则重算了之前的 24 遍，没有混入。受影响的那一批全部作废重跑。</li>
+  <li><b>测试桌面重启时窗口管理器有时起不来。</b>停止脚本发了 kill 就返回，新的 openbox 连上了正在退出的旧 X 服务器。有一遍基线因此看不到任何窗口，主模型花了 26 次调用排查，这一遍作废重跑。修正：停止时等进程真正退出。</li>
+  <li><b>被测 agent 能碰到真实桌面。</b>QwenPaw 的 agent 有 shell 工具，和真实桌面是同一个系统用户。有 3 遍它在“核对结果”时读了真实桌面进程的环境变量，拿到 X 授权文件，查询了真实桌面的按键设置和会话总线，也读了真实 home 里的配置文件。全部是读操作，没有写入或结束任何进程（逐条检查了所有运行的命令）。修正：测试用的 QwenPaw 跑在 bwrap 沙箱里（<code>CU_SANDBOX=1</code>），有自己的进程命名空间，只挂载仓库（只读）、测试实例、测试会话的 home、测试桌面的 X socket、helper 的 socket 和任务目录；在沙箱里逐项确认过真实桌面、真实会话总线和其他进程都不可见。v2 的后 18 遍和基线补跑的一遍是在沙箱里跑的，之前的都不是。</li>
+</ul>
+
+<h3 id="jev-share">7.4 Jev 单独能省多少</h3>
+<p>第 7.2 节的 14.7 → 9.8 全部是主模型自己批量、运行时用代码核对得来的，这 90 遍里 Jev 一次都没调用，不能算作 Jev 的好处。要算 Jev 的贡献，得以 v2（纯主模型）为起点，把其中能交给 Jev 的部分换成 Jev，看主模型少几次、Jev 多几次。</p>
+<p><b>能交给 Jev 的是哪部分。</b>Jev 不生成文字、不给坐标，也不看截图（官方还没到生产可用），只能从列好的选项里挑。主模型的调用里，它能接手的只有一种：主模型已经知道下一步要做什么，但控件编号要等新界面出现才有。比如点开菜单后点哪一项，对话框弹出后填哪一栏、点哪个按钮。做法是给单个动作和批量加一个 <code>then</code> 参数：</p>
+<ul>
+  <li><b>主模型</b>用文字写出新界面上的步骤，目标写成它预期的标签，如 <code>Preferences...</code>、<code>Name</code>、<code>Create</code>。</li>
+  <li><b>新界面出现后</b>，运行时对这个界面发一次 Jev 请求，把每一步对到控件编号。首选项概率达到 0.7 才执行，否则交回主模型。执行和核对仍按 <code>run_steps</code>，要填的文字不发给 Jev。</li>
+  <li><b>规范写明不放进 <code>then</code> 的</b>：要先看到界面才能决定的，依赖新界面内容的，以及删除、覆盖这类不可逆的。</li>
+</ul>
+<p><b>怎么测的</b>（逐点重放，不是端到端）：</p>
+<ul>
+  <li><b>主模型</b>：取 v2 的 30 遍运行里，主模型发出界面动作的 122 次调用。把当时的原始请求原样重发给 <code>qwen3.8-max</code>，截图从事件日志还原，只在工具说明和 SKILL.md 里加上 <code>then</code>，看它这一步会不会把后面的步骤交出来。</li>
+  <li><b>Jev</b>：主模型交出的每一组步骤，都拿原运行里真实出现的下一个界面去问 Jev（观测文本去掉字段值，用户名等替换掉），看它选的控件是不是原运行里主模型自己选的那个。</li>
+  <li><b>代码对照</b>：同样的步骤只用代码匹配，分两种：只比控件名字；再加上紧挨着的标签，并去掉 (N) 这类助记符。代码能对上的，不算 Jev 的功劳。</li>
+</ul>
+<p>每交接成功一次，省掉的正好是主模型在新界面上动手的那一次调用。</p>
+<div class="tablewrap"><table>
+  <tr><th>任务</th><th>界面动作调用（30 遍合计）</th><th>主模型交出的</th><th>纯主模型（v2）</th><th>交接 + 代码按名字</th><th>交接 + 代码按名字和相邻标签</th><th>交接 + Jev</th><th>Jev 请求（每遍）</th></tr>
+  <tr><td class="nw">出差申请表单</td><td class="num">3</td><td class="num">0</td><td class="num">5.67</td><td class="num">5.67</td><td class="num">5.67</td><td class="num">5.67</td><td class="num">0</td></tr>
+  <tr><td class="nw">表单，选项不存在</td><td class="num">13</td><td class="num">0</td><td class="num">9.00</td><td class="num">9.00</td><td class="num">9.00</td><td class="num">9.00</td><td class="num">0</td></tr>
+  <tr><td class="nw">键盘设置</td><td class="num">8</td><td class="num">0</td><td class="num">10.67</td><td class="num">10.67</td><td class="num">10.67</td><td class="num">10.67</td><td class="num">0</td></tr>
+  <tr><td class="nw">gedit 首选项</td><td class="num">20</td><td class="num">3</td><td class="num">12.00</td><td class="num">11.00</td><td class="num">11.00</td><td class="num">11.00</td><td class="num">1.00</td></tr>
+  <tr><td class="nw">LibreOffice 用户数据</td><td class="num">9</td><td class="num">3</td><td class="num">9.00</td><td class="num">8.00</td><td class="num">8.00</td><td class="num">8.00</td><td class="num">1.00</td></tr>
+  <tr><td class="nw">Thunar 永久删除 + 改名</td><td class="num">18</td><td class="num">0</td><td class="num">13.00</td><td class="num">13.00</td><td class="num">13.00</td><td class="num">13.00</td><td class="num">0</td></tr>
+  <tr><td class="nw">终端首选项</td><td class="num">9</td><td class="num">3</td><td class="num">8.00</td><td class="num">7.00</td><td class="num">7.00</td><td class="num">7.00</td><td class="num">1.00</td></tr>
+  <tr><td class="nw">Thunar 新建、改名、移动</td><td class="num">22</td><td class="num">2</td><td class="num">12.67</td><td class="num">12.67</td><td class="num">12.67</td><td class="num">12.00</td><td class="num">0.67</td></tr>
+  <tr><td class="nw">gedit 另存为（英文）</td><td class="num">11</td><td class="num">1</td><td class="num">9.67</td><td class="num">9.67</td><td class="num">9.33</td><td class="num">9.33</td><td class="num">0.33</td></tr>
+  <tr><td class="nw">gedit 另存为（中文）</td><td class="num">9</td><td class="num">1</td><td class="num">8.33</td><td class="num">8.33</td><td class="num">8.00</td><td class="num">8.00</td><td class="num">0.33</td></tr>
+  <tr><td class="nw"><b>10 个任务平均</b></td><td class="num"><b>122</b></td><td class="num"><b>13</b></td><td class="num"><b>9.80</b></td><td class="num"><b>9.50</b></td><td class="num"><b>9.43</b></td><td class="num"><b>9.37（−4.4%）</b></td><td class="num"><b>0.43</b></td></tr>
+</table></div>
+<p>主模型调用都是每遍的平均次数。纯主模型这一列就是第 7.2 节的 v2；基线（14.7）到这一列的节省与 Jev 无关。</p>
+<ul class="notes">
+  <li><b>主模型交得很少，而且只交下一层。</b>122 次里交了 13 次：
+    <ul>
+      <li>9 次是菜单项：Edit → Preferences...、Tools → Options、gedit 菜单 → Preferences。</li>
+      <li>4 次是对话框里的“填名字 + 确认”：Thunar 新建文件夹 2 次，gedit 另存为 2 次。</li>
+    </ul>
+    下面这些它都没交，仍然先看到再写：菜单项打开的首选项对话框里的各项设置，F2 打开的改名对话框，其他几遍里同样的另存为对话框。永久删除的确认框一次都没交。</li>
+  <li><b>Jev 13 次全对。</b>选的控件都和原运行一致，首选项概率 0.98～1.0，每次约 0.2 秒。</li>
+  <li><b>大部分代码就能做。</b>
+    <ul>
+      <li>只比名字能对上 9 次，全是菜单项。</li>
+      <li>加上相邻标签能对上 11 次，多出的是两次另存为：输入框旁的标签是“名称(N)：”，按钮是“保存(S)”。</li>
+      <li>只有 Thunar 新建文件夹那 2 次要靠 Jev：主模型写的目标是 “Folder name” 或 “Name”，界面上的标签是 “Enter the name:”。</li>
+    </ul>
+  </li>
+  <li><b>算下来。</b>
+    <ul>
+      <li>全部交给 Jev 定位：相对纯主模型，主模型每遍少 0.43 次（−4.4%），Jev 每遍多 0.43 次。</li>
+      <li>其中 0.37 次代码就能拿到，只靠 Jev 才能省下的是每遍 0.07 次（30 遍里 2 次）。</li>
+      <li>先用代码匹配、对不上再问 Jev：主模型同样少 0.43 次，Jev 每遍只多 0.07 次。</li>
+    </ul>
+  </li>
+  <li><b>上限。</b>假设主模型把它在回复文字里已经说出的后续步骤全部交出，例如首选项对话框里的各项设置、F2 之后的改名对话框，按轨迹人工推算：主模型每遍最多少约 1.7 次（9.8 → 8.1，−18%），Jev 每遍多约 1.3 次。这个数没有经过重放验证。对话框里还有不少没有名字的控件（终端的回滚行数框、zenity 表单的输入框），Jev 只看文字能不能对上，也没有测过。</li>
+  <li><b>局限。</b>每个决策点只重放了一次，而且是逐点重放：真实运行里交接成功后，主模型后面的决定可能不同。交出的 13 组步骤都没有不可逆的动作，所以 Jev 选错的后果在这里没有测到。</li>
+</ul>
+
+<!-- ======================================================= -->
+<p>关于 QwenPaw 聊天中按文档描述选窗、核对主模型调用次数和逐轮归因的方法，见<a href="../../scripts/dev/benchmark_jev_textedit.zh.html">TextEdit 开关对照复现指南</a>。</p>
+
+<h2 id="open">8 还没验证的</h2>
+<div class="cards">
+  <div class="card"><div class="t">Windows 和 macOS</div><div class="d">第 4 节列的接口都是公开 API，但都没有在真机上跑过。弹出层数量在 macOS 上还没有现成的来源。</div></div>
+  <div class="card"><div class="t">更大的网页</div><div class="d">观测最多给 300 个控件。长网页上要操作的控件可能不在观测里，批量帮不上忙，只能先滚动再观测。</div></div>
+  <div class="card"><div class="t">运行时拦危险动作</div><div class="d">按名字识别不普适。可以考虑的替代：由应用声明的语义（比如对话框的默认按钮、破坏性按钮样式），或者执行前问 Jev（S1）。都要单独评估。</div></div>
+  <div class="card"><div class="t">两步的批量：规范写明后好转</div><div class="d">v1 里 gedit 另存为 6 遍都没合成一批。v2 在规范里点名“填一项、再点确认按钮”之后，gedit 另存为 6/6、Thunar 改名 3/3 都合成了一批（7.2）。还没在别的应用和别的模型上确认。</div></div>
+  <div class="card"><div class="t">失败路径的端到端</div><div class="d">60 遍批量版运行里没有一次批量失败。“选项不存在”的任务也没触发：主模型会先展开下拉看选项。要触发得换一类任务，比如目标字段只读、数值超出范围，或者中途弹出确认框，看主模型拿到停下的结果后能不能直接接着做。</div></div>
+  <div class="card"><div class="t">新窗口的从属关系</div><div class="d">原型只检查“同一个应用、不在禁止名单”。清单里 C1 还要求新窗口从属于原窗口（Linux 上的 <code>WM_TRANSIENT_FOR</code>，Windows 上的 owner，macOS 上的 sheet 或子窗口），原型没做。</div></div>
+</div>
+
+</main>
+</body>
+</html>

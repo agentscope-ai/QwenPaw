@@ -11,6 +11,7 @@ import json
 import logging
 from collections import deque
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from ...config.config import DoomLoopStageConfig
@@ -29,6 +30,7 @@ class _ToolCallRecord:
 
     tool_name: str
     args_hash: str
+    view: str | None = None
 
 
 @dataclass
@@ -92,6 +94,7 @@ class DoomLoopGate(LoopGate):
         self,
         tool_name: str,
         args_hash: str,
+        view: str | None = None,
     ) -> None:
         """Record a completed tool call."""
         state = self._ensure_state()
@@ -99,6 +102,7 @@ class DoomLoopGate(LoopGate):
             _ToolCallRecord(
                 tool_name=tool_name,
                 args_hash=args_hash,
+                view=view,
             ),
         )
         state.history_dirty = True
@@ -212,19 +216,30 @@ class DoomLoopGate(LoopGate):
         # message id and a per-message block count therefore cannot tell
         # which calls were already recorded. Tool call blocks carry a
         # unique id, so record every id not seen yet in this turn.
+        last_view = None
         for block in content:
-            btype = (
-                block.get("type")
+            get = (
+                block.get
                 if isinstance(block, dict)
-                else getattr(block, "type", None)
+                else partial(getattr, block)
             )
+            btype = get("type", None)
+            if btype == "tool_result":
+                if get("name", None) == "computer_use":
+                    view = (get("metadata", None) or {}).get(
+                        "computer_use_view"
+                    )
+                    # An error or a switch to a different application can
+                    # invalidate the previous observation.
+                    last_view = None
+                    if isinstance(view, dict) and isinstance(
+                        view.get("signature"), str
+                    ):
+                        last_view = view
+                continue
             if btype not in ("tool_call", "tool_use"):
                 continue
-            call_id = (
-                block.get("id")
-                if isinstance(block, dict)
-                else getattr(block, "id", None)
-            )
+            call_id = get("id", None)
             if not isinstance(call_id, str) or not call_id:
                 # Dict-shaped blocks may omit the id; fall back to the
                 # block object so re-checking a snapshot stays a no-op.
@@ -232,18 +247,32 @@ class DoomLoopGate(LoopGate):
             if call_id in state.recorded_tool_call_ids:
                 continue
             state.recorded_tool_call_ids.add(call_id)
-            name = (
-                block.get("name", "")
-                if isinstance(block, dict)
-                else getattr(block, "name", "")
-            )
-            raw_input = (
-                block.get("input", "")
-                if isinstance(block, dict)
-                else getattr(block, "input", "")
-            )
+            name = get("name", "")
+            raw_input = get("input", "")
             args_hash = self._hash_args(raw_input)
-            self.record(name, args_hash)
+            view = None
+            if name == "computer_use" and last_view:
+                args = raw_input
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        args = None
+                if isinstance(args, dict) and args.get("action") not in (
+                    "list_apps",
+                    "list_windows",
+                    "launch_app",
+                    "observe_window",
+                    "wait",
+                    "stop",
+                ):
+                    # Input defaults to the tool's last observed window.
+                    target = args.get("window_id")
+                    if not target or str(target) == str(
+                        last_view.get("window_id")
+                    ):
+                        view = last_view["signature"]
+            self.record(name, args_hash, view)
 
     @staticmethod
     def _hash_args(raw_input: Any) -> str:
@@ -276,6 +305,11 @@ class DoomLoopGate(LoopGate):
         similarity = self._compute_similarity(window)
 
         if similarity >= self._threshold:
+            # A previously visited view can still have new work. Repeating
+            # an action on the same view also catches short navigation cycles.
+            current = window[-1]
+            if current.view and current not in list(state.history)[:-1]:
+                return False
             logger.warning(
                 "Doom loop: sim=%.2f thr=%.2f",
                 similarity,
