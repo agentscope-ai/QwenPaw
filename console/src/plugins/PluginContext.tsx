@@ -16,9 +16,7 @@ import {
   routeRegistry,
   subscribe as registrySubscribe,
 } from "./registry/store";
-
-const STARTUP_RETRY_MS = 3_000;
-const STARTUP_TIMEOUT_MS = 5 * 60_000;
+import { STARTUP_RETRY_MS, STARTUP_TIMEOUT_MS } from "./startupTiming";
 
 /** Derive the legacy PluginRouteDeclaration[] shape from routeRegistry. */
 function derivePluginRoutes(): PluginRouteDeclaration[] {
