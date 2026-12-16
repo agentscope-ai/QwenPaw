@@ -20,12 +20,15 @@ import {
 import {
   activeUserAtScrollPosition,
   getNavigationUsers,
-  mergeNavigationUsers,
+  navigationDirectory,
+  type NavigationUser,
 } from "./userMessageNavigation";
 import { useUserMessageIndex } from "./useUserMessageIndex";
 import { revealCachedMessage } from "./MeasuredMessageWindow";
 import { useSteerStore } from "../../stores/steerStore";
 import styles from "./HistoryMessageWindow.module.less";
+
+const emptyIndex: HistoryUserMessage[] = [];
 
 export function ChatUserMessageNavigation({
   sessionId,
@@ -41,7 +44,7 @@ export function ChatUserMessageNavigation({
   const usersKey = useContextSelector(ChatAnywhereMessagesContext, (value) =>
     JSON.stringify(getNavigationUsers(value.messages, receipts)),
   );
-  const visible = useMemo<HistoryUserMessage[]>(
+  const visible = useMemo<NavigationUser[]>(
     () => JSON.parse(usersKey),
     [usersKey],
   );
@@ -67,46 +70,18 @@ export function ChatUserMessageNavigation({
   const persisted =
     directory && directory.sessionId === sessionId
       ? directory.items
-      : currentWindow?.userMessages ?? [];
+      : currentWindow?.userMessages ?? emptyIndex;
   const historyUsers = useMemo(
     () => getNavigationUsers(currentWindow?.turnRows.flat() ?? [], receipts),
     [currentWindow?.turnRows, receipts],
   );
-  // Keep DOM IDs resolvable after deduplication retains the server entry.
-  const clientIds = useMemo(
-    () =>
-      new Map(
-        [...historyUsers, ...visible].map((item) => [
-          item.messageId,
-          item.clientMessageId ?? item.messageId,
-        ]),
-      ),
-    [historyUsers, visible],
+  const model = useMemo(
+    () => navigationDirectory(persisted, historyUsers, visible),
+    [persisted, historyUsers, visible],
   );
-  const matchesMessage = useCallback(
-    (item: HistoryUserMessage, id: string) =>
-      item.messageId === id ||
-      Boolean(
-        item.clientMessageId &&
-          item.clientMessageId === (clientIds.get(id) ?? id),
-      ),
-    [clientIds],
-  );
-  const merged = mergeNavigationUsers(
-    mergeNavigationUsers(persisted, historyUsers),
-    visible,
-  );
-  const newest = persisted[persisted.length - 1]?.createdAt;
-  const liveExtra = mergeNavigationUsers(persisted, visible)
-    .slice(persisted.length)
-    .filter(
-      (item) => !newest || !item.createdAt || item.createdAt >= newest,
-    ).length;
-  const items = [...merged].sort((a, b) =>
-    a.createdAt && b.createdAt ? a.createdAt.localeCompare(b.createdAt) : 0,
-  );
+  const { items, matchesMessage } = model;
   const total = directory
-    ? Math.max(directory.total + liveExtra, items.length)
+    ? Math.max(directory.total + model.extraCount, items.length)
     : items.length;
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -288,74 +263,52 @@ export function ChatUserMessageNavigation({
     };
   }, [host, onCancel, currentWindow, getScroll, usersKey, matchesMessage]);
 
-  const select = (item: HistoryUserMessage) => {
+  const select = (item: NavigationUser) => {
     navigationIntent.current += 1;
     onCancel();
     pending.current = undefined;
     setOpen(false);
     if (locate(item)) return;
     pending.current = item;
-    if (!item.anchor) {
-      currentWindow?.onReturnToLatest?.();
-      return;
-    }
     const scroll = getScroll();
     if (
       scroll &&
-      revealCachedMessage(scroll, item.messageId, () => {
+      revealCachedMessage(scroll, item.responseId ?? item.messageId, () => {
         if (pending.current === item && locate(item))
           pending.current = undefined;
       })
     )
       return;
+    if (!item.anchor) {
+      currentWindow?.onReturnToLatest?.();
+      return;
+    }
     // A later turn may span many pages. Locate this turn first and let
     // viewport loading fetch its successors incrementally.
     onNavigate(item);
   };
-  const found = items.findIndex(
-    (item) => active !== undefined && matchesMessage(item, active),
-  );
-  // An unindexed tail must not disable navigation into known history.
-  const index = active ? (found < 0 ? items.length : found) : items.length - 1;
+  const index = model.indexOf(active);
   const navigateAdjacent = async (direction: -1 | 1) => {
-    const adjacent = items[index + direction];
-    const target = items[index];
-    let entries = persisted;
-    let position = target
-      ? entries.findIndex((item) => matchesMessage(item, target.messageId))
-      : -1;
-    // Only the loaded index is contiguous. A live tail newer than its last
-    // entry cannot fall into the missing older pages.
-    const liveTail =
-      target && newest && Date.parse(target.createdAt) > Date.parse(newest);
-    const needsOlder =
-      directory?.before &&
-      target &&
-      !liveTail &&
-      (position < 0 || (direction === -1 && position === 0));
-    if (adjacent && !needsOlder) {
-      select(adjacent);
-      return;
-    }
-    if (!target) return;
     const intent = ++navigationIntent.current;
     let before = directory?.before;
-    while (before && (position < 0 || (direction === -1 && position === 0))) {
+    let entry = model.adjacent(index, direction, Boolean(before));
+    while (entry === "loadOlder") {
       const older = await loadOlder();
       if (
         !older ||
+        older.before === before ||
         sessionRef.current !== sessionId ||
         intent !== navigationIntent.current
       )
         return;
-      entries = older.items;
-      position = entries.findIndex((item) =>
-        matchesMessage(item, target.messageId),
-      );
-      if (older.before === before) return;
       before = older.before;
+      const updated = navigationDirectory(older.items, historyUsers, visible);
+      entry = updated.adjacent(
+        updated.indexOf(active),
+        direction,
+        Boolean(before),
+      );
     }
-    const entry = position >= 0 ? entries[position + direction] : undefined;
     if (entry) select(entry);
   };
   return (

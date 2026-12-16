@@ -23,11 +23,17 @@ export function activeUserAtScrollPosition(
   );
 }
 
+export type NavigationUser = HistoryUserMessage & {
+  responseId?: string;
+  after?: string;
+  receiptOnly?: boolean;
+};
+
 export function getNavigationUsers(
   messages: IAgentScopeRuntimeWebUIMessage[],
   receiptsByScope: Record<string, SteerReceipt[]> = {},
-): HistoryUserMessage[] {
-  return messages.flatMap((item): HistoryUserMessage[] => {
+): NavigationUser[] {
+  return messages.flatMap((item, cardIndex): NavigationUser[] => {
     if (item.role !== "user") {
       const response = item.cards?.find(
         (card) => card.code === "AgentScopeRuntimeResponseCard",
@@ -47,11 +53,18 @@ export function getNavigationUsers(
         metadata,
         output,
       );
+      const request = messages[cardIndex - 1];
+      const initial =
+        metadata?.initial_user_message_id ??
+        (request?.role === "user" ? request.id : undefined);
       return projectTurnTimeline(output, receipts, turnId)
         .filter((row) => row.kind === "user" && row.content?.length)
-        .map((row) => ({
+        .map((row, index, users) => ({
           messageId: row.messageId || row.key,
           clientMessageId: row.key,
+          responseId: item.id,
+          after: users[index - 1]?.messageId ?? initial,
+          receiptOnly: !row.messages.length && row.status !== "syncing",
           preview: ((row.content || []) as SteerContent)
             .map((c) => c.text || c.file_name || c.filename || "")
             .join(" ")
@@ -119,4 +132,88 @@ export function mergeNavigationUsers(
     if (item.clientMessageId) identities.add(item.clientMessageId);
   }
   return result;
+}
+
+// Keep the server's turn/ordinal order. Only place rows absent from the index.
+export function navigationDirectory(
+  persisted: HistoryUserMessage[],
+  history: NavigationUser[],
+  visible: NavigationUser[],
+) {
+  const local = [...history, ...visible];
+  const clientIds = new Map(
+    local.map((item) => [
+      item.messageId,
+      item.clientMessageId ?? item.messageId,
+    ]),
+  );
+  const matchesMessage = (item: HistoryUserMessage, id: string) =>
+    item.messageId === id ||
+    Boolean(
+      item.clientMessageId &&
+        item.clientMessageId === (clientIds.get(id) ?? id),
+    );
+
+  const extras: NavigationUser[] = mergeNavigationUsers(persisted, local).slice(
+    persisted.length,
+  );
+  const items: NavigationUser[] = [...persisted];
+  const live = new Set(
+    visible.flatMap((item) =>
+      [item.messageId, item.clientMessageId].filter(Boolean),
+    ),
+  );
+  const newest = Date.parse(persisted[persisted.length - 1]?.createdAt ?? "");
+  let extraCount = 0;
+  for (const item of extras) {
+    const time = Date.parse(item.createdAt);
+    const after = item.after;
+    const previous = after
+      ? items.findIndex((other) => matchesMessage(other, after))
+      : -1;
+    // Prefer the projected turn order. A response-only fragment may have
+    // no predecessor, in which case compare instants, not ISO strings.
+    const isLive = live.has(item.messageId) || live.has(item.clientMessageId);
+    let position = items.length;
+    if (previous >= 0) position = previous + 1;
+    else if (!isLive && !item.receiptOnly) {
+      // Missing indexed history belongs before the loaded suffix.
+      position = persisted.length ? items.indexOf(persisted[0]) : items.length;
+    } else if (Number.isFinite(time)) {
+      const later = items.findIndex(
+        (other) => Date.parse(other.createdAt) > time,
+      );
+      if (later >= 0) position = later;
+    }
+    items.splice(position, 0, item);
+    if (
+      item.receiptOnly ||
+      (isLive &&
+        (!Number.isFinite(newest) || !Number.isFinite(time) || time >= newest))
+    )
+      extraCount++;
+  }
+  const first = persisted.length ? items.indexOf(persisted[0]) : items.length;
+  const indexOf = (id?: string) => {
+    if (!id) return items.length - 1;
+    const index = items.findIndex((item) => matchesMessage(item, id));
+    // An unindexed tail can still move back into known history.
+    return index < 0 ? items.length : index;
+  };
+  const adjacent = (
+    index: number,
+    direction: -1 | 1,
+    hasOlder: boolean,
+  ): HistoryUserMessage | "loadOlder" | undefined => {
+    // A failed receipt has no server row. Fetch only if the requested step
+    // reaches beyond the contiguous part of the loaded directory.
+    if (
+      hasOlder &&
+      index < items.length &&
+      Math.min(index, index + direction) < first
+    )
+      return "loadOlder";
+    return items[index + direction];
+  };
+  return { items, extraCount, matchesMessage, indexOf, adjacent };
 }

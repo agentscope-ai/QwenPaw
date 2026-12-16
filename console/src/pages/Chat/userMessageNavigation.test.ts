@@ -4,6 +4,7 @@ import {
   activeUserAtScrollPosition,
   getNavigationUsers,
   mergeNavigationUsers,
+  navigationDirectory,
 } from "./userMessageNavigation";
 
 const entry = (messageId: string, clientMessageId?: string) => ({
@@ -162,6 +163,21 @@ it("uses the bubble projection for submitting, accepted and applied steers", () 
   };
   const acceptedUsers = getNavigationUsers(messages, { scope: [accepted] });
   expect(acceptedUsers[0].messageId).toBe("server");
+  const latest = navigationDirectory(
+    [entry("u-50"), entry("u-99")],
+    getNavigationUsers(messages, { scope: [accepted] }),
+    acceptedUsers,
+  );
+  expect(latest.items.map((item) => item.messageId)).toEqual([
+    "u-50",
+    "u-99",
+    "server",
+  ]);
+  expect(latest.adjacent(latest.indexOf("server"), -1, true)).toEqual(
+    entry("u-99"),
+  );
+  expect(latest.adjacent(latest.indexOf("server"), 1, true)).toBeUndefined();
+  expect(latest.extraCount).toBe(1);
   expect(mergeNavigationUsers(acceptedUsers, pending)).toEqual(acceptedUsers);
   response.output = [
     {
@@ -179,7 +195,7 @@ it("uses the bubble projection for submitting, accepted and applied steers", () 
     getNavigationUsers(messages, {
       scope: [{ ...accepted, revision: 2, status: "applied" }],
     }),
-  ).toEqual(acceptedUsers);
+  ).toEqual([{ ...acceptedUsers[0], receiptOnly: false }]);
 });
 
 it("keeps receipts scoped to the response turn and owning history fragment", () => {
@@ -227,4 +243,46 @@ it("keeps receipts scoped to the response turn and owning history fragment", () 
   expect(
     getNavigationUsers(messages, receipts).map((r) => r.messageId),
   ).toEqual(["s"]);
+});
+
+it("steps both ways through consecutive failed receipts in turn order without dates", () => {
+  const a = entry("a"),
+    b = entry("b");
+  const f = { ...entry("failed"), receiptOnly: true, after: "a" };
+  const g = { ...entry("retry"), receiptOnly: true, after: "failed" };
+  const model = navigationDirectory([a, b], [a, f, g, b], [f, g]);
+  expect(model.extraCount).toBe(2);
+  for (const [left, right] of [
+    [a, f],
+    [f, g],
+    [g, b],
+  ]) {
+    expect(model.adjacent(model.indexOf(left.messageId), 1, true)).toBe(right);
+    expect(model.adjacent(model.indexOf(right.messageId), -1, true)).toBe(left);
+  }
+  expect(model.adjacent(0, -1, true)).toBe("loadOlder");
+  expect(model.adjacent(0, -1, false)).toBeUndefined();
+  expect(model.adjacent(3, 1, true)).toBeUndefined();
+});
+
+it("keeps undated history outside the loaded suffix in both directions", () => {
+  const model = navigationDirectory(
+    [entry("50"), entry("51")],
+    [entry("1")],
+    [],
+  );
+  expect(model.adjacent(model.indexOf("1"), 1, true)).toBe("loadOlder");
+  expect(model.adjacent(model.indexOf("50"), -1, true)).toBe("loadOlder");
+});
+
+it("preserves server order and compares receipt times across UTC offsets", () => {
+  const a = { ...entry("a"), createdAt: "2026-12-16T09:00:00+08:00" };
+  const b = { ...entry("b"), createdAt: "2026-12-16T02:00:00Z" };
+  const f = {
+    ...entry("f"),
+    createdAt: "2026-12-16T01:30:00.500Z",
+    receiptOnly: true,
+  };
+  expect(navigationDirectory([a, b], [f], []).items).toEqual([a, f, b]);
+  expect(navigationDirectory([b, a], [], []).items).toEqual([b, a]);
 });
