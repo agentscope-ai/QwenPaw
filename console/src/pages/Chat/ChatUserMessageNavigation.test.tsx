@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
 
 const state = vi.hoisted(() => ({
@@ -922,21 +922,58 @@ it.each(["order", "reveal"])(
       onReturnToLatest,
     });
     const cards = turnRows.flat();
+    const rowHeight = 240;
+    const viewport = 600;
+    const height = cards.length * rowHeight;
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+    });
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        // Rows and their nested user bubbles move with the same scroll offset.
+        const row = this.closest<HTMLElement>("[data-window-row]");
+        if (!row) return new DOMRect(0, 0, 600, viewport);
+        const index = cards.findIndex(
+          (card) => card.id === row.dataset.windowRow,
+        );
+        const scroll = row.closest<HTMLElement>(
+          "[data-history-message-window]",
+        )!;
+        return new DOMRect(
+          0,
+          index * rowHeight - scroll.scrollTop,
+          600,
+          rowHeight,
+        );
+      });
+    onTestFinished(() => {
+      rect.mockRestore();
+      vi.useRealTimers();
+    });
     render(
       <div className="qwenpaw-chat-anywhere-layout-right">
         <div
           data-history-message-window="true"
           ref={(scroll) => {
             if (!scroll) return;
-            scroll.scrollTop = 9000;
+            Object.defineProperties(scroll, {
+              scrollHeight: { value: height },
+              clientHeight: { value: viewport },
+            });
+            scroll.scrollTop = height - viewport;
             const list = scroll.querySelector<HTMLElement>(
               "[data-measured-message-window]",
             )!;
             list.getBoundingClientRect = () =>
-              new DOMRect(0, -scroll.scrollTop, 600, 9600);
+              new DOMRect(0, -scroll.scrollTop, 600, height);
           }}
         >
-          <MeasuredMessageWindow ids={cards.map((card) => card.id)} initialEnd>
+          <MeasuredMessageWindow
+            ids={cards.map((card) => card.id)}
+            estimate={rowHeight}
+            initialEnd
+          >
             {(i) => (
               <div>
                 {cards[i].role === "user" ? (
@@ -962,22 +999,35 @@ it.each(["order", "reveal"])(
       );
       return;
     }
+    const scroll = document.querySelector<HTMLElement>(
+      "[data-history-message-window]",
+    )!;
+    const checkPosition = async (id: string, index: number) => {
+      // jsdom does not dispatch scroll when locate writes scrollTop.
+      fireEvent.scroll(scroll);
+      await act(async () => {
+        await vi.runAllTimersAsync();
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      const target = document.getElementById(id);
+      expect(target).toBeInTheDocument();
+      expect(target!.getBoundingClientRect().top).toBe(24);
+      expect(scroll.scrollTop).toBe(index * rowHeight - 24);
+      expect(screen.getByTestId("active-user").textContent).toBe(id);
+    };
     expect(document.getElementById("failed")).toBeNull();
     fireEvent.click(button);
-    expect(document.getElementById("failed")).toBeInTheDocument();
-    await waitFor(() =>
-      expect(screen.getByTestId("active-user")).toHaveTextContent(/^failed$/),
-    );
-    for (const [direction, id] of [
-      ["Previous", "u-1"],
-      ["Next", "failed"],
-      ["Next", "u-2"],
-      ["Previous", "failed"],
-    ]) {
+    await checkPosition("failed", 3);
+    for (const [direction, id, index] of [
+      ["Previous", "u-1", 2],
+      ["Next", "failed", 3],
+      ["Next", "u-2", 4],
+      ["Previous", "failed", 3],
+    ] as const) {
       fireEvent.click(
         screen.getByRole("button", { name: direction + " user message" }),
       );
-      expect(screen.getByTestId("active-user").textContent).toBe(id);
+      await checkPosition(id, index);
     }
     expect(onReturnToLatest).not.toHaveBeenCalled();
   },
