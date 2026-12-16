@@ -1489,6 +1489,13 @@ def test_fixed_port_can_be_reused_after_server_closes_connection() -> None:
 
 def test_fixed_port_rejects_a_wildcard_bind() -> None:
     with socket.socket() as reserved:
+        if os.name == "nt":
+            # Windows permits a loopback bind over a non-exclusive wildcard.
+            reserved.setsockopt(
+                socket.SOL_SOCKET,
+                socket.SO_EXCLUSIVEADDRUSE,
+                1,
+            )
         reserved.bind(("0.0.0.0", 0))
         port = reserved.getsockname()[1]
         assert not LlamaCppBackend._is_port_available(port)

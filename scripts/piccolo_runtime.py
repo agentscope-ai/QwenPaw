@@ -124,6 +124,7 @@ def install_cuda(version, directory):
     components = [
         "cuda_cudart",
         "cuda_nvcc",
+        "cuda_nvml_dev",
         "cuda_nvrtc",
         "libcublas",
         "cuda_cccl",

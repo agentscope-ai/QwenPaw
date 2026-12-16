@@ -314,7 +314,7 @@
  endif()
 +
 +if (LLAMA_BUILD_SERVER)
-+    llama_build(test-piccolo-layout.cpp LINK server-context)
++    llama_build(test-piccolo-layout.cpp LINK server-context cpp-httplib)
 +endif()
 --- /dev/null
 +++ b/tests/test-piccolo-layout.cpp
