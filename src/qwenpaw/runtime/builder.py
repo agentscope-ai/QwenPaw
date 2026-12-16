@@ -489,6 +489,7 @@ class AgentBuilder:
         ) = await self._collect_driver_tools_and_prompts(
             ctx,
             request_context,
+            governor,
         )
         extra_tools.extend(driver_tools)
         if not hasattr(ctx, "extras") or ctx.extras is None:
@@ -1054,6 +1055,7 @@ class AgentBuilder:
     async def _collect_driver_tools_and_prompts(
         ctx: Any,
         request_context: dict[str, Any],
+        governor: Any = None,
     ) -> tuple[list[Any], list[str]]:
         """Build request-time Driver tools and prompt hints.
 
@@ -1071,6 +1073,8 @@ class AgentBuilder:
         return await build_driver_agent_tools(
             driver_manager,
             request_context,
+            governor=governor,
+            require_governor=True,
         )
 
     @staticmethod
