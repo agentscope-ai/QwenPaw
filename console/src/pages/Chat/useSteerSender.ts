@@ -43,6 +43,19 @@ function pendingInput(
   }
 }
 
+const NO_ACTIVE_TURN = "no_active_turn";
+
+// The chat reports "running" before the turn can be steered (agent build and
+// context preparation), so present reason codes instead of raw identifiers.
+function unavailableMessage(reason?: string) {
+  if (reason === NO_ACTIVE_TURN) return i18n.t("chat.steer.notReady");
+  return i18n.t("chat.steer.unavailable", {
+    reason: reason
+      ? i18n.t(`chat.steer.reason.${reason}`, { defaultValue: reason })
+      : i18n.t("chat.steer.statusUnknown"),
+  });
+}
+
 export function useSteerSender(
   chatId: string | undefined,
   agentId: string,
@@ -247,11 +260,7 @@ export function useSteerSender(
         }
       }
       if (!previous && (!status.can_steer || !status.turn_id)) {
-        throw new Error(
-          i18n.t("chat.steer.unavailable", {
-            reason: status.reason || i18n.t("chat.steer.statusUnknown"),
-          }),
-        );
+        throw new Error(unavailableMessage(status.reason));
       }
       const receipt: SteerReceipt = previous?.receipt || {
         turn_id: status.turn_id!,
@@ -293,6 +302,12 @@ export function useSteerSender(
           },
         ]);
         if (rejected) pendingInput(visit, null);
+        if (
+          rejected &&
+          error.status === 409 &&
+          error.message === NO_ACTIVE_TURN
+        )
+          throw new Error(unavailableMessage(NO_ACTIVE_TURN));
         throw error;
       }
       if (currentVisit.current === visit && mounted.current)
