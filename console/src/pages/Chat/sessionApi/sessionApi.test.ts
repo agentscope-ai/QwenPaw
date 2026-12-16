@@ -51,6 +51,10 @@ function createdChat(id: string): ChatSpec {
   };
 }
 
+function chatHistory(id: string, status: "idle" | "running"): ChatHistory {
+  return { ...createdChat(id), status, messages: [] };
+}
+
 describe("running session discovery", () => {
   beforeEach(() => {
     sessionApi.resetForTests();
@@ -151,10 +155,7 @@ describe("createSession owner-epoch singleflight", () => {
     const live = { usage: { total_tokens: 125 }, context_usage: null };
     useTurnUsageStore.getState().setSnapshotForTurn(live, turn);
     sessionApi.setVisibleSession("one");
-    vi.spyOn(api, "getChat").mockResolvedValue({
-      messages: [],
-      status: "idle",
-    } as ChatHistory);
+    vi.spyOn(api, "getChat").mockResolvedValue(chatHistory("one", "idle"));
     await sessionApi.getSession("one");
     expect(useTurnUsageStore.getState().activeTurn).toEqual(turn);
     expect(useTurnUsageStore.getState().snapshot).toEqual(live);
@@ -477,7 +478,7 @@ describe("bound session history owner epochs", () => {
 
     sessionApi.setActiveAgent("B");
     sessionApi.setActiveAgent("A");
-    history.mockResolvedValue({ messages: [], status: "running" });
+    history.mockResolvedValue(chatHistory(chatId, "running"));
     const currentObserver = vi.fn();
     const currentAdapter = createSdkSessionAdapter(
       sessionApi.bindToOwner(),
@@ -488,7 +489,7 @@ describe("bound session history owner epochs", () => {
     expect(currentAdapter.isReady(chatId)).toBe(true);
     expect(currentObserver).toHaveBeenCalledExactlyOnceWith(chatId, current);
 
-    pending.resolve({ messages: [], status: "idle" });
+    pending.resolve(chatHistory(chatId, "idle"));
     const [staleBound, staleDirect] = await Promise.all([
       boundResult,
       directResult,
@@ -508,10 +509,7 @@ describe("bound session history owner epochs", () => {
 
   it("still delivers current-owner idle history to the observer", async () => {
     const chatId = "22222222-2222-4222-8222-222222222222";
-    vi.spyOn(api, "getChat").mockResolvedValue({
-      messages: [],
-      status: "idle",
-    });
+    vi.spyOn(api, "getChat").mockResolvedValue(chatHistory(chatId, "idle"));
     const observer = vi.fn();
     const adapter = createSdkSessionAdapter(sessionApi.bindToOwner(), observer);
     const session = await adapter.api.getSession(chatId);
@@ -1337,6 +1335,24 @@ describe("parseTimestamp / parseFinishedAt", () => {
     );
   });
 
+  it("uses persisted envelope times when runtime metadata is nested", () => {
+    const created = "2026-09-24T16:34:47+08:00";
+    const finished = "2026-09-24T16:38:35+08:00";
+    const m = msg({
+      metadata: {
+        timestamp: created,
+        finished_at: finished,
+        metadata: { timeline_group_id: "voice-turn" },
+      },
+    });
+    expect(T.parseTimestamp(m as never)).toBe(
+      Math.floor(new Date(created).getTime() / 1000),
+    );
+    expect(T.parseFinishedAt(m as never)).toBe(
+      Math.floor(new Date(finished).getTime() / 1000),
+    );
+  });
+
   it("returns 0 for missing metadata", () => {
     expect(T.parseTimestamp(msg() as never)).toBe(0);
     expect(T.parseFinishedAt(msg() as never)).toBe(0);
@@ -1780,29 +1796,29 @@ describe("visible session usage ownership", () => {
   });
   it("does not project a late history response over the selected session", async () => {
     const { useTurnUsageStore } = await import("../turnUsageStore");
-    const history = (tokens: number): ChatHistory =>
-      ({
-        messages: [
-          {
-            role: "assistant",
-            content: [{ type: "text", text: "done" }],
-            metadata: {
-              qwenpaw_turn_usage: {
-                usage: { total_tokens: tokens },
-                context_usage: {
-                  estimated_tokens: tokens,
-                  max_input_length: 100000,
-                  context_usage_ratio: tokens / 1000,
-                },
+    const history = (id: string, tokens: number): ChatHistory => ({
+      ...chatHistory(id, "idle"),
+      messages: [
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "done" }],
+          metadata: {
+            qwenpaw_turn_usage: {
+              usage: { total_tokens: tokens },
+              context_usage: {
+                estimated_tokens: tokens,
+                max_input_length: 100000,
+                context_usage_ratio: tokens / 1000,
               },
             },
           },
-        ],
-        status: "idle",
-      }) as ChatHistory;
+        },
+      ],
+      status: "idle",
+    });
     const slow = deferred<ChatHistory>();
     vi.spyOn(api, "getChat").mockImplementation((id) =>
-      id === "one" ? slow.promise : Promise.resolve(history(200)),
+      id === "one" ? slow.promise : Promise.resolve(history(id, 200)),
     );
     sessionApi.setVisibleSession("one");
     const first = sessionApi.getSession("one");
@@ -1811,7 +1827,7 @@ describe("visible session usage ownership", () => {
     expect(
       useTurnUsageStore.getState().snapshot?.context_usage?.estimated_tokens,
     ).toBe(200);
-    slow.resolve(history(100));
+    slow.resolve(history("one", 100));
     await first;
     expect(
       useTurnUsageStore.getState().snapshot?.context_usage?.estimated_tokens,
@@ -1822,6 +1838,7 @@ describe("visible session usage ownership", () => {
   it("restores usage when selection hits the preload result cache", async () => {
     const { useTurnUsageStore } = await import("../turnUsageStore");
     vi.spyOn(api, "getChat").mockResolvedValue({
+      ...chatHistory("cached", "idle"),
       messages: [
         {
           role: "assistant",
@@ -1838,7 +1855,7 @@ describe("visible session usage ownership", () => {
         },
       ],
       status: "idle",
-    } as ChatHistory);
+    });
     sessionApi.setVisibleSession(null);
     await sessionApi.preloadSession("cached");
     expect(useTurnUsageStore.getState().snapshot).toBeNull();

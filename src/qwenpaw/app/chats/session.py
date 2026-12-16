@@ -7,9 +7,9 @@ Windows filenames cannot contain: \\ / : * ? " < > |
 
 import asyncio
 import json
+import logging
 import os
 import re
-import logging
 import shutil
 import sqlite3
 from contextlib import closing
@@ -17,7 +17,8 @@ from copy import deepcopy
 
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Sequence, Union
+from typing import TYPE_CHECKING, Any, Sequence, TypeVar, Union
+from collections.abc import Callable
 
 from agentscope.message import Msg
 
@@ -41,6 +42,7 @@ from .provider_migration import (
 from .utils import agentscope_msg_to_message
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 if TYPE_CHECKING:
     from .transcript_catalog import TranscriptCatalog
@@ -150,6 +152,23 @@ def _read_session_json(path: str, *, strict: bool = False) -> dict:
             raise ValueError("legacy session snapshot must be an object")
         return state
     return _safe_json_loads(content, path)
+
+
+async def _mutate_session_file(
+    path: str,
+    mutator: Callable[[dict[str, Any]], _T],
+) -> _T:
+    """Read, mutate and atomically replace one session file under its lock."""
+    async with get_path_lock(path):
+        try:
+            states = await run_sync_io(_read_session_json, path)
+        except FileNotFoundError:
+            states = {}
+        result = mutator(states)
+        await write_json_atomic_async(
+            path, states, indent=None, retry_windows_replace=True
+        )
+    return result
 
 
 def migrate_legacy_weixin_session_files(save_dir: str) -> None:
@@ -337,7 +356,7 @@ class SafeJSONSession:
         channel: str = "",
         **state_modules_mapping,
     ) -> None:
-        """Save state modules to a JSON file using async I/O."""
+        """Atomically save named state modules without replacing siblings."""
         state_dicts = {
             name: state_module.state_dict()
             for name, state_module in state_modules_mapping.items()
@@ -348,12 +367,10 @@ class SafeJSONSession:
             user_id,
             channel,
         )
-        async with get_path_lock(session_save_path):
-            await write_json_atomic_async(
-                session_save_path,
-                state_dicts,
-                indent=None,
-            )
+        await _mutate_session_file(
+            session_save_path,
+            lambda states: states.update(state_dicts),
+        )
 
         logger.info(
             "Saved session state to %s successfully.",
@@ -376,10 +393,11 @@ class SafeJSONSession:
             channel,
         )
         try:
-            states = await run_sync_io(
-                _read_session_json,
-                session_save_path,
-            )
+            async with get_path_lock(session_save_path):
+                states = await run_sync_io(
+                    _read_session_json,
+                    session_save_path,
+                )
         except FileNotFoundError:
             states = None
         if states is not None:
@@ -474,6 +492,25 @@ class SafeJSONSession:
             session_save_path,
         )
 
+    async def mutate_session_state(
+        self,
+        session_id: str,
+        mutator: Callable[[dict[str, Any]], _T],
+        user_id: str = "",
+        channel: str = "",
+        *,
+        voice_turn: tuple[str, list[Message]] | None = None,
+    ) -> _T:
+        """Atomically read, mutate and replace one complete session state."""
+        del voice_turn  # JSON sessions project history from the state itself.
+        session_save_path = await run_sync_io(
+            self._get_save_path,
+            session_id,
+            user_id,
+            channel,
+        )
+        return await _mutate_session_file(session_save_path, mutator)
+
     async def get_session_state_dict(
         self,
         session_id: str,
@@ -507,10 +544,11 @@ class SafeJSONSession:
             channel,
         )
         try:
-            states = await run_sync_io(
-                _read_session_json,
-                session_save_path,
-            )
+            async with get_path_lock(session_save_path):
+                states = await run_sync_io(
+                    _read_session_json,
+                    session_save_path,
+                )
         except FileNotFoundError:
             states = None
         if states is not None:
@@ -1287,6 +1325,27 @@ class DatabaseSession:
         state = dict(snapshot.state)
         state["_context_generation"] = snapshot.context_generation
         return state
+
+    async def mutate_session_state(
+        self,
+        session_id: str,
+        mutator: Callable[[dict[str, Any]], _T],
+        user_id: str = "",
+        channel: str = "",
+        *,
+        voice_turn: tuple[str, list[Message]] | None = None,
+    ) -> _T:
+        """Commit the journal and any visible voice turn together."""
+        identity = dict(
+            session_id=session_id, user_id=user_id, channel=channel
+        )
+        await self.ensure_legacy_migrated(**identity)
+        return await run_sync_io(
+            self._catalog.mutate_runtime_state,
+            **identity,
+            mutator=mutator,
+            voice_turn=voice_turn,
+        )
 
     async def update_session_state(
         self,

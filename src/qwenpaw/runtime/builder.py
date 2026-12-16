@@ -386,6 +386,11 @@ class AgentBuilder:
             # model and iteration settings. Never mutate the caller's copy.
             agent_config = agent_config.model_copy(deep=True)
         request_context = self._build_request_context(ctx)
+        # Storage completion is Runtime-owned, never a tool/prompt parameter.
+        request_context.pop("_session_save_result", None)
+        request_context.pop("_internal_result", None)
+        run_input_mailbox = request_context.pop("_run_input_mailbox", None)
+        reply_cycle_context = request_context.pop("_reply_cycle_context", None)
         agent_config = self._apply_request_project(
             agent_config,
             request_context,
@@ -610,6 +615,8 @@ class AgentBuilder:
             agent_config=agent_config,
             workspace_dir=workspace_dir,
             request_context=request_context,
+            run_input_mailbox=run_input_mailbox,
+            reply_cycle_context=reply_cycle_context,
             offloader=offloader,
             context_config=self._build_context_config(agent_config),
             context_manager=(
@@ -648,6 +655,7 @@ class AgentBuilder:
         :class:`PromptManager`.
         """
         from types import SimpleNamespace
+
         from ..constant import WORKING_DIR
 
         if agent_config is None:
@@ -938,6 +946,7 @@ class AgentBuilder:
     def _build_env_context(ctx: Any, agent_config: Any) -> str:
         import os
         import sys
+
         from ..app.chats.utils import build_env_context
         from ..constant import WORKING_DIR
 
@@ -1432,8 +1441,8 @@ class AgentBuilder:
         2. ToolCoordinatorMiddleware — tool call lifecycle management
         3. Plugin-registered middlewares (sorted by priority)
         4. VisualCompressionMiddleware — pre-provider transform
-        5. Mode-contributed middlewares — e.g. AdvisorMiddleware from
-           Advisor Mode (innermost)
+        5. ReasoningBoundaryMiddleware — provider-neutral output normalization
+        6. Mode-contributed middlewares — e.g. AdvisorMiddleware (innermost)
         """
         control = current_steer.get()
         mws: list[Any] = (
@@ -1542,6 +1551,10 @@ class AgentBuilder:
             agent_config.running.light_context_config.visual_compact_config
         )
         mws.append(VisualCompressionMiddleware(visual_config))
+
+        from ..agents.middlewares import ReasoningBoundaryMiddleware
+
+        mws.append(ReasoningBoundaryMiddleware())
 
         # Mode-contributed middlewares (innermost).
         mws.extend(AgentBuilder._collect_mode_middlewares(ctx, agent_config))

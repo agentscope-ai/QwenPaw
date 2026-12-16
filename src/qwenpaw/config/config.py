@@ -37,8 +37,8 @@ from qwenpaw.exceptions import (
 )
 
 from .history_path import normalize_history_db_filename
-from .timezone import detect_system_timezone
 from .channel_normalizers import NORMALIZER_MARKER, strip_trailing_slash
+from .timezone import detect_system_timezone
 from ..constant import (
     HEARTBEAT_DEFAULT_EVERY,
     HEARTBEAT_DEFAULT_TARGET,
@@ -215,6 +215,7 @@ class ActiveModelsInfo(BaseModel):
     default_models: Dict[ModelType, ModelSlotConfig | None] = Field(
         default_factory=dict,
     )
+    active_realtime_voice: ModelSlotConfig | None = None
     effective_max_input_length: int | None = None
 
 
@@ -2614,7 +2615,10 @@ class AgentProfileConfig(BaseModel):
         "xhigh",
         "max",
         "budget",
-    ] = f"inherit"
+    ] = Field(
+        default="inherit",
+        description="Provider-independent agent reasoning level",
+    )
     thinking_budget: int | None = Field(default=None, ge=1)
 
     @model_validator(mode=f"after")
@@ -2626,6 +2630,10 @@ class AgentProfileConfig(BaseModel):
             raise ValueError(f"Budget mode requires thinking_budget")
         return self
 
+    active_realtime_model: Optional["ModelSlotConfig"] = Field(
+        default=None,
+        description="Active realtime voice model for this agent",
+    )
     language: str = Field(
         default="zh",
         description="Language setting for this agent",

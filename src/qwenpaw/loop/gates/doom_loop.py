@@ -105,6 +105,10 @@ class DoomLoopGate(LoopGate):
 
     def reset_turn(self) -> None:
         """Clear history and counters for current session."""
+        self.reset_reply_cycle()
+
+    def reset_reply_cycle(self) -> None:
+        """Do not compare repeated tool patterns across user replies."""
         state = self._state()
         if state is not None:
             state.history.clear()
@@ -128,6 +132,7 @@ class DoomLoopGate(LoopGate):
         state = self._ensure_state()
         self._auto_record_from_ctx(ctx, state)
         if not state.history_dirty:
+            state.prompt = ""
             return _bypass
         state.history_dirty = False
 

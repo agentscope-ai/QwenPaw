@@ -22,27 +22,40 @@ import uuid
 from collections.abc import Awaitable, Callable
 from inspect import isasyncgen
 from pathlib import Path
-from typing import Any, Literal, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from agentscope.agent import Agent, InjectionConfig, ReActConfig
+from agentscope.agent._utils import Exit
 from agentscope.event import (
+    DataBlockDeltaEvent,
+    DataBlockEndEvent,
+    DataBlockStartEvent,
     ModelCallEndEvent,
     ReplyEndEvent,
     TextBlockDeltaEvent,
     TextBlockEndEvent,
     TextBlockStartEvent,
+    ThinkingBlockDeltaEvent,
+    ThinkingBlockEndEvent,
+    ThinkingBlockStartEvent,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
 )
-from agentscope.message import HintBlock, Msg, TextBlock
+from agentscope.message import (
+    DataBlock,
+    HintBlock,
+    Msg,
+    TextBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+)
 from agentscope.model import FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
 
-from .context.base import ContextManager
-from .context.overflow_recovery import call_with_overflow_recovery
 from .context.types import DecisionCompactionResult
 from .injected_events import merge_injected_events
-from .skill_system import get_workspace_skills_dir
-from .utils.image_freezing import freeze_local_images_async
 from .utils.context_stats import estimate_context_tokens
 from .utils.estimate_token_counter import EstimatedTokenCounter
 from .utils.message_request_normalizer import (
@@ -60,6 +73,8 @@ from ..token_usage.model_wrapper import set_conversation_context_tokens
 from ..providers.completion_reason import COMPLETION_METADATA_KEY
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from ..constant import (
+    CHAT_CONVERSATION_CONTEXT_KEY,
+    CHAT_INPUT_TARGET_KEY,
     LOOP_CONTINUATION_MESSAGE_TAG,
     MEDIA_UNSUPPORTED_PLACEHOLDER,
     QWENPAW_MESSAGE_TAG_KEY,
@@ -73,10 +88,26 @@ from ..providers.error_utils import (
 from ..providers.fallback_chat_model import install_fallback_notice_sink
 from ..providers.model_capability_cache import get_capability_cache
 from ..providers.adapters.request_context import model_session
+from ..runtime.conversation_context import project_conversation_context
+from ..runtime.input_context import INPUT_CONTEXT_INSTRUCTION
+from ..runtime.message_convert import _request_input_to_msgs
+from ..runtime.reply_cycle import (
+    InternalResultInput,
+    TIMELINE_ORDER_METADATA_KEY,
+    reply_block_metadata,
+    set_reply_block_metadata,
+    update_reply_block_metadata,
+)
+from ..runtime.tool_execution_context import project_tool_execution_context
 from ..utils.tool_call_extra import (
     collect_transient_tool_call_extras,
     persist_tool_call_extras,
 )
+from .context.base import ContextManager
+from .context.overflow_recovery import call_with_overflow_recovery
+from .context.scroll.serialize import strip_headline
+from .skill_system import get_workspace_skills_dir
+from .utils.image_freezing import freeze_local_images_async
 from .utils.tool_call_coerce import _coerce_tool_input
 
 if TYPE_CHECKING:
@@ -84,6 +115,24 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_TEXT_BLOCK_EVENTS = (
+    TextBlockStartEvent,
+    TextBlockDeltaEvent,
+    TextBlockEndEvent,
+)
+# Any streamed block marks the start of a visible reply occurrence.
+_BLOCK_EVENTS = (
+    *_TEXT_BLOCK_EVENTS,
+    ThinkingBlockStartEvent,
+    ThinkingBlockDeltaEvent,
+    ThinkingBlockEndEvent,
+    DataBlockStartEvent,
+    DataBlockDeltaEvent,
+    DataBlockEndEvent,
+    ToolCallStartEvent,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+)
 
 _VIDEO_COUNT_LIMIT_RE = re.compile(
     r"\bat most (\d+) video(?:\(s\)|s)?(?!\w)",
@@ -347,6 +396,8 @@ class QwenPawAgent(Agent):
         agent_config: "AgentProfileConfig",
         workspace_dir: Path | None = None,
         request_context: Optional[dict[str, str]] = None,
+        run_input_mailbox: Any = None,
+        reply_cycle_context: Any = None,
         offloader: Any = None,
         context_config: Any = None,
         context_manager: ContextManager | None = None,
@@ -362,6 +413,12 @@ class QwenPawAgent(Agent):
         self._agent_config = agent_config
         self._request_context = dict(request_context or {})
         self._model_session_id = uuid.uuid4().hex
+        self._run_input_mailbox = run_input_mailbox
+        self._reply_cycle_context = reply_cycle_context
+        self._pending_results: list[InternalResultInput] = []
+        self._observed_result_ids: set[str] = set()
+        self._feedback_result_ids: set[str] = set()
+        self._active_result_ids: set[str] = set()
         self._workspace_dir = workspace_dir
         if any(
             getattr(mw, "emits_injected_exchanges", False)
@@ -408,6 +465,234 @@ class QwenPawAgent(Agent):
         self.state.permission_context.mode = PermissionMode.BYPASS
 
         self._register_tool_call_hooks()
+
+    def _append_pending_run_inputs(
+        self,
+        *,
+        activate: bool,
+        steer_only: bool = False,
+    ) -> tuple[str, ...]:
+        """Append one mailbox batch and optionally activate its reply cycle."""
+        mailbox = self._run_input_mailbox
+        if mailbox is None:
+            return ()
+        if steer_only:
+            pending = mailbox.drain_steer()
+        else:
+            pending = mailbox.drain_after_reply()
+        if not pending:
+            return ()
+        from ..schemas import Message, Role
+
+        input_ids: list[str] = []
+        reply_cycle = getattr(self, "_reply_cycle_context", None)
+        for item in pending:
+            if isinstance(item, InternalResultInput):
+                results = self._request_context.get("_background_results")
+                if results is None or results.is_cancelled(item.work_id):
+                    continue
+                if item.work_id in self._feedback_result_ids:
+                    results.replied(item.work_id, reply_cycle.run_id)
+                    continue
+                self._pending_results.append(item)
+                input_ids.extend(item.input_ids)
+                continue
+            input_ids.append(item.idempotency_key)
+            metadata = {
+                "admission_mode": item.mode,
+                "idempotency_key": item.idempotency_key,
+                **(item.message_metadata or {}),
+            }
+            if item.timeline_order > 0:
+                metadata[TIMELINE_ORDER_METADATA_KEY] = item.timeline_order
+            if reply_cycle is not None:
+                metadata["run_id"] = reply_cycle.run_id
+                metadata["timeline_group_id"] = item.idempotency_key
+            request_context = item.request_context or {}
+            public_context = {
+                key: value
+                for key, value in request_context.items()
+                if key
+                not in (CHAT_CONVERSATION_CONTEXT_KEY, CHAT_INPUT_TARGET_KEY)
+            }
+            if public_context:
+                metadata["request_context"] = public_context
+            if item.model_slot_override is not None:
+                metadata["model_slot_override"] = item.model_slot_override
+            messages = _request_input_to_msgs(
+                [
+                    Message(
+                        role=Role.USER,
+                        content=list(item.content_parts),
+                        metadata=metadata,
+                    ),
+                ],
+                conversation_context=request_context.get(
+                    CHAT_CONVERSATION_CONTEXT_KEY,
+                    "",
+                ),
+                input_target=request_context.get(CHAT_INPUT_TARGET_KEY, ""),
+            )
+            for message in messages:
+                self.state.context.append(message)
+                if self._context_manager is not None:
+                    self._context_manager.on_save(self, message.content)
+        if not input_ids:
+            return self._append_pending_run_inputs(
+                activate=activate, steer_only=steer_only
+            )
+        if activate and reply_cycle is not None:
+            if all(getattr(item, "mode", None) == "steer" for item in pending):
+                reply_cycle.extend_for_steer(tuple(input_ids))
+                from ..loop.gates.runner import reset_reply_cycle_handlers
+
+                reset_reply_cycle_handlers(self._get_stop_handlers())
+            else:
+                self._activate_reply_cycle(tuple(input_ids))
+                # A newly activated queued task owns the next model request.
+                # Steering admitted during this narrow transition waits until
+                # that request has started instead of eclipsing the task.
+                self._defer_steer_until_model_request = True
+        return tuple(input_ids)
+
+    def accept_background_tool_result(self, work_id: str) -> None:
+        """Join polling and push acknowledgement without re-observing."""
+        results = self._request_context.get("_background_results")
+        if results is None or results.is_cancelled(work_id):
+            return
+        work = results.works[work_id]
+        current = self._reply_cycle_context.snapshot.responds_to_input_ids
+        self._activate_reply_cycle(
+            tuple(dict.fromkeys((*current, *work.input_ids)))
+        )
+        self._observed_result_ids.add(work_id)
+        self._active_result_ids.add(work_id)
+        results.observed(work_id, self._reply_cycle_context.run_id)
+
+    async def observe_background_result(
+        self, item: InternalResultInput
+    ) -> bool:
+        """Observe a late result independently of the tool's old receipt."""
+        results = self._request_context.get("_background_results")
+        if results is None or results.is_cancelled(item.work_id):
+            return False
+        run_id = self._reply_cycle_context.run_id
+        if item.work_id in self._feedback_result_ids:
+            results.replied(item.work_id, run_id)
+            return False
+        if item.work_id not in self._observed_result_ids:
+            message = item.message.model_copy(deep=True)
+            message.name = (
+                "background_result"
+                if self.name != "background_result"
+                else "background_observation"
+            )
+            message.metadata = {
+                **(message.metadata or {}),
+                "internal_result_id": item.work_id,
+                **self._reply_cycle_context.snapshot.metadata(),
+            }
+            # Execution instructions are a separate typed runtime hint, not
+            # part of the business result subsequently shown or spoken.
+            message.content = [
+                HintBlock(
+                    hint=(
+                        "This is a result of the original request, not a new "
+                        "user request. Report the result to the user; do not "
+                        "repeat completed work."
+                    )
+                ),
+                *message.content,
+            ]
+            await self.observe(message)
+            self._observed_result_ids.add(item.work_id)
+            if self._context_manager is not None:
+                self._context_manager.on_save(self, message.content)
+        results.observed(item.work_id, run_id)
+        self._active_result_ids.add(item.work_id)
+        return True
+
+    def _activate_reply_cycle(self, input_ids: tuple[str, ...]) -> None:
+        """Start one user reply cycle and reset reply-local loop state."""
+        reply_cycle = getattr(self, "_reply_cycle_context", None)
+        if reply_cycle is None:
+            return
+        reply_cycle.activate(input_ids)
+        from ..loop.gates.runner import reset_reply_cycle_handlers
+
+        reset_reply_cycle_handlers(self._get_stop_handlers())
+
+    def _consume_pending_run_inputs(self, *, steer_only: bool = False) -> bool:
+        """Append and activate the next eligible mailbox batch."""
+        consumed = self._append_pending_run_inputs(
+            activate=True,
+            steer_only=steer_only,
+        )
+        return bool(consumed)
+
+    def _next_action(self, final_msg: Msg | None = None) -> Any:
+        """Advance queued input only after the current reply can exit."""
+        mailbox = self._run_input_mailbox
+        next_action = super()._next_action(final_msg)
+        completed = False
+        if isinstance(next_action, Exit):
+            ends = [
+                event
+                for event in next_action.exit_events or []
+                if isinstance(event, ReplyEndEvent)
+            ]
+            reason = ends[-1].finished_reason if ends else None
+            completed = getattr(reason, "value", reason) == "completed"
+            succeeded = completed and not (
+                final_msg is not None
+                and (final_msg.metadata or {}).get("reply_error")
+            )
+            cycle = getattr(self, "_reply_cycle_context", None)
+            if succeeded and final_msg is not None and cycle is not None:
+                final_ids = {
+                    block.id
+                    for block in final_msg.content
+                    if hasattr(block, "id")
+                }
+                last_message = self._get_last_msg()
+                if last_message is not None and isinstance(
+                    last_message.content, list
+                ):
+                    for block in last_message.content:
+                        if block.id in final_ids and reply_block_metadata(
+                            last_message, block
+                        ):
+                            update_reply_block_metadata(
+                                last_message,
+                                block,
+                                {"reply_phase": "final"},
+                            )
+                    cycle.reply_content_changed(last_message)
+            if succeeded:
+                results = (getattr(self, "_request_context", None) or {}).get(
+                    "_background_results"
+                )
+                if results is not None:
+                    for work_id in self._active_result_ids:
+                        results.replied(work_id, cycle.run_id)
+                    self._feedback_result_ids.update(self._active_result_ids)
+                    self._active_result_ids.clear()
+            if cycle is not None:
+                cycle.finish_reply(
+                    "completed"
+                    if succeeded
+                    else "failed"
+                    if ends
+                    else "waiting"
+                )
+        if completed and self._consume_pending_run_inputs():
+            # The completed answer is already persisted and its public text
+            # events have been emitted.  Re-evaluate from the newly appended
+            # user input instead of ending the owning Agent run.
+            return super()._next_action(None)
+        if isinstance(next_action, Exit) and mailbox:
+            mailbox.close()
+        return next_action
 
     async def compress_context(
         self,
@@ -532,12 +817,47 @@ class QwenPawAgent(Agent):
         # would otherwise poison the rest of the session.
         block_list = drop_empty_text_blocks(list(blocks or []))
         tool_call_extras = collect_transient_tool_call_extras(block_list)
+        reply_cycle = getattr(self, "_reply_cycle_context", None)
+        ownership_by_id: dict[str, dict[str, Any]] = {}
+        if reply_cycle is not None:
+            for block in block_list:
+                owner = reply_cycle.output_snapshot
+                if isinstance(block, ToolCallBlock):
+                    owner = reply_cycle.bind_call(block.id)
+                elif isinstance(block, ToolResultBlock):
+                    owner = reply_cycle.owner_of_call(block.id) or owner
+                metadata = owner.metadata()
+                if isinstance(block, (TextBlock, DataBlock)):
+                    metadata["reply_phase"] = getattr(
+                        self, "_model_reply_phase", "progress"
+                    )
+                ownership_by_id[block.id] = metadata
 
         super()._save_to_context(block_list, usage)
-        if tool_call_extras:
-            last_msg = self._get_last_msg()
-            if last_msg is not None and last_msg.role == "assistant":
+        last_msg = self._get_last_msg()
+        if last_msg is not None and last_msg.role == "assistant":
+            if reply_cycle is not None:
+                # A single AgentScope assistant Msg may accumulate several
+                # model/tool iterations. Keep only semantic reply ownership on
+                # the Msg; visible occurrence order belongs to each block.
+                last_msg.metadata = {
+                    **(last_msg.metadata or {}),
+                    **reply_cycle.snapshot.metadata(),
+                }
+                persisted_ids = {
+                    block.id
+                    for block in last_msg.content
+                    if hasattr(block, "id")
+                }
+                for block_id, block_metadata in ownership_by_id.items():
+                    if block_id in persisted_ids:
+                        set_reply_block_metadata(
+                            last_msg, block_id, block_metadata
+                        )
+            if tool_call_extras:
                 persist_tool_call_extras(last_msg, tool_call_extras)
+            if reply_cycle is not None:
+                reply_cycle.reply_content_changed(last_msg)
         if self._context_manager is not None:
             if getattr(self, "_defer_context_save", False):
                 pending = getattr(self, "_pending_context_save", None)
@@ -560,6 +880,18 @@ class QwenPawAgent(Agent):
         cm = getattr(self, "_context_manager", None)
         if cm is not None and hasattr(cm, "to_dict"):
             out["scroll"] = cm.to_dict()
+        reply_cycle = getattr(self, "_reply_cycle_context", None)
+        if reply_cycle is not None:
+            out["waiting_inputs"] = reply_cycle.waiting_inputs()
+        if hasattr(self, "_observed_result_ids"):
+            results = self._request_context.get("_background_results")
+            retained = set(results.works) if results is not None else set()
+            out["background_result_observations"] = sorted(
+                self._observed_result_ids & retained
+            )
+            out["background_result_feedback"] = sorted(
+                self._feedback_result_ids & retained
+            )
         return out
 
     def load_state_dict(self, state_dict: dict, strict: bool = True) -> None:
@@ -589,6 +921,15 @@ class QwenPawAgent(Agent):
             # persist in session JSON from an evicted tool_call and leak
             # across session boundaries when the session is reloaded.
             self._sanitize_loaded_context()
+            self._observed_result_ids = set(
+                state_dict.get("background_result_observations", [])
+            )
+            self._feedback_result_ids = set(
+                state_dict.get("background_result_feedback", [])
+            )
+            reply_cycle = getattr(self, "_reply_cycle_context", None)
+            if reply_cycle is not None:
+                reply_cycle.resume_inputs(state_dict.get("waiting_inputs", []))
             # Rehydrate the scroll manager's bookkeeping so the restored window
             # is recognized as already durable (no re-append on resume).
             cm = getattr(self, "_context_manager", None)
@@ -1453,7 +1794,7 @@ class QwenPawAgent(Agent):
         return bool(_MODALITY_ONLY_LIMIT_RE.search(text))
 
     async def _prepare_model_input(self) -> dict[str, Any]:
-        """Freeze local images before they enter a provider request."""
+        """Prepare one current view; dynamic input facts are not history."""
         await freeze_local_images_async(self.state.context)
         prepared = await super()._prepare_model_input()
         set_conversation_context_tokens(None)
@@ -1466,7 +1807,47 @@ class QwenPawAgent(Agent):
             set_conversation_context_tokens(stats[f"estimated_tokens"])
         except Exception:
             logger.debug(f"Context token estimate unavailable", exc_info=True)
-        return prepared
+        messages = []
+        for message in project_conversation_context(prepared["messages"]):
+            content = [
+                block
+                for block in message.content
+                if not (
+                    block.type == "hint"
+                    and block.source == "chat_input_context"
+                )
+            ]
+            if content:
+                messages.append(
+                    message
+                    if len(content) == len(message.content)
+                    else message.model_copy(update={"content": content})
+                )
+        mailbox = self._run_input_mailbox
+        owner = mailbox.input_context if mailbox is not None else None
+        cycle = getattr(self, "_reply_cycle_context", None)
+        if owner is not None and cycle is not None:
+            input_ids = cycle.snapshot.responds_to_input_ids
+            snapshot = owner.capture(input_ids)
+            if snapshot:
+                facts = json.loads(snapshot)
+                facts.update(
+                    project_tool_execution_context(messages, input_ids),
+                )
+                messages.append(
+                    Msg(
+                        name="chat_input_context",
+                        role="assistant",
+                        content=[
+                            HintBlock(
+                                source="chat_input_context",
+                                hint=INPUT_CONTEXT_INSTRUCTION
+                                + json.dumps(facts, ensure_ascii=False),
+                            ),
+                        ],
+                    ),
+                )
+        return {**prepared, "messages": messages}
 
     @staticmethod
     def _is_context_overflow_error(exc: Exception) -> bool:
@@ -1878,6 +2259,21 @@ class QwenPawAgent(Agent):
         # lost the notice before the final reply could carry it. It is reset
         # once per turn in :meth:`_reply`.
 
+        # A tool may have completed while the user added input. Consume that
+        # steer before the next model request, except at the boundary where an
+        # independent queued task has just become active. That task must reach
+        # its first model request before later input may steer it.
+        defer_steer = bool(
+            getattr(self, "_defer_steer_until_model_request", False)
+        )
+        if not defer_steer:
+            self._consume_pending_run_inputs(steer_only=True)
+
+        pending_results = getattr(self, "_pending_results", [])
+        self._pending_results = []
+        for result_input in pending_results:
+            await self.observe_background_result(result_input)
+
         # ── Inject background-tool results before each reasoning step ──
         await self._inject_pending_hints()
 
@@ -1886,6 +2282,9 @@ class QwenPawAgent(Agent):
 
         pending_stop = check_pending_gates(self)
         if pending_stop is not None:
+            reply_cycle = getattr(self, "_reply_cycle_context", None)
+            if reply_cycle is not None:
+                await reply_cycle.start_occurrence()
             stop_text = pending_stop.reason or "Stopped by loop gate."
             block_id = uuid.uuid4().hex
             yield TextBlockStartEvent(
@@ -1944,9 +2343,21 @@ class QwenPawAgent(Agent):
 
         # ── Model call with passive retry on media error ──
         final_msg: Msg | None = None
+        deferred_text_events: list[Any] = []
         context_manager = self._context_manager
         pending_seen_ids: set[str] = set()
         pending_seen_thinking_ids: set[str] = set()
+        occurrence_started = False
+
+        async def start_occurrence_for(evt: Any) -> None:
+            nonlocal occurrence_started
+            if occurrence_started or not isinstance(evt, _BLOCK_EVENTS):
+                return
+            reply_cycle = getattr(self, "_reply_cycle_context", None)
+            if reply_cycle is not None:
+                await reply_cycle.start_occurrence()
+            occurrence_started = True
+
         if context_manager is not None and hasattr(
             context_manager,
             "model_input_tool_result_ids",
@@ -1964,13 +2375,12 @@ class QwenPawAgent(Agent):
 
         def acknowledge_seen_inputs(evt: Any) -> None:
             """Acknowledge inputs only after a completed model request."""
-            if isinstance(evt, ModelCallEndEvent):
-                self._attach_model_completion(evt)
-            if (
-                isinstance(evt, ModelCallEndEvent)
-                and evt.finished_reason != FinishedReason.INTERRUPTED
-                and context_manager is not None
-            ):
+            if not isinstance(evt, ModelCallEndEvent):
+                return
+            self._attach_model_completion(evt)
+            completed = evt.finished_reason == FinishedReason.COMPLETED
+            self._model_reply_phase = "progress" if completed else "incomplete"
+            if completed and context_manager is not None:
                 if hasattr(
                     context_manager,
                     "acknowledge_model_input_tool_results",
@@ -1986,11 +2396,16 @@ class QwenPawAgent(Agent):
                         pending_seen_thinking_ids,
                     )
 
+        if defer_steer:
+            self._defer_steer_until_model_request = False
         try:
             async for evt in self._reasoning_events(tool_choice):
+                await start_occurrence_for(evt)
                 acknowledge_seen_inputs(evt)
                 if isinstance(evt, Msg):
                     final_msg = evt
+                elif isinstance(evt, _TEXT_BLOCK_EVENTS):
+                    deferred_text_events.append(evt)
                 else:
                     self._attach_fallback_notices(evt, fallback_sink)
                     self._attach_media_omission_notice(evt)
@@ -2158,10 +2573,14 @@ class QwenPawAgent(Agent):
                     self._strip_media_blocks_from_memory()
 
             try:
+                deferred_text_events.clear()
                 async for evt in self._reasoning_events(tool_choice):
+                    await start_occurrence_for(evt)
                     acknowledge_seen_inputs(evt)
                     if isinstance(evt, Msg):
                         final_msg = evt
+                    elif isinstance(evt, _TEXT_BLOCK_EVENTS):
+                        deferred_text_events.append(evt)
                     else:
                         self._attach_fallback_notices(evt, fallback_sink)
                         self._attach_media_omission_notice(evt)
@@ -2230,6 +2649,10 @@ class QwenPawAgent(Agent):
             self._attach_model_completion(stored_msg)
         self._attach_model_completion(final_msg)
 
+        for evt in deferred_text_events:
+            self._attach_fallback_notices(evt, fallback_sink)
+            yield evt
+
         # ── Stop Hook: run every iteration ──
         stop_result = await self._run_stop_handlers(final_msg)
 
@@ -2278,13 +2701,53 @@ class QwenPawAgent(Agent):
         )
         if stored_msg is not None and stored_msg.id == self.state.reply_id:
             self._attach_model_completion(stored_msg)
-        if not has_answer_content(outgoing_msg.content):
+        if (
+            not has_answer_content(outgoing_msg.content)
+            and getattr(self, "_reply_cycle_context", None) is None
+        ):
             raise RuntimeError(
                 f"The model returned an empty answer. "
                 f"Please retry or switch models.",
             )
         self._attach_fallback_notices(outgoing_msg, fallback_sink)
         self._attach_media_omission_notice(outgoing_msg)
+        if not self._has_public_reply(outgoing_msg):
+            # An ended model request is not necessarily an answer. Diagnose
+            # locally; another model/tool pass could repeat completed work.
+            outgoing_msg.metadata = {
+                **(outgoing_msg.metadata or {}),
+                "reply_error": "empty_response",
+            }
+            notice = TextBlock(
+                text="模型未生成可用答复。不会自动重跑已执行的操作，请稍后重试。",
+            )
+            start = TextBlockStartEvent(
+                reply_id=self.state.reply_id,
+                block_id=notice.id,
+            )
+            await start_occurrence_for(start)
+            self._model_reply_phase = "final"
+            self._save_to_context([notice])
+            saved_message = self._get_last_msg()
+            cycle = getattr(self, "_reply_cycle_context", None)
+            if saved_message is not None and cycle is not None:
+                update_reply_block_metadata(
+                    saved_message,
+                    notice,
+                    {"reply_error": "empty_response"},
+                )
+                cycle.reply_content_changed(saved_message)
+            outgoing_msg.content.append(notice)
+            yield start
+            yield TextBlockDeltaEvent(
+                reply_id=self.state.reply_id,
+                block_id=notice.id,
+                delta=notice.text,
+            )
+            yield TextBlockEndEvent(
+                reply_id=self.state.reply_id,
+                block_id=notice.id,
+            )
         yield outgoing_msg
 
     def _note_media_omission(self, count: int, reason: str) -> None:
@@ -2342,14 +2805,7 @@ class QwenPawAgent(Agent):
         evt: Any,
         sink: dict[str, Any],
     ) -> None:
-        """Copy pending model-fallback notices onto an outgoing event.
-
-        Consumers (Console SSE parsing and channel notifiers) read
-        ``qwenpaw_model_fallbacks``/``qwenpaw_actual_model`` from event
-        or message metadata; this is the only point where QwenPaw still
-        owns the stream after agentscope's conversion dropped the
-        model response metadata.
-        """
+        """Copy pending model-fallback notices onto an outgoing event."""
         if evt is None or not sink["events"]:
             return
         metadata = getattr(evt, "metadata", None)
@@ -2364,6 +2820,26 @@ class QwenPawAgent(Agent):
         ]
         if sink.get("actual_model"):
             metadata["qwenpaw_actual_model"] = dict(sink["actual_model"])
+
+    def _has_public_reply(self, message: Msg) -> bool:
+        if (
+            getattr(message, "structured_output", None) is not None
+            or getattr(
+                getattr(self.state, "reply_context", None),
+                "structured_schema",
+                None,
+            )
+            is not None
+        ):
+            return True
+        return any(
+            isinstance(block, DataBlock)
+            or (
+                isinstance(block, TextBlock)
+                and strip_headline(block.text).strip()
+            )
+            for block in message.content
+        )
 
     @staticmethod
     def _is_content_safety_error(exc: Exception) -> bool:
@@ -2547,6 +3023,27 @@ class QwenPawAgent(Agent):
     # ------------------------------------------------------------------
     # Middleware-injected exchanges, surfaced to the UI as tool calls
     # ------------------------------------------------------------------
+
+    async def _convert_chat_response_to_event(
+        self, block_ids: dict, chunk: Any
+    ):
+        """Keep model block IDs through AgentScope's event conversion."""
+        async for event in super()._convert_chat_response_to_event(
+            block_ids, chunk
+        ):
+            kind = None
+            if isinstance(event, ThinkingBlockStartEvent):
+                kind = "thinking"
+            elif isinstance(event, TextBlockStartEvent):
+                kind = "text"
+            if kind is not None:
+                # AgentScope allocates a fresh ID at START but saves the
+                # original ChatResponse blocks. Update its stream cursor
+                # before it emits DELTA/END so both paths keep one identity.
+                source = next(b for b in chunk.content if b.type == kind)
+                block_ids[kind] = source.id
+                event.block_id = source.id
+            yield event
 
     def _reasoning_events(self, tool_choice: Any) -> Any:
         """The base reasoning stream, with injected exchanges merged in

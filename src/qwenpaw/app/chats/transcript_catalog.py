@@ -994,6 +994,18 @@ class TranscriptCatalog:
                 channel=identity["channel"],
             ) in {"incomplete", "missing"}
 
+    def mutate_runtime_state(self, **kwargs: Any) -> Any:
+        """Mutate a runtime snapshot under its session lease."""
+        with self._lease(
+            session_id=kwargs["session_id"],
+            user_id=kwargs["user_id"],
+            channel=kwargs["channel"],
+            create=True,
+        ) as handle:
+            if handle is None:
+                raise RuntimeError("failed to create runtime session")
+            return handle.store.mutate_runtime_state(**kwargs)
+
     def write_runtime_state(self, **kwargs: Any) -> tuple[int, bool]:
         """Persist one session's runtime snapshot."""
         with self._lease(

@@ -30,6 +30,7 @@ describe("loadModelSelectorData", () => {
         name: "OpenAI",
         models: [{ id: "gpt-4", name: "GPT-4" }],
         extra_models: [],
+        realtime_models: [],
       },
     ];
     const dataSource = {
@@ -71,6 +72,7 @@ describe("loadModelSelectorData", () => {
         name: "Test",
         models: [],
         extra_models: [],
+        realtime_models: [],
         api_key_prefix: "",
         chat_model: "",
         is_custom: false,

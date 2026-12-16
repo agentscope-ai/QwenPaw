@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..exceptions import HookCycleError
-from .._session_signals import SESSION_SAVE_SUCCEEDED_KEY, TURN_COMMIT_KEY
+from .._session_signals import record_session_save, TURN_COMMIT_KEY
 from .occupancy import occupancy_conflict
 from .phases import Phase
 
@@ -361,7 +361,7 @@ class HookRegistry:
             ):
 
                 async def resume(saved, remaining=ordered[index:]):
-                    ctx.extras[SESSION_SAVE_SUCCEEDED_KEY] = saved
+                    record_session_save(ctx, saved)
                     return await self.run(
                         phase,
                         ctx,

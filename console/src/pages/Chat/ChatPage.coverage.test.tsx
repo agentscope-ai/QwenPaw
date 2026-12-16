@@ -59,6 +59,7 @@ const {
   mockGetLoading,
   mockGetMessages,
   mockGetSessionMessages,
+  mockUpdateMessage,
 } = vi.hoisted(() => ({
   mockListProviders: vi.fn(),
   mockPreviewModelInfo: vi.fn(),
@@ -91,6 +92,7 @@ const {
   mockGetLoading: vi.fn(() => false),
   mockGetMessages: vi.fn(() => [] as any[]),
   mockGetSessionMessages: vi.fn((_id: string) => [] as any[]),
+  mockUpdateMessage: vi.fn(),
 }));
 
 let capturedOptions: any = null;
@@ -155,6 +157,7 @@ vi.mock("@agentscope-ai/chat", () => ({
         getMessages: mockGetMessages,
         setSessionMessages: mockSetSessionMessages,
         updateMessage: (message: any, id: string) => {
+          mockUpdateMessage(message, id);
           const messages = mockGetSessionMessages(id);
           const previous = messages?.find(
             (item: any) => item.id === message.id,
@@ -229,6 +232,7 @@ vi.mock("@/api/modules/chat", () => ({
     uploadFile: mockUploadFile,
     filePreviewUrl: mockFilePreviewUrl,
     getChatStatus: mockGetChatStatus,
+    getChatSpec: vi.fn(() => Promise.resolve({ source: "chat" })),
     stopChat: vi.fn(async () => ({ stopped: true })),
     forkChat: vi.fn(),
     forkCapability: vi.fn(async () => ({ can_fork: true })),
@@ -275,6 +279,13 @@ vi.mock("@/contexts/ThemeContext", () => ({
 }));
 
 vi.mock("./sessionApi", () => ({
+  convertMessages: vi.fn((messages: Array<Record<string, unknown>>) =>
+    messages.map((message) => ({
+      id: String(message.id),
+      role: message.role,
+      cards: [],
+    })),
+  ),
   default: {
     loadUserMessageIndexPage: vi.fn(async () => ({ items: [], total: 0 })),
     loadHistoryAtAnchor: vi.fn(async () => ({ messages: [], noMore: true })),
@@ -314,6 +325,9 @@ vi.mock("./sessionApi", () => ({
     })),
     showLatestHistory: vi.fn(() => null),
     syncVisibleHistory: vi.fn(),
+    preloadSession: vi.fn(() =>
+      Promise.resolve({ session: { messages: [] }, realId: null }),
+    ),
     setVisibleSession: vi.fn(),
     getSession: vi.fn(async (id: string) => ({ id, messages: [] })),
     lastActiveChatId: "last-chat-1",
@@ -661,6 +675,7 @@ describe("ChatPage coverage", () => {
     mockSessionProjectDirectory.mockClear();
     mockApprovalLevelToggle.mockClear();
     mockHydrateBackgroundTasksForSession.mockClear();
+    mockUpdateMessage.mockClear();
     mockHoldOwnershipLock.mockReset();
     mockHoldOwnershipLock.mockImplementation((_key: string, cb: () => void) => {
       cb();
@@ -2049,7 +2064,7 @@ describe("ChatPage coverage", () => {
   });
 
   // ── responseParser: turn_usage → null ──────────────────────────────────
-  it("responseParser returns null for turn_usage payload", async () => {
+  it("responseParser maps turn_usage to a stream heartbeat", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -2060,25 +2075,76 @@ describe("ChatPage coverage", () => {
       const parsed = capturedOptions.api.responseParser(
         JSON.stringify({ type: "turn_usage", tokens: 1234 }),
       );
-      expect(parsed).toBeNull();
+      expect(parsed).toEqual({ object: "message", type: "heartbeat" });
     }
   });
 
-  // ── responseParser: replay_end → heartbeat ─────────────────────────────
-  it("responseParser maps replay_end to heartbeat", async () => {
+  // ── responseParser: host lifecycle markers → heartbeat ────────────────
+  it.each(["run_started", "replay_end", "run_sealed"])(
+    "responseParser keeps %s out of the AgentScope runtime protocol",
+    async (type) => {
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+
+      if (capturedOptions?.api?.responseParser) {
+        const parsed = capturedOptions.api.responseParser(
+          JSON.stringify({ type }),
+        );
+        expect(parsed).toEqual({ object: "message", type: "heartbeat" });
+      }
+    },
+  );
+
+  it("keeps replayed user input out of the assistant response", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
     await act(async () => {});
 
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({ type: "replay_end" }),
-      );
-      expect(parsed).toBeTruthy();
-      expect(parsed.type).toBe("heartbeat");
-    }
+    const parser = capturedOptions?.api?.responseParser;
+    expect(parser).toBeTypeOf("function");
+    parser(JSON.stringify({ type: "run_started", replay: true }));
+    const parsed = parser(
+      JSON.stringify({
+        id: "voice-input-1",
+        object: "message",
+        role: "user",
+        type: "message",
+        status: "completed",
+        content: [{ type: "text", text: "check the previous result" }],
+      }),
+    );
+
+    expect(parsed).toEqual({ object: "message", type: "heartbeat" });
+    expect(mockUpdateMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "voice-input-1", role: "user" }),
+      undefined,
+    );
+  });
+
+  it("does not rewrite user events from a direct request stream", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+
+    const parser = capturedOptions?.api?.responseParser;
+    expect(parser).toBeTypeOf("function");
+    parser(JSON.stringify({ type: "run_started", replay: false }));
+    const payload = {
+      id: "direct-input-1",
+      object: "message",
+      role: "user",
+      type: "message",
+      status: "completed",
+      content: [{ type: "text", text: "hello" }],
+    };
+
+    expect(parser(JSON.stringify(payload))).toEqual(payload);
+    expect(mockUpdateMessage).not.toHaveBeenCalled();
   });
 
   // ── responseParser: rate_limited → null ────────────────────────────────
@@ -2103,7 +2169,7 @@ describe("ChatPage coverage", () => {
           ],
         }),
       );
-      expect(parsed).toBeNull();
+      expect(parsed).toEqual({ object: "message", type: "heartbeat" });
     }
   });
 
@@ -3658,6 +3724,7 @@ describe("ChatPage coverage", () => {
   });
 
   it("allows a fresh SDK admission after switching sessions", async () => {
+    const { chatApi } = await import("@/api/modules/chat");
     const sourceChatId = "33322222-2222-4222-8222-222222222224";
     const targetChatId = "33322222-2222-4222-8222-222222222225";
 
@@ -3690,6 +3757,13 @@ describe("ChatPage coverage", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Switch session" }));
     });
+
+    await waitFor(() =>
+      expect(chatApi.getChatSpec).toHaveBeenCalledWith(
+        targetChatId,
+        expect.objectContaining({ include_app_owned: false }),
+      ),
+    );
 
     let second: unknown;
     await act(async () => {

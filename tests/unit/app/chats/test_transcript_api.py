@@ -1272,6 +1272,7 @@ async def test_delete_keeps_shared_session_data(anonymous: bool) -> None:
         transcript_store=store,
         session=None,
         task_tracker=SimpleNamespace(
+            release_input_context=Mock(),
             prevent_new_runs=TaskTracker().prevent_new_runs,
             stop_session_writers=TaskTracker().stop_session_writers,
             request_stop=AsyncMock(return_value=False),
@@ -1287,6 +1288,9 @@ async def test_delete_keeps_shared_session_data(anonymous: bool) -> None:
     assert result == {"deleted": True}
     store.delete_session.assert_not_called()
     workspace.task_tracker.request_stop.assert_awaited_once_with(first.id)
+    workspace.task_tracker.release_input_context.assert_called_once_with(
+        first.id
+    )
     manager.delete_chats.assert_awaited_once_with(chat_ids=[first.id])
 
 
@@ -1305,6 +1309,7 @@ async def test_delete_cleanup_failure_keeps_durable_retry_owner() -> None:
         transcript_store=store,
         session=None,
         task_tracker=SimpleNamespace(
+            release_input_context=Mock(),
             request_stop=AsyncMock(),
             prevent_new_runs=TaskTracker().prevent_new_runs,
             stop_session_writers=TaskTracker().stop_session_writers,
@@ -1662,6 +1667,7 @@ async def test_delete_restores_transcript_when_mapping_commit_fails() -> None:
         transcript_store=store,
         session=None,
         task_tracker=SimpleNamespace(
+            release_input_context=Mock(),
             request_stop=AsyncMock(),
             prevent_new_runs=TaskTracker().prevent_new_runs,
             stop_session_writers=TaskTracker().stop_session_writers,
@@ -1671,6 +1677,7 @@ async def test_delete_restores_transcript_when_mapping_commit_fails() -> None:
     with pytest.raises(HTTPException, match="Delete failed; please retry"):
         await delete_chat(chat.id, manager, workspace)
 
+    workspace.task_tracker.release_input_context.assert_not_called()
     store.restore_staged_session_deletion.assert_called_once_with(deletion)
     store.commit_staged_session_deletion.assert_not_called()
     store.finish_deletion_operation.assert_called_once_with("delete-1")
@@ -1701,6 +1708,7 @@ async def test_delete_catalog_commit_failure_keeps_durable_owner() -> None:
         transcript_store=store,
         session=None,
         task_tracker=SimpleNamespace(
+            release_input_context=Mock(),
             request_stop=AsyncMock(),
             prevent_new_runs=TaskTracker().prevent_new_runs,
             stop_session_writers=TaskTracker().stop_session_writers,
@@ -1738,6 +1746,7 @@ async def test_delete_recovers_cleanup_after_mapping_was_committed() -> None:
         transcript_store=store,
         session=None,
         task_tracker=SimpleNamespace(
+            release_input_context=Mock(),
             request_stop=AsyncMock(),
             prevent_new_runs=TaskTracker().prevent_new_runs,
             stop_session_writers=TaskTracker().stop_session_writers,
@@ -1771,6 +1780,7 @@ async def test_delete_stops_running_chat(batch: bool) -> None:
     )
     workspace = SimpleNamespace(
         task_tracker=SimpleNamespace(
+            release_input_context=Mock(),
             prevent_new_runs=TaskTracker().prevent_new_runs,
             stop_session_writers=TaskTracker().stop_session_writers,
             request_stop=AsyncMock(return_value=True),

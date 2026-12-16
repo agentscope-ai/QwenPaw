@@ -11,7 +11,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Literal, cast
+from typing import Any, Callable, Iterator, Literal, cast
 from uuid import uuid4
 
 from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
@@ -770,6 +770,38 @@ class TranscriptStore(SteerStoreMixin):
             and f"migration:completed:{session_id}" not in keys
         )
 
+    def mutate_runtime_state(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        mutator: Callable[[dict[str, Any]], Any],
+        voice_turn: tuple[str, list[Message]] | None = None,
+    ) -> Any:
+        """Serialize timeline updates with agent saves and projections."""
+        identity = dict(
+            session_id=session_id, user_id=user_id, channel=channel
+        )
+        with self._transaction():
+            row = self._conn.execute(
+                "SELECT state_json FROM session_runtime WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            state = json.loads(row[0]) if row else {}
+            result = mutator(state)
+            self.write_runtime_state(**identity, state=state)
+            if voice_turn is not None:
+                turn_id, visible = voice_turn
+                self.start_turn(**identity, turn_id=turn_id)
+                self.commit_turn(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    status="completed",
+                    messages=[(msg, i) for i, msg in enumerate(visible)],
+                )
+            return result
+
     def write_runtime_state(
         self,
         *,
@@ -789,7 +821,6 @@ class TranscriptStore(SteerStoreMixin):
         legacy_import: bool = False,
     ) -> tuple[int, bool]:
         """Persist one runtime snapshot and optionally start a new context."""
-        state_json = _canonical_json(state)
         timestamp = _utc_now()
         with self._transaction():
             self._conn.execute(
@@ -845,6 +876,22 @@ class TranscriptStore(SteerStoreMixin):
                     )
                 return int(existing["context_generation"]), False
 
+            # Agent snapshots omit voice inputs journaled during a run.
+            previous_state = (
+                json.loads(existing["state_json"]) if existing else {}
+            )
+            if (
+                not reset_context
+                and not legacy_import
+                and "agent" in state
+                and "chat_timeline" not in state
+                and "chat_timeline" in previous_state
+            ):
+                state = {
+                    **state,
+                    "chat_timeline": previous_state["chat_timeline"],
+                }
+            state_json = _canonical_json(state)
             generation = int(existing["context_generation"]) if existing else 0
             if context_generation is not None:
                 generation = context_generation
@@ -902,9 +949,7 @@ class TranscriptStore(SteerStoreMixin):
                 session_id=session_id,
                 turn_id=turn_id,
                 state=state,
-                previous_state=(
-                    json.loads(existing["state_json"]) if existing else {}
-                ),
+                previous_state=previous_state,
                 generation=generation,
                 usage_json=usage_json,
                 created_at=timestamp,

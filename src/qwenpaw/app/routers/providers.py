@@ -15,7 +15,7 @@ from fastapi import (
     Query,
     Request,
 )
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from qwenpaw.exceptions import (
     AppBaseException,
@@ -50,6 +50,10 @@ from ...providers.provider_discovery_policy import (
 )
 from ...config.config import ActiveModelsInfo
 from ...providers.provider_manager import ProviderManager
+from ...providers.realtime_voice import (
+    RealtimeVoiceModelConfig,
+    RealtimeVoiceVadConfig,
+)
 from ...providers.model_metadata import list_model_templates
 from ...providers.model_resolution import resolve_model_info
 from ...providers.hub_managed import (
@@ -93,6 +97,7 @@ ModelAvailabilityStatus = Literal[
     "transient_error",
     "unverified",
 ]
+ModelSlotKind = Literal["llm", "realtime_voice"]
 
 
 @router.get("/hub-status")
@@ -119,6 +124,7 @@ async def get_provider_manager(request: Request) -> ProviderManager:
 def _active_models_info(
     manager: ProviderManager,
     active_llm: ModelSlotConfig | None,
+    active_realtime_voice: ModelSlotConfig | None = None,
     *,
     provider: object | None = None,
 ) -> ActiveModelsInfo:
@@ -137,6 +143,7 @@ def _active_models_info(
     return ActiveModelsInfo(
         active_llm=active_llm,
         default_models=manager.default_models,
+        active_realtime_voice=active_realtime_voice,
         effective_max_input_length=effective_max_input_length,
     )
 
@@ -233,6 +240,25 @@ class ModelSlotRequest(BaseModel):
         default=None,
         description="Target agent ID when scope is 'agent'",
     )
+    slot: ModelSlotKind = Field(
+        default="llm",
+        description="Model slot to update",
+    )
+
+
+class RealtimeVoiceModelConfigRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    region: str = Field(min_length=1, max_length=64)
+    realtime_model: str = Field(min_length=1, max_length=256)
+    endpoint: str | None = Field(default=None, max_length=2048)
+    voice: str = Field(min_length=1, max_length=128)
+    language: str = Field(min_length=1, max_length=64)
+    vad: RealtimeVoiceVadConfig
+    presentation_capacity: int = Field(default=32, ge=1, le=128)
+    playback_timeout_seconds: int = Field(default=90, ge=10, le=300)
+    max_history_turns: int = Field(ge=1, le=50)
+    max_session_seconds: int = Field(ge=60, le=14400)
 
 
 class CreateCustomProviderRequest(BaseModel):
@@ -342,17 +368,17 @@ class ModelConfigRequest(BaseModel):
     )
 
 
-async def _load_agent_model(
+async def _load_agent_model_slots(
     request: Request,
     agent_id: str,
-) -> ModelSlotConfig | None:
-    """Load the model configured for a specific agent."""
+) -> tuple[ModelSlotConfig | None, ModelSlotConfig | None]:
+    """Load Agent model slots from one configuration snapshot."""
     workspace = await get_agent_for_request(request, agent_id=agent_id)
     agent_config = await run_sync_io(
         load_agent_config,
         workspace.agent_id,
     )
-    return agent_config.active_model
+    return agent_config.active_model, agent_config.active_realtime_model
 
 
 def _setup_provider_info(info: ProviderInfo) -> ProviderInfo:
@@ -1072,7 +1098,7 @@ async def _resolve_effective_agent_model(
     agent_id: Optional[str],
     *,
     is_hub: bool,
-) -> tuple[str | None, ModelSlotConfig | None]:
+) -> tuple[str | None, tuple[ModelSlotConfig | None, ModelSlotConfig | None]]:
     """Load the target agent ID and configured model for effective scope.
 
     In Hub mode agent lookup errors (e.g. 404/403) propagate instead of
@@ -1083,7 +1109,7 @@ async def _resolve_effective_agent_model(
         if target_agent_id is None:
             workspace = await get_agent_for_request(request)
             target_agent_id = workspace.agent_id
-        return target_agent_id, await _load_agent_model(
+        return target_agent_id, await _load_agent_model_slots(
             request,
             target_agent_id,
         )
@@ -1092,7 +1118,7 @@ async def _resolve_effective_agent_model(
         if target_agent_id is None:
             workspace = await get_agent_for_request(request)
             target_agent_id = workspace.agent_id
-        return target_agent_id, await _load_agent_model(
+        return target_agent_id, await _load_agent_model_slots(
             request,
             target_agent_id,
         )
@@ -1108,13 +1134,34 @@ async def _resolve_effective_agent_model(
             exc,
             exc_info=True,
         )
-        return target_agent_id, None
+        return target_agent_id, (None, None)
+
+
+@router.put(
+    "/{provider_id}/realtime-models/{model_id:path}/config",
+    response_model=RealtimeVoiceModelConfig,
+    summary="Configure one realtime voice model",
+)
+async def configure_realtime_voice_model(
+    manager: ProviderManager = Depends(get_provider_manager),
+    provider_id: str = Path(...),
+    model_id: str = Path(...),
+    body: RealtimeVoiceModelConfigRequest = Body(...),
+) -> RealtimeVoiceModelConfig:
+    try:
+        return await manager.update_realtime_voice_model(
+            provider_id,
+            model_id,
+            body.model_dump(),
+        )
+    except (ValueError, AppBaseException) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get(
     f"/active",
     response_model=ActiveModelsInfo,
-    summary=f"Get effective active LLM",
+    summary="Get effective active model slots",
 )
 async def get_active_models(
     request: Request,
@@ -1122,7 +1169,7 @@ async def get_active_models(
     scope: ActiveModelReadScope = Query(default="effective"),
     agent_id: Optional[str] = Query(default=None),
 ) -> ActiveModelsInfo:
-    """Get active model by scope.
+    """Get LLM and realtime voice slots with the same scope semantics.
 
     - effective: agent-specific first, otherwise global fallback
     - global: ProviderManager global model only
@@ -1131,11 +1178,13 @@ async def get_active_models(
     is_hub = hub_mode()
     if scope == f"global":
         global_slot = await _resolve_global_model_slot(manager, is_hub=is_hub)
-        return await _slot_active_models_info(
+        info = await _slot_active_models_info(
             manager,
             global_slot,
             is_hub=is_hub,
         )
+        info.active_realtime_voice = manager.get_active_realtime_model()
+        return info
 
     if scope == f"agent":
         if not agent_id:
@@ -1146,29 +1195,33 @@ async def get_active_models(
         return await run_sync_io(
             _active_models_info,
             manager,
-            await _load_agent_model(request, agent_id),
+            *await _load_agent_model_slots(request, agent_id),
         )
 
-    target_agent_id, agent_model = await _resolve_effective_agent_model(
+    target_agent_id, slots = await _resolve_effective_agent_model(
         request,
         agent_id,
         is_hub=is_hub,
     )
+    agent_model, realtime = slots
     if agent_model and target_agent_id is not None:
-        return await _effective_agent_models_info(
+        info = await _effective_agent_models_info(
             manager,
             target_agent_id,
             agent_model,
             is_hub=is_hub,
         )
-
-    global_model = await _resolve_global_model_slot(manager, is_hub=is_hub)
-    logger.info(f"Returning global model: %s", global_model)
-    return await _slot_active_models_info(
-        manager,
-        global_model,
-        is_hub=is_hub,
+    else:
+        global_model = await _resolve_global_model_slot(manager, is_hub=is_hub)
+        info = await _slot_active_models_info(
+            manager,
+            global_model,
+            is_hub=is_hub,
+        )
+    info.active_realtime_voice = (
+        realtime or manager.get_active_realtime_model()
     )
+    return info
 
 
 @router.put(
@@ -1198,6 +1251,61 @@ async def set_active_model(
             slot,
             explicit=True,
         )
+    if body.slot == "realtime_voice":
+        if slot is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "provider_id and model are required for this voice slot"
+                ),
+            )
+        try:
+            manager.resolve_realtime_voice_config(slot)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if body.scope == "global":
+            manager.activate_realtime_model(slot.provider_id, slot.model)
+            return _active_models_info(
+                manager,
+                manager.get_active_model(),
+                manager.get_active_realtime_model(),
+            )
+        if not body.agent_id:
+            raise HTTPException(
+                status_code=400,
+                detail="agent_id is required when scope is 'agent'",
+            )
+        try:
+            workspace = await get_agent_for_request(
+                request,
+                agent_id=body.agent_id,
+            )
+
+            def apply_realtime_model(agent_config: AgentProfileConfig) -> None:
+                agent_config.active_realtime_model = slot
+
+            agent_config = await update_agent_config_async(
+                workspace.agent_id,
+                apply_realtime_model,
+            )
+            workspace.config.active_realtime_model = slot
+            schedule_agent_reload(request, workspace.agent_id)
+        except (OSError, ValueError, TypeError, AppBaseException) as exc:
+            logger.warning(
+                "Failed to save active realtime model: %s",
+                exc,
+                exc_info=True,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to save active realtime model",
+            ) from exc
+        return _active_models_info(
+            manager,
+            agent_config.active_model or manager.get_active_model(),
+            slot,
+        )
+
     if body.scope == "global":
         try:
             await manager.set_default_model(body.model_type, slot)
@@ -1216,7 +1324,8 @@ async def set_active_model(
         return await run_sync_io(
             _active_models_info,
             manager,
-            await run_sync_io(manager.get_active_model),
+            manager.get_active_model(),
+            manager.get_active_realtime_model(),
         )
 
     if not body.agent_id:
@@ -1248,7 +1357,7 @@ async def set_active_model(
         def apply_active_model(agent_config: AgentProfileConfig) -> None:
             agent_config.active_model = slot
 
-        await update_agent_config_async(
+        agent_config = await update_agent_config_async(
             workspace.agent_id,
             apply_active_model,
         )
@@ -1279,6 +1388,8 @@ async def set_active_model(
         _active_models_info,
         manager,
         slot,
+        agent_config.active_realtime_model
+        or manager.get_active_realtime_model(),
     )
 
 

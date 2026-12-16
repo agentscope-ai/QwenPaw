@@ -117,6 +117,7 @@ export default defineConfig(({ command, mode }) => {
             ? apiBaseUrl
             : "http://localhost:8088",
           changeOrigin: false,
+          ws: true,
         },
       },
     },

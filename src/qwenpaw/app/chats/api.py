@@ -20,6 +20,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...plugins.registry import PluginRegistry
 from ..task_tracker import RunUnavailableError
 from .session import DatabaseSession, LegacyConversationSnapshot
@@ -35,9 +36,9 @@ from .models import (
     ChatGroupCreate,
     ChatGroupOrderUpdate,
     ChatGroupUpdate,
+    ChatHistory,
     ChatSpec,
     ChatUpdate,
-    ChatHistory,
     ChatContextState,
     ChatHistoryMetadata,
     ChatMessagePage,
@@ -71,7 +72,6 @@ from ...services.session_thinking import (
     thinking_view,
 )
 from ...config.config import ModelSlotConfig
-from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 
 logger = logging.getLogger(__name__)
 
@@ -373,8 +373,7 @@ async def _delete_chats(workspace, mgr, chat_ids: list[str]) -> bool:
         async with workspace.task_tracker.prevent_new_runs(chat_ids):
             catalog = await mgr.list_chats(archived=None)
             targets = [chat for chat in catalog if chat.id in chat_ids]
-            for chat_id in chat_ids:
-                await workspace.task_tracker.request_stop(chat_id)
+            await _close_background_results(workspace, chat_ids)
             data_targets = _unshared_chat_data_targets(targets, catalog)
             identities = [
                 (chat.session_id, chat.user_id, chat.channel)
@@ -485,6 +484,9 @@ async def _delete_chats(workspace, mgr, chat_ids: list[str]) -> bool:
                             "Delete failed; please retry",
                         ) from exc
 
+                    # A failed mapping deletion must leave the Chat usable.
+                    for chat in targets:
+                        workspace.task_tracker.release_input_context(chat.id)
                     if operation_id is not None:
                         try:
                             await run_sync_io(
@@ -777,6 +779,53 @@ def _unshared_chat_data_targets(
         seen.add(identity)
         result.append(chat)
     return result
+
+
+async def _close_background_results(workspace, chat_ids: list[str]) -> None:
+    tracker = workspace.task_tracker
+    owners = getattr(tracker, "background_results", {})
+    for chat_id in chat_ids:
+        results = owners.get(chat_id)
+        if results is not None:
+            await results.close()
+            owners.pop(chat_id, None)
+        await tracker.request_stop(chat_id)
+        getattr(tracker, "reply_views", {}).pop(chat_id, None)
+        view = getattr(tracker, "conversation_views", {}).pop(chat_id, None)
+        if view is not None:
+            await view.close()
+
+
+def _chat_history(
+    chat: ChatSpec,
+    *,
+    messages: list[Message],
+    status: str,
+    **details,
+) -> ChatHistory:
+    """Combine the authoritative Chat spec with its current history state."""
+    return ChatHistory(
+        **chat.model_dump(exclude={"archived", "status"}),
+        messages=messages,
+        status=status,
+        **details,
+    )
+
+
+async def _get_visible_chat(
+    chat_id: str,
+    *,
+    include_app_owned: bool,
+    mgr: ChatManager,
+) -> ChatSpec:
+    """Return an accessible Chat spec or raise the public not-found error."""
+    chat = await mgr.get_chat(chat_id)
+    if not chat or (not include_app_owned and _is_app_owned_chat(chat)):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Chat not found: {chat_id}",
+        )
+    return chat
 
 
 async def get_workspace(request: Request):
@@ -2110,6 +2159,26 @@ async def get_chat_status(
     return ChatStatusResponse(status=status)
 
 
+@router.get("/{chat_id}/spec", response_model=ChatSpec)
+async def get_chat_spec(
+    chat_id: str,
+    include_app_owned: bool = Query(
+        True,
+        description=(
+            "Allow reading PawApp-owned Chat metadata. The main Chat surface "
+            "opts out so app dialogues stay inside their owning app."
+        ),
+    ),
+    mgr: ChatManager = Depends(get_chat_manager),
+):
+    """Get lightweight Chat metadata without loading conversation history."""
+    return await _get_visible_chat(
+        chat_id,
+        include_app_owned=include_app_owned,
+        mgr=mgr,
+    )
+
+
 @router.get("/{chat_id}/messages", response_model=ChatMessagePage)
 async def get_chat_messages(
     chat_id: str,
@@ -2313,23 +2382,17 @@ async def get_chat(
         session: DatabaseSession dependency
 
     Returns:
-        ChatHistory with messages and status (idle/running)
+        ChatHistory with the Chat spec, messages, and current status
 
     Raises:
         HTTPException: If chat not found (404)
     """
     del background_tasks
-    chat_spec = await mgr.get_chat(chat_id)
-    if not chat_spec:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Chat not found: {chat_id}",
-        )
-    if not include_app_owned and _is_app_owned_chat(chat_spec):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Chat not found: {chat_id}",
-        )
+    chat_spec = await _get_visible_chat(
+        chat_id,
+        include_app_owned=include_app_owned,
+        mgr=mgr,
+    )
 
     from ...config.config import load_agent_config_async
 
@@ -2366,7 +2429,8 @@ async def get_chat(
                         "Conversation history unavailable",
                     )
                 messages = list(page.messages) + messages
-            return ChatHistory(
+            return _chat_history(
+                chat_spec,
                 messages=messages,
                 steer=await _history_steer(
                     messages,
@@ -2394,7 +2458,8 @@ async def get_chat(
             max_bytes=2 * 1024 * 1024 - 1024,
             max_content_blocks=40,
         )
-        return ChatHistory(
+        return _chat_history(
+            chat_spec,
             messages=enriched.messages,
             steer=enriched.steer,
             turn_fork_capabilities=enriched.turn_fork_capabilities,
@@ -2411,14 +2476,16 @@ async def get_chat(
         if hasattr(session, "get_legacy_snapshot"):
             snapshot = await _read_legacy_snapshot(session, chat_spec)
             if snapshot is not None:
-                return ChatHistory(
+                return _chat_history(
+                    chat_spec,
                     messages=snapshot.messages,
                     status=status,
                     history=ChatHistoryMetadata(migration_pending=True),
                     context_state=None,
                 )
             context_state = await _read_context_state(session, chat_spec)
-            return ChatHistory(
+            return _chat_history(
+                chat_spec,
                 messages=[],
                 status=status,
                 history=ChatHistoryMetadata(),
@@ -2454,7 +2521,8 @@ async def get_chat(
             )
 
     if not state:
-        return ChatHistory(
+        return _chat_history(
+            chat_spec,
             messages=[],
             status=status,
             history=ChatHistoryMetadata(),
@@ -2462,7 +2530,8 @@ async def get_chat(
         )
 
     messages = await asyncio.to_thread(session_state_to_messages, state)
-    return ChatHistory(
+    return _chat_history(
+        chat_spec,
         messages=messages,
         status=status,
         history=ChatHistoryMetadata(),

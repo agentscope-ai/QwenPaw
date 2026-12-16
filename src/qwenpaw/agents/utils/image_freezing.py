@@ -18,6 +18,7 @@ from agentscope.message import (
 from PIL import Image, UnidentifiedImageError
 
 from ...providers.capping_formatter import MAX_INLINE_MEDIA_BYTES
+from ...utils.image_resize import resize_base64_image
 from ...utils.io_utils import run_sync_io
 
 _NATIVE_IMAGE_MEDIA_TYPES = frozenset(
@@ -90,14 +91,14 @@ def freeze_image_bytes(
     image_bytes: bytes,
     display_name: str,
     *,
-    max_bytes: int = MAX_INLINE_MEDIA_BYTES,
+    max_bytes: int | None = None,
 ) -> tuple[DataBlock | None, str | None]:
-    """Validate image bytes and freeze them as immutable base64 content."""
-    if len(image_bytes) > max_bytes:
+    """Freeze an image, fitting oversized static previews to the byte cap."""
+    if len(image_bytes) > MAX_SNAPSHOT_IMAGE_BYTES:
         return (
             None,
             f"Error: {display_name} exceeds the "
-            f"{max_bytes}-byte image limit.",
+            f"{MAX_SNAPSHOT_IMAGE_BYTES}-byte source image limit.",
         )
 
     try:
@@ -134,15 +135,23 @@ def freeze_image_bytes(
     ) as exc:
         return None, f"Error: {display_name} is not a valid image: {exc}"
 
-    if len(frozen_bytes) > max_bytes:
+    encoded = base64.b64encode(frozen_bytes).decode("ascii")
+    if max_bytes is None:
+        max_bytes = MAX_INLINE_MEDIA_BYTES
+    if max_bytes <= 0:
         return (
             None,
-            f"Error: converted {display_name} is "
+            f"Error: preview of {display_name} is "
             f"{len(frozen_bytes)} bytes and exceeds the "
             f"{max_bytes}-byte image limit.",
         )
 
-    encoded = base64.b64encode(frozen_bytes).decode("ascii")
+    if len(frozen_bytes) > max_bytes:
+        try:
+            encoded, _ = resize_base64_image(encoded, 0, max_bytes=max_bytes)
+        except ValueError as exc:
+            return None, f"Error: cannot prepare {display_name} preview: {exc}"
+
     return (
         DataBlock(
             source=Base64Source(
@@ -157,19 +166,20 @@ def freeze_image_bytes(
 def freeze_local_image(
     image_path: Path,
     *,
-    max_bytes: int = MAX_INLINE_MEDIA_BYTES,
+    max_bytes: int | None = None,
 ) -> tuple[DataBlock | None, str | None]:
     """Read, validate, and freeze one local image as immutable content."""
     try:
         file_size = image_path.stat().st_size
-        if file_size > max_bytes:
+        if file_size > MAX_SNAPSHOT_IMAGE_BYTES:
             return (
                 None,
                 f"Error: {image_path.name} is {file_size} bytes and "
-                f"exceeds the {max_bytes}-byte image limit.",
+                f"exceeds the {MAX_SNAPSHOT_IMAGE_BYTES}-byte "
+                "source image limit.",
             )
         with image_path.open("rb") as image_file:
-            image_bytes = image_file.read(max_bytes + 1)
+            image_bytes = image_file.read(MAX_SNAPSHOT_IMAGE_BYTES + 1)
     except OSError as exc:
         return None, f"Error: {image_path.name} is not a valid image: {exc}"
 

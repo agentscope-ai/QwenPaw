@@ -261,6 +261,7 @@ vi.mock("@/api/modules/chat", () => ({
     resolveChat: mockResolveChat,
     uploadFile: mockUploadFile,
     getChatStatus: mockGetChatStatus,
+    getChatSpec: vi.fn(async (id: string) => ({ id, meta: {} })),
     filePreviewUrl: mockFilePreviewUrl,
     stopChat: mockStopChat,
   },
@@ -342,6 +343,10 @@ vi.mock("./sessionApi", async (importOriginal) => ({
     })),
     showLatestHistory: vi.fn(() => null),
     syncVisibleHistory: vi.fn(),
+    preloadSession: vi.fn(async () => ({
+      session: { id: "test-session", messages: [] },
+      realId: null,
+    })),
     setVisibleSession: vi.fn(),
     getSession: vi.fn(async (id: string) => ({ id, messages: [] })),
     lastActiveChatId: "last-chat-1",
@@ -1488,7 +1493,7 @@ describe("ChatPage coverage", () => {
     expect(JSON.parse(frames[0].slice(6)).type).toBe("turn_usage");
     expect(JSON.parse(frames[1].slice(6)).type).toBe("heartbeat");
     const parsed = frames.map((frame) => parse!(frame.slice(6)));
-    expect(parsed[0]).toBeNull();
+    expect(parsed[0]).toEqual({ object: "message", type: "heartbeat" });
     const output = parsed[2].output;
     expect(output).toHaveLength(3);
     expect(
@@ -1564,8 +1569,8 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  // ── responseParser: turn_usage → null ──────────────────────────────────
-  it("responseParser returns null for turn_usage payload", async () => {
+  // ── responseParser: turn_usage → heartbeat ─────────────────────────────
+  it("responseParser keeps turn_usage out of the runtime protocol", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -1575,7 +1580,7 @@ describe("ChatPage coverage", () => {
       const parsed = capturedOptions.api.responseParser(
         JSON.stringify({ type: "turn_usage", tokens: 1234 }),
       );
-      expect(parsed).toBeNull();
+      expect(parsed).toEqual({ object: "message", type: "heartbeat" });
     }
   });
 
@@ -1616,7 +1621,7 @@ describe("ChatPage coverage", () => {
           ],
         }),
       );
-      expect(parsed).toBeNull();
+      expect(parsed).toEqual({ object: "message", type: "heartbeat" });
     }
   });
 
@@ -3614,12 +3619,17 @@ describe("ChatPage coverage", () => {
       expect(admission).not.toHaveProperty("clear", true);
       expect(localStorage.getItem(key)).toBe("submitted-draft");
       let finish!: (response: any) => void;
-      global.fetch = vi.fn(
-        () =>
-          new Promise((resolve) => {
+      // Hold only the submission. Background requests must not replace
+      // its resolver while the draft is being edited.
+      const backgroundFetch = global.fetch;
+      global.fetch = vi.fn((url, init) => {
+        if (String(url).endsWith("/console/chat") && init?.method === "POST") {
+          return new Promise<Response>((resolve) => {
             finish = resolve;
-          }),
-      ) as any;
+          });
+        }
+        return backgroundFetch(url, init);
+      });
       const request = capturedOptions.api.fetch({
         input: [{ role: "user", content: "hello" }],
       });

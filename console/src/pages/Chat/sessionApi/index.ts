@@ -27,6 +27,7 @@ import {
 } from "../turnUsage";
 import { takeChatHistoryPrefetch } from "../chatRoutePrefetch";
 import { useTurnUsageStore } from "../turnUsageStore";
+import { extractClientMessageId } from "../../../utils/clientMessageId";
 import { useMessageQueueStore } from "../../../stores/messageQueueStore";
 import {
   boundHistoryRows,
@@ -53,6 +54,16 @@ const DEFAULT_SESSION_NAME = "New Chat";
 const ROLE_TOOL = "tool";
 const ROLE_USER = "user";
 const ROLE_ASSISTANT = "assistant";
+const TOOL_CALL_TYPES = new Set([
+  "plugin_call",
+  "function_call",
+  "mcp_tool_call",
+]);
+const TOOL_RESULT_TYPES = new Set([
+  "plugin_call_output",
+  "function_call_output",
+  "mcp_tool_call_output",
+]);
 const TYPE_PLUGIN_CALL_OUTPUT = "plugin_call_output";
 const CARD_RESPONSE = "AgentScopeRuntimeResponseCard";
 const HISTORY_PAGE_TURN_LIMIT = 5;
@@ -111,7 +122,7 @@ interface ContentItem {
 }
 
 /** A backend message after role-normalisation (output of toOutputMessage). */
-interface OutputMessage extends Omit<Message, "role"> {
+interface OutputMessage extends Message {
   role: string;
   metadata: unknown;
   sequence_number?: number;
@@ -373,8 +384,69 @@ function randomBase36(length: number): string {
   return out;
 }
 
-function generateId(): string {
-  return `${Date.now()}-${randomBase36(9)}`;
+function stableHash(value: string): string {
+  let first = 0xdeadbeef;
+  let second = 0x41c6ce57;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 2654435761);
+    second = Math.imul(second ^ code, 1597334677);
+  }
+  first = Math.imul(first ^ (first >>> 16), 2246822507);
+  second = Math.imul(second ^ (second >>> 13), 3266489909);
+  return `${(first >>> 0).toString(36)}${(second >>> 0).toString(36)}`;
+}
+
+/**
+ * Runtime ownership fields are nested by the persisted chat envelope, while
+ * live AgentScope Runtime messages carry them directly in `metadata`.
+ */
+function runtimeMetadata(
+  message: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!message.metadata || typeof message.metadata !== "object") return {};
+  const metadata = message.metadata as Record<string, unknown>;
+  const nested = metadata.metadata;
+  return nested && typeof nested === "object" && !Array.isArray(nested)
+    ? (nested as Record<string, unknown>)
+    : metadata;
+}
+
+function semanticGroupId(message: Record<string, unknown>): string | undefined {
+  const value = runtimeMetadata(message).timeline_group_id;
+  return typeof value === "string" && value ? value : undefined;
+}
+
+function respondsToInputIds(message: Record<string, unknown>): string[] {
+  const value = runtimeMetadata(message).responds_to_input_ids;
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string" && !!item)
+    : [];
+}
+
+function stableBackendMessageId(msg: Message, historyIndex: number): string {
+  const metadata =
+    msg.metadata && typeof msg.metadata === "object"
+      ? (msg.metadata as Record<string, unknown>)
+      : {};
+  const clientMessageId = extractClientMessageId(msg.metadata);
+  if (clientMessageId) return clientMessageId;
+  const originalId = metadata.original_id;
+  if (typeof originalId === "string" && originalId) return originalId;
+  if (typeof msg.id === "string" && msg.id) return msg.id;
+  const callId = msg.call_id;
+  if (typeof callId === "string" && callId) {
+    return `call-${callId}-${String(msg.type || msg.role)}`;
+  }
+  return `history-${stableHash(
+    JSON.stringify([
+      msg.role,
+      msg.type,
+      msg.sequence_number,
+      metadata.timestamp,
+      msg.content,
+    ]),
+  )}-${historyIndex}`;
 }
 
 /**
@@ -387,9 +459,23 @@ const metadataTimeToSeconds = (ts: unknown): number => {
   return Number.isNaN(ms) ? 0 : Math.floor(ms / 1000);
 };
 
+const parseMessageTime = (
+  msg: Record<string, unknown>,
+  field: "timestamp" | "finished_at",
+): number => {
+  const envelope =
+    msg.metadata && typeof msg.metadata === "object"
+      ? (msg.metadata as Record<string, unknown>)
+      : {};
+  return (
+    metadataTimeToSeconds(envelope[field]) ||
+    metadataTimeToSeconds(runtimeMetadata(msg)[field])
+  );
+};
+
 /** Parse metadata.timestamp string (e.g. "2026-05-27 10:44:53.362") to unix seconds. */
 const parseTimestamp = (msg: Record<string, unknown>): number =>
-  metadataTimeToSeconds((msg.metadata as Record<string, unknown>)?.timestamp);
+  parseMessageTime(msg, "timestamp");
 
 /**
  * Parse metadata.finished_at string to unix seconds (0 when absent).
@@ -398,7 +484,7 @@ const parseTimestamp = (msg: Record<string, unknown>): number =>
  * earlier for turns with long tool calls.
  */
 const parseFinishedAt = (msg: Record<string, unknown>): number =>
-  metadataTimeToSeconds((msg.metadata as Record<string, unknown>)?.finished_at);
+  parseMessageTime(msg, "finished_at");
 
 /** Extract plain text from a message's content array. */
 const extractTextFromContent = (content: unknown): string => {
@@ -448,10 +534,30 @@ function historyMessageId(msg: Message): string | undefined {
   return id;
 }
 
+function toolCallId(msg: Message): string | undefined {
+  const type = String(msg.type || "");
+  if (!TOOL_CALL_TYPES.has(type) && !TOOL_RESULT_TYPES.has(type)) {
+    return undefined;
+  }
+  if (typeof msg.call_id === "string" && msg.call_id) return msg.call_id;
+  if (!Array.isArray(msg.content)) return undefined;
+  for (const item of msg.content) {
+    if (!item || typeof item !== "object") continue;
+    const itemRecord = item as Record<string, unknown>;
+    const data =
+      itemRecord.data && typeof itemRecord.data === "object"
+        ? (itemRecord.data as Record<string, unknown>)
+        : itemRecord;
+    const candidate = data.call_id ?? data.id;
+    if (typeof candidate === "string" && candidate) return candidate;
+  }
+  return undefined;
+}
+
 /** Build a user card (AgentScopeRuntimeRequestCard) from a user message. */
-function buildUserCard(
+export function buildUserCard(
   msg: Message,
-  id = historyMessageId(msg) ?? generateId(),
+  id = stableBackendMessageId(msg, 0),
 ): IAgentScopeRuntimeWebUIMessage {
   const contentParts = contentToRequestParts(msg.content);
   return {
@@ -477,20 +583,25 @@ function buildUserCard(
   };
 }
 
+/** Terminal state stamped on a user message by the backend when a turn ended. */
+type TurnTerminal = { status?: string; error?: unknown; finished_at?: string };
+
 /**
  * Build an assistant response card (AgentScopeRuntimeResponseCard)
  * wrapping a group of consecutive non-user output messages.
  */
-const buildResponseCard = (
+export const buildResponseCard = (
   outputMessages: OutputMessage[],
-  terminal?: { status?: string; error?: unknown; finished_at?: string },
+  terminal?: TurnTerminal,
+  stableId = outputMessages.length
+    ? stableBackendMessageId(outputMessages[0], 0)
+    : "empty",
   turnId?: string,
   userTimestamp = 0,
   history = false,
   steerScope?: string | null,
   canFork = false,
   steerReceipts?: SteerReceipt[],
-  stableId = generateId(),
 ): IAgentScopeRuntimeWebUIMessage => {
   const fallbackNow = Math.floor(Date.now() / 1000);
   const maxSeq = outputMessages.reduce(
@@ -516,16 +627,16 @@ const buildResponseCard = (
   }));
 
   const turnUsage = extractTurnUsageFromOutputMessages(outputMessages);
-  const messageId = turnId ? `history-turn:${turnId}` : stableId;
+  const cardId = turnId ? `history-turn:${turnId}` : stableId;
 
   return {
-    id: messageId,
+    id: cardId,
     role: ROLE_ASSISTANT,
     cards: [
       {
         code: CARD_RESPONSE,
         data: {
-          id: turnId ? `history-response:${turnId}` : `response_${stableId}`,
+          id: turnId ? `history-response:${turnId}` : `response_${cardId}`,
           output: normalizedMessages,
           metadata: {
             turn_id: turnId,
@@ -579,6 +690,12 @@ function getTurnState(message: Message) {
     | undefined;
 }
 
+function userPartId(userParts: Map<string, number>, id: string) {
+  const part = (userParts.get(id) ?? 0) + 1;
+  userParts.set(id, part);
+  return part > 1 ? `${id}-part-${part}` : id;
+}
+
 /**
  * Convert flat backend messages into the card-based format expected by
  * the @agentscope-ai/chat component.
@@ -586,8 +703,10 @@ function getTurnState(message: Message) {
  * - User messages → AgentScopeRuntimeRequestCard
  * - Consecutive non-user messages (assistant / system / tool) → grouped
  *   into a single AgentScopeRuntimeResponseCard with all output messages.
+ * - A tool result is correlated by call_id with its call even when a Voice
+ *   follow-up user message arrived while the tool was running.
  */
-const convertMessages = (
+export const convertMessages = (
   messages: Message[],
   history = false,
   steerScope?: string | null,
@@ -611,83 +730,259 @@ const convertMessages = (
         };
       })
     : messages;
-  const result: IAgentScopeRuntimeWebUIMessage[] = [];
-  const userParts = new Map<string, number>();
-  const len = sourceMessages.length;
-  let i = 0;
+  // Paged transcript fragments must retain their turn identity for
+  // merging, steering and forks. Live Voice groups can span user inputs.
+  if (
+    messages.some((message) => getTranscriptPosition(message)) ||
+    (history && !messages.some(semanticGroupId))
+  ) {
+    const result: IAgentScopeRuntimeWebUIMessage[] = [];
+    const userParts = new Map<string, number>();
+    const len = sourceMessages.length;
+    let i = 0;
 
-  while (i < len) {
-    let terminal:
-      | { status?: string; error?: unknown; finished_at?: string }
-      | undefined;
-    let userTimestamp = 0;
-    let turnId: string | undefined;
-    let userId: string | undefined;
-    if (
-      sourceMessages[i].role === ROLE_USER &&
-      (sourceMessages[i].metadata as Record<string, unknown> | undefined)
-        ?.input_kind !== "steer"
-    ) {
-      const user = sourceMessages[i++];
-      userId = historyMessageId(user);
-      if (userId) {
-        const part = (userParts.get(userId) ?? 0) + 1;
-        userParts.set(userId, part);
-        if (part > 1) userId = `${userId}-part-${part}`;
-      }
-      userTimestamp = parseTimestamp(user);
-      terminal = getTurnState(user);
-      turnId = getTranscriptPosition(user)?.turn_id;
-      result.push(buildUserCard(user, userId));
-    }
-    const startIdx = i;
-    turnId ??= getTranscriptPosition(sourceMessages[i])?.turn_id;
-    while (
-      i < len &&
-      (sourceMessages[i].role !== ROLE_USER ||
+    while (i < len) {
+      let terminal:
+        | { status?: string; error?: unknown; finished_at?: string }
+        | undefined;
+      let userTimestamp = 0;
+      let turnId: string | undefined;
+      let userId: string | undefined;
+      if (
+        sourceMessages[i].role === ROLE_USER &&
         (sourceMessages[i].metadata as Record<string, unknown> | undefined)
-          ?.input_kind === "steer")
-    ) {
-      const candidateTurnId = getTranscriptPosition(sourceMessages[i])?.turn_id;
-      if (turnId && candidateTurnId && candidateTurnId !== turnId) break;
-      terminal ??= getTurnState(sourceMessages[i]);
-      i++;
+          ?.input_kind !== "steer"
+      ) {
+        const user = sourceMessages[i++];
+        userId = historyMessageId(user);
+        if (userId) userId = userPartId(userParts, userId);
+        userTimestamp = parseTimestamp(user);
+        terminal = getTurnState(user);
+        turnId = getTranscriptPosition(user)?.turn_id;
+        result.push(buildUserCard(user, userId));
+      }
+      const startIdx = i;
+      turnId ??= getTranscriptPosition(sourceMessages[i])?.turn_id;
+      while (
+        i < len &&
+        (sourceMessages[i].role !== ROLE_USER ||
+          (sourceMessages[i].metadata as Record<string, unknown> | undefined)
+            ?.input_kind === "steer")
+      ) {
+        const candidateTurnId = getTranscriptPosition(sourceMessages[i])
+          ?.turn_id;
+        if (turnId && candidateTurnId && candidateTurnId !== turnId) break;
+        terminal ??= getTurnState(sourceMessages[i]);
+        i++;
+      }
+      const outputMsgs = sourceMessages.slice(startIdx, i).map(toOutputMessage);
+      if (
+        outputMsgs.length ||
+        terminal?.status === "failed" ||
+        terminal?.status === "running" ||
+        terminal?.status === "canceled"
+      ) {
+        const firstOutputId = outputMsgs.length
+          ? historyMessageId(sourceMessages[startIdx])
+          : undefined;
+        const replyId = userId
+          ? `reply-to-${userId}`
+          : firstOutputId
+          ? `reply-from-${firstOutputId}`
+          : undefined;
+        result.push(
+          buildResponseCard(
+            outputMsgs,
+            terminal,
+            replyId,
+            turnId,
+            userTimestamp,
+            history,
+            steerScope,
+            turnId ? forkCapabilities[turnId] === true : false,
+            turnId ? steer?.receipts_by_turn[turnId] : undefined,
+          ),
+        );
+      }
     }
-    const outputMsgs = sourceMessages.slice(startIdx, i).map(toOutputMessage);
-    if (
-      outputMsgs.length ||
-      terminal?.status === "failed" ||
-      terminal?.status === "running" ||
-      terminal?.status === "canceled"
-    ) {
-      const firstOutputId = outputMsgs.length
-        ? historyMessageId(sourceMessages[startIdx])
-        : undefined;
-      const replyId = userId
-        ? `reply-to-${userId}`
-        : firstOutputId
-        ? `reply-from-${firstOutputId}`
-        : undefined;
-      result.push(
-        buildResponseCard(
-          outputMsgs,
-          terminal,
-          turnId,
-          userTimestamp,
-          history,
-          steerScope,
-          turnId ? forkCapabilities[turnId] === true : false,
-          turnId ? steer?.receipts_by_turn[turnId] : undefined,
-          replyId,
-        ),
+
+    return history
+      ? result.map((message) => ({ ...message, history: true }))
+      : result;
+  }
+
+  const cards = projectVoiceMessages(sourceMessages);
+  return history ? cards.map((card) => ({ ...card, history: true })) : cards;
+};
+
+function projectVoiceMessages(
+  messages: Message[],
+): IAgentScopeRuntimeWebUIMessage[] {
+  type OutputGroup = {
+    kind: "output";
+    historyIndex: number;
+    messages: OutputMessage[];
+    terminal?: TurnTerminal;
+    semanticKey?: string;
+  };
+  type TimelineEntry =
+    | { kind: "user"; historyIndex: number; message: Message }
+    | OutputGroup;
+
+  const entries: TimelineEntry[] = [];
+  const callOwners = new Map<string, OutputGroup>();
+  const callSemanticGroups = new Map<string, string>();
+  const semanticGroups = new Map<string, OutputGroup>();
+  const ownedSemanticGroups = new Map<number, OutputGroup[]>();
+  const ownedSemanticKeys = new Set<string>();
+  const userAliases = new Map<number, Set<string>>();
+  const userTerminals = new Map<number, TurnTerminal | undefined>();
+  let currentGroup: OutputGroup | null = null;
+  let pendingTerminal: TurnTerminal | undefined;
+
+  messages.forEach((message, historyIndex) => {
+    if (message.role === ROLE_USER) {
+      const aliases = new Set([stableBackendMessageId(message, historyIndex)]);
+      if (typeof message.id === "string" && message.id) aliases.add(message.id);
+      const metadata = message.metadata as Record<string, unknown> | undefined;
+      if (typeof metadata?.original_id === "string" && metadata.original_id) {
+        aliases.add(metadata.original_id);
+      }
+      const groupId = semanticGroupId(message);
+      if (groupId) aliases.add(groupId);
+      userAliases.set(historyIndex, aliases);
+      userTerminals.set(
+        historyIndex,
+        runtimeMetadata(message).qwenpaw_turn_state as TurnTerminal | undefined,
       );
+      return;
+    }
+    const callId = toolCallId(message);
+    const groupId = semanticGroupId(message);
+    if (callId && groupId && TOOL_CALL_TYPES.has(String(message.type || ""))) {
+      callSemanticGroups.set(callId, groupId);
+    }
+  });
+
+  const effectiveSemanticGroupId = (message: Message): string | undefined => {
+    const direct = semanticGroupId(message);
+    if (direct) return direct;
+    const callId = toolCallId(message);
+    return callId ? callSemanticGroups.get(callId) : undefined;
+  };
+
+  messages.forEach((message, historyIndex) => {
+    if (message.role === ROLE_USER) return;
+    const groupId = effectiveSemanticGroupId(message);
+    if (!groupId) return;
+    let group = semanticGroups.get(groupId);
+    if (!group) {
+      group = {
+        kind: "output",
+        historyIndex,
+        messages: [],
+        semanticKey: groupId,
+      };
+      semanticGroups.set(groupId, group);
+    }
+    group.messages.push(toOutputMessage(message));
+  });
+
+  for (const [groupId, group] of semanticGroups) {
+    const references = new Set<string>([groupId]);
+    for (const message of group.messages) {
+      for (const inputId of respondsToInputIds(message))
+        references.add(inputId);
+    }
+    let ownerIndex: number | undefined;
+    for (const [historyIndex, aliases] of userAliases) {
+      if ([...references].some((reference) => aliases.has(reference))) {
+        ownerIndex = historyIndex;
+      }
+    }
+    if (ownerIndex !== undefined) {
+      const groups = ownedSemanticGroups.get(ownerIndex) ?? [];
+      groups.push(group);
+      ownedSemanticGroups.set(ownerIndex, groups);
+      ownedSemanticKeys.add(groupId);
+      group.terminal = userTerminals.get(ownerIndex);
     }
   }
 
-  return history
-    ? result.map((message) => ({ ...message, history: true }))
-    : result;
-};
+  messages.forEach((message, historyIndex) => {
+    if (message.role === ROLE_USER) {
+      entries.push({ kind: "user", historyIndex, message });
+      pendingTerminal = userTerminals.get(historyIndex);
+      const ownedGroups = ownedSemanticGroups.get(historyIndex) ?? [];
+      ownedGroups.sort((left, right) => left.historyIndex - right.historyIndex);
+      entries.push(...ownedGroups);
+      currentGroup = null;
+      // A turn that produced no output at all still needs a card, otherwise a
+      // cancelled or failed request leaves no trace in restored history.
+      if (
+        !ownedGroups.length &&
+        (pendingTerminal?.status === "failed" ||
+          pendingTerminal?.status === "canceled")
+      ) {
+        currentGroup = {
+          kind: "output",
+          historyIndex: historyIndex + 1,
+          messages: [],
+          terminal: pendingTerminal,
+        };
+        entries.push(currentGroup);
+      }
+      return;
+    }
+
+    const semanticKey = effectiveSemanticGroupId(message);
+    if (semanticKey && ownedSemanticKeys.has(semanticKey)) return;
+
+    const callId = toolCallId(message);
+    if (TOOL_RESULT_TYPES.has(String(message.type || "")) && callId) {
+      const owner = callOwners.get(callId);
+      if (owner) {
+        owner.messages.push(toOutputMessage(message));
+        return;
+      }
+    }
+
+    if (!currentGroup) {
+      currentGroup = {
+        kind: "output",
+        historyIndex,
+        messages: [],
+        terminal: pendingTerminal,
+      };
+      entries.push(currentGroup);
+    }
+    currentGroup.messages.push(toOutputMessage(message));
+    if (TOOL_CALL_TYPES.has(String(message.type || "")) && callId) {
+      callOwners.set(callId, currentGroup);
+    }
+  });
+
+  const groupOrdinals = new Map<string, number>();
+  const userParts = new Map<string, number>();
+  return entries.map((entry) => {
+    if (entry.kind === "user") {
+      const id = stableBackendMessageId(entry.message, entry.historyIndex);
+      return buildUserCard(entry.message, userPartId(userParts, id));
+    }
+    const groupId = entry.messages.length
+      ? stableBackendMessageId(entry.messages[0], entry.historyIndex)
+      : `terminal-${entry.historyIndex}`;
+    const ordinal = groupOrdinals.get(groupId) || 0;
+    groupOrdinals.set(groupId, ordinal + 1);
+    return buildResponseCard(
+      entry.messages,
+      entry.terminal,
+      entry.semanticKey
+        ? `runtime-response-group-${stableHash(entry.semanticKey)}`
+        : `runtime-response-${groupId}-${ordinal}`,
+    );
+  });
+}
 
 type ResponseCardData = Record<string, unknown> & {
   output?: OutputMessage[];
@@ -928,7 +1223,9 @@ const isLocalTimestamp = (id: string): boolean => /^\d+-[a-z0-9]+$/.test(id);
  *  When status is missing (undefined) treat the chat as idle to avoid
  *  false-positive reconnects that cause infinite loading (issue #4903).
  */
-const isGenerating = (chatHistory: ChatHistory): boolean => {
+const isGenerating = (
+  chatHistory: Pick<ChatHistory, "messages" | "status">,
+): boolean => {
   return chatHistory.status === "running";
 };
 
@@ -2002,6 +2299,20 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     return !!session && !session.realId;
   }
 
+  /**
+   * Return the active blank Chat when an obsolete session load is trying to
+   * replace it. This can happen when the SDK's initial auto-selection finishes
+   * after the user has already created a new local session.
+   */
+  private getActiveBlankSession(
+    requestedId: string,
+  ): ExtendedSession | undefined {
+    const activeId = this.lastActiveChatId;
+    if (!activeId || activeId === requestedId) return undefined;
+    if (!this.isUnresolvedLocalSession(activeId)) return undefined;
+    return this.findSession(activeId);
+  }
+
   /** Returns the backend-compatible session_id. Falls back to the id itself. */
   getBackendSessionId(libraryId: string): string {
     return this.findSession(libraryId)?.sessionId || libraryId;
@@ -2287,6 +2598,12 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
   async getSession(sessionId: string, signal?: AbortSignal) {
     const owner = this.getActiveOwner();
 
+    const activeBlank = this.getActiveBlankSession(sessionId);
+    if (activeBlank) {
+      this.applySessionView(activeBlank, owner);
+      return activeBlank;
+    }
+
     // Check short-lived result cache first (populated by preloadSession).
     // Entries must still belong to the same owner and canonical Chat.
     const cached = this.sessionResultCache.get(sessionId);
@@ -2304,16 +2621,21 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     // new agent never adopts a request (and its captured owner) started by a
     // previous agent.
     const existingRequest = this.sessionRequests.get(sessionId);
-    if (existingRequest && this.isActiveOwner(existingRequest.owner)) {
-      return existingRequest.promise;
-    }
-
-    const requestPromise = this._doGetSession(sessionId, signal, owner);
-    const entry = { promise: requestPromise, owner };
-    this.sessionRequests.set(sessionId, entry);
+    const reuseExisting = Boolean(
+      existingRequest && this.isActiveOwner(existingRequest.owner),
+    );
+    const entry = reuseExisting
+      ? existingRequest!
+      : { promise: this._doGetSession(sessionId, signal, owner), owner };
+    if (!reuseExisting) this.sessionRequests.set(sessionId, entry);
 
     try {
-      const session = await requestPromise;
+      const session = await entry.promise;
+      const supersedingBlank = this.getActiveBlankSession(sessionId);
+      if (supersedingBlank) {
+        this.applySessionView(supersedingBlank, owner);
+        return supersedingBlank;
+      }
       const extendedSession = session as ExtendedSession;
       const realId = extendedSession.realId || null;
       if (
@@ -2337,7 +2659,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     } finally {
       // Delete by entry identity so a stale request cannot remove a newer
       // epoch's in-flight entry stored under the same key.
-      if (this.sessionRequests.get(sessionId) === entry) {
+      if (!reuseExisting && this.sessionRequests.get(sessionId) === entry) {
         this.sessionRequests.delete(sessionId);
       }
     }
@@ -2457,14 +2779,21 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
 
     const session: ExtendedSession = {
       id: displayId,
-      name: listEntry?.name || DEFAULT_SESSION_NAME,
-      sessionId: listEntry?.sessionId || displayId,
-      userId: listEntry?.userId || DEFAULT_USER_ID,
-      channel: listEntry?.channel || DEFAULT_CHANNEL,
+      name: chatHistory.name || listEntry?.name || DEFAULT_SESSION_NAME,
+      sessionId: chatHistory.session_id || listEntry?.sessionId || displayId,
+      userId: chatHistory.user_id || listEntry?.userId || DEFAULT_USER_ID,
+      channel: chatHistory.channel || listEntry?.channel || DEFAULT_CHANNEL,
       messages,
-      meta: listEntry?.meta || {},
+      meta: chatHistory.meta || listEntry?.meta || {},
       realId:
         listEntry?.realId ?? (backendId !== displayId ? backendId : undefined),
+      status: chatHistory.status,
+      createdAt: chatHistory.created_at ?? listEntry?.createdAt ?? null,
+      updatedAt: chatHistory.updated_at ?? listEntry?.updatedAt ?? null,
+      pinned: chatHistory.pinned ?? listEntry?.pinned ?? false,
+      archived: chatHistory.archived ?? listEntry?.archived ?? false,
+      archivedAt: chatHistory.archived_at ?? listEntry?.archivedAt ?? null,
+      source: chatHistory.source ?? listEntry?.source,
       generating,
       historyPage,
       contextState: chatHistory.context_state,
@@ -2614,7 +2943,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
 
   async updateSession(session: Partial<IAgentScopeRuntimeWebUISession>) {
     // Strip messages before merging to avoid storing large data in the
-    // session list. Use destructuring instead of mutating the input object
+    // session list. Copy instead of mutating the input object
     // — the library may pass its own internal session reference, and
     // mutating session.messages would corrupt its React state.
     const metadata = { ...session };

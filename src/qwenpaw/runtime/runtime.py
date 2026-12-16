@@ -21,20 +21,15 @@ from contextlib import aclosing
 from typing import Any, AsyncGenerator
 
 from .._session_request import is_ephemeral_request
-from .._session_signals import (
-    TRANSCRIPT_RECORDING_READY_KEY,
-    TRANSCRIPT_TURN_ID_CONTEXT_KEY,
-    TURN_COMMIT_KEY,
-)
 from ..exceptions import ConfigurationException
 from ..utils.daily_telemetry import record_agent_activity
-from ..utils.io_utils import run_async_to_completion
 from .builder import AgentBuilder
 from .envelope import Envelope
 from .executor import AgentExecutor
 from .steer import current_steer
 from .hooks import HookAction, HookContext
 from .message_convert import _get_last_user_text, _request_input_to_msgs
+from ..constant import CHAT_CONVERSATION_CONTEXT_KEY, CHAT_INPUT_TARGET_KEY
 from .phases import Phase
 from .provider_turn import ProviderTurn
 
@@ -97,7 +92,23 @@ class Runtime:
         ctx = self._build_context(request)
         hooks = self.workspace.plugins.hook_registry
 
-        envelope = Envelope(session_id=ctx.session_id)
+        request_context = getattr(request, "request_context", None)
+        reply_cycle_context = (
+            request_context.get("_reply_cycle_context")
+            if isinstance(request_context, dict)
+            else None
+        )
+        envelope = Envelope(
+            session_id=ctx.session_id,
+            reply_cycle_context=reply_cycle_context,
+        )
+        if reply_cycle_context is not None:
+            input_metadata = reply_cycle_context.snapshot.metadata()
+            for message in ctx.input_msgs:
+                message.metadata = {
+                    **(getattr(message, "metadata", None) or {}),
+                    **input_metadata,
+                }
         control = current_steer.get()
         if control is not None and control.owns_request(request):
             control.envelope = envelope
@@ -193,11 +204,21 @@ class Runtime:
                     or "(empty)",
                 )
                 await record_agent_activity()
+                result_input = (
+                    request_context.get("_internal_result")
+                    if isinstance(request_context, dict)
+                    else None
+                )
+                execution = (
+                    executor.run(ctx.input_msgs, result_input=result_input)
+                    if result_input is not None
+                    else executor.run(ctx.input_msgs)
+                )
                 from ..providers.model_selection import runtime_model_context
                 from ..plugins._identity import from_runtime, request_identity
 
                 exhausted = object()
-                async with aclosing(executor.run(ctx.input_msgs)) as events:
+                async with aclosing(execution) as events:
                     while True:
                         # Reset before yielding: consumers and finalizers may
                         # resume/close this generator in a different task.
@@ -268,7 +289,7 @@ class Runtime:
             raise
         except BaseException as e:
             ctx.error = e
-            await self._try_save_on_cancel(ctx)
+            await self._try_save_on_cancel(ctx, outcome="failed")
             logger.error(
                 "runtime: unhandled error session=%s: %s",
                 getattr(ctx, "session_id", ""),
@@ -326,8 +347,10 @@ class Runtime:
                     exc_info=True,
                 )
 
-    async def _try_save_on_cancel(self, ctx: HookContext) -> None:
-        """Persist session state on cancellation.
+    async def _try_save_on_cancel(
+        self, ctx: HookContext, *, outcome: str = "cancelled"
+    ) -> None:
+        """Best-effort session save on cancellation.
 
         Before snapshotting, any partial streaming content accumulated in
         the ``Envelope`` is injected into the agent's context so the
@@ -356,7 +379,6 @@ class Runtime:
          also be promoted to a first-class ``HookContext`` field.
         """
         request = getattr(ctx, "request", None)
-        request_context = getattr(request, "request_context", None)
         if is_ephemeral_request(request):
             return
 
@@ -368,6 +390,10 @@ class Runtime:
         if session is None:
             return
         try:
+            # A cancelled/failed wait must not be restored as resumable work.
+            reply_cycle = getattr(agent, "_reply_cycle_context", None)
+            if reply_cycle is not None:
+                reply_cycle.finish_run(outcome)
             envelope = getattr(ctx, "_envelope", None)
             cancel_reason = self._cancellation_reason(ctx.error)
             if envelope is not None:
@@ -376,8 +402,11 @@ class Runtime:
                     envelope,
                     cancel_reason=cancel_reason,
                 )
+            if reply_cycle is not None:
+                self._record_request_termination(agent, reply_cycle, outcome)
 
             from ..hooks.cron.cron_hook import restore_cron_context
+            from ..hooks.session.session_hook import save_snapshot
             from ._state_utils import StateProxy
 
             restore_cron_context(ctx)
@@ -404,36 +433,8 @@ class Runtime:
                 ),
                 ctx.error,
             )
-            user_id = getattr(request, "user_id", "") or ctx.session_id
-            channel = getattr(request, "channel", "") or ""
-            save = session.save_session_state
-            save_kwargs = {}
-            turn_id = (request_context or {}).get(
-                TRANSCRIPT_TURN_ID_CONTEXT_KEY,
-            )
-            if (
-                turn_id
-                and isinstance(request_context, dict)
-                and request_context.get(TRANSCRIPT_RECORDING_READY_KEY)
-                and callable(
-                    getattr(type(session), "save_turn_session_state", None),
-                )
-            ):
-                save = session.save_turn_session_state
-                save_kwargs["turn_id"] = str(turn_id)
-                if TURN_COMMIT_KEY in request_context:
-                    save_kwargs["pending_commit"] = request_context[
-                        TURN_COMMIT_KEY
-                    ]
-            await run_async_to_completion(
-                save(
-                    session_id=ctx.session_id,
-                    user_id=user_id,
-                    channel=channel,
-                    agent=proxy,
-                    **save_kwargs,
-                ),
-            )
+            proxy.data["mode_state"] = getattr(ctx, "mode_state", {})
+            await save_snapshot(ctx, proxy)
             logger.info(
                 "cancel-save: persisted interrupted turn "
                 "(session=%s reason=%s)",
@@ -453,6 +454,45 @@ class Runtime:
                 exc_info=True,
             )
             raise
+
+    @staticmethod
+    def _record_request_termination(
+        agent: Any, cycle: Any, outcome: str
+    ) -> None:
+        """Put the runtime fact in the context read by the next run."""
+        from agentscope.message import Msg, TextBlock
+
+        input_ids = cycle.terminated_input_ids(outcome)
+        context = getattr(getattr(agent, "state", None), "context", None)
+        if not input_ids or context is None:
+            return
+        identity = f"termination:{cycle.run_id}:{outcome}"
+        if any(message.id == identity for message in context):
+            return
+        reason = "用户已取消" if outcome == "cancelled" else "执行失败，已停止"
+        context.append(
+            Msg(
+                id=identity,
+                name="runtime_notice",
+                role="assistant",
+                content=[
+                    TextBlock(
+                        text=(
+                            f"以下请求{reason}：{', '.join(input_ids)}。"
+                            "这些旧请求不再自动续做；已执行操作可能有部分结果，停止不代表回滚。"
+                            "只处理后续新请求；用户明确重新提交相同工作时，按新请求处理。"
+                        )
+                    )
+                ],
+                metadata={
+                    "request_termination": {
+                        "run_id": cycle.run_id,
+                        "input_ids": list(input_ids),
+                        "status": outcome,
+                    }
+                },
+            )
+        )
 
     # pylint: disable=too-many-branches
     @staticmethod
@@ -672,6 +712,7 @@ class Runtime:
         session_id = request.session_id
         root_session_id = getattr(request, "root_session_id", "") or session_id
         root_agent_id = getattr(request, "root_agent_id", "") or agent_id
+        request_context = getattr(request, "request_context", None) or {}
 
         return HookContext(
             request=request,
@@ -682,7 +723,13 @@ class Runtime:
             workspace_dir=workspace_dir,
             workspace=self.workspace,
             app_services=self.app_services,
-            input_msgs=_request_input_to_msgs(request.input),
+            input_msgs=_request_input_to_msgs(
+                request.input,
+                conversation_context=request_context.get(
+                    CHAT_CONVERSATION_CONTEXT_KEY, ""
+                ),
+                input_target=request_context.get(CHAT_INPUT_TARGET_KEY, ""),
+            ),
         )
 
     @staticmethod

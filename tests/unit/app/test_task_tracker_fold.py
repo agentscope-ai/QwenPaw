@@ -9,7 +9,12 @@ import json
 from typing import Any, AsyncIterator
 
 from qwenpaw.app.replay_store import ReplayStore
-from qwenpaw.app.task_tracker import REPLAY_END_SSE, TaskTracker
+from qwenpaw.app.task_tracker import (
+    REPLAY_END_SSE,
+    RunOutcome,
+    RunStarted,
+    TaskTracker,
+)
 
 
 def _content(text: str) -> str:
@@ -46,13 +51,14 @@ def _gated_stream(
 
 
 async def _collect(queue: asyncio.Queue) -> list[str]:
-    """Collect a subscriber queue until its terminal sentinel."""
+    """Collect only the SSE frames subject to replay folding."""
     events: list[str] = []
     while True:
         event = await asyncio.wait_for(queue.get(), timeout=5)
         if event is None:
             return events
-        events.append(event)
+        if not isinstance(event, (RunStarted, RunOutcome)):
+            events.append(event)
 
 
 def _fold(events: list[str]) -> list[str]:

@@ -35,6 +35,11 @@ export interface ChatSpec {
   fork_turn_seq?: number | null;
 }
 
+export function isRealtimeVoiceChat(chat: Pick<ChatSpec, "meta">): boolean {
+  const voice = chat.meta?.realtime_voice;
+  return typeof voice === "object" && voice !== null && !Array.isArray(voice);
+}
+
 export interface Message {
   role: string;
   content: unknown;
@@ -54,7 +59,7 @@ export interface HistorySteer {
   receipts_by_turn: Record<string, SteerReceipt[]>;
 }
 
-export interface ChatHistory {
+export interface ChatHistory extends Partial<ChatSpec> {
   steer_scope?: string | null;
   steer?: HistorySteer | null;
   turn_fork_capabilities?: Record<string, boolean>;

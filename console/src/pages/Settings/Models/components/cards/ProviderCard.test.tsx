@@ -87,6 +87,7 @@ function providerOf(overrides: Partial<ProviderInfo> = {}): ProviderInfo {
     chat_model: "",
     models: [],
     extra_models: [],
+    realtime_models: [],
     is_custom: false,
     is_local: false,
     support_model_discovery: true,
@@ -99,6 +100,8 @@ function providerOf(overrides: Partial<ProviderInfo> = {}): ProviderInfo {
     ...overrides,
   } as ProviderInfo;
 }
+
+const onOpenRealtimeVoice = vi.fn();
 
 function renderCard(
   provider: ProviderInfo,
@@ -118,6 +121,7 @@ function renderCard(
       activeModels={props.activeModels}
       onSaved={props.onSaved}
       onOpenConfig={props.onOpenConfig}
+      onOpenRealtimeVoice={onOpenRealtimeVoice}
       onOpenModels={props.onOpenModels}
     />,
   );
@@ -173,12 +177,13 @@ describe("ProviderCard prop sets", () => {
     ]);
   });
 
-  it("hands the remote branch all four props", () => {
+  it("hands the remote branch all model configuration props", () => {
     renderCard(providerOf());
     expect(h.remoteProps).not.toBeNull();
     expect(Object.keys(h.remoteProps ?? {}).sort()).toEqual([
       "onOpenConfig",
       "onOpenModels",
+      "onOpenRealtimeVoice",
       "onSaved",
       "provider",
     ]);
@@ -192,6 +197,7 @@ describe("ProviderCard prop sets", () => {
     expect(h.remoteProps?.onSaved).toBe(onSaved);
     expect(h.remoteProps?.onOpenConfig).toBe(onOpenConfig);
     expect(h.remoteProps?.onOpenModels).toBe(onOpenModels);
+    expect(h.remoteProps?.onOpenRealtimeVoice).toBe(onOpenRealtimeVoice);
   });
 
   it("forwards onOpenModels to the local branch by identity", () => {
@@ -240,6 +246,7 @@ describe("ProviderCard memoization", () => {
         activeModels={null}
         onSaved={onSaved}
         onOpenConfig={onOpenConfig}
+        onOpenRealtimeVoice={onOpenRealtimeVoice}
         onOpenModels={onOpenModels}
       />,
     );
@@ -251,6 +258,7 @@ describe("ProviderCard memoization", () => {
         activeModels={null}
         onSaved={onSaved}
         onOpenConfig={onOpenConfig}
+        onOpenRealtimeVoice={onOpenRealtimeVoice}
         onOpenModels={onOpenModels}
       />,
     );
@@ -267,6 +275,7 @@ describe("ProviderCard memoization", () => {
         activeModels={null}
         onSaved={onSaved}
         onOpenConfig={onOpenConfig}
+        onOpenRealtimeVoice={onOpenRealtimeVoice}
         onOpenModels={onOpenModels}
       />,
     );
@@ -278,6 +287,7 @@ describe("ProviderCard memoization", () => {
         activeModels={null}
         onSaved={onSaved}
         onOpenConfig={onOpenConfig}
+        onOpenRealtimeVoice={onOpenRealtimeVoice}
         onOpenModels={onOpenModels}
       />,
     );
@@ -292,6 +302,7 @@ describe("ProviderCard memoization", () => {
         activeModels={null}
         onSaved={vi.fn()}
         onOpenConfig={vi.fn()}
+        onOpenRealtimeVoice={onOpenRealtimeVoice}
         onOpenModels={vi.fn()}
       />,
     );
@@ -303,6 +314,7 @@ describe("ProviderCard memoization", () => {
         activeModels={null}
         onSaved={vi.fn()}
         onOpenConfig={vi.fn()}
+        onOpenRealtimeVoice={onOpenRealtimeVoice}
         onOpenModels={vi.fn()}
       />,
     );
@@ -317,6 +329,7 @@ describe("ProviderCard memoization", () => {
         activeModels={null}
         onSaved={vi.fn()}
         onOpenConfig={vi.fn()}
+        onOpenRealtimeVoice={onOpenRealtimeVoice}
         onOpenModels={onOpenModels}
       />,
     );
@@ -329,6 +342,7 @@ describe("ProviderCard memoization", () => {
         activeModels={null}
         onSaved={vi.fn()}
         onOpenConfig={vi.fn()}
+        onOpenRealtimeVoice={onOpenRealtimeVoice}
         onOpenModels={onOpenModels}
       />,
     );

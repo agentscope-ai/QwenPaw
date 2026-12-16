@@ -4,6 +4,11 @@ import { renderWithProviders } from "@/test/common_setup";
 
 import ChatActionGroup from "./index";
 
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
 describe("ChatActionGroup", () => {
   it("renders without crash", () => {
     expect(() => renderWithProviders(<ChatActionGroup />)).not.toThrow();
@@ -17,7 +22,7 @@ describe("ChatActionGroup", () => {
     expect(document.querySelector(".anticon-more")).not.toBeInTheDocument();
   });
 
-  it("replaces the new task action with the terminal before the workspace toggle", () => {
+  it("keeps the terminal before the workspace toggle alongside new chat", () => {
     const onToggleTerminal = vi.fn();
     renderWithProviders(
       <ChatActionGroup
@@ -37,7 +42,12 @@ describe("ChatActionGroup", () => {
     const phone = screen.getByRole("button", {
       name: "platformAccess.addToPhone",
     });
-    expect(screen.getAllByRole("button")).toEqual([phone, terminal, workspace]);
+    expect(screen.getAllByRole("button")).toEqual([
+      phone,
+      screen.getByRole("button", { name: "chat.newTask" }),
+      terminal,
+      workspace,
+    ]);
     expect(terminal).toHaveAttribute("aria-expanded", "false");
     expect(terminal).toHaveStyle({
       width: "32px",
@@ -50,6 +60,26 @@ describe("ChatActionGroup", () => {
     });
     fireEvent.click(terminal);
     expect(onToggleTerminal).toHaveBeenCalledOnce();
+  });
+
+  it("offers normal and Voice Chat from the new-chat split menu", async () => {
+    const onCreateVoiceChat = vi.fn();
+    renderWithProviders(
+      <ChatActionGroup onCreateVoiceChat={onCreateVoiceChat} />,
+    );
+
+    expect(
+      document.querySelector('[data-icon="SparkVoiceChat01Line"]'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "chat.newChatMenu" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "realtimeVoice.newChat",
+      }),
+    );
+
+    expect(onCreateVoiceChat).toHaveBeenCalledOnce();
   });
 
   it("renders the Session workspace toggle next to essential actions", () => {

@@ -1006,7 +1006,22 @@ class ProviderManagerPersistenceMixin(
         model_type: ModelType = "chat",
     ):
         """Atomically save the active provider/model configuration."""
-        active_path = self._default_model_path(model_type)
+        self._write_model_slot(
+            self._default_model_path(model_type),
+            active_model,
+        )
+
+    def save_active_realtime_model(self, active_model: ModelSlotConfig):
+        self._write_model_slot(
+            self.root_path / "active_realtime_model.json",
+            active_model,
+        )
+
+    def _write_model_slot(
+        self,
+        active_path: Path,
+        active_model: ModelSlotConfig,
+    ) -> None:
         fd, temp_name = tempfile.mkstemp(
             prefix=".active_model.",
             suffix=".tmp",
@@ -1099,7 +1114,15 @@ class ProviderManagerPersistenceMixin(
         model_type: ModelType = "chat",
     ) -> ModelSlotConfig | None:
         """Load the active provider/model configuration from disk."""
-        active_path = self._default_model_path(model_type)
+        return self._read_model_slot(self._default_model_path(model_type))
+
+    def load_active_realtime_model(self) -> ModelSlotConfig | None:
+        return self._read_model_slot(
+            self.root_path / "active_realtime_model.json",
+        )
+
+    @staticmethod
+    def _read_model_slot(active_path: Path) -> ModelSlotConfig | None:
         if not active_path.exists():
             return None
         try:
@@ -1321,6 +1344,7 @@ class ProviderManagerPersistenceMixin(
             self.default_models[model_type] = self.load_active_model(
                 model_type,
             )
+        self.active_realtime_model = self.load_active_realtime_model()
 
         # Migrate copaw-local to qwenpaw-local for backwards compatibility
         self._migrate_copaw_config()
@@ -1340,6 +1364,11 @@ class ProviderManagerPersistenceMixin(
             declared.auth_mode = provider.auth_mode
         if provider.custom_headers:
             declared.custom_headers = provider.custom_headers
+        if provider.realtime_models:
+            declared.realtime_models = [
+                model.model_copy(deep=True)
+                for model in provider.realtime_models
+            ]
         if hasattr(declared, "max_inline_media_bytes"):
             declared.max_inline_media_bytes = provider.max_inline_media_bytes
 

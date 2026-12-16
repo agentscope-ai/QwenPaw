@@ -70,11 +70,18 @@ def get_path_lock(path: Path | str) -> asyncio.Lock:
     QwenPaw currently runs one application worker, so all supported writers
     share this lock registry. No OS-level file lock is needed in that model.
     """
+    requested_key = os.path.normcase(os.path.abspath(path))
+    lock = _PATH_LOCKS.get(requested_key)
+    if lock is not None:
+        return lock
+    # Windows realpath opens a handle. Do not resolve an already active path
+    # while its writer is replacing the file in another thread.
     key = _path_lock_key(path)
     lock = _PATH_LOCKS.get(key)
     if lock is None:
         lock = asyncio.Lock()
         _PATH_LOCKS[key] = lock
+    _PATH_LOCKS[requested_key] = lock
     return lock
 
 
@@ -497,6 +504,7 @@ async def write_json_atomic_async(
     indent: int | None = 2,
     sort_keys: bool = False,
     new_file_mode: int = 0o600,
+    retry_windows_replace: bool = False,
 ) -> None:
     """Serialize and atomically replace JSON off the event loop.
 
@@ -510,6 +518,7 @@ async def write_json_atomic_async(
         indent=indent,
         sort_keys=sort_keys,
         new_file_mode=new_file_mode,
+        retry_windows_replace=retry_windows_replace,
     )
 
 

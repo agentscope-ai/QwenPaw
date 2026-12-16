@@ -364,6 +364,11 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
     # Provider initialization scans and may migrate persisted configuration.
     provider_manager = await asyncio.to_thread(ProviderManager.get_instance)
+    from .realtime_voice import RealtimeVoiceService
+    from ..providers.realtime_voice.dashscope import DASHSCOPE_REGISTRATION
+
+    provider_manager.register_realtime_voice_provider(DASHSCOPE_REGISTRATION)
+    app.state.realtime_voice_service = RealtimeVoiceService(provider_manager)
 
     # --- AppServiceManager + WorkspaceRegistry ---
     app_services = None
@@ -888,6 +893,9 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
         # An error in that stage still allows independent services to close.
         from .routers.portability_imports import PORTABILITY_IMPORT_JOBS
 
+        voice = getattr(app.state, "realtime_voice_service", None)
+        if voice is not None:
+            await stop("realtime voice", voice.shutdown)
         await stop(
             "workspaces",
             _stop_workspaces_after_dependents,
