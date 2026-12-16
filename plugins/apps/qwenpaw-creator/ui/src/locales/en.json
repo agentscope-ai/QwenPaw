@@ -375,6 +375,7 @@
     "unresolvedBaseUrlPlaceholder": "The BASE URL still contains an unreplaced placeholder (e.g. {WorkspaceId} / {GatewayOrigin}): {{sections}}. Fill in the real domain before saving.",
     "configReloaded": "Configuration reloaded",
     "reloadConfigError": "Error occurred while reloading configuration",
+    "hostProvidersUnavailable": "Could not load model providers from QwenPaw. Reload to retry.",
     "reloadConfig": "Reload Config",
     "saveConfig": "Save Config",
     "unknownError": "Unknown error",
