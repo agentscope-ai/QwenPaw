@@ -8,7 +8,9 @@ import {
   loadPawApp,
   PawAppStartingError,
 } from "./usePluginLoader";
-import { STARTUP_RETRY_MS, STARTUP_TIMEOUT_MS } from "./startupTiming";
+
+const STARTUP_RETRY_MS = 3_000;
+const STARTUP_TIMEOUT_MS = 5 * 60_000;
 
 /** Every navigation path waits for native resource authentication. */
 export function PawAppAccessGate({
