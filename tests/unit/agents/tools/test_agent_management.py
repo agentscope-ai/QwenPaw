@@ -14,6 +14,7 @@ from agentscope.tool import FunctionTool
 from agentscope.tool import Toolkit
 
 from qwenpaw.agents.tools import agent_management
+from qwenpaw.config.utils import LastApiEndpoint
 
 
 class _FakeResponse:
@@ -178,8 +179,8 @@ def test_extract_agent_ids_normalizes_values():
 def test_resolve_agent_api_base_url_uses_last_api(monkeypatch):
     monkeypatch.setattr(
         agent_management,
-        "read_last_api",
-        lambda: ("192.168.1.8", 18088),
+        "read_last_api_record",
+        lambda: LastApiEndpoint("192.168.1.8", 18088),
     )
 
     result = agent_management.resolve_agent_api_base_url()
@@ -187,8 +188,23 @@ def test_resolve_agent_api_base_url_uses_last_api(monkeypatch):
     assert result == "http://192.168.1.8:18088"
 
 
+def test_standalone_agent_api_base_url_uses_configured_base_path(monkeypatch):
+    monkeypatch.setattr("qwenpaw.app.base_path._server_base_path", None)
+    monkeypatch.setenv("QWENPAW_BASE_PATH", "/app")
+    monkeypatch.setattr(agent_management, "read_runtime_api", lambda: None)
+    monkeypatch.setattr(
+        agent_management,
+        "read_last_api_record",
+        lambda: LastApiEndpoint("127.0.0.1", 18088),
+    )
+
+    assert agent_management.resolve_agent_api_base_url() == (
+        "http://127.0.0.1:18088/app"
+    )
+
+
 def test_resolve_agent_api_base_url_falls_back_to_default(monkeypatch):
-    monkeypatch.setattr(agent_management, "read_last_api", lambda: None)
+    monkeypatch.setattr(agent_management, "read_last_api_record", lambda: None)
 
     result = agent_management.resolve_agent_api_base_url()
 
@@ -214,8 +230,8 @@ def test_resolve_agent_api_base_url_brackets_ipv6_host(
     monkeypatch.setattr(agent_management, "read_runtime_api", lambda: None)
     monkeypatch.setattr(
         agent_management,
-        "read_last_api",
-        lambda: (host, port),
+        "read_last_api_record",
+        lambda: LastApiEndpoint(host, port, ""),
     )
 
     result = agent_management.resolve_agent_api_base_url()
@@ -223,16 +239,20 @@ def test_resolve_agent_api_base_url_brackets_ipv6_host(
     assert result == expected
 
 
-def test_create_agent_api_client_accepts_recorded_ipv6_host(monkeypatch):
+@pytest.mark.parametrize("base_path", ["", "/app"])
+def test_create_agent_api_client_accepts_recorded_ipv6_host(
+    monkeypatch,
+    base_path,
+):
     monkeypatch.setattr(agent_management, "read_runtime_api", lambda: None)
     monkeypatch.setattr(
         agent_management,
-        "read_last_api",
-        lambda: ("::1", 18765),
+        "read_last_api_record",
+        lambda: LastApiEndpoint("::1", 18765, base_path),
     )
 
     with agent_management.create_agent_api_client(None) as client:
-        assert str(client.base_url) == "http://[::1]:18765/api/"
+        assert str(client.base_url) == f"http://[::1]:18765{base_path}/api/"
 
 
 def test_collect_final_agent_chat_response_keeps_last_sse_payload(monkeypatch):
