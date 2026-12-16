@@ -45,7 +45,9 @@ import {
   ChevronLeft as SparkOperateLeftLine,
   ChevronRight as SparkOperateRightLine,
 } from "lucide-react";
-import SidebarSessionList from "./SidebarSessionList";
+import SidebarSessionList, {
+  type SidebarSessionNavigationOptions,
+} from "./SidebarSessionList";
 import DockableSidebar from "./DockableSidebar";
 import skin from "./sidebarA.module.less";
 import SidebarUsage from "./SidebarUsage";
@@ -559,12 +561,16 @@ export default function Sidebar({
 
   /** Preload the selected session while sidebar polling is paused. */
   const handleSidebarSessionClick = useCallback(
-    (sessionId: string) => {
-      const targetId = sessionApi.getEffectiveSessionId(sessionId);
+    (sessionId: string, options?: SidebarSessionNavigationOptions) => {
+      const targetId = options?.canonical
+        ? sessionId
+        : sessionApi.getEffectiveSessionId(sessionId);
       const currentId = getSessionIdFromPath(location.pathname);
       if (
         currentId &&
-        sessionApi.getEffectiveSessionId(currentId) === targetId
+        (options?.canonical
+          ? currentId
+          : sessionApi.getEffectiveSessionId(currentId)) === targetId
       ) {
         cancelSidebarSwitch();
         return;
@@ -604,7 +610,11 @@ export default function Sidebar({
             cancelSidebarSwitch();
             return;
           }
-          navigateToTarget(sessionApi.getEffectiveSessionId(sessionId, realId));
+          navigateToTarget(
+            options?.canonical
+              ? sessionId
+              : sessionApi.getEffectiveSessionId(sessionId, realId),
+          );
         })
         .catch((error: unknown) => {
           if (!ownsRequest()) return;
@@ -615,7 +625,11 @@ export default function Sidebar({
             cancelSidebarSwitch();
             return;
           }
-          navigateToTarget(sessionApi.getEffectiveSessionId(sessionId));
+          navigateToTarget(
+            options?.canonical
+              ? sessionId
+              : sessionApi.getEffectiveSessionId(sessionId),
+          );
         })
         .finally(() => {
           // SDK 可能先完成接管；轮询锁仍由本次预加载独立释放。
@@ -957,9 +971,9 @@ export default function Sidebar({
                         setHistoryPopoverOpen(false);
                         handleNewChat();
                       }}
-                      onSessionClick={(sessionId) => {
+                      onSessionClick={(sessionId, options) => {
                         setHistoryPopoverOpen(false);
-                        handleSidebarSessionClick(sessionId);
+                        handleSidebarSessionClick(sessionId, options);
                       }}
                     />
                   </div>
