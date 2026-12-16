@@ -4,7 +4,7 @@ Piccolo uses QwenPaw's native Jev decision interface for tool review and ReMe co
 
 ## Runtime builds and releases
 
-[`runtime-release.json`](runtime-release.json) pins llama.cpp v1.1.1, the [Piccolo patch](../../../scripts/patches/piccolo-llama.cpp.patch), and the installer release. The build matrix covers macOS and Linux on x64/ARM64, Windows CPU on x64/ARM64, and Windows x64 with CUDA 12.4/13.1.
+[`runtime-release.json`](runtime-release.json) pins the llama.cpp revision, the [Piccolo patch](../../../scripts/patches/piccolo-llama.cpp.patch), and the installer release. The build matrix covers macOS and Linux on x64/ARM64, Windows CPU on x64/ARM64, and Windows x64 with CUDA 12.4/13.1.
 
 From the repository root, run the following commands to build and test a bundle.
 
