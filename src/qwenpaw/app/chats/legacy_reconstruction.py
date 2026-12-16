@@ -122,12 +122,36 @@ def read_legacy_timeline(
         original_id = (message.metadata or {}).get("original_id")
         if original_id:
             exact_groups.setdefault(str(original_id), []).append(message)
+    # Both sources have a meaningful order but some old JSON messages may
+    # precede the retained recall window.  Shared message IDs give us safe
+    # insertion points without comparing potentially missing or shifted clocks.
+    recall_ids = list(
+        dict.fromkeys(
+            str((message.metadata or {}).get("original_id") or "")
+            for message in converted
+        ),
+    )
+    shared = set(recall_ids) & exact_groups.keys()
+    recall_shared = [key for key in recall_ids if key in shared]
+    fallback_shared = [key for key in exact_groups if key in shared]
+    before: dict[str, list[str]] = {}
+    if recall_shared and recall_shared == fallback_shared:
+        pending: list[str] = []
+        for key in exact_groups:
+            if key in shared:
+                before[key] = pending
+                pending = []
+            else:
+                pending.append(key)
     display: list[Message] = []
     handled: set[str] = set()
     for message in converted:
         original_id = str((message.metadata or {}).get("original_id") or "")
         if original_id in handled:
             continue
+        for key in before.get(original_id, []):
+            display.extend(exact_groups[key])
+            handled.add(key)
         group = exact_groups.get(original_id)
         if group:
             display.extend(group)
