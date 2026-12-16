@@ -94,10 +94,11 @@ QwenPaw 通过 AgentScope 2.x 连接 `openai`、`dashscope`、`dashscope_multimo
 
 保存新的后端、地址、模型、维度或 `use_dimensions` 后，按照控制台提示重建索引。重建成功前，向量搜索保持不可用，但 BM25 关键词搜索仍可使用。只更换 API Key 不会改变向量空间，不需要重建。
 
-维护 API 可以通过 `scope=embedding` 只重建向量，或通过默认的 `scope=all` 依次重建 BM25 和向量：
+维护 API 可以通过 `scope=embedding` 只重建向量，`scope=tag` 只重建标签索引（用于标签索引恢复，不需要 Embedding 模型），`scope=bm25` 只重建关键词索引，或通过默认的 `scope=all` 重建 BM25、向量和标签索引。`embedding` 与 `all` 要求当前 Embedding 配置已经启用：
 
 ```http
 POST /api/agents/{agentId}/memory/reindex?scope=embedding
+POST /api/agents/{agentId}/memory/reindex?scope=tag
 ```
 
 如果决定放弃尚未重建的向量空间变更，可以在控制台撤销，或调用以下接口恢复与现有向量匹配的上一份配置：

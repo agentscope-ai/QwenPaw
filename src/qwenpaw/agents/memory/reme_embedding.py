@@ -109,7 +109,7 @@ class ReMeEmbedding:
 
     async def rebuild_index(self, scope: str = "all") -> Any:
         """Rebuild selected indexes while preserving host/runtime gates."""
-        if scope not in {"all", "bm25", "embedding"}:
+        if scope not in {"all", "bm25", "embedding", "tag"}:
             raise ValueError("Unsupported reindex scope")
         if self.runtime.is_reindexing:
             raise RuntimeError("Memory index rebuild is already running")
