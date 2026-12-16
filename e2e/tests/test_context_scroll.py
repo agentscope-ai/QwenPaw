@@ -263,10 +263,11 @@ def test_fold_and_truncate_tool_output(
     )
     ChatPage(page).goto(f"{config.server.base_url}/chat/{chat_id}")
 
-    card = page.locator("details").filter(
+    card = page.locator('details[class*="toolCallCompact"]:visible').filter(
         has=page.locator("summary").filter(has_text="test_output"),
     )
     toggle = card.locator("summary").filter(has_text="test_output")
+    expect(card).to_have_count(1)
     expect(card).to_have_js_property("open", False)
     toggle.click()
     expect(card).to_have_js_property("open", True)

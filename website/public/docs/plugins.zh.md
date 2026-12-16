@@ -196,7 +196,7 @@ allow/deny/ask 策略与工具白名单，空 `tools` 列表表示全部禁止�
 重连后发现的能力发生变化时，调用 `context.invalidate_capabilities()` 刷新缓存。
 
 官方 `qwenpaw-mcp` 插件也通过这一契约注册 `mcp` 协议，管理页面保留在 `/mcp`。
-连接方式和配置示例见 [MCP 指南](./mcp.zh.md)。
+连接方式和配置示例见 [MCP 指南](./mcp)。
 
 ## 异步存储与资源归属
 

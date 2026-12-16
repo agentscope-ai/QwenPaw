@@ -256,7 +256,10 @@ function mountHost(
   observeIdle = false,
   withRetryTransition = false,
   borrowQueueEntry = false,
-  composer?: { beforeSubmit?: (sessionId?: string) => Promise<boolean> },
+  composer?: {
+    beforeSubmit?: (sessionId?: string) => Promise<boolean>;
+    suggestions?: { value: string; label: string }[];
+  },
   diagnosticContent?: ReactNode,
   diagnosticParser?: NonNullable<
     IAgentScopeRuntimeWebUIOptions["api"]
@@ -375,11 +378,12 @@ function mountHost(
     const navigate = useNavigate();
     const [refreshKey, setRefreshKey] = useState(0);
     const currentSessionId = pathname.split("/")[2] || undefined;
-    const { getSubmitScope, handoverComposerDraft } = useChatInputDraft(
-      Boolean(composer),
-      AGENT,
-      currentSessionId,
-    );
+    const {
+      getSubmitScope,
+      handoverComposerDraft,
+      onDraftChange,
+      onDraftConsumed,
+    } = useChatInputDraft(Boolean(composer), AGENT, currentSessionId);
     const beforeSubmit = composer?.beforeSubmit;
     useLayoutEffect(() => {
       sessionApi.invalidateSessionCreation();
@@ -406,11 +410,14 @@ function mountHost(
           onCurrentSessionChange: (id) => sessionApi.activateCreatedSession(id),
         },
         sender: {
+          suggestions: composer?.suggestions,
           queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false,
           beforeSubmit: beforeSubmit
             ? () => beforeSubmit(currentSessionId)
             : undefined,
           getSubmitScope,
+          onDraftChange,
+          onDraftConsumed,
         },
         api: {
           fetch: fixture.transport,
@@ -425,7 +432,13 @@ function mountHost(
           reconnect: (data) => fixture.transport({ ...data, input: [] }),
         },
       }),
-      [beforeSubmit, currentSessionId, getSubmitScope],
+      [
+        beforeSubmit,
+        currentSessionId,
+        getSubmitScope,
+        onDraftChange,
+        onDraftConsumed,
+      ],
     );
     return (
       <ComposedProvider options={options} cards={{}}>
@@ -1682,6 +1695,108 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
   });
 });
 
+describe("composer cleanup on SDK acceptance", () => {
+  it.each([false, true])(
+    "clears a selected slash command and its prefix (first send=%s)",
+    async (firstSend) => {
+      const host = mountHost(fixture, undefined, true, false, firstSend, {
+        suggestions: [{ value: "compact", label: "/compact" }],
+      });
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      if (firstSend) await act(() => host.current().newChat());
+      else fixture.records.push(record(B));
+
+      const input = screen.getByRole("textbox");
+      fireEvent.input(input, { target: { value: "/co" } });
+      fireEvent.click(await screen.findByText("/compact"));
+      expect(input).toHaveValue("/compact ");
+      const draftKey = getDraftStorageKey(AGENT, firstSend ? undefined : A);
+      expect(localStorage.getItem(draftKey)).toContain("/compact ");
+      fireEvent.click(
+        document.querySelector('button[class*="-sender-actions-btn"]')!,
+      );
+      await waitFor(() => expect(fixture.streams).toHaveLength(1));
+      expect(JSON.stringify(fixture.streams[0].data.input)).toContain(
+        "/compact",
+      );
+      expect(input).toHaveValue("");
+      const sentId = firstSend ? B : A;
+      expect(
+        localStorage.getItem(getDraftStorageKey(AGENT, sentId)),
+      ).toBeNull();
+
+      const otherId = firstSend ? A : B;
+      await act(() => host.current().navigate(`/chat/${otherId}`));
+      await waitFor(() => expect(host.adapter.isReady(otherId)).toBe(true));
+      await act(() => host.current().navigate(`/chat/${sentId}`));
+      await waitFor(() => expect(host.adapter.isReady(sentId)).toBe(true));
+      expect(screen.getByRole("textbox")).toHaveValue("");
+    },
+  );
+
+  it.each([
+    { edits: ["你好 ", "你好"], expected: "" },
+    { edits: ["你好 "], expected: "你好 " },
+    { edits: ["下一条"], expected: "下一条" },
+    { edits: ["", "你好"], expected: "你好" },
+  ])("handles edits $edits during a slow send", async ({ edits, expected }) => {
+    const response = deferred();
+    gates.push(response);
+    const transport = fixture.transport.getMockImplementation()!;
+    fixture.transport.mockImplementationOnce(async (data) => {
+      await response.promise;
+      return transport(data);
+    });
+    const host = mountHost(fixture, undefined, true, false, false, {});
+    await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+    const input = screen.getByRole("textbox");
+    const key = getDraftStorageKey(AGENT, A);
+    fireEvent.input(input, { target: { value: "你好" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    for (const value of edits) fireEvent.input(input, { target: { value } });
+    expect(localStorage.getItem(key)).toContain(edits[edits.length - 1]);
+    await act(async () => response.resolve());
+    await waitFor(() => expect(fixture.streams).toHaveLength(1));
+    expect(input).toHaveValue(expected);
+    if (expected) expect(localStorage.getItem(key)).toContain(expected);
+    else expect(localStorage.getItem(key)).toBeNull();
+    expect(fixture.transport).toHaveBeenCalledOnce();
+  });
+
+  it("deduplicates restored text and preserves another tab's newer draft", async () => {
+    const gate = deferred();
+    gates.push(gate);
+    const beforeSubmit = vi.fn(async () => {
+      await gate.promise;
+      return true;
+    });
+    const host = mountHost(fixture, undefined, true, false, false, {
+      beforeSubmit,
+    });
+    await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "this tab" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(beforeSubmit).toHaveBeenCalledOnce());
+    fireEvent.input(input, { target: { value: "this tab " } });
+    fireEvent.input(input, { target: { value: "this tab" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(beforeSubmit).toHaveBeenCalledOnce();
+    const key = getDraftStorageKey(AGENT, A);
+    const otherDraft = JSON.stringify({
+      value: "other tab",
+      selectionStart: 9,
+      selectionEnd: 9,
+    });
+    localStorage.setItem(key, otherDraft);
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(localStorage.getItem(key)).toBe(otherDraft);
+    expect(fixture.transport).toHaveBeenCalledOnce();
+  });
+});
+
 describe("late first-send creation with the published SDK", () => {
   it("shows and sends one first message across rapid clicks and session creation", async () => {
     const gate = deferred();
@@ -1721,6 +1836,7 @@ describe("late first-send creation with the published SDK", () => {
     expect(beforeSubmit).toHaveBeenCalledOnce();
     await act(async () => response.resolve());
     await waitFor(() => expect(input).toHaveValue(""));
+    expect(localStorage.getItem(getDraftStorageKey(AGENT, B))).toBeNull();
     expect(fixture.transport).toHaveBeenCalledOnce();
     expect(
       host
