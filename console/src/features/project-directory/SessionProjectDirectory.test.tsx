@@ -1022,6 +1022,158 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
   const getPathInput = async () =>
     screen.findByPlaceholderText("projectDirectory.pathPlaceholder");
 
+  it("blocks stale session saves while reopening after a failed refresh", async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    mockGetProjectDirs
+      .mockResolvedValueOnce({
+        project_dirs: boundDirs.slice(0, 1),
+        source: "session",
+      })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({ project_dirs: boundDirs, source: "session" });
+          }),
+      );
+    renderWithProviders(<SessionProjectDirectory scope={sessionScope} />);
+    await screen.findByText("alpha");
+    await act(async () => notifyProjectDirectoryChanged(sessionScope));
+    await user.click(await screen.findByTitle("common.retry"));
+    expect(mockGetProjectDirs).toHaveBeenCalledTimes(3);
+    expect(
+      screen.queryByPlaceholderText("projectDirectory.pathPlaceholder"),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "common.apply" })).toBeNull();
+    expect(mockSetProjectDirs).not.toHaveBeenCalled();
+
+    await act(async () => finish());
+    await user.type(await getPathInput(), "/projects/custom{Enter}");
+    expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
+      { path: "/projects/custom", label: null },
+      { path: "/projects/alpha", label: null },
+      { path: "/projects/beta", label: null },
+    ]);
+  });
+
+  it.each(["session", "agent"])(
+    "keeps local edits and external additions after a failed %s refresh",
+    async (kind) => {
+      const user = userEvent.setup();
+      const agent = kind === "agent";
+      const target = agent ? scope : sessionScope;
+      const getDirs = agent ? mockGetAgentDirs : mockGetProjectDirs;
+      const setDirs = agent ? mockSetAgentDirs : mockSetProjectDirs;
+      const updated = [
+        { ...boundDirs[0], label: "Renamed" },
+        boundDirs[1],
+        { ...boundDirs[0], path: "/projects/external" },
+      ];
+      let finish!: () => void;
+      getDirs
+        .mockResolvedValueOnce({ project_dirs: boundDirs, source: kind })
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = () => resolve({ project_dirs: updated, source: kind });
+            }),
+        );
+      renderWithProviders(
+        <SessionProjectDirectory
+          scope={target}
+          multiAgentDefault={agent}
+          inline
+        />,
+      );
+      await user.click(
+        (
+          await screen.findAllByRole("button", {
+            name: "projectDirectory.remove",
+          })
+        )[1],
+      );
+      await user.type(await getPathInput(), "/projects/custom");
+      await act(async () =>
+        notifyProjectDirectoryChanged(target, { preserveTabs: true }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "common.retry" }),
+      );
+      expect(screen.queryByRole("button", { name: "common.apply" })).toBeNull();
+      expect(setDirs).not.toHaveBeenCalled();
+      await act(async () => finish());
+      expect(await getPathInput()).toHaveValue("/projects/custom");
+      await user.click(screen.getByRole("button", { name: "common.apply" }));
+      const expected = [
+        { path: "/projects/alpha", label: "Renamed" },
+        { path: "/projects/external", label: null },
+        { path: "/projects/custom", label: null },
+      ];
+      expect(setDirs).toHaveBeenCalledWith(
+        ...(agent ? [expected] : ["chat-1", expected]),
+      );
+    },
+  );
+
+  it("cancels a save if the directory list changes during confirmation", async () => {
+    const user = userEvent.setup();
+    let confirm!: () => void;
+    const beforeChange = () =>
+      new Promise<boolean>((resolve) => {
+        confirm = () => resolve(true);
+      });
+    renderWithProviders(
+      <SessionProjectDirectory
+        scope={sessionScope}
+        beforeChange={beforeChange}
+        inline
+      />,
+    );
+    await user.type(await getPathInput(), "/projects/custom{Enter}");
+    mockGetProjectDirs.mockResolvedValueOnce({
+      project_dirs: boundDirs.slice(0, 1),
+      source: "session",
+    });
+    await act(async () => notifyProjectDirectoryChanged(sessionScope));
+    await act(async () => confirm());
+    expect(mockSetProjectDirs).not.toHaveBeenCalled();
+    expect(await getPathInput()).toHaveValue("/projects/custom");
+  });
+
+  it("keeps all merged paths visible until the user resolves an overflow", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <SessionProjectDirectory scope={sessionScope} inline />,
+    );
+    await user.type(await getPathInput(), "/projects/custom");
+    await user.click(
+      screen.getByRole("button", { name: "projectDirectory.add" }),
+    );
+    const external = Array.from({ length: 8 }, (_, index) => ({
+      ...boundDirs[0],
+      path: `/projects/external-${index}`,
+    }));
+    mockGetProjectDirs.mockResolvedValueOnce({
+      project_dirs: [...boundDirs, ...external],
+      source: "session",
+    });
+    await act(async () =>
+      notifyProjectDirectoryChanged(sessionScope, { preserveTabs: true }),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(11);
+    const apply = screen.getByRole("button", { name: "common.apply" });
+    expect(apply).toBeDisabled();
+    await user.type(await getPathInput(), "/projects/beta{Enter}");
+    expect(mockSetProjectDirs).not.toHaveBeenCalled();
+    await user.click(
+      screen.getAllByRole("button", { name: "projectDirectory.remove" })[1],
+    );
+    expect(apply).toBeEnabled();
+  });
+
   it("blocks edits until a failed session read succeeds in the open panel", async () => {
     mockGetProjectDirs
       .mockRejectedValueOnce(new Error("offline"))

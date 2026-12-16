@@ -82,6 +82,24 @@ function exactSamePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
+/** Keep local additions, removals and ordering without dropping new bindings
+ *  or restoring paths removed elsewhere. Use fresh labels for shared paths. */
+function mergeDirectoryEdits(
+  previous: ProjectDirEntry[],
+  draft: ProjectDirEntry[],
+  latest: ProjectDirEntry[],
+) {
+  const find = (list: ProjectDirEntry[], entry: ProjectDirEntry) =>
+    list.find((item) => exactSamePath(item.path, entry.path));
+  const edited = draft
+    .filter((entry) => !find(previous, entry) || find(latest, entry))
+    .map((entry) => find(latest, entry) ?? entry);
+  return [
+    ...edited,
+    ...latest.filter((entry) => !find(previous, entry) && !find(draft, entry)),
+  ];
+}
+
 interface SessionProjectDirectoryProps {
   scope: FilesWorkspaceScope;
   /** Edit the Agent default list instead of its legacy single-path view. */
@@ -134,7 +152,11 @@ export default function SessionProjectDirectory({
   const scopeKey = filesWorkspaceScopeKey(scope);
   const refreshSeq = useRef(0);
   const [info, setInfo] = useState<EffectiveProjectDirectory | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadState, setLoadState] = useState<
+    "loading" | "ready" | "failed" | "retrying"
+  >("loading");
+  const loadFailed = loadState === "failed";
+  const requiresBindings = !!chatId || multiAgentDefault;
   const [draft, setDraft] = useState("");
   const draftRef = useRef("");
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -176,10 +198,19 @@ export default function SessionProjectDirectory({
   // edit never leaves the trigger advertising directories that are not bound.
   const [appliedDirs, setAppliedDirs] = useState<ProjectDirEntry[]>([]);
   const [dirs, setDirs] = useState(appliedDirs);
-  const hasDirectoryEditsRef = useRef(false);
+  // Concurrent additions can push a merged draft over the server limit.
+  const overLimit = dirs.length > MAX_PROJECT_DIRS;
+  const saveBlocked = overLimit || (requiresBindings && loadState !== "ready");
+  const editsRef = useRef<{
+    previous: ProjectDirEntry[];
+    draft: ProjectDirEntry[];
+  } | null>(null);
   // Applied lists share an array; local edits replace only `dirs`.
   // Read the latest edit state when a confirmation request finishes.
-  hasDirectoryEditsRef.current = open && dirs !== appliedDirs;
+  editsRef.current =
+    open && dirs !== appliedDirs
+      ? { previous: appliedDirs, draft: dirs }
+      : null;
   // A folder the user single-clicked and has not bound yet. Deliberately not
   // `draft`: navigating (double click, home, parent) must not queue anything.
   const [pendingPath, setPendingPath] = useState("");
@@ -209,7 +240,10 @@ export default function SessionProjectDirectory({
       preserveEdits = false,
     ) => {
       const primary = next[0];
-      if (!preserveEdits || !hasDirectoryEditsRef.current) setDirs(next);
+      const edits = preserveEdits && editsRef.current;
+      setDirs(
+        edits ? mergeDirectoryEdits(edits.previous, edits.draft, next) : next,
+      );
       setAppliedDirs(next);
       setInfo({
         project_dir: primary?.path ?? "",
@@ -245,6 +279,7 @@ export default function SessionProjectDirectory({
             source: next.source,
             agent_project_dir: next.project_dirs[0]?.path ?? null,
           },
+          preserveEdits,
         );
         return;
       }
@@ -291,12 +326,20 @@ export default function SessionProjectDirectory({
 
   const loadDirectory = useCallback(
     (preserveEdits = false) => {
-      setLoadFailed(false);
+      setLoadState((state) =>
+        state === "failed" || state === "retrying" ? "retrying" : "loading",
+      );
       const pending = refresh(preserveEdits);
       const seq = refreshSeq.current;
-      void pending.catch(() => {
-        if (seq === refreshSeq.current) setLoadFailed(true);
-      });
+      void pending.then(
+        () => {
+          if (seq === refreshSeq.current) setLoadState("ready");
+        },
+        () => {
+          if (seq === refreshSeq.current) setLoadState("failed");
+        },
+      );
+      return pending;
     },
     [refresh],
   );
@@ -593,7 +636,11 @@ export default function SessionProjectDirectory({
    *  normalises every entry and rejects non-directories — the text input is
    *  only another way to name a directory, never a wider permission. */
   const commitSessionList = async (entries: ProjectDirEntry[]) => {
+    if (saveBlocked) return;
+    const seq = refreshSeq.current;
     if (beforeChange && !(await beforeChange(entries))) return;
+    // A confirmation dialog can outlive the list it was opened for.
+    if (requiresBindings && seq !== refreshSeq.current) return;
     const payload: ProjectDirPayloadEntry[] = entries
       .filter((entry) => entry.path.trim())
       .map((entry) => ({
@@ -645,7 +692,7 @@ export default function SessionProjectDirectory({
         setPendingPath("");
         updateSyncAsAgentDefault(false);
         setOpen(false);
-        await refresh();
+        await loadDirectory();
         announceChanged();
       } catch (err) {
         setListError(err instanceof Error ? err.message : String(err));
@@ -662,6 +709,7 @@ export default function SessionProjectDirectory({
         useProjectDirectoryStore
           .getState()
           .setProjectDir(selectedAgent, next.project_dirs[0]?.path ?? null);
+        if (seq !== refreshSeq.current) return;
       }
       const saved = await chatProjectDirectoryApi.setProjectDirs(
         chatId,
@@ -682,6 +730,7 @@ export default function SessionProjectDirectory({
 
   /** Commit the edited list. Index 0 becomes the server's primary. */
   const saveSessionList = async () => {
+    if (saveBlocked) return;
     if (isNoopSave && !pendingIsAddable && !syncAsAgentDefaultRef.current) {
       // Just dismiss: no request, no unsaved-changes warning, and no tab
       // teardown for a directory set that is already bound.
@@ -769,7 +818,7 @@ export default function SessionProjectDirectory({
       try {
         await projectDirectoryApi.clearDirs();
         useProjectDirectoryStore.getState().setProjectDir(selectedAgent, null);
-        await refresh();
+        await loadDirectory();
         setOpen(false);
         announceChanged();
       } catch (err) {
@@ -784,7 +833,7 @@ export default function SessionProjectDirectory({
       try {
         await projectDirectoryApi.set(null);
         useProjectDirectoryStore.getState().setProjectDir(selectedAgent, null);
-        await refresh();
+        await loadDirectory();
         setOpen(false);
         announceChanged();
       } finally {
@@ -794,7 +843,7 @@ export default function SessionProjectDirectory({
     }
     if (!chatId) {
       setPendingProjectDirectory(selectedAgent, sessionId, null);
-      await refresh();
+      await loadDirectory();
       setOpen(false);
       announceChanged();
       return;
@@ -807,7 +856,7 @@ export default function SessionProjectDirectory({
       // Re-read rather than applying the response: dropping the override
       // usually leaves an empty list, and refresh() knows how to fall back
       // to the effective directory instead of showing an empty panel.
-      await refresh();
+      await loadDirectory();
       setOpen(false);
       announceChanged();
     } catch (err) {
@@ -821,7 +870,7 @@ export default function SessionProjectDirectory({
    *  trigger keeps describing what the server has. Agent scope keeps its
    *  typed draft across a dismiss, as it always has. */
   const handleOpenChange = (next: boolean) => {
-    if (next && loadFailed) loadDirectory();
+    if (next && loadFailed) loadDirectory(!!info);
     setOpen(next);
     if (next) return;
     if (isListScope) {
@@ -999,6 +1048,11 @@ export default function SessionProjectDirectory({
           ) : (
             <small className={styles.emptyState}>
               {t("projectDirectory.unbound")}
+            </small>
+          )}
+          {overLimit && (
+            <small className={styles.listError}>
+              {t("projectDirectory.tooMany", { max: MAX_PROJECT_DIRS })}
             </small>
           )}
           {listError && <small className={styles.listError}>{listError}</small>}
@@ -1274,7 +1328,8 @@ export default function SessionProjectDirectory({
           disabled={
             !isListScope
               ? !draft.trim()
-              : dirsWithPending.length === 0 ||
+              : saveBlocked ||
+                dirsWithPending.length === 0 ||
                 (isUntouchedFallback && !pendingIsAddable)
           }
         >
@@ -1287,10 +1342,12 @@ export default function SessionProjectDirectory({
   // Saving an existing chat or Agent defaults replaces all bindings.
   // New chats can choose a path while their defaults are loading.
   const panel =
-    (chatId || multiAgentDefault) && !info ? (
+    requiresBindings && (!info || loadFailed || loadState === "retrying") ? (
       <div className={styles.emptyState}>
         {loadFailed ? (
-          <Button onClick={() => loadDirectory()}>{t("common.retry")}</Button>
+          <Button onClick={() => loadDirectory(!!info)}>
+            {t("common.retry")}
+          </Button>
         ) : (
           <LoaderCircle className={styles.spin} size={16} />
         )}
