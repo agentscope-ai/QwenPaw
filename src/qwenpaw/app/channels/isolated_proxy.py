@@ -141,8 +141,8 @@ class ChannelDeliveryError(RuntimeError):
 
     def __init__(self, result):
         self.state = result.state.value
-        self.reason_code = result.reason_code or f"PLATFORM_SEND_FAILED"
-        self.side_effect_possible = self.state in {f"unknown", f"timeout"}
+        self.reason_code = result.reason_code or "PLATFORM_SEND_FAILED"
+        self.side_effect_possible = self.state in {"unknown", "timeout"}
         self.retryable = bool(result.retryable)
         super().__init__(self.reason_code)
 
@@ -159,30 +159,30 @@ class _ResponseOpenDeliveryError(ChannelDeliveryError):
         if (
             not isinstance(data, dict)
             or set(data)
-            != {f"operation", f"result", f"continue_on_delivery_error"}
-            or data[f"operation"] != f"channel.response.open"
-            or type(data[f"continue_on_delivery_error"]) is not bool
-            or not isinstance(data[f"result"], dict)
-            or set(data[f"result"])
+            != {"operation", "result", "continue_on_delivery_error"}
+            or data["operation"] != "channel.response.open"
+            or type(data["continue_on_delivery_error"]) is not bool
+            or not isinstance(data["result"], dict)
+            or set(data["result"])
             != {
-                f"delivery_id",
-                f"state",
-                f"reason_code",
-                f"retryable",
+                "delivery_id",
+                "state",
+                "reason_code",
+                "retryable",
             }
         ):
-            raise ProtocolValidationError(f"Invalid response open failure")
-        result = OutboundResult.from_mapping(data[f"result"])
+            raise ProtocolValidationError("Invalid response open failure")
+        result = OutboundResult.from_mapping(data["result"])
         if (
             result.state is not DeliveryState.FAILED
-            or result.delivery_id != f"unroutable"
+            or result.delivery_id != "unroutable"
             or not result.reason_code
         ):
             raise ProtocolValidationError(
-                f"Invalid response open failure result",
+                "Invalid response open failure result",
             )
         self.result = result
-        self.continue_on_delivery_error = data[f"continue_on_delivery_error"]
+        self.continue_on_delivery_error = data["continue_on_delivery_error"]
         super().__init__(result)
 
 

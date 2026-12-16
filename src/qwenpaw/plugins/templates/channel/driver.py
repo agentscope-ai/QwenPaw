@@ -24,7 +24,10 @@ class MailboxDriver(ChannelDriver):
         target: ReplyTarget,
     ) -> ReplyTarget:
         """Reject unroutable targets with a determinate delivery error."""
-        if not (target.key or target.session_id or target.user_id):
+        if not any(
+            value.strip()
+            for value in (target.key, target.session_id, target.user_id)
+        ):
             raise ChannelDeliveryError(
                 f"OUTBOUND_TARGET_UNKNOWN",
                 side_effect_possible=False,

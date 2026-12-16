@@ -90,15 +90,15 @@ class TelegramDriver(SharedResponseDriver):
                 "telegram:",
             ).partition(":")
         if separator:
-            thread = thread.lstrip(f"0")
+            thread = thread.lstrip("0")
             if not (thread.isascii() and thread.isdecimal()):
                 raise TelegramDeliveryError(
                     f"OUTBOUND_TARGET_UNKNOWN",
                     side_effect_possible=False,
                 )
-            if thread == f"1":
-                thread = f""
-        chat = meta.get(f"chat_id") or chat
+            if thread == "1":
+                thread = ""
+        chat = meta.get("chat_id") or chat
         if not str(chat).strip():
             logger.warning(f"Telegram outbound chat is missing")
             raise TelegramDeliveryError(

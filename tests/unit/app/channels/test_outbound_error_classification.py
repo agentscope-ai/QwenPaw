@@ -22,7 +22,6 @@ from qwenpaw.app.channels.process_supervisor import LaunchSpec
 from qwenpaw.channel_protocol.errors import (
     ProtocolValidationError,
     RPC_LIFECYCLE_ERROR,
-    RPC_RESPONSE_OPEN_FAILED,
     RpcError,
 )
 from qwenpaw.channel_protocol.models import (
@@ -103,13 +102,19 @@ class _DummyDeliveryError(RuntimeError):
 class _TestSharedDriver(SharedResponseDriver):
     """Minimal SharedResponseDriver wired over real ChannelPeer RPC."""
 
-    def __init__(self, *, continue_on_delivery_error: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        continue_on_delivery_error: bool = False,
+        send_unknown: bool = False,
+    ) -> None:
         super().__init__(
             f"test",
             f"test.shared.responses",
             _DummyDeliveryError,
         )
         self._continue = continue_on_delivery_error
+        self._send_unknown = send_unknown
         self._connected = True
 
     def _require_connected(self):
@@ -144,6 +149,11 @@ class _TestSharedDriver(SharedResponseDriver):
 
     async def _perform_send(self, params):
         del params
+        if self._send_unknown:
+            raise _DummyDeliveryError(
+                f"PLATFORM_RESULT_UNKNOWN",
+                side_effect_possible=True,
+            )
         raise _DummyDeliveryError(f"SEND_UNEXPECTED")
 
     async def _perform_reaction(self, params):
@@ -215,7 +225,9 @@ def _build_proxy(
         },
     )
     monkeypatch.setattr(
-        proxy, f"_wait_connected", AsyncMock(return_value=None)
+        proxy,
+        f"_wait_connected",
+        AsyncMock(return_value=None),
     )
     if diagnostics is not None:
         monkeypatch.setattr(proxy, f"_record_diagnostic", diagnostics.append)
@@ -563,7 +575,6 @@ async def test_channel_peer_does_not_misclassify_other_open_errors(
             )
         assert rpc_exc.value.code == expected_code
         assert rpc_exc.value.data[f"reason_code"] == expected_reason
-        assert rpc_exc.value.code != RPC_RESPONSE_OPEN_FAILED
 
 
 @pytest.mark.asyncio
@@ -593,7 +604,6 @@ async def test_qq_and_wecom_not_connected_not_wrapped_as_open_failed(
             )
         assert rpc_exc.value.code == JSONRPC_INTERNAL_ERROR
         assert rpc_exc.value.data[f"reason_code"] == f"INTERNAL_ERROR"
-        assert rpc_exc.value.code != RPC_RESPONSE_OPEN_FAILED
 
 
 @pytest.mark.asyncio
@@ -636,7 +646,6 @@ async def test_voice_backpressure_not_wrapped_as_open_failed(
             )
         assert rpc_exc.value.code == JSONRPC_INTERNAL_ERROR
         assert rpc_exc.value.data[f"reason_code"] == f"INTERNAL_ERROR"
-        assert rpc_exc.value.code != RPC_RESPONSE_OPEN_FAILED
 
 
 @pytest.mark.asyncio
@@ -672,7 +681,6 @@ async def test_sip_pending_capacity_not_wrapped_as_open_failed(
             )
         assert rpc_exc.value.code == JSONRPC_INTERNAL_ERROR
         assert rpc_exc.value.data[f"reason_code"] == f"INTERNAL_ERROR"
-        assert rpc_exc.value.code != RPC_RESPONSE_OPEN_FAILED
 
 
 @pytest.mark.asyncio
@@ -681,7 +689,7 @@ async def test_describe_passes_through_unknown_archived_and_terminal_handles(
     monkeypatch,
 ) -> None:
     """channel.response.describe maps ResponseStateError to RpcError."""
-    driver = _TestSharedDriver()
+    driver = _TestSharedDriver(send_unknown=True)
     async with _rpc_harness(
         tmp_path,
         f"test",
@@ -722,6 +730,17 @@ async def test_describe_passes_through_unknown_archived_and_terminal_handles(
             },
         )
         archived_handle = opened[f"response_handle"]
+        unknown_send = await env.host_peer.call(
+            f"channel.send",
+            {
+                **env.identity.to_mapping(),
+                f"to_handle": archived_handle,
+                f"delivery_id": f"delivery-unknown",
+                f"operation": f"message.create",
+                f"content_parts": [{f"type": f"text", f"text": f"hi"}],
+            },
+        )
+        assert unknown_send[f"state"] == f"unknown"
         await env.host_peer.call(
             f"channel.response.finish",
             {
@@ -730,6 +749,8 @@ async def test_describe_passes_through_unknown_archived_and_terminal_handles(
                 f"outcome": f"completed",
             },
         )
+        assert await driver._archived(archived_handle) is not None
+        assert driver._routes.snapshot(archived_handle) is None
         with pytest.raises(RpcError) as archived_rpc:
             await env.host_peer.call(
                 f"channel.response.describe",
@@ -767,6 +788,8 @@ async def test_describe_passes_through_unknown_archived_and_terminal_handles(
             terminal_handle,
             ResponseOutcome.COMPLETED,
         )
+        assert await driver._archived(terminal_handle) is None
+        assert driver._routes.snapshot(terminal_handle) is not None
         with pytest.raises(RpcError) as terminal_rpc:
             await env.host_peer.call(
                 f"channel.response.describe",

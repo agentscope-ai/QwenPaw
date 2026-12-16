@@ -107,11 +107,11 @@ class QQDriver(SharedResponseDriver):
             route["sender_id"] = route["sender_id"] or user
         try:
             _resolve_send_path(
-                route[f"message_type"],
-                route[f"sender_id"],
-                route[f"channel_id"],
-                route[f"group_openid"],
-                route[f"guild_id"],
+                route["message_type"],
+                route["sender_id"],
+                route["channel_id"],
+                route["group_openid"],
+                route["guild_id"],
             )
         except ValueError as exc:
             raise QQDeliveryError(
@@ -119,10 +119,9 @@ class QQDriver(SharedResponseDriver):
                 side_effect_possible=False,
             ) from exc
         if any(
-            value == f"unknown"
+            value == "unknown"
             for key, value in route.items()
-            if key
-            in {f"sender_id", f"group_openid", f"channel_id", f"guild_id"}
+            if key in {"sender_id", "group_openid", "channel_id", "guild_id"}
         ):
             raise QQDeliveryError(
                 f"OUTBOUND_TARGET_UNKNOWN",
