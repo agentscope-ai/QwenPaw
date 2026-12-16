@@ -3164,7 +3164,7 @@
     "memoryTagsUnavailableHint": "该索引是可选的，重建不会改动记忆文件本身。",
     "memoryTagsRebuild": "重建索引",
     "memoryTagsRebuildFailed": "标签索引重建失败，请查看 QwenPaw 日志了解详情。",
-    "memoryTagsRebuildConflict": "标签索引正在维护中，请等待当前操作完成后再重试。",
+    "memoryTagsRebuildConflict": "记忆索引正在维护中，请等待当前操作完成后再重试。",
     "memoryTagsEmpty": "还没有记忆标签。",
     "memoryTagFilesEmpty": "没有带此标签的已索引记忆。",
     "memoryTagsPrevious": "上一页",

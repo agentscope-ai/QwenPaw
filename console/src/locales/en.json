@@ -3338,7 +3338,7 @@
     "memoryTagsUnavailableHint": "This index is optional and can be rebuilt without touching your memory files.",
     "memoryTagsRebuild": "Rebuild index",
     "memoryTagsRebuildFailed": "Couldn't rebuild the tag index. Check the QwenPaw log for details.",
-    "memoryTagsRebuildConflict": "Tag index maintenance is already running. Wait for it to finish, then try again.",
+    "memoryTagsRebuildConflict": "Memory index maintenance is already running. Wait for it to finish, then try again.",
     "memoryTagsEmpty": "No memory tags yet.",
     "memoryTagFilesEmpty": "No indexed memories carry this tag.",
     "memoryTagsPrevious": "Previous page",
