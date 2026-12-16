@@ -196,6 +196,53 @@ function hasDeliveredFile(output: unknown): boolean {
   return blocks.some((block) => record(block)?.type === "data");
 }
 
+// A batch emits one tool result, not an event per action. Its summary is
+// plain JSON in the live stream and the first text block in saved history.
+function batchFileChanges(actions: unknown, output: unknown) {
+  const steps = parsedRecord(actions);
+  if (!Array.isArray(steps)) return [];
+  let summary = parsedRecord(output);
+  if (Array.isArray(summary)) {
+    const block = record(summary[0]);
+    if (block?.type !== "text") return [];
+    summary = parsedRecord(block.text);
+  }
+  if (typeof summary?.ok !== "boolean") return [];
+
+  const results = Array.isArray(summary.results)
+    ? summary.results
+    : [summary.last_step_result];
+  const changes = [];
+  for (const value of results) {
+    const result = record(value);
+    const index = result?.step;
+    if (
+      result?.ok !== true ||
+      typeof index !== "number" ||
+      !Number.isInteger(index)
+    ) {
+      continue;
+    }
+    // Control flow can skip or repeat actions. Only use an executed step's
+    // literal path, never the batch definition file or a template expression.
+    const action = record(steps[index]);
+    if (!action) continue;
+    const toolName = firstString(action, ["tool_name", "tool"]);
+    if (
+      toolName !== result.tool_name ||
+      !FILE_IO_TOOLS.has(normalizedToolName(toolName))
+    ) {
+      continue;
+    }
+    const primary = record(action.arguments);
+    const args =
+      primary && Object.keys(primary).length ? primary : record(action.args);
+    const path = args && firstString(args, ["file_path"]);
+    if (path && !path.includes("${")) changes.push({ toolName, path });
+  }
+  return changes;
+}
+
 function extractResponseArtifacts(messages: unknown): ResponseArtifact[] {
   const artifacts = new Map<string, ResponseArtifact>();
   for (const value of mergeArtifactToolMessages(messages)) {
@@ -208,6 +255,9 @@ function extractResponseArtifacts(messages: unknown): ResponseArtifact[] {
     // tool entry. Reusing that shape keeps artifacts in sync with ResponseTool.
     const callData = contentData(item, 0);
     const resultData = contentData(item, 1);
+    const toolName =
+      firstString(callData, ["name"]) || firstString(item, ["name"]);
+    const isBatch = toolName === "run_tool_batch";
     const state = (
       firstString(resultData, ["state", "status"]) ||
       firstString(item, ["state", "status"])
@@ -215,18 +265,18 @@ function extractResponseArtifacts(messages: unknown): ResponseArtifact[] {
     if (
       resultData.is_error === true ||
       item.is_error === true ||
-      FAILED_STATES.has(state)
+      // A later failure marks the entire batch as an error, even when
+      // earlier steps successfully changed files.
+      (FAILED_STATES.has(state) && !(isBatch && state === "error"))
     ) {
       continue;
     }
 
-    const toolName =
-      firstString(callData, ["name"]) || firstString(item, ["name"]);
     const normalized = normalizedToolName(toolName);
 
     if (normalized === SEND_FILE_TOOL) {
       if (!hasDeliveredFile(resultData.output)) continue;
-    } else if (!FILE_IO_TOOLS.has(normalized)) {
+    } else if (!isBatch && !FILE_IO_TOOLS.has(normalized)) {
       continue;
     }
 
@@ -235,19 +285,28 @@ function extractResponseArtifacts(messages: unknown): ResponseArtifact[] {
       parsedRecord(item.params) ??
       parsedRecord(item.arguments) ??
       {};
-    const path = firstString(params, ["file_path"]);
-    const target = targetForPath(path);
-    if (!target) continue;
-    const name = path.replace(/\\/g, "/").split("/").pop() || "file";
-    const id = `${target.source}:${target.path}`;
-    artifacts.delete(id);
-    artifacts.set(id, {
-      id,
-      name,
-      path,
-      target,
-      toolName,
-    });
+    const changes = isBatch
+      ? batchFileChanges(params.actions, resultData.output)
+      : [{ toolName, path: firstString(params, ["file_path"]) }];
+    for (const change of changes) {
+      const { path } = change;
+      const target = targetForPath(path);
+      if (!target) continue;
+      // Batch arguments are literal file names. Never link to a different
+      // workspace file after targetForPath decodes a percent escape.
+      if (isBatch && target.source === "workspace" && path.includes("%"))
+        continue;
+      const name = path.replace(/\\/g, "/").split("/").pop() || "file";
+      const id = `${target.source}:${target.path}`;
+      artifacts.delete(id);
+      artifacts.set(id, {
+        id,
+        name,
+        path,
+        target,
+        toolName: change.toolName,
+      });
+    }
   }
   return Array.from(artifacts.values()).reverse();
 }

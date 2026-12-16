@@ -37,6 +37,19 @@ function successfulFileIo(path: string, name = "write_file") {
   ];
 }
 
+function batch(actions: unknown, output: unknown, state = "success") {
+  const name = "run_tool_batch";
+  const call_id = "batch";
+  return {
+    type: "plugin_call_output",
+    status: "completed",
+    content: [
+      { data: { call_id, name, arguments: JSON.stringify({ actions }) } },
+      { data: { call_id, name, state, output } },
+    ],
+  };
+}
+
 /**
  * A successful ``send_file_to_user`` result in block or chat-history form.
  *
@@ -144,6 +157,132 @@ describe("ResponseArtifactList", () => {
     );
 
     expect(screen.getAllByText("已修改")).toHaveLength(2);
+  });
+
+  it.each(["live", "history"])(
+    "keeps the same file clickable across direct and batched edits (%s)",
+    (mode) => {
+      const path = "docs/spec.md";
+      const action = { tool_name: "edit_file", arguments: { file_path: path } };
+      const step = { step: 0, tool_name: "edit_file", ok: true };
+      const output = (result: object) => {
+        const text = JSON.stringify({ ok: true, ...result });
+        return mode === "live"
+          ? text
+          : JSON.stringify([{ type: "text", text }]);
+      };
+      const turns = [
+        successfulFileIo(path),
+        successfulFileIo(path, "edit_file"),
+        successfulFileIo(path, "edit_file"),
+        [batch([action], output({ results: [step] }))],
+        [batch(JSON.stringify([action]), output({ last_step_result: step }))],
+      ];
+      const listener = vi.fn();
+      window.addEventListener("qwenpaw:open-file-preview", listener);
+      try {
+        render(
+          <>
+            {turns.map((messages, i) => (
+              <ResponseArtifactList key={i} messages={messages} />
+            ))}
+          </>,
+        );
+        const cards = screen.getAllByRole("button", {
+          name: "spec.md docs/spec.md",
+        });
+        expect(cards).toHaveLength(5);
+        expect(screen.getAllByText("已修改")).toHaveLength(4);
+        for (const card of cards) fireEvent.click(card);
+        expect(listener.mock.calls.map(([e]) => e.detail.target.path)).toEqual(
+          Array(5).fill(path),
+        );
+      } finally {
+        window.removeEventListener("qwenpaw:open-file-preview", listener);
+      }
+    },
+  );
+
+  it("keeps an edit when a later step fails, but never guesses missing results", () => {
+    const actions = ["done.md", "absent.md"].map((file_path) => ({
+      tool_name: "edit_file",
+      arguments: { file_path },
+    }));
+    const first = { step: 0, tool_name: "edit_file", ok: true };
+    const failed = { step: 1, tool_name: "edit_file", ok: false };
+    const { rerender } = render(
+      <ResponseArtifactList
+        messages={[
+          batch(actions, { ok: false, results: [first, failed] }, "error"),
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "done.md done.md" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("absent.md")).not.toBeInTheDocument();
+    rerender(
+      <ResponseArtifactList
+        messages={[
+          batch(actions, { ok: false, last_step_result: failed }, "error"),
+          batch(actions, { ok: true, results: [first] }, "denied"),
+          batch(actions, "incomplete"),
+          batch(undefined, { ok: true, results: [first] }),
+        ]}
+      />,
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("uses batch args when arguments is empty, as the executor does", () => {
+    const action = {
+      tool: "edit_file",
+      arguments: {},
+      args: { file_path: "fallback.md" },
+    };
+    const result = { step: 0, tool_name: "edit_file", ok: true };
+    render(
+      <ResponseArtifactList
+        messages={[batch([action], { ok: true, results: [result] })]}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "fallback.md fallback.md" }),
+    ).toBeInTheDocument();
+  });
+
+  it("matches successful batch steps by index and tool, not by position", () => {
+    const actions = [
+      "skipped.md",
+      "updated.md",
+      "failed.md",
+      "mismatch.md",
+      "../outside.md",
+      "${vars.path}",
+      "name%20with%20spaces.md",
+      "100%.md",
+    ].map((file_path) => ({ tool: "edit_file", args: { file_path } }));
+    const step = { step: 1, tool_name: "edit_file", ok: true };
+    const results = [
+      step,
+      step,
+      { ...step, step: 2, ok: false },
+      { ...step, step: 3, tool_name: "read_file" },
+      { ...step, step: 4 },
+      { ...step, step: 5 },
+      { ...step, step: 6 },
+      { ...step, step: 7 },
+      { ...step, step: 8 },
+    ];
+    render(
+      <ResponseArtifactList
+        messages={[batch(actions, { ok: true, results })]}
+      />,
+    );
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(
+      screen.getByText("updated.md", { selector: "strong" }),
+    ).toBeInTheDocument();
   });
 
   it("collapses files beyond two rows and allows expanding them", () => {

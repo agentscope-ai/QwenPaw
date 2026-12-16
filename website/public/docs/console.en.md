@@ -126,6 +126,12 @@ first, then send text to the model).
 You can attach **files** such as documents, images, and audio/video (follow
 on-screen limits; per-file size caps apply).
 
+**File cards:**
+Click a file card below a reply to preview the file. If the agent edits the
+same file again, the new reply gets its own card. For inline `run_tool_batch`
+calls, the Console shows files with an explicit path and a successful step
+result. With `last_only`, only the final step is reported.
+
 **Create a new session:**
 Click the **New Chat** button at the top-right of the chat page to start a new
 conversation. Each session keeps separate history.
