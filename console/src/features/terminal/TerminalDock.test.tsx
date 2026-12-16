@@ -5,6 +5,7 @@ import {
   type ComponentProps,
 } from "react";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -43,6 +44,18 @@ const mocks = vi.hoisted(() => ({
   mount: vi.fn(),
   unmount: vi.fn(),
 }));
+const contentChunk = vi.hoisted(() => {
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { pending, resolve, requested: vi.fn() };
+});
+vi.mock("./TerminalDockContent", async (original) => {
+  contentChunk.requested();
+  await contentChunk.pending;
+  return original();
+});
 vi.mock("./terminalApi", () => ({ terminalApi: () => mocks }));
 vi.mock("./TerminalView", () => ({
   default: ({
@@ -112,7 +125,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("conversation terminal dock", () => {
-  it("only enables resizing while the terminal is open", async () => {
+  it("keeps chat readable while terminal controls load and only enables resizing when open", async () => {
     mocks.list.mockResolvedValue([tab("first")]);
     render(
       <TerminalDock scope={scope} isDark={false}>
@@ -122,9 +135,24 @@ describe("conversation terminal dock", () => {
     const layout = screen.getByTestId("terminal-layout");
     expect(layout).toHaveAttribute("data-resize-disabled", "true");
     expect(mocks.list).not.toHaveBeenCalled();
+    expect(contentChunk.requested).not.toHaveBeenCalled();
+    const input = screen.getByRole("textbox", { name: "Chat input" });
+    fireEvent.change(input, { target: { value: "keep this draft" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+      await screen.findByRole("status");
+      expect(contentChunk.requested).toHaveBeenCalledOnce();
+      expect(screen.getByRole("textbox", { name: "Chat input" })).toBe(input);
+      expect(input).toHaveValue("keep this draft");
+      expect(mocks.list).not.toHaveBeenCalled();
+      expect(mocks.unmount).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => contentChunk.resolve());
+    }
     await screen.findByRole("tab", { name: "zsh 1" });
+    expect(screen.getByRole("textbox", { name: "Chat input" })).toBe(input);
+    expect(input).toHaveValue("keep this draft");
     expect(layout).toHaveAttribute("data-resize-disabled", "false");
 
     fireEvent.click(
@@ -325,6 +353,78 @@ describe("conversation terminal dock", () => {
     expect(mocks.create).toHaveBeenCalledTimes(2);
   });
 
+  it("respects hiding the dock while a new terminal is being created", async () => {
+    mocks.list.mockResolvedValue([tab("first")]);
+    let complete!: (value: ReturnType<typeof tab>) => void;
+    mocks.create.mockReturnValueOnce(
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+    );
+    render(
+      <TerminalDock scope={scope} isDark={false}>
+        <Chat />
+      </TerminalDock>,
+    );
+    const toggle = screen.getByRole("button", { name: "Terminal" });
+    fireEvent.click(toggle);
+    await screen.findByRole("tab");
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Hide terminal panel" }),
+    );
+    await act(async () => complete(tab("second")));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("terminal-view")).not.toBeInTheDocument();
+    mocks.list.mockResolvedValue([tab("first"), tab("second")]);
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.getByTestId("terminal-view")).toHaveTextContent("second"),
+    );
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it("clears a list error after reopening successfully", async () => {
+    mocks.list
+      .mockRejectedValueOnce(new Error("List failed"))
+      .mockResolvedValue([tab("first")]);
+    render(
+      <TerminalDock scope={scope} isDark={false}>
+        <Chat />
+      </TerminalDock>,
+    );
+    const toggle = screen.getByRole("button", { name: "Terminal" });
+    fireEvent.click(toggle);
+    expect(await screen.findByRole("alert")).toHaveTextContent("List failed");
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    await screen.findByRole("tab");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("ignores a stale list rejection after a manual creation", async () => {
+    let fail!: (error: Error) => void;
+    mocks.list.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    render(
+      <TerminalDock scope={scope} isDark={false}>
+        <Chat />
+      </TerminalDock>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getAllByRole("button", { name: "New terminal" })[0]);
+    await screen.findByRole("tab");
+    await act(async () => fail(new Error("Old request")));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mocks.create).toHaveBeenCalledOnce();
+  });
+
   it("does not remount the chat SDK or show another conversation's tabs", async () => {
     mocks.list.mockResolvedValue([tab("first")]);
     const { rerender } = render(
@@ -420,5 +520,13 @@ describe("conversation terminal dock", () => {
       "aria-expanded",
       "true",
     );
+    mocks.list.mockResolvedValue([tab("first"), tab("second")]);
+    const toggle = screen.getByRole("button", { name: "Terminal" });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    await screen.findByRole("tab", { name: "zsh 2" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Close failed");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

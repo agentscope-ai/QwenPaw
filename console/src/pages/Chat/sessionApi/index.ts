@@ -1,4 +1,11 @@
+import {
+  getTranscriptPosition,
+  getHistoryContentFragment,
+  mergeContentFragments,
+  type FragmentedMessage,
+} from "../../../features/conversation/domain/historyFragments";
 import { useSteerStore } from "../../../stores/steerStore";
+import { trackConversationOperation } from "../../../features/conversation-host/activityGate";
 import type { HistorySteer } from "../../../api/types/chat";
 import type { SteerReceipt } from "../steerTimeline";
 import { MESSAGE_QUEUE_ENABLED } from "../chatFeatures";
@@ -16,7 +23,6 @@ import api, {
   type ChatMessagePage,
   type ChatStatus,
   type Message,
-  type TranscriptPosition,
 } from "../../../api";
 import { contentToRequestParts } from "../utils";
 import { useAgentStore } from "../../../stores/agentStore";
@@ -116,193 +122,6 @@ interface OutputMessage extends Omit<Message, "role"> {
   metadata: unknown;
   sequence_number?: number;
 }
-
-const getTranscriptPosition = (
-  message?: Pick<Message, "metadata">,
-): TranscriptPosition | undefined => {
-  const metadata = message?.metadata as Record<string, unknown> | undefined;
-  const position = metadata?.qwenpaw_transcript_position;
-  if (!position || typeof position !== "object") return undefined;
-  const candidate = position as Partial<TranscriptPosition>;
-  if (
-    typeof candidate.turn_id !== "string" ||
-    typeof candidate.turn_seq !== "number" ||
-    typeof candidate.ordinal !== "number"
-  ) {
-    return undefined;
-  }
-  return candidate as TranscriptPosition;
-};
-
-interface HistoryContentFragment {
-  content_start: number;
-  content_end: number;
-  content_total: number;
-  text_content_index?: number;
-  text_start?: number;
-  text_end?: number;
-  text_total?: number;
-  serialized_start?: number;
-  serialized_end?: number;
-  serialized_total?: number;
-  serialized_fragment?: string;
-  serialized_fragments?: string[];
-}
-
-type FragmentedMessage = {
-  content?: unknown;
-  metadata?: unknown;
-};
-
-const getHistoryContentFragment = (
-  message: FragmentedMessage,
-): HistoryContentFragment | undefined => {
-  const metadata = message.metadata as Record<string, unknown> | undefined;
-  const value = metadata?.qwenpaw_history_fragment;
-  if (!value || typeof value !== "object") return undefined;
-  const fragment = value as Partial<HistoryContentFragment>;
-  if (
-    typeof fragment.content_start !== "number" ||
-    typeof fragment.content_end !== "number" ||
-    typeof fragment.content_total !== "number"
-  ) {
-    return undefined;
-  }
-  return fragment as HistoryContentFragment;
-};
-
-const mergeContentFragments = <T extends FragmentedMessage>(
-  older: T,
-  newer: T,
-): T | null => {
-  const olderFragment = getHistoryContentFragment(older);
-  const newerFragment = getHistoryContentFragment(newer);
-  if (
-    !olderFragment ||
-    !newerFragment ||
-    olderFragment.content_total !== newerFragment.content_total
-  ) {
-    return null;
-  }
-
-  const serializedParts = (fragment: HistoryContentFragment) => {
-    if (
-      Array.isArray(fragment.serialized_fragments) &&
-      fragment.serialized_fragments.every((part) => typeof part === "string")
-    ) {
-      return fragment.serialized_fragments;
-    }
-    return typeof fragment.serialized_fragment === "string"
-      ? [fragment.serialized_fragment]
-      : null;
-  };
-  const olderSerialized = serializedParts(olderFragment);
-  const newerSerialized = serializedParts(newerFragment);
-  const serializedFragment =
-    olderSerialized !== null &&
-    newerSerialized !== null &&
-    olderFragment.serialized_total === newerFragment.serialized_total &&
-    olderFragment.serialized_end === newerFragment.serialized_start &&
-    olderFragment.content_start === newerFragment.content_start &&
-    olderFragment.content_end === newerFragment.content_end;
-  if (serializedFragment) {
-    const fragments = [...olderSerialized, ...newerSerialized];
-    const position: HistoryContentFragment = {
-      ...newerFragment,
-      serialized_start: olderFragment.serialized_start,
-      serialized_fragments: fragments,
-    };
-    delete position.serialized_fragment;
-    let content: unknown[] = [];
-    if (
-      position.serialized_start === 0 &&
-      position.serialized_end === position.serialized_total
-    ) {
-      try {
-        content = [JSON.parse(fragments.join(""))];
-      } catch {
-        return null;
-      }
-      delete position.serialized_start;
-      delete position.serialized_end;
-      delete position.serialized_total;
-      delete position.serialized_fragment;
-      delete position.serialized_fragments;
-    }
-    return {
-      ...newer,
-      content,
-      metadata: {
-        ...((newer.metadata as Record<string, unknown> | null) ?? {}),
-        qwenpaw_history_fragment: position,
-      },
-    };
-  }
-
-  const olderContent = Array.isArray(older.content) ? older.content : null;
-  const newerContent = Array.isArray(newer.content) ? newer.content : null;
-  if (!olderContent || !newerContent) return null;
-
-  const textFragment =
-    olderFragment.text_content_index === newerFragment.text_content_index &&
-    olderFragment.text_total === newerFragment.text_total &&
-    olderFragment.text_end === newerFragment.text_start &&
-    olderFragment.content_start === newerFragment.content_start &&
-    olderFragment.content_end === newerFragment.content_end &&
-    olderContent.length === 1 &&
-    newerContent.length === 1;
-  if (textFragment) {
-    const olderBlock = olderContent[0] as Record<string, unknown>;
-    const newerBlock = newerContent[0] as Record<string, unknown>;
-    if (
-      typeof olderBlock?.text !== "string" ||
-      typeof newerBlock?.text !== "string"
-    ) {
-      return null;
-    }
-    const position = {
-      ...newerFragment,
-      text_start: olderFragment.text_start,
-    };
-    if (
-      position.text_start === 0 &&
-      position.text_end === position.text_total
-    ) {
-      delete position.text_content_index;
-      delete position.text_start;
-      delete position.text_end;
-      delete position.text_total;
-    }
-    return {
-      ...newer,
-      content: [
-        {
-          ...newerBlock,
-          text: olderBlock.text + newerBlock.text,
-        },
-      ],
-      metadata: {
-        ...((newer.metadata as Record<string, unknown> | null) ?? {}),
-        qwenpaw_history_fragment: position,
-      },
-    };
-  }
-
-  if (olderFragment.content_end !== newerFragment.content_start) return null;
-  const metadata = {
-    ...((newer.metadata as Record<string, unknown> | null) ?? {}),
-    qwenpaw_history_fragment: {
-      content_start: olderFragment.content_start,
-      content_end: newerFragment.content_end,
-      content_total: newerFragment.content_total,
-    },
-  };
-  return {
-    ...newer,
-    content: [...olderContent, ...newerContent],
-    metadata,
-  };
-};
 
 /**
  * Extended session carrying extra fields that the library type does not define
@@ -1778,12 +1597,16 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         this.isActiveOwner(owner) ? this.updateSession(session) : [],
       removeSession: async (session) =>
         this.isActiveOwner(owner) ? this.removeSession(session) : [],
-      createSession: async (session) => {
-        if (!this.isActiveOwner(owner)) {
-          throw new DOMException("Agent changed", "AbortError");
-        }
-        return this.createSession(session);
-      },
+      createSession: trackConversationOperation(
+        () => ({ agentId: owner.agentId, chatId: "" }),
+        "create",
+        async (session) => {
+          if (!this.isActiveOwner(owner)) {
+            throw new DOMException("Agent changed", "AbortError");
+          }
+          return this.createSession(session);
+        },
+      ),
     };
   }
 

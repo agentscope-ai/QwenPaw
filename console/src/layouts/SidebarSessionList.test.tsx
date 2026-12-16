@@ -11,8 +11,9 @@
  * executes under test.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
+import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "@/test/common_setup";
 
 // ---- Hoisted mocks ---------------------------------------------------------
@@ -20,6 +21,7 @@ import { renderWithProviders } from "@/test/common_setup";
 const mockSessionListData = vi.hoisted(() => vi.fn());
 const mockDeleteConfirmation = vi.hoisted(() => vi.fn());
 const mockActiveOwner = vi.hoisted(() => ({ generation: 1 }));
+const mockScrollToItem = vi.hoisted(() => vi.fn());
 const mockChatGroups = vi.hoisted(() => vi.fn());
 const mockCollapsedGroups = vi.hoisted(() => vi.fn());
 const mockSelectedAgent = vi.hoisted(() => ({ current: "agent-1" }));
@@ -43,9 +45,12 @@ vi.mock("react-window", () => ({
   VariableSizeList: React.forwardRef(
     (
       props: {
+        outerRef?: React.Ref<HTMLDivElement>;
         itemCount: number;
+        itemKey?: (index: number, data: unknown) => React.Key;
         itemSize: (index: number) => number;
         itemData: unknown;
+        innerElementType?: React.ElementType;
         children: React.ComponentType<{
           index: number;
           style?: object;
@@ -56,7 +61,7 @@ vi.mock("react-window", () => ({
     ) => {
       React.useImperativeHandle(ref, () => ({
         scrollTo: vi.fn(),
-        scrollToItem: vi.fn(),
+        scrollToItem: mockScrollToItem,
         resetAfterIndex: vi.fn(),
       }));
       mockListProps.current = {
@@ -64,11 +69,30 @@ vi.mock("react-window", () => ({
         itemSize: props.itemSize,
       };
       const Row = props.children;
+      const Inner = props.innerElementType ?? "div";
+      const [scrolling, setScrolling] = React.useState(false);
       return (
-        <div data-testid="virtual-list">
-          {Array.from({ length: props.itemCount }, (_, i) => (
-            <Row key={i} index={i} data={props.itemData} style={{}} />
-          ))}
+        <div
+          ref={props.outerRef}
+          data-testid="virtual-list"
+          onScroll={() => setScrolling(true)}
+        >
+          <Inner
+            style={{
+              height: 950,
+              width: "100%",
+              pointerEvents: scrolling ? "none" : undefined,
+            }}
+          >
+            {Array.from({ length: props.itemCount }, (_, i) => (
+              <Row
+                key={props.itemKey?.(i, props.itemData) ?? i}
+                index={i}
+                data={props.itemData}
+                style={{}}
+              />
+            ))}
+          </Inner>
         </div>
       );
     },
@@ -116,11 +140,13 @@ vi.mock("../components/SessionItem", () => ({
     sessionId,
     onClick,
     onDelete,
+    onViewExecution,
   }: {
     name: string;
     sessionId: string;
     onClick: (id: string) => void;
     onDelete: (id: string) => void;
+    onViewExecution?: (button: HTMLButtonElement) => void;
   }) => (
     <>
       <button
@@ -130,9 +156,28 @@ vi.mock("../components/SessionItem", () => ({
         {name}
       </button>
       <button onClick={() => onDelete(sessionId)}>Delete {name}</button>
+      {onViewExecution && (
+        <button onClick={(event) => onViewExecution(event.currentTarget)}>
+          Preview {name}
+        </button>
+      )}
     </>
   ),
 }));
+const mockChildContent = vi.hoisted(() => vi.fn());
+vi.mock(
+  "../features/conversation/components/ReadOnlyConversationViewer",
+  () => ({
+    ReadOnlyConversationViewer: ({
+      target,
+    }: {
+      target: { chatId: string };
+    }) => {
+      mockChildContent();
+      return <output data-testid="child-preview">{target.chatId}</output>;
+    },
+  }),
+);
 
 vi.mock("../components/SessionGroupHeader", () => ({
   default: ({
@@ -185,7 +230,13 @@ vi.mock("../utils/channel", () => ({
 }));
 
 vi.mock("../api/modules/chat", () => ({
-  chatApi: { updateChat: vi.fn().mockResolvedValue({}) },
+  chatApi: {
+    resolveChat: async (id: string) => ({
+      agent_id: "child-owner",
+      chat: { id, source: "subagent" },
+    }),
+    updateChat: vi.fn().mockResolvedValue({}),
+  },
 }));
 
 vi.mock("../hooks/useAppMessage", () => ({
@@ -329,6 +380,146 @@ describe("SidebarSessionList", () => {
       expect(screen.getByText("No conversations")).toBeTruthy();
     });
   });
+  it("allows closing a suspended child preview without reopening on late content", async () => {
+    localStorage.setItem("qwenpaw_session_group_mode", "none");
+    mockData([{ ...sessionA, source: "subagent", realId: "child-a" }]);
+    const select = vi.fn();
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    mockChildContent.mockImplementation(() => {
+      throw pending;
+    });
+    try {
+      renderWithProviders(<SidebarSessionList onSessionClick={select} />);
+      const trigger = await screen.findByRole("button", {
+        name: "Preview Alpha Chat",
+      });
+      fireEvent.click(trigger);
+      await waitFor(() => expect(mockChildContent).toHaveBeenCalled());
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent("正在打开只读历史");
+      dialog.focus();
+      fireEvent.keyDown(dialog, { key: "Escape", keyCode: 27 });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(trigger).toHaveFocus();
+    } finally {
+      mockChildContent.mockReset();
+      await act(async () => {
+        resume();
+      });
+    }
+    expect(screen.queryByTestId("child-preview")).toBeNull();
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("opens a child snapshot by backend chat ID without navigating the main conversation", async () => {
+    mockData([
+      { ...sessionA, source: "subagent", realId: "canonical-child" },
+      sessionB,
+    ]);
+    const groupState = mockChatGroups();
+    mockChatGroups.mockReturnValue({
+      ...groupState,
+      groups: [
+        ...groupState.groups,
+        {
+          id: "subagents",
+          name: "Subagents",
+          order: 1,
+          kind: "subagents",
+          pinned: false,
+        },
+      ],
+    });
+    const select = vi.fn();
+    const list = () => <SidebarSessionList onSessionClick={select} />;
+    const { rerender } = renderWithProviders(list());
+    fireEvent.click(
+      await screen.findByRole("button", { name: `Preview ${sessionA.name}` }),
+    );
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(await screen.findByTestId("child-preview")).toHaveTextContent(
+      "canonical-child",
+    );
+    expect(
+      screen.queryByRole("button", { name: `Preview ${sessionB.name}` }),
+    ).toBeNull();
+    mockSelectedAgent.current = "agent-2";
+    rerender(list());
+    expect(screen.queryByTestId("child-preview")).toBeNull();
+    mockSelectedAgent.current = "agent-1";
+    rerender(list());
+    expect(screen.queryByTestId("child-preview")).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: `Preview ${sessionA.name}` }),
+    );
+    expect(await screen.findByTestId("child-preview")).toHaveTextContent(
+      "canonical-child",
+    );
+    expect(select).not.toHaveBeenCalled();
+    const close = screen.getByRole("button", { name: "Close" });
+    close.focus();
+    fireEvent.click(close);
+    expect(screen.queryByTestId("child-preview")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: `Preview ${sessionA.name}` }),
+    ).toHaveFocus();
+  });
+
+  it.each(["reorder", "remove", "move focus", "above", "below"])(
+    "restores the correct focus after a child preview and %s",
+    async (change) => {
+      const child = { ...sessionA, source: "subagent", realId: "child-a" };
+      const sibling = { ...sessionB, source: "subagent", realId: "child-b" };
+      localStorage.setItem("qwenpaw_session_group_mode", "none");
+      mockData([child, sibling]);
+      const select = vi.fn();
+      const list = () => <SidebarSessionList onSessionClick={select} />;
+      const view = renderWithProviders(list());
+      const preview = () =>
+        screen.getByRole("button", { name: "Preview Alpha Chat" });
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Preview Alpha Chat" }),
+      );
+      const close = await screen.findByRole("button", {
+        name: "Close",
+      });
+      close.focus();
+      mockData(
+        change === "remove" ? [sibling] : [{ ...sibling, pinned: true }, child],
+      );
+      view.rerender(list());
+      const history = screen.getByRole("button", {
+        name: /Conversation History/,
+      });
+      const siblingButton = screen.getByRole("button", {
+        name: "Preview Beta Report",
+      });
+      if (change === "above" || change === "below") {
+        vi.spyOn(
+          screen.getByTestId("virtual-list"),
+          "getBoundingClientRect",
+        ).mockReturnValue(new DOMRect(0, 82, 290, 265));
+        vi.spyOn(preview(), "getBoundingClientRect").mockReturnValue(
+          new DOMRect(220, change === "above" ? 40 : 426, 32, 32),
+        );
+      }
+      if (change === "move focus") siblingButton.focus();
+      fireEvent.click(close);
+      expect(
+        change === "remove" || change === "above" || change === "below"
+          ? history
+          : change === "move focus"
+          ? siblingButton
+          : preview(),
+      ).toHaveFocus();
+      expect(select).not.toHaveBeenCalled();
+    },
+  );
 
   it("renders session rows via the (stubbed) virtual list", async () => {
     mockData([sessionA, sessionB]);
@@ -554,6 +745,31 @@ describe("SidebarSessionList", () => {
     expect(screen.queryByRole("button", { name: /Load more/ })).toBeNull();
   });
 
+  it("positions the active chat after measurement and source recovery, not polling", async () => {
+    localStorage.setItem("qwenpaw_session_group_mode", "source");
+    const sessions = Array.from({ length: 50 }, (_, index) => ({
+      ...sessionA,
+      id: `session-${index}`,
+      updatedAt: new Date(Date.now() - index * 1000).toISOString(),
+    }));
+    mockData(sessions);
+    const ready = mockChatGroups();
+    mockChatGroups.mockReturnValue({ ...ready, groups: [] });
+    const view = renderWithProviders(<SidebarSessionList />, {
+      initialEntries: ["/chat/session-49"],
+    });
+    await waitFor(() =>
+      expect(mockScrollToItem).toHaveBeenCalledWith(49, "smart"),
+    );
+
+    mockChatGroups.mockReturnValue(ready);
+    view.rerender(<SidebarSessionList />);
+    expect(mockScrollToItem).toHaveBeenLastCalledWith(50, "smart");
+    mockData([...sessions]);
+    view.rerender(<SidebarSessionList />);
+    expect(mockScrollToItem).toHaveBeenCalledTimes(2);
+  });
+
   it("swaps the rendered list when switching agents", async () => {
     const agentOneSessions = Array.from({ length: 25 }, (_, index) => ({
       ...sessionA,
@@ -616,8 +832,9 @@ describe("SidebarSessionList", () => {
     await waitFor(() => {
       expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
     });
-    fireEvent.click(screen.getByTestId("session-item-sess-a"));
-    expect(onSessionClick).toHaveBeenCalledWith("sess-a");
+    fireEvent.scroll(screen.getByTestId("virtual-list"));
+    await userEvent.click(screen.getByTestId("session-item-sess-a"));
+    expect(onSessionClick).toHaveBeenCalledExactlyOnceWith("sess-a");
   });
 
   it("dispatches a DOM event when no click handler is injected", async () => {
@@ -745,6 +962,36 @@ describe("SidebarSessionList", () => {
     expect(screen.getAllByTestId("date-header")).toHaveLength(2);
     expect(screen.queryByTestId("group-header-default")).toBeNull();
   });
+
+  it.each(["empty", "partial"])(
+    "falls back to all chats when source groups are %s and recovers",
+    async (state) => {
+      localStorage.setItem("qwenpaw_session_group_mode", "source");
+      mockData([sessionA, { ...sessionB, source: "cron" }]);
+      const initial = mockChatGroups();
+      if (state === "empty") {
+        mockChatGroups.mockReturnValue({ ...initial, groups: [] });
+      }
+      const view = renderWithProviders(<SidebarSessionList />);
+      expect(await screen.findByTestId("session-item-sess-b")).toBeTruthy();
+      expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
+      expect(screen.queryByTestId("group-header-default")).toBeNull();
+      expect(localStorage.getItem("qwenpaw_session_group_mode")).toBe("source");
+
+      mockChatGroups.mockReturnValue({
+        ...initial,
+        groups: [
+          ...initial.groups,
+          { id: "cron", name: "Scheduled tasks", kind: "cron", order: 1 },
+        ],
+      });
+      view.rerender(<SidebarSessionList />);
+      expect(await screen.findByTestId("group-header-default")).toBeTruthy();
+      expect(screen.getByTestId("group-header-cron")).toBeTruthy();
+      expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
+      expect(screen.getByTestId("session-item-sess-b")).toBeTruthy();
+    },
+  );
 
   it("renders group sections in source mode", async () => {
     localStorage.setItem("qwenpaw_session_group_mode", "source");

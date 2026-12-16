@@ -1,3 +1,4 @@
+import { getConversationNavigationVersion } from "../features/conversation-host/versionChoice";
 import { NotificationBell } from "@/components/interaction/NotificationBell";
 import {
   Layout,
@@ -557,7 +558,7 @@ export default function Sidebar({
     );
   }, []);
 
-  /** Preload the selected session while sidebar polling is paused. */
+  /** Legacy preloads into its SDK; next owns history after route resolution. */
   const handleSidebarSessionClick = useCallback(
     (sessionId: string) => {
       const targetId = sessionApi.getEffectiveSessionId(sessionId);
@@ -567,6 +568,11 @@ export default function Sidebar({
         sessionApi.getEffectiveSessionId(currentId) === targetId
       ) {
         cancelSidebarSwitch();
+        return;
+      }
+      if (getConversationNavigationVersion() === "next") {
+        cancelSidebarSwitch();
+        navigate(buildChatPath(targetId));
         return;
       }
       const pending = useSessionSwitchStore.getState().intent;

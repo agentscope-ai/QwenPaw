@@ -4,13 +4,28 @@
  * Focuses on the sugar/wiring layer in install.ts; the underlying registry
  * mechanics (LIFO, audit, disposeAll) are covered by chatExtensions.test.ts.
  */
-import { describe, it, expect, beforeEach } from "vitest";
-import type React from "react";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import React from "react";
+import { act, render, screen } from "@testing-library/react";
+import { ToolDetailContext } from "../../components/Chat/ToolCards/shared/ToolDetailContext";
+import { forApp } from "../pawapp-sdk";
+import { createUiNamespace } from "../pawapp-sdk/ui";
 import { installHostSdk } from "./install";
-import { installHostExternals } from "../hostExternals";
+import { installHostExternals, pluginSystem } from "../hostExternals";
 import { chatExtensions } from "../registry/chatExtensions";
 import { auditStore } from "../registry/audit";
 import type { ThemeTokenOverrides } from "../registry/types";
+
+// Installing the public host on a next-only route must not evaluate the legacy SDK.
+vi.mock("@agentscope-ai/chat", () => {
+  throw new Error("Unexpected legacy SDK import");
+});
+vi.mock(
+  "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereSessionsContext",
+  () => {
+    throw new Error("Unexpected legacy session context import");
+  },
+);
 
 beforeEach(() => {
   // Reset the window.QwenPaw namespace before each test so installHostSdk
@@ -175,6 +190,24 @@ describe("window.QwenPaw.chat.theme / sender", () => {
     expect(snap["sender.disclaimer"]?.value).toBe("Beta");
   });
 
+  it("sender.addTrigger shares registry disposal and plugin removal", () => {
+    const trigger = {
+      id: "files",
+      trigger: "#",
+      position: "word" as const,
+      search: vi.fn().mockResolvedValue([]),
+    };
+    const first = window.QwenPaw.chat!.sender.addTrigger("p1", trigger);
+    window.QwenPaw.chat!.sender.addTrigger("p2", trigger);
+    const entries = chatExtensions.getListSnapshot()["sender.triggers"];
+    expect(entries.map((entry) => entry.pluginId)).toEqual(["p1", "p2"]);
+    first.dispose();
+    first.dispose();
+    expect(chatExtensions.getListSnapshot()["sender.triggers"]).toHaveLength(1);
+    chatExtensions.disposeAll("p2");
+    expect(chatExtensions.getListSnapshot()["sender.triggers"]).toHaveLength(0);
+  });
+
   it("sender.addPrefix appends to sender.prefix list", () => {
     window.QwenPaw.chat!.sender.addPrefix("p1", "<icon>");
     const list = chatExtensions.getListSnapshot()["sender.prefix"];
@@ -200,6 +233,30 @@ describe("window.QwenPaw.chat.rightHeader / actions", () => {
     const snap = chatExtensions.getListSnapshot();
     expect(snap.actions.map((e) => e.item.id)).toEqual(["a1"]);
     expect(snap.requestActions.map((e) => e.item.id)).toEqual(["r1"]);
+    const hidden = window.QwenPaw.chat!.actions.override(
+      "hide",
+      { builtin: "copy" },
+      null,
+    );
+    const replaced = window.QwenPaw.chat!.requestActions.override(
+      "replace",
+      { pluginId: "p1", id: "ra1" },
+      { id: "replacement", onClick: () => {} },
+    );
+    const overrides = chatExtensions.getListSnapshot()["action.overrides"];
+    expect(overrides.map((entry) => entry.item.kind)).toEqual([
+      "response",
+      "request",
+    ]);
+    hidden.dispose();
+    hidden.dispose();
+    expect(chatExtensions.getListSnapshot()["action.overrides"]).toHaveLength(
+      1,
+    );
+    chatExtensions.disposeAll("replace");
+    expect(chatExtensions.getListSnapshot()["action.overrides"]).toEqual([]);
+    replaced.dispose();
+    expect(chatExtensions.getListSnapshot().actions).toEqual(snap.actions);
   });
 });
 
@@ -344,4 +401,201 @@ describe("disposeAll", () => {
       chatExtensions.getListSnapshot().actions.map((e) => e.item.id),
     ).toEqual(["p2.a"]);
   });
+});
+
+it("forwards an optional snapshot renderer through host and PawApp without changing the interactive winner", () => {
+  const render = () => null;
+  const renderSnapshot = () => null;
+  const registration = window.QwenPaw.chat!.toolRender(
+    "host-tool",
+    "lookup",
+    render,
+    { renderSnapshot },
+  );
+  const app = createUiNamespace("test-app");
+  const override = app.chat.toolRender("lookup", render, { renderSnapshot });
+  try {
+    const entries = chatExtensions.getListSnapshot().customToolRender;
+    expect(entries.map((e) => e.pluginId)).toEqual(["host-tool", "test-app"]);
+    expect(entries.map((e) => e.item.renderSnapshot)).toEqual([
+      renderSnapshot,
+      renderSnapshot,
+    ]);
+    expect(pluginSystem.getToolRenderConfig().lookup).toBe(render);
+    override.dispose();
+    expect(chatExtensions.getListSnapshot().customToolRender).toHaveLength(1);
+  } finally {
+    override.dispose();
+    registration.dispose();
+  }
+});
+
+it("keeps tool renderer disposal consistent across registry and existing plugin readers", () => {
+  const legacy = () => null;
+  const first = () => null;
+  const second = () => null;
+  const overlay = () => null;
+  const tool = "lifecycle-tool";
+  pluginSystem.addToolRenderers("lifecycle-legacy", { [tool]: legacy });
+  pluginSystem.addRoutes("lifecycle-legacy", [
+    {
+      path: "/plugin/lifecycle",
+      component: legacy,
+      label: "Lifecycle",
+    },
+  ]);
+  const changed = vi.fn();
+  const unsubscribe = pluginSystem.subscribe(changed);
+  try {
+    const a = window.QwenPaw.chat!.toolRender("lifecycle-a", tool, first);
+    const b = window.QwenPaw.chat!.toolRender("lifecycle-a", tool, second);
+    const c = window.QwenPaw.chat!.toolRender("lifecycle-b", tool, overlay);
+    expect(pluginSystem.getToolRenderConfig()[tool]).toBe(overlay);
+    a.dispose();
+    expect(pluginSystem.getToolRenderConfig()[tool]).toBe(overlay);
+    c.dispose();
+    expect(pluginSystem.getToolRenderConfig()[tool]).toBe(second);
+    expect(changed).toHaveBeenCalledTimes(5);
+    window.QwenPaw.chat!.disposeAll("lifecycle-a");
+    expect(pluginSystem.getToolRenderConfig()[tool]).toBe(legacy);
+    b.dispose();
+    expect(pluginSystem.getToolRenderConfig()[tool]).toBe(legacy);
+    expect(
+      pluginSystem
+        .getRoutes()
+        .some((route) => route.path === "/plugin/lifecycle"),
+    ).toBe(true);
+    changed.mockClear();
+    window.QwenPaw.chat!.welcome.set("lifecycle-a", {
+      greeting: "unrelated",
+    }).dispose();
+    expect(changed).not.toHaveBeenCalled();
+    unsubscribe();
+    changed.mockClear();
+    window.QwenPaw.chat!.toolRender("lifecycle-a", tool, first).dispose();
+    expect(changed).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+    chatExtensions.disposeAll("lifecycle-a");
+    chatExtensions.disposeAll("lifecycle-b");
+    pluginSystem.removePlugin("lifecycle-a");
+    pluginSystem.removePlugin("lifecycle-b");
+    pluginSystem.removePlugin("lifecycle-legacy");
+  }
+});
+
+it("sender.renderControl exposes reversible presentation registrations", () => {
+  const sender = window.QwenPaw.chat!.sender;
+  const base = sender.renderControl("base", "send", () => null);
+  const top = sender.renderControl("top", "send", null);
+  sender.renderControl("top", "model", () => null);
+  const entries = chatExtensions.getListSnapshot()["sender.controls"];
+  expect(entries.map((entry) => entry.item.target)).toEqual([
+    "send",
+    "send",
+    "model",
+  ]);
+  top.dispose();
+  top.dispose();
+  expect(chatExtensions.getListSnapshot()["sender.controls"]).toHaveLength(2);
+  chatExtensions.disposeAll("top");
+  expect(chatExtensions.getListSnapshot()["sender.controls"]).toHaveLength(1);
+  base.dispose();
+  expect(chatExtensions.getListSnapshot()["sender.controls"]).toEqual([]);
+});
+
+it("keeps PawApp controls, triggers and message overrides scoped to their registering app", () => {
+  const base = forApp("base-app").ui.chat;
+  const overlay = forApp("overlay-app").ui.chat;
+  const trigger = {
+    id: "files",
+    trigger: "#",
+    position: "word" as const,
+    search: vi.fn().mockResolvedValue([]),
+  };
+  const render = () => null;
+  const replacement = { id: "summarize", onClick: vi.fn() };
+  const snapshot = () => chatExtensions.getListSnapshot();
+  try {
+    base.sender.renderControl("send", render);
+    base.sender.addTrigger(trigger);
+    base.actions.override({ builtin: "copy" }, null);
+    const hidden = overlay.sender.renderControl("send", null);
+    overlay.sender.addTrigger(trigger);
+    overlay.requestActions.override({ builtin: "copy" }, replacement);
+    expect(
+      snapshot()["sender.controls"].map(({ pluginId, item }) => [
+        pluginId,
+        item.target,
+        item.render,
+      ]),
+    ).toEqual([
+      ["base-app", "send", render],
+      ["overlay-app", "send", null],
+    ]);
+    expect(
+      snapshot()["sender.triggers"].map(({ pluginId }) => pluginId),
+    ).toEqual(["base-app", "overlay-app"]);
+    expect(
+      snapshot()["action.overrides"].map(({ pluginId, item }) => [
+        pluginId,
+        item.kind,
+        item.target,
+        item.replacement,
+      ]),
+    ).toEqual([
+      ["base-app", "response", { builtin: "copy" }, null],
+      ["overlay-app", "request", { builtin: "copy" }, replacement],
+    ]);
+    hidden.dispose();
+    hidden.dispose();
+    expect(
+      snapshot()["sender.controls"].map(({ item }) => item.render),
+    ).toEqual([render]);
+    overlay.disposeAll();
+    for (const field of [
+      "sender.triggers",
+      "sender.controls",
+      "action.overrides",
+    ] as const) {
+      expect(snapshot()[field].map(({ pluginId }) => pluginId)).toEqual([
+        "base-app",
+      ]);
+    }
+  } finally {
+    overlay.disposeAll();
+    base.disposeAll();
+  }
+});
+
+it("renders a lazy built-in tool card without the legacy SDK", async () => {
+  const { registerBuiltinCards } = await import(
+    "../../components/Chat/ToolCards/registerBuiltinCards"
+  );
+  registerBuiltinCards();
+  const cards = pluginSystem.getToolRenderConfig();
+  expect(cards.read_file).toBeDefined();
+  const call = { name: "execute_shell_command", call_id: "shell" };
+  render(
+    React.createElement(
+      ToolDetailContext.Provider,
+      { value: true },
+      React.createElement(cards.execute_shell_command, {
+        data: {
+          type: "plugin_call_output",
+          status: "completed",
+          content: [
+            { data: { ...call, arguments: "{}" } },
+            { data: { ...call, output: "# Tool result" } },
+          ],
+        },
+      }),
+    ),
+  );
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(
+    await screen.findByRole("heading", { name: "Tool result" }),
+  ).toBeVisible();
 });

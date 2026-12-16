@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { toolCallsApi } from "../api/modules/toolCalls";
+import { ToolCallControlContext } from "../components/Chat/ToolCards/shared/ToolCallControlContext";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { toolCallsApi as legacyToolCallsApi } from "../api/modules/toolCalls";
 import { resolveBackendSessionId } from "../utils/resolveBackendSessionId";
-import { registerBackgroundTask } from "./useBackgroundTaskWatcher";
+import { registerBackgroundTask as legacyRegisterBackgroundTask } from "./useBackgroundTaskWatcher";
 import { useBackgroundTasksStore } from "../stores/backgroundTasksStore";
 
 const AUTO_POPUP_SECS = 30;
@@ -34,16 +35,24 @@ function isNotFound(err: unknown): boolean {
   return err instanceof Error && /\b404\b|not found/i.test(err.message);
 }
 
-function resolveSessionId(sessionId: string): string {
-  return resolveBackendSessionId(sessionId);
-}
-
 export function useToolCallControl(
   sessionId: string,
-  toolCallId: string | undefined,
-  isCalling: boolean,
+  callId: string | undefined,
+  calling: boolean,
   toolName?: string,
 ) {
+  const owner = useContext(ToolCallControlContext);
+  // Suppress both polling and the final status lookup on leaving "calling".
+  const toolCallId = owner === null ? undefined : callId;
+  const isCalling = owner !== null && calling;
+  const toolCallsApi = owner?.api ?? legacyToolCallsApi;
+  const registerBackgroundTask =
+    owner?.registerBackgroundTask ?? legacyRegisterBackgroundTask;
+  const resolveSessionId = useCallback(
+    (id: string) =>
+      owner ? owner.runtimeSessionId : resolveBackendSessionId(id),
+    [owner],
+  );
   const [state, setState] = useState<ToolCallControlState>({
     bannerVisible: false,
     offloadRemaining: null,
@@ -78,9 +87,11 @@ export function useToolCallControl(
     (reason: string) => {
       if (autoOffloadRegisteredRef.current || !toolCallId) return false;
       if (
-        useBackgroundTasksStore
-          .getState()
-          .tasks.some((t) => t.toolCallId === toolCallId)
+        owner
+          ? owner.hasBackgroundTask(toolCallId)
+          : useBackgroundTasksStore
+              .getState()
+              .tasks.some((t) => t.toolCallId === toolCallId)
       ) {
         autoOffloadRegisteredRef.current = true;
         return true;
@@ -99,7 +110,7 @@ export function useToolCallControl(
       }));
       return true;
     },
-    [sessionId, toolCallId],
+    [owner, registerBackgroundTask, resolveSessionId, sessionId, toolCallId],
   );
 
   const startLocalCountdown = useCallback(() => {
@@ -295,6 +306,8 @@ export function useToolCallControl(
       clearInterval(timer);
     };
   }, [
+    toolCallsApi,
+    resolveSessionId,
     isCalling,
     sessionId,
     toolCallId,
@@ -343,6 +356,8 @@ export function useToolCallControl(
       clearInterval(id);
     };
   }, [
+    toolCallsApi,
+    resolveSessionId,
     isCalling,
     sessionId,
     toolCallId,
@@ -372,11 +387,13 @@ export function useToolCallControl(
 
     // Only register after the backend confirms offloaded — local countdown
     // reaching zero is not sufficient (policy changes / clock skew).
+    let cancelled = false;
     const sid = resolveSessionId(sessionId);
     if (sid) {
       void toolCallsApi
         .getInfo(sid, toolCallId)
         .then((info) => {
+          if (cancelled) return;
           // Only background-queue registrations belong here. Foreground
           // success/cancel must not appear in the bg task panel.
           if (info.status === "offloaded") {
@@ -410,7 +427,18 @@ export function useToolCallControl(
     fetchedRef.current = false;
     autoTriggeredRef.current = false;
     initialOffloadRef.current = null;
-  }, [isCalling, sessionId, toolCallId, tryRegisterBackground]);
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isCalling,
+    sessionId,
+    toolCallId,
+    tryRegisterBackground,
+    toolCallsApi,
+    resolveSessionId,
+    registerBackgroundTask,
+  ]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -452,6 +480,7 @@ export function useToolCallControl(
 
   return {
     ...state,
+    managed: owner !== null && state.managed,
     toggleBanner,
     closeBanner,
     updateRemaining,

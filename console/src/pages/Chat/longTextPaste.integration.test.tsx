@@ -14,6 +14,11 @@ import defaultConfig from "./OptionsPanel/defaultConfig";
 import i18n from "../../i18n";
 import type { ComponentProps } from "react";
 import { ConfigProvider } from "antd";
+import { LegacyInputObservation } from "../../features/conversation-host/LegacyComposerObservation";
+import {
+  createLegacyComposerObservation,
+  type LegacyComposerObservation,
+} from "../../features/conversation-host/legacyComposerState";
 
 vi.mock("@agentscope-ai/design", async (importOriginal) => {
   const design = await importOriginal<Record<string, unknown>>();
@@ -70,8 +75,10 @@ function Composer({
   scopeKey = "session-a",
   beforeSubmit,
   queue,
+  observer,
 }: {
   upload: UploadRequest;
+  observer?: LegacyComposerObservation;
   queue?: ComponentProps<typeof SdkInput>["queue"];
   submit?: ComponentProps<typeof SdkInput>["onSubmit"];
   attachments?: boolean;
@@ -82,7 +89,11 @@ function Composer({
 }) {
   return (
     <ConfigProvider theme={{ token: { motion: false } }}>
-      <LongTextPasteProvider enabled={attachments} scopeKey={scopeKey}>
+      <LongTextPasteProvider
+        enabled={attachments}
+        scopeKey={scopeKey}
+        onPendingChange={observer?.setEditing}
+      >
         <ComposedProvider
           cards={{}}
           options={{
@@ -91,6 +102,15 @@ function Composer({
             sender: {
               ...defaultConfig.sender,
               beforeSubmit,
+              actionAffix: observer
+                ? ({ value, loading }) => (
+                    <LegacyInputObservation
+                      owner={observer}
+                      value={value}
+                      loading={loading}
+                    />
+                  )
+                : undefined,
               attachments: attachments ? { customRequest: upload } : undefined,
               components: {
                 input: LongTextPasteInput,
@@ -167,6 +187,27 @@ describe("long-text paste with the installed SDK", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+  it("reports real SDK input changes and blocks while the paste choice is open", async () => {
+    const observer = createLegacyComposerObservation("actual-sdk");
+    const view = render(<Composer upload={vi.fn()} observer={observer} />);
+    const textarea = view.container.querySelector("textarea")!;
+    fireEvent.change(textarea, { target: { value: "unsent draft" } });
+    await waitFor(() =>
+      expect(observer.read()).toMatchObject({
+        ready: true,
+        hasUnsentContent: true,
+      }),
+    );
+    await pasteText("x".repeat(10001));
+    await screen.findByRole("dialog");
+    expect(observer.read().editing).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(observer.read().editing).toBe(false));
+    fireEvent.change(textarea, { target: { value: "" } });
+    await waitFor(() => expect(observer.read().hasUnsentContent).toBe(false));
+    view.unmount();
+    expect(observer.read().ready).toBe(false);
+  });
 
   it("keeps a 6000-character draft when a 5000-character paste crosses the old limit", async () => {
     const draft = "a".repeat(6000);

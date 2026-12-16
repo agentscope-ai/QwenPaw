@@ -48,7 +48,9 @@ function pushMessage(overrides: Partial<PushMessage> = {}): PushMessage {
 }
 
 beforeEach(() => {
-  mocks.getInboxTrace.mockReset().mockResolvedValue({ events: [] });
+  mocks.getInboxTrace
+    .mockReset()
+    .mockResolvedValue({ run_id: "run-1", meta: {}, events: [] });
   mocks.markMessageAsRead.mockClear();
   vi.stubGlobal(
     "navigator",
@@ -92,6 +94,8 @@ describe("useTraceViewer", () => {
 
   it("opens the detail and marks an unread message read", async () => {
     mocks.getInboxTrace.mockResolvedValue({
+      run_id: "run-1",
+      meta: {},
       events: [{ at: 1, event: { type: "text", content: [] } }],
     });
     const { result } = renderHook(() =>
@@ -108,7 +112,100 @@ describe("useTraceViewer", () => {
     await waitFor(() => {
       expect(result.current.traceLoading).toBe(false);
     });
-    expect(mocks.getInboxTrace).toHaveBeenCalledWith("run-1");
+    expect(mocks.getInboxTrace).toHaveBeenCalledWith("run-1", {
+      agentId: "default",
+      signal: result.current.detailSignal,
+    });
+  });
+
+  it.each([
+    ["run-2", "A", "notification"],
+    ["run-1", "B", "notification"],
+    ["run-1", "A", "trace body"],
+    ["run-1", undefined, "trace body"],
+  ])(
+    "checks the trace identity before showing %s for %s",
+    async (runId, agentId, expected) => {
+      mocks.getInboxTrace.mockResolvedValue({
+        run_id: runId,
+        meta: { agent_id: agentId },
+        events: [
+          {
+            at: 1,
+            event: {
+              role: "assistant",
+              content: [{ type: "text", text: "trace body" }],
+            },
+          },
+        ],
+      });
+      const { result } = renderHook(() =>
+        useTraceViewer(mocks.markMessageAsRead),
+      );
+      await act(async () =>
+        result.current.openMessageDetail(
+          pushMessage({
+            content: "notification",
+            metadata: { agentId: "A", payload: { run_id: "run-1" } },
+          }),
+        ),
+      );
+      expect(result.current.traceEvents[0].traceText).toBe(expected);
+    },
+  );
+
+  it.each([{ events: [null] }, { events: "invalid" }])(
+    "falls back to the notification for malformed events %j",
+    async ({ events }) => {
+      mocks.getInboxTrace.mockResolvedValue({ run_id: "r", meta: {}, events });
+      const { result } = renderHook(() =>
+        useTraceViewer(mocks.markMessageAsRead),
+      );
+      await act(async () =>
+        result.current.openMessageDetail(
+          pushMessage({ metadata: { agentId: "A", payload: { run_id: "r" } } }),
+        ),
+      );
+      expect(result.current.traceEvents[0]?.traceText).toBe("body text");
+      expect(result.current.traceLoading).toBe(false);
+    },
+  );
+
+  it("invalidates the previous detail on replacement, close and unmount", async () => {
+    let reject!: (error: Error) => void;
+    mocks.getInboxTrace.mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    );
+    const { result, unmount } = renderHook(() =>
+      useTraceViewer(mocks.markMessageAsRead),
+    );
+    const first = pushMessage({ metadata: { payload: { run_id: "run-1" } } });
+    act(() => result.current.openMessageDetail(first));
+    const original = result.current.detailSignal;
+    act(() =>
+      result.current.openMessageDetail(
+        pushMessage({ id: "other", content: "second" }),
+      ),
+    );
+    expect(result.current.traceLoading).toBe(false);
+    expect(mocks.getInboxTrace).toHaveBeenCalledWith("run-1", {
+      agentId: "default",
+      signal: original,
+    });
+    await act(async () => reject(new Error("late")));
+    expect(result.current.traceEvents[0].traceText).toBe("second");
+    expect(original?.aborted).toBe(true);
+    const second = result.current.detailSignal;
+    act(() => result.current.closeDetail());
+    expect(second?.aborted).toBe(true);
+    await act(async () => result.current.openMessageDetail(first));
+    const reopened = result.current.detailSignal;
+    expect(reopened?.aborted).toBe(false);
+    unmount();
+    expect(reopened?.aborted).toBe(true);
   });
 
   it("does not re-mark an already-read message", async () => {

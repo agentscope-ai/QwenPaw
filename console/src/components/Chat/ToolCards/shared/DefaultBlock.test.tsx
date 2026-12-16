@@ -3,13 +3,17 @@
  */
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
-vi.mock("@agentscope-ai/chat", () => ({
-  Markdown: ({ content }: { content: string }) => (
-    <div data-testid="markdown">{content}</div>
-  ),
-}));
+vi.mock("@agentscope-ai/chat", () => {
+  throw new Error("Shared tool cards must not import the legacy SDK");
+});
 
 vi.mock("react-syntax-highlighter/dist/esm/prism-async", () => ({
   default: ({ children }: { children: string }) => (
@@ -43,6 +47,46 @@ describe("DefaultBlock copy", () => {
   beforeEach(() => {
     copyTextMock.mockReset();
     copyTextMock.mockResolvedValue(undefined);
+  });
+
+  it("does not mark newer output copied when an old request resolves", async () => {
+    let finish!: () => void;
+    copyTextMock.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const view = render(<DefaultBlock title="Output" content="first" />);
+    fireEvent.click(screen.getByRole("button"));
+    view.rerender(<DefaultBlock title="Output" content="second" />);
+    await act(async () => finish());
+    expect(screen.getByRole("button")).toHaveAccessibleName("common.copy");
+  });
+
+  it("releases copy feedback on streaming updates and repeated large output unmounts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const baseline = vi.getTimerCount();
+      const output = "tool output\n".repeat(2001);
+      for (let i = 0; i < 100; i++) {
+        const view = render(<DefaultBlock title="Output" content={output} />);
+        const button = screen.getByRole("button");
+        await act(async () => {
+          fireEvent.click(button);
+        });
+        expect(button).toHaveAccessibleName("common.copied");
+        if (i % 2 === 0) {
+          view.rerender(
+            <DefaultBlock title="Output" content={output + "next"} />,
+          );
+          expect(button).toHaveAccessibleName("common.copy");
+        }
+        view.unmount();
+        expect(vi.getTimerCount()).toBe(baseline);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("copies output content through copyText helper", async () => {
@@ -148,4 +192,14 @@ describe("DefaultBlock large output", () => {
     });
     expect(copyTextMock).toHaveBeenCalledWith(content);
   });
+});
+
+it("renders Markdown tables and headings without the legacy SDK", async () => {
+  const content = "# Summary\n\n| Name | Count |\n| --- | --- |\n| Read | 3 |";
+  render(<DefaultBlock title="Output" content={content} />);
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(await screen.findByRole("heading", { name: "Summary" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "Read" })).toBeVisible();
 });

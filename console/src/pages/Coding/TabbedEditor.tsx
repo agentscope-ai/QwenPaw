@@ -11,7 +11,13 @@
  *   • Cmd/Ctrl+S to save
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import "../../monacoSetup";
 import Editor, {
   DiffEditor,
@@ -71,6 +77,7 @@ interface TabbedEditorProps {
   tabs: EditorTab[];
   activeTabPath: string;
   scopeKey: string;
+  editorCopyScope?: string;
   onTabSelect: (path: string) => void;
   onTabClose: (path: string) => void;
   onCloseOtherTabs: (path: string) => void;
@@ -81,6 +88,7 @@ interface TabbedEditorProps {
   onOpenFile?: (target: FileTarget) => void;
   onLoadFile?: (path: string) => Promise<string>;
   onSaveFile?: (path: string, content: string) => Promise<void>;
+  onMentionFile?: () => void;
   onDownloadFile?: (path: string) => Promise<void>;
   chatId?: string;
   projectDirOverride?: string;
@@ -186,6 +194,7 @@ export default function TabbedEditor({
   tabs,
   activeTabPath,
   scopeKey,
+  editorCopyScope,
   onTabSelect,
   onTabClose,
   onCloseOtherTabs,
@@ -196,6 +205,7 @@ export default function TabbedEditor({
   onOpenFile,
   onLoadFile,
   onSaveFile,
+  onMentionFile,
   onDownloadFile,
   chatId,
   projectDirOverride,
@@ -217,6 +227,18 @@ export default function TabbedEditor({
 
   const [saving, setSaving] = useState(false);
   const [resolvingDiff, setResolvingDiff] = useState(false);
+  const saveOwner = useRef<object>();
+  const currentTabs = useRef(tabs);
+  currentTabs.current = tabs;
+  useLayoutEffect(() => {
+    saveOwner.current = {};
+    setSaving(false);
+    setResolvingDiff(false);
+    return () => {
+      saveOwner.current = undefined;
+    };
+  }, [scopeKey]);
+
   const [hasSelection, setHasSelection] = useState(false);
   const [openFilesVisible, setOpenFilesVisible] = useState(false);
   const [openFilesQuery, setOpenFilesQuery] = useState("");
@@ -528,14 +550,19 @@ export default function TabbedEditor({
         mode,
       );
       if (formatted !== code) {
-        setLastEditorCopy({ text: code, formatted, ts: Date.now() });
+        setLastEditorCopy({
+          scope: editorCopyScope,
+          text: code,
+          formatted,
+          ts: Date.now(),
+        });
       } else {
         clearLastEditorCopy();
       }
     };
     document.addEventListener("copy", onCopy, true);
     return () => document.removeEventListener("copy", onCopy, true);
-  }, []);
+  }, [editorCopyScope]);
 
   /**
    * Re-create per-hunk spacer view zones to match the diff editor's
@@ -651,6 +678,8 @@ export default function TabbedEditor({
     ) {
       return;
     }
+    const owner = saveOwner.current;
+    if (!owner) return;
     setSaving(true);
     try {
       const content = activeTab?.content ?? "";
@@ -659,12 +688,17 @@ export default function TabbedEditor({
       } else {
         await workspaceApi.saveCodeFile(activeTabPath, content);
       }
-      onTabDirtyChange(activeTabPath, false);
+      if (saveOwner.current !== owner) return;
+      if (
+        currentTabs.current.find((tab) => tab.path === activeTabPath)
+          ?.content === content
+      )
+        onTabDirtyChange(activeTabPath, false);
       onFileSaved?.(activeTabPath);
     } catch {
       // ignore
     } finally {
-      setSaving(false);
+      if (saveOwner.current === owner) setSaving(false);
     }
   }, [
     activeTabPath,
@@ -710,7 +744,6 @@ export default function TabbedEditor({
   }, [activeDisplayPath, activeTabPath]);
 
   // Keep the hidden button implementation available for future restoration.
-  void MessageSquarePlus;
   void hasSelection;
   void handleCopyToChat;
 
@@ -723,6 +756,8 @@ export default function TabbedEditor({
   const handleKeep = useCallback(async () => {
     const diff = pendingDiffs[activeTabPath];
     if (!diff || diff.modified === null || resolvingDiff) return;
+    const owner = saveOwner.current;
+    if (!owner) return;
     setResolvingDiff(true);
     try {
       if (onSaveFile) {
@@ -730,12 +765,19 @@ export default function TabbedEditor({
       } else {
         await workspaceApi.saveCodeFile(activeTabPath, diff.modified);
       }
+      if (
+        saveOwner.current !== owner ||
+        useCodingTabsStore.getState().diffsByAgent[scopeKey]?.[
+          activeTabPath
+        ] !== diff
+      )
+        return;
       resolveDiff(scopeKey, activeTabPath, diff.modified);
       onFileSaved?.(activeTabPath);
     } catch {
       return;
     } finally {
-      setResolvingDiff(false);
+      if (saveOwner.current === owner) setResolvingDiff(false);
     }
   }, [
     activeTabPath,
@@ -754,6 +796,8 @@ export default function TabbedEditor({
   const handleUndo = useCallback(async () => {
     const diff = pendingDiffs[activeTabPath];
     if (!diff || resolvingDiff) return;
+    const owner = saveOwner.current;
+    if (!owner) return;
     setResolvingDiff(true);
     // Suppress the watcher so the revert write doesn't spawn a new diff
     undoInProgressRef.current.add(activeTabPath);
@@ -763,6 +807,13 @@ export default function TabbedEditor({
       } else {
         await workspaceApi.saveCodeFile(activeTabPath, diff.original);
       }
+      if (
+        saveOwner.current !== owner ||
+        useCodingTabsStore.getState().diffsByAgent[scopeKey]?.[
+          activeTabPath
+        ] !== diff
+      )
+        return;
       resolveDiff(scopeKey, activeTabPath, diff.original);
       onFileSaved?.(activeTabPath);
     } catch {
@@ -770,7 +821,7 @@ export default function TabbedEditor({
     } finally {
       // Give the SSE watcher a moment to fire (and be suppressed) before re-enabling
       setTimeout(() => undoInProgressRef.current.delete(activeTabPath), 1500);
-      setResolvingDiff(false);
+      if (saveOwner.current === owner) setResolvingDiff(false);
     }
   }, [
     activeTabPath,
@@ -812,6 +863,8 @@ export default function TabbedEditor({
       if (!diff || diff.modified === null || resolvingDiff) return;
       const newModified = applyUndoHunk(diff.original, diff.modified, hunk);
 
+      const owner = saveOwner.current;
+      if (!owner) return;
       setResolvingDiff(true);
       undoInProgressRef.current.add(activeTabPath);
       try {
@@ -820,6 +873,13 @@ export default function TabbedEditor({
         } else {
           await workspaceApi.saveCodeFile(activeTabPath, newModified);
         }
+        if (
+          saveOwner.current !== owner ||
+          useCodingTabsStore.getState().diffsByAgent[scopeKey]?.[
+            activeTabPath
+          ] !== diff
+        )
+          return;
         if (newModified === diff.original) {
           resolveDiff(scopeKey, activeTabPath, newModified);
         } else {
@@ -832,7 +892,7 @@ export default function TabbedEditor({
         return;
       } finally {
         setTimeout(() => undoInProgressRef.current.delete(activeTabPath), 1500);
-        setResolvingDiff(false);
+        if (saveOwner.current === owner) setResolvingDiff(false);
       }
     },
     [
@@ -1298,6 +1358,7 @@ export default function TabbedEditor({
             <div className={styles.modeSwitch}>
               <button
                 type="button"
+                aria-pressed={activeInPreview}
                 className={activeInPreview ? styles.modeActive : ""}
                 onClick={() => {
                   if (!activeInPreview) togglePreview(activeTabPath);
@@ -1309,6 +1370,7 @@ export default function TabbedEditor({
               {activeCanEdit && (
                 <button
                   type="button"
+                  aria-pressed={!activeInPreview}
                   className={!activeInPreview ? styles.modeActive : ""}
                   onClick={() => {
                     if (activeInPreview) togglePreview(activeTabPath);
@@ -1328,6 +1390,18 @@ export default function TabbedEditor({
                   onClick={() => void handleCopy()}
                 >
                   <Copy size={13} />
+                </button>
+              </Tooltip>
+            )}
+            {onMentionFile && activeTabPath && !activeDiff && (
+              <Tooltip title={t("files.mentionInChat")}>
+                <button
+                  type="button"
+                  className={styles.iconBtn}
+                  aria-label={t("files.mentionInChat")}
+                  onClick={() => onMentionFile()}
+                >
+                  <MessageSquarePlus size={13} />
                 </button>
               </Tooltip>
             )}
@@ -1365,6 +1439,7 @@ export default function TabbedEditor({
                   <button
                     type="button"
                     className={styles.iconBtn}
+                    aria-label={t("common.save")}
                     onClick={handleSave}
                     disabled={
                       saving || !activeTab?.dirty || activeTab?.readOnly

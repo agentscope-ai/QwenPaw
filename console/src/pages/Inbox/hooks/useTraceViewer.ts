@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { message } from "antd";
 import { useTranslation } from "react-i18next";
 import api from "../../../api";
+import { assertInboxTraceIdentity } from "../../../features/conversation/domain/inboxTrace";
+import { DEFAULT_AGENT_ID } from "../../../utils/agentDisplayName";
 import type { PushMessage } from "../types";
 import {
   buildContentFallbackTrace,
@@ -15,6 +24,7 @@ interface TraceData {
 
 export interface TraceViewerState {
   detailOpen: boolean;
+  detailSignal?: AbortSignal;
   selectedMessage: PushMessage | null;
   traceLoading: boolean;
   traceEvents: TraceDisplayItem[];
@@ -31,7 +41,10 @@ export function useTraceViewer(
   markMessageAsRead: (id: string) => void,
 ): TraceViewerState {
   const { t } = useTranslation();
-  const [detailOpen, setDetailOpen] = useState(false);
+  const visit = useRef<AbortController>();
+  const [detailSignal, setDetailSignal] = useState<AbortSignal>();
+  const detailOpen = !!detailSignal;
+  useLayoutEffect(() => () => visit.current?.abort(), []);
   const [selectedMessage, setSelectedMessage] = useState<PushMessage | null>(
     null,
   );
@@ -84,7 +97,10 @@ export function useTraceViewer(
       setSelectedMessage(
         messageItem.read ? messageItem : { ...messageItem, read: true },
       );
-      setDetailOpen(true);
+      visit.current?.abort();
+      visit.current = new AbortController();
+      const { signal } = visit.current;
+      setDetailSignal(signal);
 
       if (messageItem.metadata?.sourceType === "community") {
         setTraceData(null);
@@ -95,26 +111,46 @@ export function useTraceViewer(
         typeof messageItem.metadata?.payload?.run_id === "string"
           ? (messageItem.metadata.payload.run_id as string)
           : undefined;
-      if (!runId) {
+      if (!runId?.trim()) {
+        setTraceLoading(false);
         setTraceData(buildContentFallbackTrace(messageItem));
         return;
       }
+      setTraceData(null);
       setTraceLoading(true);
+      const agentId = messageItem.metadata?.agentId || DEFAULT_AGENT_ID;
       void api
-        .getInboxTrace(runId)
+        .getInboxTrace(runId, { agentId, signal })
         .then((trace) => {
-          setTraceData({ events: trace.events || [] });
+          if (signal.aborted) return;
+          assertInboxTraceIdentity({ runId, agentId }, trace);
+          if (
+            !Array.isArray(trace.events) ||
+            trace.events.some(
+              (row) =>
+                !row?.event ||
+                typeof row.event !== "object" ||
+                Array.isArray(row.event),
+            )
+          )
+            throw new Error("Invalid inbox trace events");
+          setTraceData({ events: trace.events });
         })
         .catch(() => {
+          if (signal.aborted) return;
           setTraceData(buildContentFallbackTrace(messageItem));
         })
-        .finally(() => setTraceLoading(false));
+        .finally(() => {
+          if (!signal.aborted) setTraceLoading(false);
+        });
     },
     [markMessageAsRead],
   );
 
   const closeDetail = useCallback(() => {
-    setDetailOpen(false);
+    visit.current?.abort();
+    setDetailSignal(undefined);
+    setTraceLoading(false);
   }, []);
 
   const toggleTracePanel = useCallback((key: string, active: boolean) => {
@@ -144,6 +180,7 @@ export function useTraceViewer(
 
   return {
     detailOpen,
+    detailSignal,
     selectedMessage,
     traceLoading,
     traceEvents,

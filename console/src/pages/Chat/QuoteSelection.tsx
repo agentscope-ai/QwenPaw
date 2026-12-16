@@ -14,10 +14,13 @@ export function QuoteSelection({
   containerRef,
   scopeKey,
   enabled,
+  onQuote,
 }: {
   containerRef: RefObject<HTMLDivElement>;
   scopeKey: string;
   enabled: boolean;
+  /** Accept a formatted Markdown quote through a non-textarea composer. */
+  onQuote?(blockquote: string): boolean;
 }) {
   const { t } = useTranslation();
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -108,21 +111,28 @@ export function QuoteSelection({
   }, [containerRef, enabled, scopeKey]);
 
   const quote = () => {
-    const textarea = containerRef.current?.querySelector<HTMLTextAreaElement>(
-      "textarea[data-quote-composer]",
-    );
-    if (!current || !textarea || textarea.disabled || textarea.readOnly) return;
+    if (!current) return;
     const blockquote = current.text
       .replace(/\r\n?/g, "\n")
       .split("\n")
       .map((line) => `> ${line}`)
       .join("\n");
-    const draft = textarea.value;
-    const separator = draft && !draft.endsWith("\n\n") ? "\n\n" : "";
-    setTextareaValue(textarea, `${draft}${separator}${blockquote}\n\n`);
+    const textarea = onQuote
+      ? undefined
+      : containerRef.current?.querySelector<HTMLTextAreaElement>(
+          "textarea[data-quote-composer]",
+        );
+    if (onQuote) {
+      if (!onQuote(`${blockquote}\n\n`)) return;
+    } else {
+      if (!textarea || textarea.disabled || textarea.readOnly) return;
+      const draft = textarea.value;
+      const separator = draft && !draft.endsWith("\n\n") ? "\n\n" : "";
+      setTextareaValue(textarea, `${draft}${separator}${blockquote}\n\n`);
+    }
     window.getSelection()?.removeAllRanges();
     setSelection(undefined);
-    textarea.focus();
+    textarea?.focus();
   };
 
   useEffect(() => {

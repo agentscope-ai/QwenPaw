@@ -142,6 +142,17 @@ export const consoleApi = {
       method: "DELETE",
     }),
 
-  getInboxTrace: (runId: string) =>
-    request<InboxTrace>(`/console/inbox/traces/${encodeURIComponent(runId)}`),
+  getInboxTrace: (
+    runId: string,
+    visit?: { agentId: string; signal: AbortSignal },
+  ) => {
+    const path = `/console/inbox/traces/${encodeURIComponent(runId)}`;
+    return visit
+      ? request<InboxTrace>(path, {
+          headers: { "X-Agent-Id": visit.agentId },
+          signal: visit.signal,
+          cache: "no-store",
+        })
+      : request<InboxTrace>(path);
+  },
 };

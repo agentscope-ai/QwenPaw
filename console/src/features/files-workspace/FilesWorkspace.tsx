@@ -25,6 +25,7 @@ import { useMemoryFileConfig } from "./useMemoryTagSupport";
 import { fileTabPath, fileTabTarget, findOpenFileTab } from "./fileIdentity";
 import { projectRootPath, workspaceRoots } from "./directorySources";
 import {
+  editorCopyScopeKey,
   filesWorkspaceScopeKey,
   type FilesWorkspaceScope,
 } from "./filesWorkspaceScope";
@@ -41,6 +42,8 @@ interface FilesWorkspaceProps {
   initialTarget?: FileTarget;
   initialMemoryTag?: string;
   scope: FilesWorkspaceScope;
+  onMention?: (target: FileTarget) => void;
+  beginWorkspaceMutation?: () => (() => void) | null;
 }
 
 function inferPreviewKind(
@@ -66,6 +69,8 @@ export default function FilesWorkspace({
   initialTarget,
   initialMemoryTag,
   scope,
+  onMention,
+  beginWorkspaceMutation,
 }: FilesWorkspaceProps) {
   const { t } = useTranslation();
   const { codingMode } = useCodingMode();
@@ -633,6 +638,7 @@ export default function FilesWorkspace({
             </button>
           )}
           <FilesNavigator
+            beginWorkspaceMutation={beginWorkspaceMutation}
             key={`${scopeKey}:${projectDirOverride ?? ""}:${directoryRevision}`}
             scope={effectiveScope}
             selectedPath={activeTab?.displayPath ?? activeTabPath}
@@ -729,6 +735,7 @@ export default function FilesWorkspace({
             tabs={tabs}
             activeTabPath={activeTabPath}
             scopeKey={scopeKey}
+            editorCopyScope={editorCopyScopeKey(effectiveScope)}
             onTabSelect={activateTab}
             onTabClose={handleClose}
             onCloseOtherTabs={handleCloseOthers}
@@ -743,6 +750,11 @@ export default function FilesWorkspace({
             projectDirOverride={projectDirOverride}
             navigation={editorNavigation}
             onMemoryTagClick={memoryTagsSupported ? showMemoryTag : undefined}
+            onMentionFile={
+              onMention && activeTarget
+                ? () => onMention(activeTarget)
+                : undefined
+            }
             onOpenFile={openTarget}
             onFileSaved={() => setMemoryTagsRevision((value) => value + 1)}
             onDownloadFile={async (path) => {
@@ -789,29 +801,64 @@ export default function FilesWorkspace({
               URL.revokeObjectURL(url);
             }}
             onSaveFile={async (path, content) => {
-              const tab = tabsRef.current.find((item) => item.path === path);
-              const target = fileTabTarget(
-                tab ?? { path, content, dirty: true },
-              );
-              if (target.source === "workspace") {
-                const saved = await workspaceApi.saveFileContent(
-                  target.path,
-                  content,
-                  tab?.etag,
-                  chatId,
-                  target.root,
-                  projectDirOverride,
+              if (!mountedRef.current || scopeKeyRef.current !== scopeKey)
+                throw new DOMException(
+                  "Workspace is no longer active",
+                  "AbortError",
                 );
-                setTabEtag(scopeKey, path, saved.etag);
-                return;
+              const release = beginWorkspaceMutation?.();
+              if (beginWorkspaceMutation && !release) {
+                const error = new Error(
+                  t("files.saveBusy", "当前操作尚未结束，请稍后保存文件。"),
+                );
+                setLoadError(error.message);
+                throw error;
               }
-              const { source, path: sourcePath } = target;
-              if (source === "profile") {
-                await workspaceApi.saveFile(sourcePath, content, agentId);
-              } else if (source === "daily" || source === "digest") {
-                await workspaceApi.saveMemoryFile(sourcePath, content, source);
-              } else if (source === "memory") {
-                await workspaceApi.saveDailyMemory(sourcePath, content);
+              try {
+                setLoadError("");
+                const tab = tabsRef.current.find((item) => item.path === path);
+                const target = fileTabTarget(
+                  tab ?? { path, content, dirty: true },
+                );
+                if (target.source === "workspace") {
+                  const saved = await workspaceApi.saveFileContent(
+                    target.path,
+                    content,
+                    tab?.etag,
+                    chatId,
+                    target.root,
+                    projectDirOverride,
+                    agentId,
+                  );
+                  if (getLiveTab(path)?.etag === tab?.etag)
+                    setTabEtag(scopeKey, path, saved.etag);
+                  return;
+                }
+                const { source, path: sourcePath } = target;
+                if (source === "profile") {
+                  await workspaceApi.saveFile(sourcePath, content, agentId);
+                } else if (source === "daily" || source === "digest") {
+                  await workspaceApi.saveMemoryFile(
+                    sourcePath,
+                    content,
+                    source,
+                    agentId,
+                  );
+                } else if (source === "memory") {
+                  await workspaceApi.saveDailyMemory(
+                    sourcePath,
+                    content,
+                    agentId,
+                  );
+                }
+              } catch (error) {
+                if (mountedRef.current && scopeKeyRef.current === scopeKey)
+                  setLoadError(
+                    error instanceof Error ? error.message : String(error),
+                  );
+                throw error;
+              } finally {
+                release?.();
               }
             }}
           />

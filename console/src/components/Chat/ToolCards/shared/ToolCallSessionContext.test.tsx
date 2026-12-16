@@ -1,39 +1,8 @@
 // @vitest-environment jsdom
-/**
- * ToolCallSessionContext tests.
- *
- * The module under test is a one-line hook wrapper:
- * `useToolCallSessionId()` returns `resolveBackendSessionId()` with no
- * argument. Its callers are the tool-call control APIs, reached from
- * `ToolCardShell.tsx:73` and re-exported through the barrel
- * `ToolCards/shared/index.ts:3`.
- *
- * Visible contract under test:
- *
- *   1. the hook reports the *backend* session id of the currently active chat,
- *      mapped through `sessionApi` exactly as `resolveBackendSessionId` maps it;
- *   2. it never invents an id: with no active chat it reports the empty string
- *      rather than a placeholder or a local library id;
- *   3. it reads the active chat at call time, so a chat switch between renders
- *      is picked up instead of being captured on the first render;
- *   4. an active id that has no backend mapping at all still yields the empty
- *      string (the doc comment promises "never a bare local library id");
- *   5. the hook takes no caller-supplied id: the only id ever handed to
- *      `sessionApi` is the active one, so a card cannot leak its own local id
- *      into a control API;
- *   6. it needs no React provider around it, which is why it exists as a hook
- *      instead of a context - `renderHook` without a wrapper must work.
- *
- * Harness notes (measured facts):
- *
- * - `sessionApi` is stubbed the same way `src/utils/resolveBackendSessionId.test.ts`
- *   stubs it (default export with `lastActiveChatId`, `getBackendSessionId`,
- *   `getRealIdForSession`), so this suite exercises the real
- *   `resolveBackendSessionId` logic rather than a mock of it.
- * - The stub maps ids prefixed `known-`/`local-` to `mapped:<id>` and leaves
- *   every other id unchanged, mirroring the real `sessionApi` behaviour that
- *   sibling suite documents.
- */
+/** Legacy mapping remains available; injected ownership bypasses it completely. */
+import type { ReactNode } from "react";
+import { toolCallsApi } from "../../../../api/modules/toolCalls";
+import { ToolCallControlContext } from "./ToolCallControlContext";
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -120,4 +89,31 @@ describe("useToolCallSessionId", () => {
     expect(typeof result.current).toBe("string");
     expect(result.current).not.toBe("");
   });
+});
+
+it("uses injected runtime identity, including empty identity, without consulting legacy state", () => {
+  getBackendSessionId.mockClear();
+  getRealIdForSession.mockClear();
+  let runtimeSessionId = "explicit-runtime";
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <ToolCallControlContext.Provider
+      value={{
+        runtimeSessionId,
+        api: toolCallsApi,
+        hasBackgroundTask: () => false,
+        registerBackgroundTask: vi.fn(),
+      }}
+    >
+      {children}
+    </ToolCallControlContext.Provider>
+  );
+  const { result, rerender } = renderHook(() => useToolCallSessionId(), {
+    wrapper,
+  });
+  expect(result.current).toBe("explicit-runtime");
+  runtimeSessionId = "";
+  rerender();
+  expect(result.current).toBe("");
+  expect(getBackendSessionId).not.toHaveBeenCalled();
+  expect(getRealIdForSession).not.toHaveBeenCalled();
 });

@@ -1,3 +1,4 @@
+import { chatExtensions } from "./registry/chatExtensions";
 import {
   prepareBrowserSession,
   usesBrowserSession,
@@ -142,7 +143,11 @@ class PluginSystem {
       const target = rec.isBuiltin ? builtinRenderers : externalRenderers;
       Object.assign(target, rec.toolRenderers);
     }
-    return { ...builtinRenderers, ...externalRenderers };
+    const renderers = { ...builtinRenderers, ...externalRenderers };
+    for (const entry of chatExtensions.getListSnapshot().customToolRender) {
+      renderers[entry.item.toolName] = entry.item.render;
+    }
+    return renderers;
   }
 
   /** Flat list of all page routes across all plugins, sorted by priority. */
@@ -157,7 +162,17 @@ class PluginSystem {
   /** Subscribe to any registration change. Returns an unsubscribe function. */
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
+    let tools = chatExtensions.getListSnapshot().customToolRender;
+    const unsubscribeTools = chatExtensions.subscribe(() => {
+      const next = chatExtensions.getListSnapshot().customToolRender;
+      if (next === tools) return;
+      tools = next;
+      fn();
+    });
+    return () => {
+      this.listeners.delete(fn);
+      unsubscribeTools();
+    };
   }
 
   // ── Internals ────────────────────────────────────────────────────────────

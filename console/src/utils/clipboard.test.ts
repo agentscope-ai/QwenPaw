@@ -41,6 +41,25 @@ describe("copyText", () => {
     expect(execCommand).not.toHaveBeenCalled();
   });
 
+  it.each(["write", "copy", "cut"])(
+    "does not fall back over a newer %s",
+    async (action) => {
+      let deny!: () => void;
+      writeText.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            deny = () => reject(new Error("denied"));
+          }),
+      );
+      const old = copyText("old");
+      if (action === "write") await copyText("new");
+      else document.dispatchEvent(new Event(action));
+      deny();
+      await expect(old).rejects.toThrow("denied");
+      expect(execCommand).not.toHaveBeenCalled();
+    },
+  );
+
   it("falls back to execCommand when clipboard API is unavailable", async () => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,

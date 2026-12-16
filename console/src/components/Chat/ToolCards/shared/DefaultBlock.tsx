@@ -9,9 +9,16 @@
  * - Plain text → rendered with syntax highlighting
  */
 
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { Markdown } from "@agentscope-ai/chat";
+import { LegacyToolRenderers } from "./ToolDetailContext";
+import { ConversationReadonlyMarkdown } from "../../../../features/conversation/components/plugins/ConversationMarkdown";
 import { Copy as CopyOutlined, Check as CheckOutlined } from "lucide-react";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-async";
 import oneDark from "react-syntax-highlighter/dist/esm/styles/prism/one-dark";
@@ -147,10 +154,21 @@ const DefaultBlock: React.FC<DefaultBlockProps> = ({
     [largeExcerpt, declared, head, isMarkdown],
   );
 
+  const copyRequest = useRef(0);
+  useLayoutEffect(() => {
+    setCopied(false);
+    return () => {
+      copyRequest.current++;
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, [content]);
+
   const handleCopy = useCallback(() => {
+    const request = ++copyRequest.current;
     void copyText(content)
       .then(() => {
-        if (timerRef.current) clearTimeout(timerRef.current);
+        if (request !== copyRequest.current) return;
+        if (timerRef.current !== null) clearTimeout(timerRef.current);
         setCopied(true);
         timerRef.current = setTimeout(() => setCopied(false), 2000);
       })
@@ -158,6 +176,7 @@ const DefaultBlock: React.FC<DefaultBlockProps> = ({
   }, [content]);
 
   const baseFontSize = useEffectiveFontSize();
+  const legacy = React.useContext(LegacyToolRenderers);
 
   const renderContent = () => {
     if (largeExcerpt) {
@@ -196,7 +215,11 @@ const DefaultBlock: React.FC<DefaultBlockProps> = ({
     if (isMarkdown) {
       return (
         <div className={styles.defaultBlockContentMd}>
-          <Markdown content={head} baseFontSize={baseFontSize} />
+          {legacy ? (
+            legacy.markdown(head, baseFontSize)
+          ) : (
+            <ConversationReadonlyMarkdown>{head}</ConversationReadonlyMarkdown>
+          )}
         </div>
       );
     }

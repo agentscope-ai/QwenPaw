@@ -1,3 +1,4 @@
+import { conversationActivity } from "../../features/conversation-host/activityGate";
 import type {
   ComposerSnapshot,
   ModelSelection,
@@ -8,7 +9,8 @@ type Scope = Omit<ComposerSnapshot, "text" | "revision">;
 interface Binding {
   element(): HTMLTextAreaElement | null;
   scope(): Scope | null;
-  write(text: string): void;
+  content?(): { text: string; revision: number };
+  write(text: string): boolean | void;
   model(): Promise<ModelSelection | null>;
 }
 let active: Binding | undefined;
@@ -56,16 +58,20 @@ export function bindChatComposer(binding: Binding): Disposable {
 }
 
 function read(): ComposerSnapshot | null {
+  // The outgoing composer remains mounted while the host checks a switch.
+  if (conversationActivity.isFrozen()) return null;
   const binding = active;
   const scope = binding?.scope();
   const element = binding?.element();
   if (!binding || !scope || !element || !element.isConnected) return null;
-  const text = element.value;
+  const content = binding.content?.();
+  const text = content?.text ?? element.value;
   const value = JSON.stringify([
     scope.agentId,
     scope.sessionId,
     scope.chatId,
     text,
+    content?.revision,
   ]);
   if (value !== last) {
     last = value;
@@ -92,13 +98,18 @@ export const composer = {
   replace(snapshot: ComposerSnapshot, text: string): boolean {
     if (typeof text !== "string" || !matches(snapshot)) return false;
     revision++; // One successful replacement consumes every older snapshot.
-    active!.write(text);
-    return true;
+    return active!.write(text) !== false;
   },
   async model(): Promise<ModelSelection | null> {
     const snapshot = read();
     if (!snapshot) return null;
-    const model = await active!.model();
+    let model: ModelSelection | null;
+    try {
+      model = await active!.model();
+    } catch (error) {
+      if (!matches(snapshot)) return null;
+      throw error;
+    }
     return matches(snapshot) ? model : null;
   },
 };

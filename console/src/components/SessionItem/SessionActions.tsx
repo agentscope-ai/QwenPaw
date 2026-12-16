@@ -23,6 +23,7 @@ type Action = {
   label?: string;
   danger?: boolean;
   disabled?: boolean;
+  restoreFocus?: boolean;
   onClick?: () => void;
   children?: Action[];
 };
@@ -176,6 +177,8 @@ export default function SessionActions({
                     setGroupPage(true);
                     return;
                   }
+                  // A drawer takes ownership of focus, including its return.
+                  if (item.restoreFocus === false) focus.current = null;
                   change(false);
                   item.onClick?.();
                 }}

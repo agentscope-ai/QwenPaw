@@ -7,10 +7,14 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("./ToolCallSessionContext", () => ({
-  useToolCallSessionId: () => "",
+  useToolCallSessionId: () => (hookState.managed ? "test-session" : ""),
 }));
 
-const hookState = vi.hoisted(() => ({ lastIsCalling: false }));
+const hookState = vi.hoisted(() => ({
+  lastIsCalling: false,
+  managed: false,
+  toggleBanner: vi.fn(),
+}));
 const rawDisplayMocks = vi.hoisted(() => ({
   formatRawToolValue: vi.fn((value: unknown) => JSON.stringify(value)),
 }));
@@ -31,7 +35,8 @@ vi.mock("../../../../hooks/useToolCallControl", () => ({
       defaultPolicy: "keep_foreground",
       maxInternalTimeoutSecs: null,
       elapsed: 0,
-      toggleBanner: vi.fn(),
+      managed: hookState.managed,
+      toggleBanner: hookState.toggleBanner,
       closeBanner: vi.fn(),
       updateRemaining: vi.fn(),
     };
@@ -43,6 +48,7 @@ vi.mock("./ToolCallControlPopover", () => ({
 }));
 
 import ToolCardShell from "./ToolCardShell";
+import { ToolDetailContext } from "./ToolDetailContext";
 import type { ToolCallContent } from "./types";
 
 const content: ToolCallContent = {
@@ -73,6 +79,57 @@ describe("ToolCardShell lazy body", () => {
     localStorage.removeItem("qwenpaw_tool_calls_default_expanded");
     localStorage.removeItem("qwenpaw_tool_display_mode");
     rawDisplayMocks.formatRawToolValue.mockClear();
+  });
+
+  it.each(["current", "raw-input-output"])(
+    "keeps an already disclosed step readable without a nested toggle in %s mode",
+    (mode) => {
+      localStorage.setItem("qwenpaw_tool_display_mode", mode);
+      const { container } = render(
+        <ToolDetailContext.Provider value={true}>
+          <ToolCardShell
+            content={{ ...content, result: { stdout: "/workspace" } }}
+            icon={<span />}
+            title="Command"
+            summaryAction={<button>Preview</button>}
+          >
+            <div>processed output</div>
+          </ToolCardShell>
+        </ToolDetailContext.Provider>,
+      );
+      expect(container.querySelector("details,summary")).toBeNull();
+      expect(screen.queryByText("Command")).toBeNull();
+      expect(screen.getByRole("button", { name: "Preview" })).toBeVisible();
+      if (mode === "current") {
+        expect(screen.getByText("processed output")).toBeVisible();
+        expect(rawDisplayMocks.formatRawToolValue).not.toHaveBeenCalled();
+      } else {
+        expect(screen.getByText(/workspace/)).toBeVisible();
+        expect(screen.queryByText("processed output")).toBeNull();
+      }
+    },
+  );
+
+  it("keeps management available without a duplicate embedded shell heading", () => {
+    hookState.managed = true;
+    try {
+      const view = render(
+        <ToolDetailContext.Provider value={true}>
+          <ToolCardShell
+            content={{ ...runningContent, executionStarted: true }}
+            icon={<span />}
+            title="Check folder"
+            isStreaming
+          />
+        </ToolDetailContext.Provider>,
+      );
+      expect(screen.queryByText(/Check folder/)).toBeNull();
+      expect(view.container.querySelector("details,summary")).toBeNull();
+      fireEvent.click(screen.getByTitle("tool.control.manage"));
+      expect(hookState.toggleBanner).toHaveBeenCalledOnce();
+    } finally {
+      hookState.managed = false;
+    }
   });
 
   it("opens file-facing results by default when requested", () => {

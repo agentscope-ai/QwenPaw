@@ -67,6 +67,15 @@
   }
 }
 
+div.toolCallCompactSummary:empty {
+  display: none;
+}
+
+div.toolCallCompactSummary {
+  cursor: auto;
+  user-select: text;
+}
+
 .toolCallIcon {
   font-size: 13px;
   flex-shrink: 0;
@@ -302,6 +311,36 @@
 .bubbleFile {
   position: relative;
   display: inline-block;
+  max-width: 100%;
+}
+
+.previewFile {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  max-width: 100%;
+  min-height: var(--app-hit-target);
+  padding: var(--app-space-1) var(--app-space-2);
+  border: 1px solid var(--app-border-subtle);
+  border-radius: var(--app-radius);
+  background: var(--app-surface-raised);
+  color: var(--app-text);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+
+  svg {
+    flex: none;
+    color: var(--app-text-secondary);
+  }
+  &:hover {
+    text-decoration: underline;
+  }
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
 }
 
 .filePreviewLink {

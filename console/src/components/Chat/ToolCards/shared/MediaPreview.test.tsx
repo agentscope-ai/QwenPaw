@@ -7,16 +7,18 @@
  */
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-vi.mock("@agentscope-ai/chat", () => ({
-  Attachments: {
-    FileCard: ({ item }: { item: { name: string } }) => (
-      <div data-testid="file-card">{item.name}</div>
-    ),
-  },
-}));
+vi.mock("@agentscope-ai/chat", () => {
+  throw new Error("Shared tool cards must not import the legacy SDK");
+});
 
 vi.mock("@agentscope-ai/design", () => ({
   Audio: () => (
@@ -34,7 +36,9 @@ vi.mock("@agentscope-ai/design", () => ({
       </div>
     </div>
   ),
-  Video: () => <div data-testid="video" />,
+  Video: ({ onError }: { onError: () => void }) => (
+    <video data-testid="video" onError={onError} />
+  ),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -65,6 +69,42 @@ function mockFetchByUrl(responses: Record<string, number>) {
 }
 
 describe("MediaPreview error state", () => {
+  it("ignores late video diagnostics after changing the preview", async () => {
+    let finish!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const video = (url: string) => (
+      <MediaPreview media={{ type: "video", url, name: "clip.mp4" }} />
+    );
+    const view = render(video("/old"));
+    fireEvent.error(screen.getByTestId("video"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    view.rerender(video("/new"));
+    await act(async () => {
+      finish(new Response("{}", { status: 404 }));
+    });
+    expect(screen.getByTestId("video")).toBeVisible();
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+  });
+
+  it("releases pending file probes on each replacement and unmount", () => {
+    fetchMock.mockImplementation(() => new Promise(() => {}));
+    const preview = (id: number) => (
+      <MediaPreview
+        media={{ type: "file", url: "/doc/" + id, name: "doc.txt" }}
+      />
+    );
+    const view = render(preview(0));
+    for (let i = 1; i < 100; i++) view.rerender(preview(i));
+    view.unmount();
+    expect(fetchMock).toHaveBeenCalledTimes(100);
+    for (const [, options] of fetchMock.mock.calls)
+      expect(options.signal.aborted).toBe(true);
+  });
+
   it("shows a download action for audio previews", () => {
     render(
       <MediaPreview
@@ -113,7 +153,10 @@ describe("MediaPreview error state", () => {
       />,
     );
 
-    const trigger = await screen.findByRole("button", { name: /file1.txt/ });
+    const trigger = await screen.findByRole("button", {
+      expanded: false,
+      name: /file1.txt/,
+    });
     const details = screen.getByText("preview.error.NOT_FOUND");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText("preview.unavailable")).toBeVisible();
@@ -145,7 +188,10 @@ describe("MediaPreview error state", () => {
       />,
     );
 
-    const trigger = await screen.findByRole("button", { name: /file1.txt/ });
+    const trigger = await screen.findByRole("button", {
+      expanded: false,
+      name: /file1.txt/,
+    });
     await user.hover(trigger);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "preview.showDetails",
@@ -175,7 +221,10 @@ describe("MediaPreview error state", () => {
     );
 
     fireEvent.click(
-      await screen.findByRole("button", { name: new RegExp(filename) }),
+      await screen.findByRole("button", {
+        expanded: false,
+        name: new RegExp(filename),
+      }),
     );
     expect(screen.getAllByText(filename)).toHaveLength(2);
     expect(screen.getAllByText(filename)[1]).toBeVisible();
@@ -219,7 +268,9 @@ describe("MediaPreview error state", () => {
         screen.queryByText("preview.error.NOT_FOUND"),
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId("file-card")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "file1.txt" }),
+    ).toBeInTheDocument();
 
     rerender(
       <MediaPreview
@@ -231,7 +282,7 @@ describe("MediaPreview error state", () => {
       />,
     );
     expect(
-      await screen.findByRole("button", { name: /file1.txt/ }),
+      await screen.findByRole("button", { expanded: false, name: /file1.txt/ }),
     ).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText("preview.error.NOT_FOUND")).not.toBeVisible();
   });
@@ -252,9 +303,14 @@ describe("MediaPreview error state", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("file-card")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "hello.txt" }),
+      ).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByTestId("file-card"));
+    const button = screen.getByRole("button", { name: "hello.txt" });
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onFileOpen).toHaveBeenCalledWith(button);
     expect(onFileOpen).toHaveBeenCalledTimes(1);
   });
 });

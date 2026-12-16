@@ -18,6 +18,23 @@
   padding-right: env(safe-area-inset-right, 0px);
 }
 
+// Reserve the initial sidebar footprint while its independent chunk loads.
+.sidebarPending {
+  width: 280px;
+  flex-shrink: 0;
+
+  &[data-collapsed="true"] {
+    width: 72px;
+  }
+
+  @media (max-width: 768px) {
+    &,
+    &[data-collapsed="true"] {
+      width: 56px;
+    }
+  }
+}
+
 .skipLink {
   position: fixed;
   top: 8px;

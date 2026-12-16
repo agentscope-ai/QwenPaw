@@ -1,0 +1,29 @@
+.routeError {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--app-space-4);
+  height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: var(--app-space-5);
+  text-align: center;
+
+  > svg {
+    flex: none;
+    margin-block-start: auto;
+    color: var(--app-text-tertiary);
+  }
+  > p {
+    margin: 0;
+    max-width: 32em;
+    overflow-wrap: anywhere;
+    color: var(--app-text);
+    font-size: var(--app-font-body);
+    line-height: 1.6;
+  }
+  > :last-child {
+    justify-content: center;
+    margin-block-end: auto;
+  }
+}

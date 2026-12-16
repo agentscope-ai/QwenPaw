@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatFileMention,
   splitFileReferences,
   splitRichComposerValue,
 } from "./fileReferenceFormatting";
@@ -188,4 +189,23 @@ describe("splitRichComposerValue", () => {
       { kind: "text", raw: value },
     ]);
   });
+});
+
+it.each([
+  "/work/project notes/a.txt",
+  'C:\\Work Space\\a"b.txt',
+  "/work/中文.txt",
+])(
+  "round trips full quoted file paths without splitting their capsules: %s",
+  (path) => {
+    const raw = formatFileMention(path);
+    expect(splitFileReferences(raw)).toEqual([
+      { text: raw, reference: { kind: "file", path } },
+    ]);
+  },
+);
+it("keeps an incomplete quoted mention as editable text", () => {
+  expect(splitFileReferences('@ "/work/unfinished path')).toEqual([
+    { text: '@ "/work/unfinished path', reference: null },
+  ]);
 });

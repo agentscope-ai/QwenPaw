@@ -1,0 +1,306 @@
+.shell {
+  display: flex;
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1000px;
+  margin-inline: auto;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  padding: 6px 24px 16px;
+  min-width: 0;
+  &[data-wide="true"] {
+    max-width: none;
+    padding-inline: clamp(20px, 2%, 32px);
+  }
+  > header {
+    container: chat-header / inline-size;
+    display: flex;
+    position: relative;
+    gap: 3px;
+    align-items: center;
+    flex-wrap: wrap;
+    padding-block: 4px 8px;
+    border-bottom: 1px solid var(--app-border-subtle);
+    // Plugins can contribute a direct action with an unbroken workspace name.
+    > :where(button, a) {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    > :where(button:not([class])) {
+      min-height: var(--app-control-sm);
+      padding: var(--app-space-1) var(--app-space-2);
+      border: 1px solid transparent;
+      border-radius: var(--app-radius);
+      background: transparent;
+      color: var(--app-text-secondary);
+      font: inherit;
+      font-size: var(--app-font-secondary);
+      cursor: pointer;
+      &:hover:enabled {
+        background: var(--app-surface-subtle);
+        color: var(--app-text);
+      }
+      &:disabled {
+        cursor: not-allowed;
+        color: var(--app-text-tertiary);
+      }
+      &:focus-visible {
+        outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+        outline-offset: var(--app-focus-ring-offset);
+      }
+    }
+  }
+  > header h1 {
+    flex: 1;
+    min-width: 68px;
+    overflow-wrap: anywhere;
+    &[title] {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    margin: 0;
+    font-size: var(--app-font-subtitle);
+  }
+}
+@media (max-width: 640px) {
+  .page,
+  .page[data-wide="true"] {
+    padding: 2px 10px 12px;
+  }
+}
+.messages {
+  flex: 1;
+  min-height: 0;
+}
+.attachFile {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: var(--app-text-secondary);
+  &:hover {
+    background: var(--app-surface-subtle);
+    color: var(--app-text);
+  }
+  cursor: pointer;
+
+  &:focus-within {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
+  input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+}
+
+@media (max-height: 640px) {
+  .page {
+    overflow-y: auto;
+
+    > * {
+      flex-shrink: 0;
+    }
+  }
+  .messages {
+    flex-basis: 120px;
+    min-height: 120px;
+  }
+}
+
+@media (max-height: 460px) {
+  .page > .messages {
+    flex-basis: 0;
+    min-height: 50px;
+    // Leave a line of the answer above the touch disclosure.
+    @media (hover: none), (any-pointer: coarse) {
+      min-height: clamp(50px, calc(100dvh - 270px), 86px);
+    }
+  }
+}
+@media (max-height: 360px) {
+  .page:has([data-conversation-attachments]) > .messages {
+    min-height: 24px;
+  }
+  .page,
+  .page[data-wide="true"] {
+    gap: 6px;
+    padding-block: 2px 6px;
+  }
+}
+
+.page > header .headerTool {
+  color: var(--app-text-secondary);
+  &:disabled {
+    color: var(--app-text-tertiary);
+  }
+  &[aria-expanded="true"] {
+    background: var(--app-selected-bg);
+    color: var(--app-accent);
+  }
+}
+@media (max-width: 640px) {
+  .page > header {
+    gap: 1px;
+    h1 {
+      font-size: var(--app-font-body);
+    }
+  }
+}
+
+.toolsRoot,
+.headerTools {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+}
+.page > header .toolsTrigger {
+  display: none;
+}
+// Separate conversation navigation from workspace and version actions.
+@container chat-header (width >= 560px) {
+  .toolsRoot:not(:nth-child(2)) {
+    margin-inline-start: var(--app-space-2);
+  }
+}
+@container chat-header (max-width: 420px) {
+  .page > header .toolsTrigger {
+    display: inline-flex;
+    color: var(--app-text-secondary);
+    &[aria-expanded="true"] {
+      background: var(--app-selected-bg);
+      color: var(--app-accent);
+    }
+  }
+  .headerTools {
+    display: none;
+    &[data-open="true"] {
+      display: flex;
+    }
+    position: absolute;
+    inset-inline-end: 0;
+    inset-block-start: calc(100% + var(--app-space-1));
+    z-index: 20;
+    flex-direction: column;
+    align-items: stretch;
+    width: min(100%, 200px);
+    max-height: 60dvh;
+    overflow: auto;
+    box-sizing: border-box;
+    padding: var(--app-space-1);
+    border-radius: var(--app-radius);
+    border: 1px solid var(--app-border-subtle);
+    background: var(--app-surface-raised);
+    box-shadow: var(--app-shadow-md);
+    .versionSlot:empty {
+      display: none;
+    }
+    button[aria-label] {
+      width: 100%;
+      height: auto;
+      min-height: var(--app-hit-touch);
+      justify-content: flex-start;
+      gap: var(--app-space-3);
+      padding: var(--app-space-2) var(--app-space-3);
+      white-space: normal;
+      text-align: start;
+      &:not(:disabled) {
+        color: var(--app-text);
+      }
+      &::after {
+        content: attr(aria-label);
+      }
+    }
+  }
+}
+
+.versionSlot {
+  display: flex;
+  align-items: center;
+  > button {
+    color: var(--app-text-secondary);
+  }
+}
+.messages:has(.welcome) > [role="region"] > div {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.welcome {
+  margin-block: auto;
+  padding-block-end: min(6vh, 64px);
+  @media (max-height: 640px) {
+    padding-block-end: 0;
+  }
+}
+
+.page > [role="alert"],
+.page > [role="status"] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.page > .recovery,
+.page > .stopFailure {
+  flex-shrink: 0;
+  max-height: clamp(80px, 20vh, 160px);
+  overflow: auto;
+  padding: 6px 10px;
+  background: var(--app-error-bg);
+  color: var(--app-error-text);
+  border-radius: var(--app-radius);
+  font-size: var(--app-font-secondary);
+  line-height: 1.6;
+  summary {
+    cursor: pointer;
+    width: fit-content;
+  }
+  details[open] {
+    color: var(--app-text);
+  }
+}
+
+.page > .recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--app-warning-bg);
+  color: var(--app-text);
+  > div {
+    flex: 1 1 min(160px, 100%);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  > button {
+    max-width: 100%;
+    height: auto;
+    min-height: var(--app-control-sm);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  summary {
+    color: var(--app-text-secondary);
+  }
+  details > div {
+    max-height: 8vh;
+    overflow: auto;
+  }
+}

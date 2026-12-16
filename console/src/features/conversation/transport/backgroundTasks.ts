@@ -1,0 +1,173 @@
+import { request } from "../../../api/request";
+import { buildAuthHeaders } from "../../../api/authHeaders";
+import { getApiUrl } from "../../../api/config";
+import type {
+  ToolCallInfo,
+  ToolCallListResponse,
+  ToolCallOutput,
+} from "../../../api/modules/toolCalls";
+import type { ConversationSession } from "./execution";
+import { consumeConversationStream, discardResponseBody } from "./stream";
+
+export class BackgroundCancelNotSent extends Error {
+  readonly cause: unknown;
+  constructor(cause: unknown) {
+    super("Cancellation not sent");
+    this.cause = cause;
+  }
+}
+
+/** The backend has no chat identity here; known IDs must come from this chat. */
+export function createBackgroundTaskTransport(
+  session: ConversationSession,
+  ownsToolCall: (id: string, toolName?: string) => boolean,
+  onConflict?: (id: string) => void,
+) {
+  const agentId = session.agentId;
+  const sessionId = session.runtimeSessionId;
+  const base = `/tool-calls/${encodeURIComponent(sessionId)}`;
+  const options = (signal: AbortSignal) => ({
+    headers: { "X-Agent-Id": agentId },
+    signal,
+    cache: "no-store" as const,
+    retries: 0,
+  });
+  // started_at is a server monotonic value, comparable only within this visit.
+  // A changed value disproves identity. A match alone never proves ownership.
+  const observed = new Map<string, { name: string; start?: number } | null>();
+  const known = (id: string) => {
+    const previous = observed.get(id);
+    return !!id && previous !== null && ownsToolCall(id, previous?.name);
+  };
+  const belongs = (info: ToolCallInfo) => {
+    const id = info.tool_call_id;
+    if (
+      info.agent_id !== agentId ||
+      info.session_id !== sessionId ||
+      !known(id)
+    )
+      return false;
+    const previous = observed.get(id);
+    const { tool_name: name, started_at: start } = info;
+    if (typeof name !== "string" || !name) return false;
+    if (
+      !ownsToolCall(id, name) ||
+      (previous && previous.name !== name) ||
+      (previous?.start !== undefined && previous.start !== start)
+    ) {
+      observed.set(id, null);
+      onConflict?.(id);
+      return false;
+    }
+    if (start !== undefined && !Number.isFinite(start)) return false;
+    observed.set(id, { name, start });
+    return true;
+  };
+  const assertKnown = (id: string, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (!agentId || !sessionId || !known(id))
+      throw new Error("无法确认后台任务属于当前会话");
+  };
+  const path = (id: string) => `${base}/${encodeURIComponent(id)}`;
+
+  async function getInfo(id: string, signal: AbortSignal) {
+    assertKnown(id, signal);
+    const info = await request<ToolCallInfo>(path(id), options(signal));
+    assertKnown(id, signal);
+    if (info.tool_call_id !== id || !belongs(info))
+      throw new Error("后台任务归属与当前会话不一致");
+    return info;
+  }
+
+  return {
+    clearEvidence: () => observed.clear(),
+    ownsToolCall: known,
+    async list(signal: AbortSignal, tracked: readonly string[] = []) {
+      signal.throwIfAborted();
+      if (!agentId || !sessionId) throw new Error("缺少后台任务的运行身份");
+      const result = await request<ToolCallListResponse>(base, options(signal));
+      signal.throwIfAborted();
+      const items = result.items
+        .filter(belongs)
+        .filter((item) => known(item.tool_call_id));
+      const unassignedCount = result.items.length - items.length;
+      // Finalization removes the entry from the active list immediately.
+      // Detail can still confirm it from the coordinator's short-lived cache.
+      const present = new Set(result.items.map((entry) => entry.tool_call_id));
+      const missing = tracked.filter(
+        (id) =>
+          !present.has(id) &&
+          observed.get(id)?.start !== undefined &&
+          known(id),
+      );
+      if (missing.length) {
+        const details = await Promise.allSettled(
+          missing.map((id) => getInfo(id, signal)),
+        );
+        signal.throwIfAborted();
+        for (const detail of details) {
+          if (
+            detail.status === "fulfilled" &&
+            detail.value.status === "completed" &&
+            known(detail.value.tool_call_id)
+          )
+            items.push(detail.value);
+        }
+      }
+      return { items, unassignedCount };
+    },
+    getInfo,
+    async readStream(
+      id: string,
+      signal: AbortSignal,
+      onChunk: (data: unknown) => void,
+    ): Promise<"closed" | "disconnected"> {
+      await getInfo(id, signal);
+      assertKnown(id, signal);
+      const response = await fetch(getApiUrl(`${path(id)}/stream`), {
+        ...options(signal),
+        headers: { ...buildAuthHeaders(), "X-Agent-Id": agentId },
+      });
+      if (!response.ok) {
+        discardResponseBody(response);
+        throw new Error(`后台任务输出请求失败 (${response.status})`);
+      }
+      let closed = false;
+      await consumeConversationStream(response, signal, (event) => {
+        assertKnown(id, signal);
+        if (closed) return;
+        if (event.type === "done") closed = true;
+        else if (event.type === "chunk") onChunk(event.data);
+      });
+      assertKnown(id, signal);
+      // A closed output stream still requires getInfo to determine task outcome.
+      return closed ? "closed" : "disconnected";
+    },
+    async getOutput(id: string, signal: AbortSignal) {
+      await getInfo(id, signal);
+      assertKnown(id, signal);
+      const output = await request<ToolCallOutput>(
+        `${path(id)}/output`,
+        options(signal),
+      );
+      assertKnown(id, signal);
+      if (output.tool_call_id !== id) throw new Error("后台任务输出身份不一致");
+      return output;
+    },
+    async cancel(id: string, signal: AbortSignal) {
+      try {
+        const info = await getInfo(id, signal);
+        assertKnown(id, signal);
+        if (info.status !== "running" && info.status !== "offloaded")
+          throw new Error("Task is no longer running");
+      } catch (cause) {
+        throw new BackgroundCancelNotSent(cause);
+      }
+      // Acceptance is not terminal completion; callers must refresh task state.
+      return request<{ status: string; tool_call_id: string }>(
+        `${path(id)}/cancel`,
+        { ...options(signal), method: "POST" },
+      );
+    },
+  };
+}

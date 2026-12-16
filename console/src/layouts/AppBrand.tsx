@@ -1,23 +1,16 @@
 import { Badge, message, Popover, Spin, Tooltip } from "antd";
 import {
   CircleCheck as CheckCircleOutlined,
-  Check as CheckOutlined,
-  Copy as CopyOutlined,
   CircleAlert as ExclamationCircleOutlined,
   RefreshCw as SyncOutlined,
   Tag as TagOutlined,
 } from "lucide-react";
 import { Button, Modal } from "@agentscope-ai/design";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import api from "../api";
-import { ExternalMarkdownLink } from "../components/Markdown/externalLinkComponents";
+import { rootApi } from "../api/modules/root";
 import { useDesktopUpdate } from "../contexts/DesktopUpdateContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { Slot } from "../plugins/registry/Slot";
@@ -32,32 +25,10 @@ import {
   UPDATE_MD,
 } from "./constants";
 import styles from "./index.module.less";
+import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
+import { lazyWithRetry } from "../utils/lazyWithRetry";
 
-function UpdateCodeBlock({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = () => {
-    navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  };
-
-  return (
-    <div className={styles.codeBlock}>
-      <code className={styles.codeBlockInner}>{code}</code>
-      <button
-        className={`${styles.copyBtn} ${
-          copied ? styles.copyBtnCopied : styles.copyBtnDefault
-        }`}
-        onClick={handleCopy}
-        title="Copy"
-      >
-        {copied ? <CheckOutlined size="1em" /> : <CopyOutlined size="1em" />}
-      </button>
-    </div>
-  );
-}
+const AppBrandMarkdown = lazyWithRetry(() => import("./AppBrandMarkdown"));
 
 interface AppBrandProps {
   action?: ReactNode;
@@ -83,7 +54,7 @@ export default function AppBrand({
 
   useEffect(() => {
     if (versionProp !== undefined) return;
-    void api
+    void rootApi
       .getVersion()
       .then((response) => setLoadedVersion(response?.version ?? ""))
       .catch(() => {});
@@ -372,30 +343,15 @@ export default function AppBrand({
 
         <div className={styles.updateModalBody}>
           {updateMarkdown ? (
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm, remarkMath]}
-              rehypePlugins={[rehypeKatex]}
-              components={{
-                a: ExternalMarkdownLink,
-                code({ node, className, children, ...props }) {
-                  const match = /language-(\w+)/.exec(className || "");
-                  const isBlock =
-                    node?.position?.start?.line !== node?.position?.end?.line ||
-                    match;
-                  return isBlock ? (
-                    <UpdateCodeBlock
-                      code={String(children).replace(/\n$/, "")}
-                    />
-                  ) : (
-                    <code className={styles.codeInline} {...props}>
-                      {children}
-                    </code>
-                  );
-                },
-              }}
-            >
-              {updateMarkdown}
-            </ReactMarkdown>
+            <ChunkErrorBoundary>
+              <Suspense
+                fallback={
+                  <div style={{ whiteSpace: "pre-wrap" }}>{updateMarkdown}</div>
+                }
+              >
+                <AppBrandMarkdown>{updateMarkdown}</AppBrandMarkdown>
+              </Suspense>
+            </ChunkErrorBoundary>
           ) : (
             <div className={styles.updateModalSpinWrapper}>
               <Spin />

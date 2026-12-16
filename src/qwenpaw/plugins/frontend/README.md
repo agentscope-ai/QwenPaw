@@ -118,3 +118,160 @@ current authentication and Agent identity; do not copy private Console clients
 or maintain an independent token. Dispose registrations on cleanup; stale handles
 cannot revoke replacement contributions. The optional Codex/Qoder account UI and
 locale text belong to their plugin bundles, not this SDK or the core Console.
+
+## Next conversation input triggers
+
+PawApps can use `forApp("my-app").ui.chat` for the same presentation
+extensions. The wrapper supplies the registering app ID automatically.
+Call `sender.addTrigger(trigger)`, `sender.renderControl(target, renderer)`,
+`actions.override(target, replacement)` or
+`requestActions.override(target, replacement)` on that chat namespace.
+An action target's `pluginId` identifies the original action owner.
+Disposing the override restores the previous presentation. Use the returned
+handle for individual cleanup or `ui.chat.disposeAll()` for the whole app.
+These methods require the new host and only affect the new conversation UI.
+Check for the method before calling it on older hosts.
+
+The new conversation UI consumes `getHost().chat.sender.addTrigger(pluginId,
+trigger)`. The legacy UI does not consume these registrations. This additive
+API is part of the current development branch; it does not imply that an older
+host or published SDK already supports it.
+
+```ts
+import { getHost } from "@qwenpaw/plugin-sdk";
+
+export function registerSnippets() {
+  const { sender } = getHost().chat;
+  if (typeof sender.addTrigger !== "function") return;
+  const registration = sender.addTrigger("my-plugin", {
+    id: "snippets",
+    trigger: "#",
+    position: "word",
+    priority: 100,
+    enabled: (scope) => scope.agentId === "default",
+    async search(query, signal) {
+      if (signal.aborted || !"summary".startsWith(query.toLowerCase())) return [];
+      return [{ id: "summary", label: "Summary", insertText: "Summarize this conversation. " }];
+    },
+  });
+  return () => registration.dispose();
+}
+```
+
+Lower priorities match first: host triggers default to 0 and plugin triggers to
+100. Equal priorities retain host order followed by registry insertion order.
+Use an explicit lower value only when intentionally overriding another trigger.
+`position: "start"` matches only at the start of the editable text; `"word"`
+requires a whitespace boundary. Queries stop at whitespace by default; an
+optional `acceptsQuery(query)` can allow paths containing spaces. `continueQuery`
+on a candidate keeps completion open for directory-like insertions.
+
+The third search argument is a frozen, read-only `{ agentId, chatId, sessionId }`:
+`chatId` is canonical, `sessionId` is the backend runtime ID, and both are null
+for an uncreated draft. No mutable message store or submission command is
+provided. Changing scope or unloading a provider aborts its query and discards
+late results. Candidate `insertText` uses the normal editor transaction and file
+reference parser; choosing a candidate never sends a request or creates an
+agent route. Respect the supplied AbortSignal in your own asynchronous reads.
+
+
+### Targeted message action overrides (new conversation page)
+
+`chat.actions.override(pluginId, target, replacement)` changes an existing
+assistant action; `chat.requestActions.override` applies to user messages.
+The original page keeps its existing `add` behavior and does not consume these
+overrides. Existing plugins do not need to migrate.
+
+```ts
+import { getHost } from "@qwenpaw/plugin-sdk";
+
+export function registerActions(showShareDialog: (data: unknown) => void) {
+  const { actions } = getHost().chat;
+  if (typeof actions.override !== "function") return;
+  const hidden = actions.override("my-plugin", { builtin: "copy" }, null);
+  const replaced = actions.override(
+    "my-plugin",
+    { pluginId: "sharing-plugin", id: "share" },
+    { id: "custom-share", onClick: ({ data }) => showShareDialog(data) },
+  );
+  return () => {
+    hidden.dispose();
+    replaced.dispose();
+  };
+}
+```
+
+Targets are `{ builtin: "copy" | "fork" }` or `{ pluginId, id }`. `null` hides;
+a `ChatActionSpec` replaces the presentation and callback. The latest matching
+registration wins; disposing it reveals the previous registration. `disposeAll`
+removes only the calling plugin's registrations, including its overrides. A
+plugin target affects every existing registration with that plugin and action
+ID; ordinary `add` order and duplicate-ID behavior remain unchanged.
+
+Overrides do not create absent actions or enable a fork lacking a reliable turn
+or backend capability. They do not expose a privileged built-in command to the
+replacement. Replacement callbacks receive the same detached display data as
+ordinary actions; programmatic submission still uses the host's admission gate.
+Throwing or suspended replacement renderers fall back to the original action.
+Overrides affect action launchers; already-open confirmations and in-flight
+feedback remain owned by the host. Read-only viewers do not consume action
+overrides or acquire mutation commands.
+
+
+### 新版输入区内置控件展示
+
+`chat.sender.renderControl(pluginId, target, renderer)` 替换 `send`、`stop` 或 `model` 的展示；`null` 隐藏入口。最新注册生效，返回的 Disposable 或 `chat.disposeAll(pluginId)` 撤销后恢复下层/默认控件。仅新版消费。
+
+```tsx
+import { getHost } from "@qwenpaw/plugin-sdk";
+
+export function registerSendButton() {
+  const { sender } = getHost().chat;
+  if (typeof sender.renderControl !== "function") return;
+  const registration = sender.renderControl(
+    "my-plugin",
+    "send",
+    ({ label, disabled, pending, activate }) => (
+      <button type="button" disabled={disabled} aria-busy={pending}
+        onClick={() => void activate()}>
+        {label}
+      </button>
+    ),
+  );
+  return () => registration.dispose();
+}
+```
+
+Renderer 是 React 组件，接收 readonly `target/label/disabled/pending/defaultControl/activate`。可以渲染 `defaultControl` 以保留默认展示。`activate()` 始终使用当前宿主动作，禁用、重复点击、被覆盖/卸载后的旧回调不派发。调用异常由宿主提供局部反馈；渲染异常或挂起回退默认控件。
+
+发送读取宿主当前编辑内容并沿既有提交、回执及迟到编辑保护流程；停止走当前执行控制器。模型入口打开宿主管理的配置 UI，模型选择、思考、OAuth/免费模型确认、保存、默认模型初始化和提交配置继续由宿主管理。插件替换/隐藏入口不会卸载配置 owner；不提供整个 toolbar 替换或可变配置 store。已经打开的配置 UI 和在途操作不会因入口替换被取消。
+
+此接口只替换入口展示，不给只读执行查看器提供命令。隐藏发送按钮不禁用键盘发送；它不是权限控制。插件应遵守 disabled，提供键盘可达性及可访问名称。
+
+## 只读工具快照
+
+新版子智能体历史和收件箱轨迹支持为工具单独注册 `renderSnapshot`。用户展开工具详情时，宿主在原始输入输出上方展示该组件。原有三参数注册仍用于交互式聊天，未声明快照组件的插件继续使用宿主的只读详情。
+
+```tsx
+import type React from "react";
+import { getHost, type ChatToolSnapshotProps } from "@qwenpaw/plugin-sdk";
+
+function ReportSummary({ output }: ChatToolSnapshotProps) {
+  if (!Array.isArray(output)) return null;
+  return <span>共 {output.length} 条记录</span>;
+}
+
+export function registerReport(
+  mainRenderer: React.FC<Record<string, unknown>>,
+) {
+  return getHost().chat.toolRender("reports", "lookup_report", mainRenderer, {
+    renderSnapshot: ReportSummary,
+  });
+}
+```
+
+PawApp 使用 `forApp("reports").ui.chat.toolRender("lookup_report", mainRenderer, { renderSnapshot: ReportSummary })`。同一工具以最新注册为准，覆盖者未提供快照组件时仅展示内置详情。调用注册返回值的 `dispose()` 可恢复上一项。没有工具调用记录或输入输出的工具名冲突时只展示内置详情。
+
+组件接收独立副本，包含 `toolName`、`input`、`output`、`status` 和 `source`。结果尚未到达时 `output` 可能为空。`source.kind` 为 `chat` 时提供 `agentId` 和 `chatId`，为 `inbox-run` 时提供 `agentId` 和 `runId`。组件加载中或渲染失败时仍能查看内置详情。
+
+快照组件应只展示数据。宿主不向它传递发送、停止、分叉、审批或工具控制命令。插件与宿主在同一页面运行，插件作者仍须避免调用全局命令、发起写请求或嵌入交互式聊天卡片。

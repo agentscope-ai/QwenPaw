@@ -1,0 +1,36 @@
+.root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.scroll {
+  container: conversation-viewport / size;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-border) transparent;
+  padding-inline-end: 8px;
+  scroll-padding-block: 12px;
+}
+.root .latest {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  margin-top: 4px;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-secondary);
+  min-height: var(--app-control-sm);
+  &:hover {
+    color: var(--app-text);
+    background: var(--app-surface-subtle);
+  }
+}
+@media (hover: none), (any-pointer: coarse) {
+  .root .latest {
+    min-height: var(--app-hit-touch, 44px);
+  }
+}

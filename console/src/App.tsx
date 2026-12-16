@@ -551,8 +551,10 @@ function AppInner({
 
 function App({
   loadingFallback = null,
+  initialBackendInfo,
 }: {
   loadingFallback?: React.ReactNode;
+  initialBackendInfo?: Promise<BackendInfo>;
 }) {
   const [backendInfo, setBackendInfo] = useState<
     "loading" | "error" | BackendInfo
@@ -564,7 +566,10 @@ function App({
     let cancelled = false;
     setBackendInfo("loading");
     setErrorMessage("");
-    resolveBackendInfo()
+    (retryKey === 0 && initialBackendInfo
+      ? initialBackendInfo
+      : resolveBackendInfo()
+    )
       .then((nextInfo) => {
         if (!cancelled) setBackendInfo(nextInfo);
       })
@@ -578,7 +583,7 @@ function App({
     return () => {
       cancelled = true;
     };
-  }, [retryKey]);
+  }, [retryKey, initialBackendInfo]);
 
   if (backendInfo === "loading") {
     return <>{loadingFallback}</>;

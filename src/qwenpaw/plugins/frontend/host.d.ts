@@ -17,6 +17,34 @@ export interface HostSessionInfo {
   id: string;
 }
 
+/** Candidates only edit the current composer; they never submit a request. */
+export interface ChatTriggerCandidate {
+  id: string;
+  label: React.ReactNode;
+  insertText: string;
+  description?: React.ReactNode;
+  continueQuery?: boolean;
+}
+
+export type ChatTriggerScope = Readonly<
+  Pick<ComposerSnapshot, "agentId" | "chatId" | "sessionId">
+>;
+
+/** Next conversation UI only. Lower priority values run first; default is 100. */
+export interface ChatInputTrigger {
+  id: string;
+  trigger: string;
+  position: "start" | "word";
+  priority?: number;
+  enabled?(scope: ChatTriggerScope): boolean;
+  acceptsQuery?(query: string): boolean;
+  search(
+    query: string,
+    signal: AbortSignal,
+    scope: ChatTriggerScope,
+  ): Promise<readonly ChatTriggerCandidate[]>;
+}
+
 export interface ChatPromptItem {
   label?: React.ReactNode;
   value: string;
@@ -26,6 +54,26 @@ export interface ChatSuggestionItem {
   label?: React.ReactNode;
   value: string;
 }
+
+/** Explicit action identity; overrides apply only to existing actions in the new chat. */
+/** Display-only controls. State and commands remain owned by QwenPaw. */
+export type ChatComposerControlTarget = "send" | "stop" | "model";
+export interface ChatComposerControlProps {
+  readonly target: ChatComposerControlTarget;
+  readonly label: string;
+  readonly disabled: boolean;
+  readonly pending: boolean;
+  readonly defaultControl: React.ReactNode;
+  /** Invoke the current host action; stale/disabled registrations are ignored. */
+  readonly activate: () => Promise<void>;
+}
+export type ChatComposerControlRenderer = (
+  props: ChatComposerControlProps,
+) => React.ReactNode;
+
+export type ChatActionTarget =
+  | { builtin: "copy" | "fork" }
+  | { pluginId: string; id: string };
 
 export interface ChatActionSpec {
   /** Stable id, used for dispose tracking and deduplication. */
@@ -86,6 +134,28 @@ export type ChatRequestPayloadTransform = (ctx: {
   sessionId: string;
   selectedAgent: string;
 }) => Record<string, unknown> | void;
+
+/** Detached presentation data for an expanded, read-only tool step. */
+export interface ChatToolSnapshotProps {
+  readonly source: Readonly<
+    | { kind: "chat"; agentId: string; chatId: string }
+    | { kind: "inbox-run"; agentId: string; runId: string }
+  >;
+  readonly toolName: string;
+  readonly status:
+    | "running"
+    | "completed"
+    | "failed"
+    | "interrupted"
+    | "unknown";
+  readonly input: unknown;
+  readonly output: unknown;
+}
+
+export interface ChatToolRenderOptions {
+  /** Adds a command-free summary above the built-in snapshot details. */
+  renderSnapshot?: React.ComponentType<ChatToolSnapshotProps>;
+}
 
 /** An assistant fenced block. Identity stays stable as source grows. */
 export interface ChatCodeBlockProps {
@@ -207,6 +277,13 @@ export interface QwenPawChatNamespace {
     ): Disposable;
   };
   sender: {
+    /** Next page only. Null hides the control without unmounting its owner. */
+    renderControl(
+      pluginId: string,
+      target: ChatComposerControlTarget,
+      renderer: ChatComposerControlRenderer | null,
+    ): Disposable;
+    addTrigger(pluginId: string, trigger: ChatInputTrigger): Disposable;
     set(
       pluginId: string,
       partial: Partial<{
@@ -224,8 +301,24 @@ export interface QwenPawChatNamespace {
       item: { id?: string; items: Localized<ChatSuggestionItem[]> },
     ): Disposable;
   };
-  actions: { add(pluginId: string, spec: ChatActionSpec): Disposable };
-  requestActions: { add(pluginId: string, spec: ChatActionSpec): Disposable };
+  actions: {
+    add(pluginId: string, spec: ChatActionSpec): Disposable;
+    /** New chat only. null hides; disposal restores the previous registration. */
+    override(
+      pluginId: string,
+      target: ChatActionTarget,
+      replacement: ChatActionSpec | null,
+    ): Disposable;
+  };
+  requestActions: {
+    add(pluginId: string, spec: ChatActionSpec): Disposable;
+    /** New chat only. null hides; disposal restores the previous registration. */
+    override(
+      pluginId: string,
+      target: ChatActionTarget,
+      replacement: ChatActionSpec | null,
+    ): Disposable;
+  };
   requestPayload: {
     add(
       pluginId: string,
@@ -281,6 +374,7 @@ export interface QwenPawChatNamespace {
     pluginId: string,
     toolName: string,
     render: React.FC<Record<string, unknown>>,
+    options?: ChatToolRenderOptions,
   ): Disposable;
   approval: {
     render(

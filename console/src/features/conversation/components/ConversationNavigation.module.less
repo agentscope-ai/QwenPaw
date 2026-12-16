@@ -1,0 +1,68 @@
+.navigation {
+  > button {
+    color: var(--app-text-secondary);
+  }
+  flex-shrink: 0;
+  min-width: 0;
+}
+.panel {
+  position: absolute;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  z-index: 20;
+  box-sizing: border-box;
+  width: min(100%, 400px);
+  max-height: min(360px, 45vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  background: var(--app-surface-raised);
+  color: var(--app-text);
+  box-shadow: var(--app-shadow-md);
+
+  > button {
+    margin-inline-end: 8px;
+    margin-block-end: 8px;
+  }
+  .adjacent {
+    display: flex;
+    gap: 8px;
+    margin-block-end: 8px;
+
+    > button {
+      flex: 1;
+      min-width: 0;
+      height: auto;
+      min-height: var(--app-control-sm);
+      padding-inline: 6px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+  ol:last-child {
+    margin-block-end: 0;
+  }
+  ol {
+    margin: 0 0 8px;
+    padding-inline-start: 28px;
+  }
+  li {
+    margin-block: 4px;
+    min-width: 0;
+    > button {
+      width: 100%;
+      height: auto;
+      min-height: var(--app-control-sm);
+      text-align: start;
+      justify-content: flex-start;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    [aria-current="true"] {
+      border-color: var(--app-accent);
+      color: var(--app-accent);
+    }
+  }
+}

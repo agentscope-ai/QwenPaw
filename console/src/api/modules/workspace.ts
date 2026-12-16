@@ -165,6 +165,7 @@ export const workspaceApi = {
     chatId?: string,
     root: WorkspaceRoot = "project",
     projectDirOverride?: string,
+    agentId?: string,
   ): Promise<{ path: string; size: number; etag: string }> => {
     const response = await fetch(
       getApiUrl(workspaceQuery("/workspace/file-content", { path, root })),
@@ -173,6 +174,7 @@ export const workspaceApi = {
         headers: {
           "Content-Type": "application/json",
           ...projectHeaders(chatId, projectDirOverride),
+          ...(agentId ? { "X-Agent-Id": agentId } : {}),
           ...(etag ? { "If-Match": etag } : {}),
         },
         body: JSON.stringify({ content }),
@@ -272,12 +274,14 @@ export const workspaceApi = {
     memoryPath: string,
     content: string,
     section: MemorySection,
+    agentId?: string,
   ) =>
     request<Record<string, unknown>>(
       workspaceQuery(`/workspace/memory/${encodePath(memoryPath)}`, {
         section,
       }),
       {
+        ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
         method: "PUT",
         body: JSON.stringify({ content }),
       },
@@ -300,10 +304,11 @@ export const workspaceApi = {
   loadDailyMemory: (memoryPath: string) =>
     request<MdFileContent>(`/workspace/memory/${encodePath(memoryPath)}`),
 
-  saveDailyMemory: (memoryPath: string, content: string) =>
+  saveDailyMemory: (memoryPath: string, content: string, agentId?: string) =>
     request<Record<string, unknown>>(
       `/workspace/memory/${encodePath(memoryPath)}`,
       {
+        ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
         method: "PUT",
         body: JSON.stringify({ content }),
       },

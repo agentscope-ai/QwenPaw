@@ -1,3 +1,4 @@
+import { ToolCallControlContext } from "./ToolCallControlContext";
 /**
  * OffloadBanner — renders below the tool card as a horizontal panel.
  *
@@ -8,12 +9,12 @@
  * Countdown appears once in the header: ring + short caption (no footer duplicate).
  */
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { message } from "antd";
 import { Clock3, Hourglass, Moon, RefreshCw, X } from "lucide-react";
-import { toolCallsApi } from "../../../../api/modules/toolCalls";
-import { registerBackgroundTask } from "../../../../hooks/useBackgroundTaskWatcher";
+import { toolCallsApi as legacyToolCallsApi } from "../../../../api/modules/toolCalls";
+import { registerBackgroundTask as legacyRegisterBackgroundTask } from "../../../../hooks/useBackgroundTaskWatcher";
 import styles from "./offloadBanner.module.less";
 
 function controlActionErrorMessage(
@@ -76,8 +77,13 @@ interface OffloadBannerProps {
   onUpdateRemaining: (offload: number | null, kill: number | null) => void;
 }
 
-export const OffloadBanner: React.FC<OffloadBannerProps> = ({
-  sessionId,
+export const OffloadBanner: React.FC<OffloadBannerProps> = (props) => {
+  const owner = useContext(ToolCallControlContext);
+  return owner === null ? null : <ActiveOffloadBanner {...props} />;
+};
+
+const ActiveOffloadBanner: React.FC<OffloadBannerProps> = ({
+  sessionId: providedSessionId,
   toolCallId,
   toolName,
   offloadRemaining,
@@ -89,6 +95,11 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
   onClose,
   onUpdateRemaining,
 }) => {
+  const owner = useContext(ToolCallControlContext);
+  const sessionId = owner ? owner.runtimeSessionId : providedSessionId;
+  const toolCallsApi = owner?.api ?? legacyToolCallsApi;
+  const registerBackgroundTask =
+    owner?.registerBackgroundTask ?? legacyRegisterBackgroundTask;
   const { t } = useTranslation();
   const isOffloadPolicy = defaultPolicy === "offload";
   const [collapsing, setCollapsing] = useState(false);

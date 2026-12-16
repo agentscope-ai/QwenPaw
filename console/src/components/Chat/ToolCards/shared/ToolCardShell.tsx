@@ -22,6 +22,7 @@ import React, {
 import { useTranslation } from "react-i18next";
 import { Settings } from "lucide-react";
 import type { ToolCallContent } from "./types";
+import { ToolDetailContext } from "./ToolDetailContext";
 import DefaultBlock from "./DefaultBlock";
 import { formatRawToolValue } from "./rawToolDisplay";
 import { stringifyResult } from "./utils";
@@ -77,7 +78,11 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
     () => "current",
   );
   const showRawInputOutput = toolDisplayPreference === "raw-input-output";
-  const initiallyExpanded = showRawInputOutput ? false : defaultExpanded;
+  const embedded = React.useContext(ToolDetailContext);
+  const Container = embedded ? "div" : "details";
+  const Heading = embedded ? "div" : "summary";
+  const initiallyExpanded =
+    embedded || (!showRawInputOutput && defaultExpanded);
   // Lazy-mount the expandable body: children stay unmounted until the
   // <details> is first opened, so collapsed cards never pay the render
   // cost of heavy result blocks.
@@ -171,30 +176,35 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
 
   return (
     <div className={styles.toolCallContainer}>
-      <details
-        open={expanded}
+      <Container
+        {...(embedded ? {} : { open: expanded, onToggle: handleToggle })}
         className={`${styles.toolCallCompact} ${
           isLoading ? styles.toolCallCompactLoading : ""
         } ${isError ? styles.toolCallCompactError : ""}`}
-        onToggle={handleToggle}
       >
-        <summary className={styles.toolCallCompactSummary}>
-          {isLoading ? (
-            <span key="spinner" className={styles.toolCallSpinner} />
-          ) : (
-            <span
-              key="icon"
-              className={`${styles.toolCallIcon} ${
-                isError ? styles.toolCallIconError : styles.toolCallIconSuccess
-              }`}
-            >
-              {icon}
-            </span>
+        <Heading className={styles.toolCallCompactSummary}>
+          {(!embedded || content.name !== "execute_shell_command") && (
+            <>
+              {isLoading ? (
+                <span key="spinner" className={styles.toolCallSpinner} />
+              ) : (
+                <span
+                  key="icon"
+                  className={`${styles.toolCallIcon} ${
+                    isError
+                      ? styles.toolCallIconError
+                      : styles.toolCallIconSuccess
+                  }`}
+                >
+                  {icon}
+                </span>
+              )}
+              <span className={styles.toolCallLabel} title={title}>
+                {title}
+                {isLoading && ` ${t("tool.loading")}`}
+              </span>
+            </>
           )}
-          <span className={styles.toolCallLabel} title={title}>
-            {title}
-            {isLoading && ` ${t("tool.loading")}`}
-          </span>
           {summaryAction}
           {!isLoading && !isError && badges}
           {inlineResult && (
@@ -219,7 +229,7 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
               <div className={`${bannerStyles.gearDot} ${gearDotClass}`} />
             </button>
           )}
-        </summary>
+        </Heading>
 
         {bodyMounted &&
           (showRawInputOutput ? (
@@ -264,7 +274,7 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
               {children}
             </>
           ))}
-      </details>
+      </Container>
 
       {control.bannerVisible && showGear && (
         <OffloadBanner

@@ -18,6 +18,7 @@ import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { renderWithProviders } from "@/test/common_setup";
 import { useLocation, useNavigate } from "react-router-dom";
+import { bindConversationVersion } from "../features/conversation-host/versionChoice";
 import {
   sessionSwitch,
   useSessionSwitchStore,
@@ -674,6 +675,75 @@ describe("Sidebar", () => {
     fireEvent.click(quickSettings);
 
     expect(quickSettings).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it.each(["saved", "mounted"])(
+    "opens next history without legacy preload using the %s version choice",
+    async (source) => {
+      localStorage.setItem(
+        "qwenpaw_conversation_version",
+        source === "saved" ? "next" : "legacy",
+      );
+      const release =
+        source === "mounted"
+          ? bindConversationVersion(() => "next")
+          : undefined;
+      const view = renderSidebar();
+      try {
+        fireEvent.click(await screen.findByTestId("sl-click"));
+        await waitFor(() =>
+          expect(screen.getByTestId("probe-path")).toHaveTextContent(
+            "/chat/real-s-1",
+          ),
+        );
+        fireEvent.click(screen.getByTestId("sl-other"));
+        await waitFor(() =>
+          expect(screen.getByTestId("probe-path")).toHaveTextContent(
+            "/chat/real-s-2",
+          ),
+        );
+        expect(mocks.preloadSession).not.toHaveBeenCalled();
+        expect(mocks.startNewSwitch).not.toHaveBeenCalled();
+        expect(useSessionSwitchStore.getState().intent).toBeNull();
+      } finally {
+        view.unmount();
+        release?.();
+        localStorage.removeItem("qwenpaw_conversation_version");
+      }
+    },
+  );
+
+  it("cancels an old preload before next navigation and ignores its late result", async () => {
+    let resolve!: (value: { realId: string }) => void;
+    mocks.preloadSession.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const view = renderSidebar();
+    let release: (() => void) | undefined;
+    try {
+      fireEvent.click(await screen.findByTestId("sl-click"));
+      const old = useSessionSwitchStore.getState().intent!;
+      expect(old).not.toBeNull();
+      release = bindConversationVersion(() => "next");
+      fireEvent.click(screen.getByTestId("sl-other"));
+      await waitFor(() =>
+        expect(screen.getByTestId("probe-path")).toHaveTextContent(
+          "/chat/real-s-2",
+        ),
+      );
+      expect(old.controller.signal.aborted).toBe(true);
+      await act(async () => resolve({ realId: "late-old" }));
+      expect(screen.getByTestId("probe-path")).toHaveTextContent(
+        "/chat/real-s-2",
+      );
+      expect(useSessionSwitchStore.getState().intent).toBeNull();
+      expect(mocks.preloadSession).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+      release?.();
+    }
   });
 
   it("handles session clicks by navigating to the resolved session path", async () => {

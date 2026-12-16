@@ -29,6 +29,7 @@ vi.mock("../../api/authHeaders", () => ({
 }));
 
 import { hostFetch } from "./fetch";
+import { bindApprovalRequest } from "./approvalRequest";
 
 function stubFetch(): ReturnType<typeof vi.fn> {
   const fake = vi.fn().mockResolvedValue({ ok: true, status: 200 });
@@ -47,6 +48,82 @@ afterEach(() => {
 });
 
 describe("hostFetch", () => {
+  it("routes a bound approval through its frozen owner and rejects mismatched sessions or late calls", async () => {
+    const fake = stubFetch();
+    const controller = new AbortController();
+    const execute = vi.fn((send: (signal: AbortSignal) => Promise<Response>) =>
+      send(controller.signal),
+    );
+    const release = bindApprovalRequest("bound-approval", {
+      agentId: "owner",
+      sessionId: "child",
+      execute,
+    });
+    const init = {
+      method: "POST",
+      headers: { "x-agent-id": "wrong" },
+      body: JSON.stringify({
+        request_id: "bound-approval",
+        session_id: "child",
+        decision: "always",
+      }),
+    };
+    try {
+      await hostFetch("/computer-use/session/pending/decision", init);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(new Headers(fake.mock.calls[0][1].headers).get("X-Agent-Id")).toBe(
+        "owner",
+      );
+      expect(fake.mock.calls[0][1].body).toBe(init.body);
+      expect(fake.mock.calls[0][1].signal).toBe(controller.signal);
+      await expect(
+        hostFetch("/computer-use/session/pending/decision", {
+          ...init,
+          body: JSON.stringify({
+            request_id: "bound-approval",
+            session_id: "wrong",
+          }),
+        }),
+      ).rejects.toThrow("不一致");
+      release();
+      await expect(
+        hostFetch("/computer-use/session/pending/decision", init),
+      ).rejects.toThrow("已关闭");
+      expect(fake).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+  });
+
+  it("does not let stale approval cleanup remove a replacement binding", async () => {
+    stubFetch();
+    const execute = vi.fn((send: (signal: AbortSignal) => Promise<Response>) =>
+      send(new AbortController().signal),
+    );
+    const old = bindApprovalRequest("replacement-approval", {
+      agentId: "old",
+      sessionId: "root",
+      execute,
+    });
+    const current = bindApprovalRequest("replacement-approval", {
+      agentId: "new",
+      sessionId: "root",
+      execute,
+    });
+    try {
+      old();
+      await hostFetch("/decision", {
+        method: "POST",
+        body: JSON.stringify({
+          request_id: "replacement-approval",
+          session_id: "root",
+        }),
+      });
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      current();
+    }
+  });
   it("resolves the path through getApiUrl instead of passing it through", async () => {
     const fake = stubFetch();
 

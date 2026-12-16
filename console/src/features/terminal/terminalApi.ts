@@ -2,7 +2,12 @@ import { request } from "../../api/request";
 import type { FilesWorkspaceScope } from "../files-workspace/filesWorkspaceScope";
 import { getPendingProjectDirectory } from "../project-directory/pendingProjectDirectory";
 
-export type TerminalScope = Extract<FilesWorkspaceScope, { kind: "session" }>;
+export type TerminalScope = Extract<
+  FilesWorkspaceScope,
+  { kind: "session" }
+> & {
+  allowDraftCreation?: boolean;
+};
 export interface TerminalInfo {
   id: string;
   title: string;
@@ -28,7 +33,11 @@ export function terminalApi(scope: TerminalScope, group: string) {
     list: (signal?: AbortSignal) =>
       request<TerminalInfo[]>(base, { headers, signal }),
     create: () => {
-      if (!scope.chatId && scope.sessionId !== "new") {
+      if (
+        !scope.chatId &&
+        scope.sessionId !== "new" &&
+        !scope.allowDraftCreation
+      ) {
         return Promise.reject(
           new Error("Wait for the conversation to finish loading"),
         );

@@ -14,6 +14,36 @@ vi.mock("../authHeaders", () => ({
 import { request } from "../request";
 import { getApiToken } from "../config";
 
+it("creates in an explicit agent scope while retaining the existing default call", async () => {
+  const signal = new AbortController().signal;
+  await chatApi.createChat({ session_id: "runtime" }, { agentId: "A", signal });
+  expect(request).toHaveBeenCalledWith("/chats", {
+    method: "POST",
+    body: JSON.stringify({ session_id: "runtime" }),
+    headers: { "X-Agent-Id": "A" },
+    signal,
+  });
+  await chatApi.createChat({ session_id: "default" });
+  expect(request).toHaveBeenLastCalledWith("/chats", {
+    method: "POST",
+    body: JSON.stringify({ session_id: "default" }),
+  });
+});
+
+it("forwards the fork check signal and keeps the legacy call shape", async () => {
+  const signal = new AbortController().signal;
+  await chatApi.forkCapability("chat/id", "turn ?", "A", signal);
+  expect(request).toHaveBeenLastCalledWith(
+    "/chats/chat%2Fid/fork-capability?turn_id=turn%20%3F",
+    { headers: { "X-Agent-Id": "A" }, signal },
+  );
+  await chatApi.forkCapability("chat", "turn", "A");
+  expect(request).toHaveBeenLastCalledWith(
+    "/chats/chat/fork-capability?turn_id=turn",
+    { headers: { "X-Agent-Id": "A" } },
+  );
+});
+
 it("resolves a deep link with an explicit alias scope and abort signal", async () => {
   const controller = new AbortController();
   await chatApi.resolveChat("chat/id", {
@@ -110,6 +140,25 @@ describe("chatApi.uploadFile", () => {
     );
   });
 
+  it("binds an upload to an explicit agent and abort signal", async () => {
+    const signal = new AbortController().signal;
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ url: "stored.txt", file_name: "f.txt" }),
+    });
+    await chatApi.uploadFile(new File(["text"], "f.txt"), {
+      agentId: "frozen-agent",
+      signal,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/console/upload",
+      expect.objectContaining({
+        headers: { "X-Agent-Id": "frozen-agent" },
+        signal,
+      }),
+    );
+  });
+
   it("throws error with status code on upload failure", async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: false,
@@ -153,6 +202,15 @@ describe("chatApi.listChats", () => {
   it("builds query string with user_id", async () => {
     await chatApi.listChats({ user_id: "u1" });
     expect(request).toHaveBeenCalledWith("/chats?user_id=u1");
+  });
+
+  it("forwards cancellation for chat resolution without serializing the signal", async () => {
+    const { signal } = new AbortController();
+    await chatApi.listChats({ agentId: "A", signal });
+    expect(request).toHaveBeenCalledWith("/chats", {
+      headers: { "X-Agent-Id": "A" },
+      signal,
+    });
   });
 
   it("can list chats for a specific agent without changing the active agent", async () => {
@@ -278,6 +336,7 @@ describe("chatApi CRUD", () => {
     const controller = new AbortController();
 
     await chatApi.getChatUserMessages("chat/1", {
+      agentId: "agent-A",
       before: "cursor",
       limit: 500,
       signal: controller.signal,
@@ -286,7 +345,10 @@ describe("chatApi CRUD", () => {
 
     expect(request).toHaveBeenCalledWith(
       "/chats/chat%2F1/user-messages?before=cursor&limit=500&include_app_owned=false",
-      expect.objectContaining({ signal: controller.signal }),
+      expect.objectContaining({
+        signal: controller.signal,
+        headers: { "X-Agent-Id": "agent-A" },
+      }),
     );
   });
 

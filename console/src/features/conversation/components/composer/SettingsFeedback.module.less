@@ -1,0 +1,69 @@
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--app-font-secondary);
+  line-height: 1.5;
+  color: var(--app-error-text);
+  overflow-wrap: anywhere;
+  > svg {
+    flex: none;
+    align-self: flex-start;
+    margin-top: 8px;
+  }
+  > details,
+  > span {
+    min-width: 0;
+  }
+  > details[open] {
+    flex: 1;
+  }
+  summary {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    list-style: none;
+    min-height: var(--app-control-sm);
+    width: fit-content;
+    &::-webkit-details-marker {
+      display: none;
+    }
+    > svg {
+      flex-shrink: 0;
+    }
+  }
+  details[open] summary svg {
+    transform: rotate(90deg);
+  }
+  details > div {
+    padding-bottom: 6px;
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-caption);
+    white-space: pre-wrap;
+  }
+  button {
+    min-height: var(--app-control-sm);
+    max-width: 50%;
+    border: 0;
+    background: none;
+    padding: 4px;
+    color: var(--app-text);
+    border-radius: var(--app-radius);
+    cursor: pointer;
+    font: inherit;
+    &:hover {
+      background: var(--app-surface-subtle);
+    }
+    &:disabled {
+      color: var(--app-text-tertiary);
+      cursor: default;
+    }
+  }
+  :is(button, summary):focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
+}

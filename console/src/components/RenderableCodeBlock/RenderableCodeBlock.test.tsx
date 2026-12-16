@@ -34,6 +34,31 @@ describe("RenderableCodeBlock", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["js", "latex"])(
+    "preserves default controls and permits replacing only copy in %s",
+    (lang) => {
+      const view = render(
+        <RenderableCodeBlock block lang={lang}>
+          x
+        </RenderableCodeBlock>,
+      );
+      expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
+      const download = screen.getByRole("button", { name: "Download" });
+      view.rerender(
+        <RenderableCodeBlock
+          block
+          lang={lang}
+          copyButton={<button>Custom copy</button>}
+        >
+          x
+        </RenderableCodeBlock>,
+      );
+      expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Custom copy" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Download" })).toBe(download);
+    },
+  );
+
   it("renders LaTeX preview by default and exposes the raw source", () => {
     const source = String.raw`\int_0^1 x^2 dx`;
     const { container } = render(

@@ -31,6 +31,7 @@ const EMPTY_QUEUE: QueueItem[] = [];
 
 interface ChatSenderTabsPanelProps {
   bgSessionId: string;
+  onCancelTask?: typeof cancelBackgroundTask;
   /** Frontend chat/session id used by the message-queue store. */
   queueSessionId: string;
   onRemove: (id: string) => void;
@@ -45,6 +46,7 @@ interface ChatSenderTabsPanelProps {
 
 export default function ChatSenderTabsPanel({
   bgSessionId,
+  onCancelTask = cancelBackgroundTask,
   queueSessionId,
   onRemove,
   onEdit,
@@ -112,18 +114,27 @@ export default function ChatSenderTabsPanel({
     if (runningTasks.length === 0 || batchBusy) return;
     setBatchBusy(true);
     try {
-      await Promise.allSettled(
+      const results = await Promise.allSettled(
         runningTasks.map((task) =>
-          cancelBackgroundTask(task.sessionId, task.toolCallId),
+          onCancelTask(task.sessionId, task.toolCallId),
         ),
       );
+      if (results.some((result) => result.status === "rejected")) {
+        message.error(
+          t(
+            "tool.control.bgQueue.cancelSomeFailed",
+            "Some cancellation requests failed; check task status",
+          ),
+        );
+        return;
+      }
       message.info(
         t("tool.control.bgQueue.cancelAllDone", "Cancelled all running tasks"),
       );
     } finally {
       setBatchBusy(false);
     }
-  }, [runningTasks, batchBusy, t]);
+  }, [runningTasks, batchBusy, t, onCancelTask]);
 
   const handleClearFinished = useCallback(() => {
     if (finishedTasks.length === 0 || batchBusy) return;
@@ -443,6 +454,7 @@ export default function ChatSenderTabsPanel({
       <div style={{ padding: "8px 12px" }}>
         {activeTab === "bg" && hasBg && (
           <BackgroundTaskPanel
+            onCancelTask={onCancelTask}
             sessionId={bgSessionId}
             embedded
             showFinished={showFinished}

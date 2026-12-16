@@ -140,6 +140,10 @@ function startPolling(sessionId: string, toolCallId: string): AbortFn {
     };
     try {
       const info = await toolCallsApi.getInfo(sessionId, toolCallId);
+      if (stopped) return;
+      useBackgroundTasksStore
+        .getState()
+        .updateTask(toolCallId, { observationFailed: false });
       if (info.status === "running" || info.status === "offloaded") {
         return;
       }
@@ -151,6 +155,10 @@ function startPolling(sessionId: string, toolCallId: string): AbortFn {
       // absence through the session list before treating it as completed.
       try {
         const { items } = await toolCallsApi.list(sessionId);
+        if (stopped) return;
+        useBackgroundTasksStore
+          .getState()
+          .updateTask(toolCallId, { observationFailed: false });
         const stillActive = items.some(
           (item) => item.tool_call_id === toolCallId,
         );
@@ -159,6 +167,10 @@ function startPolling(sessionId: string, toolCallId: string): AbortFn {
         }
       } catch {
         // Keep polling while the backend is temporarily unavailable.
+        if (!stopped)
+          useBackgroundTasksStore
+            .getState()
+            .updateTask(toolCallId, { observationFailed: true });
       }
     } finally {
       inFlight = false;

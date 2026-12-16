@@ -41,12 +41,19 @@ export const chatApi = {
   },
 
   /** Upload a file for chat attachment. Returns URL path for content. */
-  uploadFile: async (file: File): Promise<ChatUploadResponse> => {
+  uploadFile: async (
+    file: File,
+    options?: { agentId: string; signal?: AbortSignal },
+  ): Promise<ChatUploadResponse> => {
     const formData = new FormData();
     formData.append("file", file);
     const response = await fetch(getApiUrl("/console/upload"), {
       method: "POST",
-      headers: buildAuthHeaders(),
+      headers: {
+        ...buildAuthHeaders(),
+        ...(options ? { "X-Agent-Id": options.agentId } : {}),
+      },
+      ...(options?.signal ? { signal: options.signal } : {}),
       body: formData,
     });
     if (!response.ok) {
@@ -80,6 +87,7 @@ export const chatApi = {
     channel?: string;
     archived?: boolean;
     include_app_owned?: boolean;
+    signal?: AbortSignal;
     agentId?: string;
   }) => {
     const searchParams = new URLSearchParams();
@@ -94,25 +102,43 @@ export const chatApi = {
       );
     const query = searchParams.toString();
     const path = `/chats${query ? `?${query}` : ""}`;
-    return params?.agentId
+    return params?.agentId || params?.signal
       ? request<ChatSpec[]>(path, {
-          headers: { "X-Agent-Id": params.agentId },
+          ...(params.agentId
+            ? { headers: { "X-Agent-Id": params.agentId } }
+            : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
         })
       : request<ChatSpec[]>(path);
   },
 
-  createChat: (chat: Partial<ChatSpec>) =>
+  createChat: (
+    chat: Partial<ChatSpec>,
+    options?: { agentId?: string; signal?: AbortSignal },
+  ) =>
     request<ChatSpec>("/chats", {
       method: "POST",
       body: JSON.stringify(chat),
+      ...(options?.agentId
+        ? { headers: { "X-Agent-Id": options.agentId } }
+        : {}),
+      ...(options?.signal ? { signal: options.signal } : {}),
     }),
 
-  forkCapability: (chatId: string, turnId: string, agentId?: string) =>
+  forkCapability: (
+    chatId: string,
+    turnId: string,
+    agentId?: string,
+    signal?: AbortSignal,
+  ) =>
     request<{ can_fork: boolean; reason: string | null }>(
       `/chats/${encodeURIComponent(
         chatId,
       )}/fork-capability?turn_id=${encodeURIComponent(turnId)}`,
-      { headers: agentId ? { "X-Agent-Id": agentId } : undefined },
+      {
+        headers: agentId ? { "X-Agent-Id": agentId } : undefined,
+        ...(signal ? { signal } : {}),
+      },
     ),
 
   forkChat: (chatId: string, turnId: string, agentId?: string) =>
@@ -220,6 +246,7 @@ export const chatApi = {
   getChatUserMessages: (
     chatId: string,
     options?: {
+      agentId?: string;
       before?: string;
       limit?: number;
       signal?: AbortSignal;
@@ -242,7 +269,12 @@ export const chatApi = {
       `/chats/${encodeURIComponent(chatId)}/user-messages${
         query ? `?${query}` : ""
       }`,
-      { signal: options?.signal },
+      {
+        signal: options?.signal,
+        headers: options?.agentId
+          ? { "X-Agent-Id": options.agentId }
+          : undefined,
+      },
     );
   },
 

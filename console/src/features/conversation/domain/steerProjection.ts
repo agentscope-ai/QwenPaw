@@ -1,0 +1,89 @@
+import type { SteerReceipt } from "../../../pages/Chat/steerTimeline";
+import type { Message } from "../../../api/types/chat";
+import {
+  historyClientMessageId,
+  readHistoryRecords,
+  type ConversationRef,
+  type HistoryRecord,
+} from "./history";
+import {
+  getTranscriptTurnId,
+  isCompleteHistoryMessage,
+} from "./historyFragments";
+
+export function matchesSteerMessage(
+  record: HistoryRecord,
+  receipt: SteerReceipt,
+): boolean {
+  const turn = getTranscriptTurnId(record.message);
+  return (
+    record.message.role === "user" &&
+    (!turn || turn === receipt.turn_id) &&
+    Boolean(
+      (receipt.user_message_id &&
+        record.message.id === receipt.user_message_id) ||
+        historyClientMessageId(record.message) === receipt.client_message_id,
+    )
+  );
+}
+const ordinal = (message: Message) => {
+  const position = (message.metadata as Record<string, unknown> | undefined)
+    ?.qwenpaw_transcript_position as { ordinal?: unknown } | undefined;
+  return typeof position?.ordinal === "number" &&
+    Number.isFinite(position.ordinal)
+    ? position.ordinal
+    : undefined;
+};
+
+/** Receipt-provided canonical messages fill live/history gaps using identity and transcript order. */
+export function projectSteerRecords(
+  scope: ConversationRef,
+  records: readonly HistoryRecord[],
+  receipts: readonly SteerReceipt[],
+): HistoryRecord[] {
+  const result = [...records];
+  for (const receipt of receipts) {
+    if (
+      receipt.status !== "applied" ||
+      receipt.message?.role !== "user" ||
+      !Array.isArray(receipt.message.content)
+    )
+      continue;
+    const recovered = readHistoryRecords(
+      scope,
+      [{ ...receipt.message, role: "user", content: receipt.message.content }],
+      "steer-receipt",
+    )[0];
+    const sameScope = (record: HistoryRecord) =>
+      record.scope.agentId === scope.agentId &&
+      record.scope.chatId === scope.chatId;
+    const matches = result.flatMap((record, index) =>
+      sameScope(record) && matchesSteerMessage(record, receipt) ? [index] : [],
+    );
+    if (matches.length > 1) continue;
+    if (matches.length === 1) {
+      const index = matches[0];
+      if (!isCompleteHistoryMessage(result[index].message))
+        result[index] = { ...recovered, key: result[index].key };
+      continue;
+    }
+    const turn = getTranscriptTurnId(recovered.message);
+    const position = ordinal(recovered.message);
+    const inTurn = result.flatMap((record, index) =>
+      sameScope(record) && turn && getTranscriptTurnId(record.message) === turn
+        ? [index]
+        : [],
+    );
+    const after =
+      position === undefined
+        ? undefined
+        : inTurn.find((index) => {
+            const value = ordinal(result[index].message);
+            return value !== undefined && value > position;
+          });
+    const index =
+      after ?? (inTurn.length ? inTurn[inTurn.length - 1] + 1 : result.length);
+    result.splice(index, 0, recovered);
+  }
+  return result;
+}

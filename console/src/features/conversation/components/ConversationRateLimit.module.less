@@ -1,0 +1,70 @@
+.notice {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  align-items: flex-start;
+  gap: var(--app-space-2);
+  padding: 6px 6px 6px 12px;
+  border-radius: var(--app-radius);
+  background: var(--app-warning-bg);
+  font-size: var(--app-font-secondary);
+  color: var(--app-text);
+}
+.notice .close {
+  flex: none;
+  color: var(--app-text);
+  &:disabled {
+    color: var(--app-text-secondary);
+  }
+}
+.body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: clamp(72px, 22dvh, 156px);
+  overflow: auto;
+  padding: 2px;
+}
+.message {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  overflow-wrap: anywhere;
+  svg {
+    flex: none;
+    color: var(--app-warning-text);
+  }
+}
+.notice .model {
+  max-width: min(100%, 22em);
+  height: 28px;
+  font-size: inherit;
+  background: var(--app-surface);
+  color: var(--app-text);
+  border-color: var(--app-border);
+  box-shadow: none;
+  &:disabled {
+    color: var(--app-text-secondary);
+  }
+  span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+.error {
+  color: var(--app-error-text);
+  overflow-wrap: anywhere;
+}
+.success {
+  margin: 0;
+  color: var(--app-success-text);
+  font-size: var(--app-font-secondary);
+  overflow-wrap: anywhere;
+  max-height: 20dvh;
+  overflow: auto;
+}

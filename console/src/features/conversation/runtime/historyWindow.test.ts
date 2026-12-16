@@ -1,0 +1,705 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ChatMessagePage, Message } from "../../../api/types/chat";
+import { createHistoryWindow } from "./historyWindow";
+import { isCompleteHistoryMessage } from "../domain/historyFragments";
+import { readHistoryRecords, mergeHistoryRecords } from "../domain/history";
+
+const scope = { agentId: "agent", chatId: "chat" };
+const page = (messages: Message[], next?: string): ChatMessagePage => ({
+  messages,
+  has_more: Boolean(next),
+  next_before: next,
+  snapshot: "opaque",
+});
+const message = (id: string, text = id): Message => ({
+  id,
+  role: "assistant",
+  content: [{ type: "text", text }],
+});
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("independent history window", () => {
+  it("cancels a navigation back to latest without replacing the old reading window", async () => {
+    const late = deferred<ChatMessagePage>();
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(
+        page([{ id: "old", role: "user", content: "old" }]),
+      )
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(page([message("latest")]));
+    const window = createHistoryWindow(scope, { readPage });
+    await window.seek({
+      message_id: "old",
+      anchor: "old-anchor",
+      preview: "",
+      created_at: "",
+    });
+    const previous = window.getSnapshot().records;
+    const pending = window.returnToLatest();
+    expect(window.isNavigating()).toBe(true);
+    window.cancelNavigation();
+    late.resolve(page([message("late")]));
+    expect(await pending).toBe(false);
+    expect(readPage.mock.calls[1][1].aborted).toBe(true);
+    expect(window.getSnapshot().records).toBe(previous);
+    expect(window.getSnapshot().hasNewer).toBe(true);
+    expect(await window.returnToLatest()).toBe(true);
+    expect(window.getSnapshot().hasNewer).toBe(false);
+    expect(window.getSnapshot().records[0].message.id).toBe("latest");
+    window.dispose();
+  });
+
+  it("seeks by server identity through bounded fragments until the user prefix is readable", async () => {
+    const readPage = vi.fn(async (_scope, _signal, before?: string) => {
+      const offset = Number(before);
+      return page(
+        [
+          {
+            id: "target",
+            role: "user",
+            content: [{ type: "text", text: String(offset) }],
+            metadata: {
+              qwenpaw_history_fragment: {
+                content_start: 0,
+                content_end: 1,
+                content_total: 1,
+                text_content_index: 0,
+                text_start: offset,
+                text_end: offset + 1,
+                text_total: 5,
+              },
+            },
+          },
+        ],
+        offset > 0 ? String(offset - 1) : undefined,
+      );
+    });
+    const window = createHistoryWindow(scope, { readPage });
+    const key = await window.seek({
+      message_id: "target",
+      anchor: "4",
+      preview: "not used",
+      created_at: "",
+    });
+    expect(key).toBe(window.getSnapshot().records[0].key);
+    expect(readPage.mock.calls.map((call) => call[2])).toEqual([
+      "4",
+      "3",
+      "2",
+      "1",
+      "0",
+    ]);
+    expect(window.getSnapshot().records[0].message.content).toEqual([
+      { type: "text", text: "012" },
+    ]);
+    expect(window.getSnapshot().hasNewer).toBe(true);
+    window.dispose();
+  });
+
+  it("cancels old navigation, keeps the readable window and ignores late pages", async () => {
+    const late = deferred<ChatMessagePage>();
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(page([message("readable")]))
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(
+        page([{ id: "new", role: "user", content: "new" }]),
+      );
+    const window = createHistoryWindow(scope, { readPage });
+    await window.refresh();
+    const old = window.seek({
+      message_id: "old",
+      anchor: "old-anchor",
+      preview: "same",
+      created_at: "",
+    });
+    window.cancelNavigation();
+    expect(window.getSnapshot().phase).toBe("ready");
+    expect(window.getSnapshot().records[0].message.id).toBe("readable");
+    expect(readPage.mock.calls[1][1].aborted).toBe(true);
+    const key = await window.seek({
+      message_id: "new",
+      anchor: "new-anchor",
+      preview: "same",
+      created_at: "",
+    });
+    late.resolve(page([{ id: "old", role: "user", content: "same" }]));
+    expect(await old).toBeUndefined();
+    expect(window.getSnapshot().records[0].key).toBe(key);
+    expect(window.getSnapshot().canLoadNewer).toBe(false);
+    expect(window.getSnapshot().hasNewer).toBe(true);
+    window.dispose();
+  });
+
+  it("does not loop a repeated seek cursor or select identical text with a different identity", async () => {
+    const readPage = vi
+      .fn()
+      .mockResolvedValue(
+        page([{ id: "wrong", role: "user", content: "same" }], "cursor"),
+      );
+    const window = createHistoryWindow(scope, { readPage });
+    expect(
+      await window.seek({
+        message_id: "target",
+        anchor: "cursor",
+        preview: "same",
+        created_at: "",
+      }),
+    ).toBeUndefined();
+    expect(readPage).toHaveBeenCalledTimes(1);
+    window.dispose();
+  });
+
+  it("bounds message bodies while re-reading newer pages through confirmed cursors", async () => {
+    const readPage = vi.fn(async (_scope, _signal, before?: string) => {
+      const index = Number(before ?? 0);
+      return {
+        ...page(
+          [message(String(index))],
+          index < 8 ? String(index + 1) : undefined,
+        ),
+        turn_fork_capabilities: { [String(index)]: index % 2 === 0 },
+      };
+    });
+    const window = createHistoryWindow(scope, { readPage });
+    await window.refresh();
+    for (let i = 1; i <= 8; i++) {
+      await window.loadOlder();
+      expect(window.getSnapshot().records.length).toBeLessThanOrEqual(3);
+    }
+    expect(window.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "8",
+      "7",
+      "6",
+    ]);
+    expect(window.getSnapshot().forkCapabilities).toEqual({
+      "6": true,
+      "7": false,
+      "8": true,
+    });
+    expect(window.getSnapshot().hasNewer).toBe(true);
+    for (let i = 0; i < 6; i++) await window.loadNewer();
+    expect(readPage.mock.calls.slice(9).map((call) => call[2])).toEqual([
+      "5",
+      "4",
+      "3",
+      "2",
+      "1",
+      undefined,
+    ]);
+    expect(window.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "2",
+      "1",
+      "0",
+    ]);
+    expect(window.getSnapshot().forkCapabilities).toEqual({
+      "0": true,
+      "1": false,
+      "2": true,
+    });
+    expect(window.getSnapshot().hasNewer).toBe(false);
+    await window.loadOlder();
+    expect(readPage.mock.calls[readPage.mock.calls.length - 1][2]).toBe("3");
+    readPage.mockResolvedValueOnce({
+      ...page([message("0")]),
+      turn_fork_capabilities: { "0": false },
+    });
+    await window.refresh();
+    expect(window.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "0",
+    ]);
+    expect(window.getSnapshot().forkCapabilities).toEqual({ "0": false });
+    expect(window.getSnapshot().hasNewer).toBe(false);
+  });
+
+  it("keeps the window and newer cursor on a rejected snapshot, allowing latest refresh to supersede a late navigation", async () => {
+    const readPage = vi.fn(async (_scope, _signal, before?: string) =>
+      page([message(before ?? "latest")], String(Number(before ?? 0) + 1)),
+    );
+    const window = createHistoryWindow(scope, { readPage });
+    await window.refresh();
+    for (let i = 0; i < 3; i++) await window.loadOlder();
+    const previous = window.getSnapshot().records;
+    readPage.mockResolvedValueOnce({
+      ...page([message("changed")]),
+      snapshot: "changed",
+    });
+    await window.loadNewer();
+    expect(window.getSnapshot().phase).toBe("error");
+    expect(window.getSnapshot().records).toBe(previous);
+    expect(window.getSnapshot().hasNewer).toBe(true);
+    const late = deferred<ChatMessagePage>();
+    readPage.mockReturnValueOnce(late.promise);
+    const loading = window.loadNewer();
+    const signal = readPage.mock.calls[
+      readPage.mock.calls.length - 1
+    ][1] as AbortSignal;
+    await window.refresh();
+    late.resolve(page([message("stale")]));
+    await loading;
+    expect(signal.aborted).toBe(true);
+    expect(window.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "latest",
+    ]);
+    expect(window.getSnapshot().hasNewer).toBe(false);
+  });
+
+  it("captures the scope and ignores a previous refresh arriving late", async () => {
+    const first = deferred<ChatMessagePage>();
+    const readPage = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(page([message("new")]));
+    const mutable = { ...scope };
+    const window = createHistoryWindow(mutable, { readPage });
+    mutable.chatId = "elsewhere";
+    const stale = window.refresh();
+    const signal = readPage.mock.calls[0][1] as AbortSignal;
+    await window.refresh();
+    first.resolve(page([message("old")]));
+    await stale;
+    expect(signal.aborted).toBe(true);
+    expect(readPage.mock.calls[0][0]).toEqual(scope);
+    expect(window.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "new",
+    ]);
+  });
+
+  it("preserves the loaded window on a failed older-page request and retries its cursor", async () => {
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(page([message("new")], "cursor"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(page([message("old")]));
+    const window = createHistoryWindow(scope, { readPage });
+    await window.refresh();
+    await window.loadOlder();
+    expect(window.getSnapshot().phase).toBe("error");
+    expect(window.getSnapshot().records).toHaveLength(1);
+    await window.loadOlder();
+    expect(readPage.mock.calls.slice(1).map((call) => call[2])).toEqual([
+      "cursor",
+      "cursor",
+    ]);
+    expect(window.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "old",
+      "new",
+    ]);
+  });
+
+  it("keeps history readable through a pending and failed refresh, then replaces stale pages on retry", async () => {
+    const pending = deferred<ChatMessagePage>();
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(page([message("new")], "cursor"))
+      .mockResolvedValueOnce(page([message("old")]))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page([message("latest")]));
+    const window = createHistoryWindow(scope, { readPage });
+    await window.refresh();
+    await window.loadOlder();
+    const readable = window.getSnapshot();
+    expect(readable.records.map((record) => record.message.id)).toEqual([
+      "old",
+      "new",
+    ]);
+    const refreshing = window.refresh();
+    expect(window.getSnapshot().phase).toBe("loading");
+    expect(window.getSnapshot().records).toBe(readable.records);
+    const offline = new Error("offline");
+    pending.reject(offline);
+    await refreshing;
+    expect(window.getSnapshot().phase).toBe("error");
+    expect(window.getSnapshot().error).toBe(offline);
+    expect(window.getSnapshot().records).toBe(readable.records);
+    expect(window.getSnapshot().page).toBe(readable.page);
+    await window.refresh();
+    expect(window.getSnapshot().phase).toBe("ready");
+    expect(window.getSnapshot().error).toBeUndefined();
+    expect(readPage.mock.calls.slice(2).map((call) => call[2])).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(window.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "latest",
+    ]);
+  });
+
+  it("refuses to join pages from different snapshots", async () => {
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(page([message("new")], "cursor"))
+      .mockResolvedValueOnce({
+        ...page([message("old")]),
+        snapshot: "different",
+      });
+    const window = createHistoryWindow(scope, { readPage });
+    await window.refresh();
+    await window.loadOlder();
+    expect(window.getSnapshot().phase).toBe("error");
+    expect(
+      window.getSnapshot().records.map((record) => record.message.id),
+    ).toEqual(["new"]);
+    expect(window.getSnapshot().page?.next_before).toBe("cursor");
+  });
+
+  it("aborts on disposal and never publishes a late response", async () => {
+    const result = deferred<ChatMessagePage>();
+    const readPage = vi.fn(() => result.promise);
+    const window = createHistoryWindow(scope, { readPage });
+    const listener = vi.fn();
+    window.subscribe(listener);
+    const loading = window.refresh();
+    window.dispose();
+    listener.mockClear();
+    result.resolve(page([message("late")]));
+    await loading;
+    expect(listener).not.toHaveBeenCalled();
+    expect(window.getSnapshot().records).toEqual([]);
+  });
+});
+
+describe("history identity and fragments", () => {
+  it("rebuilds fragments from retained pages instead of keeping evicted text in a merged record", async () => {
+    const readPage = vi.fn(async (_scope, _signal, before?: string) => {
+      const index = Number(before ?? 3);
+      return page(
+        [
+          {
+            ...message("fragment", String(index)),
+            metadata: {
+              qwenpaw_history_fragment: {
+                content_start: 0,
+                content_end: 1,
+                content_total: 1,
+                text_content_index: 0,
+                text_start: index,
+                text_end: index + 1,
+                text_total: 4,
+              },
+            },
+          },
+        ],
+        index > 0 ? String(index - 1) : undefined,
+      );
+    });
+    const window = createHistoryWindow(scope, { readPage });
+    await window.refresh();
+    for (let i = 0; i < 3; i++) await window.loadOlder();
+    expect(window.getSnapshot().records).toHaveLength(1);
+    expect(window.getSnapshot().records[0].message.content).toEqual([
+      { type: "text", text: "012" },
+    ]);
+    await window.loadNewer();
+    expect(window.getSnapshot().records[0].message.content).toEqual([
+      { type: "text", text: "123" },
+    ]);
+  });
+
+  it("never conflates equal text or identities in different chat scopes", () => {
+    const raw = { role: "assistant", content: "same" };
+    const a = readHistoryRecords(scope, [raw], "one");
+    const b = readHistoryRecords(scope, [raw], "two");
+    expect(mergeHistoryRecords(a, b)).toEqual([...a, ...b]);
+    const unique = readHistoryRecords(
+      scope,
+      [message("first"), message("second")],
+      "unique",
+    );
+    const before = structuredClone([...a, ...unique, ...b]);
+    expect(mergeHistoryRecords([...a, unique[0]], [unique[1], ...b])).toEqual(
+      before,
+    );
+    expect([...a, ...unique, ...b]).toEqual(before);
+    const other = readHistoryRecords(
+      { ...scope, chatId: "other" },
+      [message("id")],
+      "one",
+    );
+    expect(other[0].key).not.toBe(
+      readHistoryRecords(scope, [message("id")], "one")[0].key,
+    );
+    expect(
+      mergeHistoryRecords(
+        other,
+        readHistoryRecords(scope, [message("id")], "one"),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("reassembles adjacent slices without mutating server envelopes", () => {
+    const fragment = (start: number, end: number, text: string): Message => ({
+      ...message("fragment", text),
+      metadata: {
+        qwenpaw_history_fragment: {
+          content_start: 0,
+          content_end: 1,
+          content_total: 1,
+          text_content_index: 0,
+          text_start: start,
+          text_end: end,
+          text_total: 11,
+        },
+      },
+    });
+    const older = fragment(0, 6, "hello ");
+    const newer = fragment(6, 11, "world");
+    const result = mergeHistoryRecords(
+      readHistoryRecords(scope, [older], "one"),
+      readHistoryRecords(scope, [newer], "two"),
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0].message.content).toEqual([
+      { type: "text", text: "hello world" },
+    ]);
+    expect(result[0].key).toBe(
+      readHistoryRecords(scope, [newer], "two")[0].key,
+    );
+    expect(older.content).toEqual([{ type: "text", text: "hello " }]);
+  });
+
+  it("retains separated pieces until the missing middle arrives", () => {
+    const fragment = (start: number): Message => ({
+      ...message("fragment", String(start)),
+      metadata: {
+        qwenpaw_history_fragment: {
+          content_start: start,
+          content_end: start + 1,
+          content_total: 3,
+        },
+      },
+    });
+    const pieces = readHistoryRecords(scope, [fragment(0), fragment(2)], "one");
+    const result = mergeHistoryRecords(
+      pieces,
+      readHistoryRecords(scope, [fragment(1)], "two"),
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0].message.content).toEqual(
+      [0, 1, 2].map((i) => ({ type: "text", text: String(i) })),
+    );
+  });
+
+  it.each(["text", "serialized"])(
+    "keeps a partial %s block separate from its adjacent block until its prefix arrives",
+    (kind) => {
+      const serialized = JSON.stringify({ type: "text", text: "hello world" });
+      const total = kind === "text" ? 11 : serialized.length;
+      const part = (start: number, end: number, text: string): Message => ({
+        ...message("fragment", text),
+        ...(kind === "serialized" ? { content: [] } : {}),
+        metadata: {
+          qwenpaw_history_fragment: {
+            content_start: 0,
+            content_end: 1,
+            content_total: 2,
+            ...(kind === "text"
+              ? {
+                  text_content_index: 0,
+                  text_start: start,
+                  text_end: end,
+                  text_total: total,
+                }
+              : {
+                  serialized_start: start,
+                  serialized_end: end,
+                  serialized_total: total,
+                  serialized_fragment: serialized.slice(start, end),
+                }),
+          },
+        },
+      });
+      const last = {
+        ...message("fragment", "next block"),
+        metadata: {
+          qwenpaw_history_fragment: {
+            content_start: 1,
+            content_end: 2,
+            content_total: 2,
+          },
+        },
+      };
+      const incomplete = mergeHistoryRecords(
+        readHistoryRecords(scope, [part(6, total, "world")], "older"),
+        readHistoryRecords(scope, [last], "latest"),
+      );
+      expect(incomplete).toHaveLength(2);
+      expect(
+        incomplete.some((item) => isCompleteHistoryMessage(item.message)),
+      ).toBe(false);
+      const complete = mergeHistoryRecords(
+        readHistoryRecords(scope, [part(0, 6, "hello ")], "prefix"),
+        incomplete,
+      );
+      expect(complete).toHaveLength(1);
+      expect(isCompleteHistoryMessage(complete[0].message)).toBe(true);
+      expect(complete[0].message.content).toEqual([
+        { type: "text", text: "hello world" },
+        { type: "text", text: "next block" },
+      ]);
+    },
+  );
+
+  it("does not duplicate a slice already covered by a complete fragment", () => {
+    const complete = {
+      ...message("id"),
+      content: [{ type: "text", text: "whole" }],
+      metadata: {
+        qwenpaw_history_fragment: {
+          content_start: 0,
+          content_end: 1,
+          content_total: 1,
+        },
+      },
+    };
+    const part = {
+      ...complete,
+      content: [{ type: "text", text: "ole" }],
+      metadata: {
+        qwenpaw_history_fragment: {
+          content_start: 0,
+          content_end: 1,
+          content_total: 1,
+          text_content_index: 0,
+          text_start: 2,
+          text_end: 5,
+          text_total: 5,
+        },
+      },
+    };
+    const result = mergeHistoryRecords(
+      readHistoryRecords(scope, [complete], "one"),
+      readHistoryRecords(scope, [part], "two"),
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0].message.content).toEqual(complete.content);
+    const replay = mergeHistoryRecords(
+      result,
+      readHistoryRecords(scope, [complete], "three"),
+    );
+    expect(replay).toHaveLength(1);
+    expect(replay[0].message.content).toEqual(complete.content);
+  });
+});
+
+it("continues past a different server message with the same receipt when seeking an anchor", async () => {
+  const user = (id: string) => ({
+    id,
+    role: "user",
+    content: "same",
+    metadata: { qwenpaw_client_message_id: "shared" },
+  });
+  const readPage = vi
+    .fn()
+    .mockResolvedValueOnce(page([user("other")], "older"))
+    .mockResolvedValueOnce(page([user("target")]));
+  const window = createHistoryWindow(scope, { readPage });
+  const key = await window.seek({
+    message_id: "target",
+    client_message_id: "shared",
+    anchor: "start",
+    preview: "same",
+    created_at: "",
+  });
+  expect(readPage).toHaveBeenCalledTimes(2);
+  expect(key).toBe(
+    window.getSnapshot().records.find((r) => r.message.id === "target")?.key,
+  );
+  window.dispose();
+});
+
+it.each([
+  ["lost snapshot", { snapshot: null }],
+  ["legacy fallback", { migration_pending: true }],
+  ["missing cursor", { has_more: true, next_before: null }],
+  ["same cursor", { has_more: true, next_before: "5" }],
+  ["retained cursor", { has_more: true, next_before: "2" }],
+  ["evicted cursor", { has_more: true, next_before: "1" }],
+] as const)(
+  "keeps the current pages and retries the same request on an invalid older page (%s)",
+  async (_reason, patch) => {
+    const readPage = vi.fn(
+      async (_scope: unknown, _signal: AbortSignal, before?: string) =>
+        page([message(before ?? "0")], String(Number(before ?? 0) + 1)),
+    );
+    const reader = createHistoryWindow(scope, { readPage });
+    await reader.refresh();
+    for (let i = 0; i < 4; i++) await reader.loadOlder();
+    const previous = reader.getSnapshot();
+    readPage.mockResolvedValueOnce({
+      ...page([message("unverified")]),
+      ...patch,
+    });
+    await reader.loadOlder();
+    expect(reader.getSnapshot().phase).toBe("error");
+    expect(reader.getSnapshot().records).toBe(previous.records);
+    expect(reader.getSnapshot().page).toBe(previous.page);
+    await reader.loadOlder();
+    expect(readPage.mock.calls.slice(-2).map((call) => call[2])).toEqual([
+      "5",
+      "5",
+    ]);
+    expect(reader.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "5",
+      "4",
+      "3",
+    ]);
+    await reader.loadNewer();
+    expect(reader.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "4",
+      "3",
+      "2",
+    ]);
+    reader.dispose();
+  },
+);
+
+it("rejects an unverified newer page without consuming its cursor and permits a standalone legacy refresh", async () => {
+  const readPage = vi.fn(
+    async (_scope: unknown, _signal: AbortSignal, before?: string) =>
+      page([message(before ?? "0")], String(Number(before ?? 0) + 1)),
+  );
+  const reader = createHistoryWindow(scope, { readPage });
+  await reader.refresh();
+  for (let i = 0; i < 4; i++) await reader.loadOlder();
+  const previous = reader.getSnapshot();
+  const legacy = {
+    messages: [message("legacy")],
+    has_more: false,
+    migration_pending: true,
+  };
+  readPage.mockResolvedValueOnce(legacy);
+  await reader.loadNewer();
+  expect(reader.getSnapshot().phase).toBe("error");
+  expect(reader.getSnapshot().records).toBe(previous.records);
+  readPage.mockResolvedValueOnce(page([message("gap")], "unrelated"));
+  await reader.loadNewer();
+  expect(reader.getSnapshot().phase).toBe("error");
+  expect(reader.getSnapshot().records).toBe(previous.records);
+  await reader.loadNewer();
+  expect(readPage.mock.calls.slice(-2).map((call) => call[2])).toEqual([
+    "1",
+    "1",
+  ]);
+  expect(reader.getSnapshot().records.map((r) => r.message.id)).toEqual([
+    "3",
+    "2",
+    "1",
+  ]);
+  readPage.mockResolvedValueOnce(legacy);
+  await reader.refresh();
+  expect(reader.getSnapshot().phase).toBe("ready");
+  expect(reader.getSnapshot().records.map((r) => r.message.id)).toEqual([
+    "legacy",
+  ]);
+  reader.dispose();
+});
