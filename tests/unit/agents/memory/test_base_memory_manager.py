@@ -266,6 +266,42 @@ class TestBaseMemoryManagerSubmitAutoMemory:
             "task_4",
         ]
 
+    async def test_cancelled_backend_operation_allows_next_queued_task(
+        self,
+        manager,
+    ):
+        loop = asyncio.get_running_loop()
+        dependency = loop.create_future()
+        entered = asyncio.Event()
+        processed = loop.create_future()
+
+        async def auto_memory(messages, **_kwargs):
+            if messages == ["first"]:
+                entered.set()
+                return await dependency
+            processed.set_result(None)
+            return "saved"
+
+        manager.auto_memory = auto_memory
+        first = manager.submit_auto_memory(["first"])
+        second = manager.submit_auto_memory(["second"])
+        await asyncio.wait_for(entered.wait(), 3)
+        try:
+            dependency.cancel()
+            await asyncio.wait(
+                {processed, manager._auto_memory_worker_task},
+                timeout=3,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            tasks = manager.list_auto_memory_tasks()
+            assert [(task["task_id"], task["status"]) for task in tasks] == [
+                (first, "cancelled"),
+                (second, "completed"),
+            ]
+            assert tasks[1]["result"] == "saved"
+        finally:
+            await manager._shutdown_auto_memory_worker(timeout=0.1)
+
     async def test_shutdown_exits_when_nested_call_swallows_cancellation(
         self,
         manager,
