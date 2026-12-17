@@ -12,6 +12,7 @@ import type {
 import {
   createAssetImport,
   createProject,
+  getAssetContentUrl,
   getAssetImport,
   getTask,
   importTimelineScript,
@@ -56,6 +57,14 @@ export const MODES = [
 ] as const;
 
 export const AUTO_PROJECT_NAME_LENGTH = 20;
+
+// Frontend-only pseudo template: no fixed source, the user uploads the video
+// and materials. The ``ui:`` namespace keeps it visibly out of the backend's
+// ``builtin:`` template registry; it is never sent as a template id.
+export const GENERIC_REPLICA_TEMPLATE_ID = "ui:replica_generic";
+// Stable, non-localized marker: the agent prompt treats its presence as an
+// explicit instruction to start the replica run (no confirmation round).
+export const GENERIC_REPLICA_MARKER = "[REPLICA_TASK]";
 
 export const SCENARIO_OPTIONS: { key: CreatorScenario; labelKey: string }[] = [
   { key: "short_drama", labelKey: "scenario.shortDrama" },
@@ -419,6 +428,14 @@ export function useProjectLaunch(options?: {
     resolution: string;
     aspectRatio: string;
     sourceUrls: string[];
+    projectId?: string;
+    templateId?: string | null;
+    sourceFiles?: {
+      name: string;
+      mediaKind: string;
+      assetId: string;
+      versionId: string;
+    }[];
   };
 }) {
   const { t } = useTranslation();
@@ -442,7 +459,7 @@ export function useProjectLaunch(options?: {
     initialValues?.aspectRatio ?? "16:9",
   );
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
-    null,
+    initialValues?.templateId ?? null,
   );
   // Captions are opt-in: a new project starts without them so the first cut
   // is never surprised by burned-in text the user did not ask for.
@@ -467,6 +484,46 @@ export function useProjectLaunch(options?: {
       url,
     })),
   );
+  // Re-creation carries the original uploaded materials: refetch each source
+  // asset as a local File draft so the composer shows (and re-uploads) them.
+  useEffect(() => {
+    const pid = initialValues?.projectId;
+    const files = initialValues?.sourceFiles;
+    if (!pid || !files?.length) return;
+    let cancelled = false;
+    (async () => {
+      const drafts: AttachmentDraft[] = [];
+      for (const item of files) {
+        try {
+          const resp = await fetch(
+            getAssetContentUrl(pid, item.assetId, item.versionId),
+          );
+          if (!resp.ok) continue;
+          const blob = await resp.blob();
+          if (cancelled) return;
+          drafts.push({
+            kind: "file",
+            id: `att-recreate-${item.versionId}`,
+            file: new File([blob], item.name, {
+              type: blob.type || "application/octet-stream",
+            }),
+            source: "file",
+            scriptKind: "none" as ScriptUploadKind,
+            asScript: false,
+          });
+        } catch {
+          // Unreadable source: skip it, the rest still travel.
+        }
+      }
+      if (!cancelled && drafts.length) {
+        setAttachments((prev) => [...prev, ...drafts]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [urlDraft, setUrlDraft] = useState("");
   const [launching, setLaunching] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -662,6 +719,13 @@ export function useProjectLaunch(options?: {
     try {
       const resolvedProjectName =
         projectName.trim() || projectNameFromDescription(projectDescription);
+      const isGenericReplica =
+        selectedTemplateId === GENERIC_REPLICA_TEMPLATE_ID;
+      const goalText = isGenericReplica
+        ? `${t(
+            "home.genericReplicaGoalPrefix",
+          )}\n${GENERIC_REPLICA_MARKER}\n${projectDescription.trim()}`
+        : projectDescription.trim();
       const projectPayload = {
         // Resolve the stage from the saved permission mode on the server,
         // so a stale client snapshot cannot override the user's choice.
@@ -671,7 +735,9 @@ export function useProjectLaunch(options?: {
         resolution,
         aspectRatio,
         contentType: isVideoEdit ? contentType : null,
-        templateId: selectedTemplateId ?? undefined,
+        templateId: isGenericReplica
+          ? undefined
+          : selectedTemplateId ?? undefined,
         subtitlePolicy,
         subtitleTemplate: subtitleTemplate ?? undefined,
         subtitleStyle: subtitleStyle ?? undefined,
@@ -680,9 +746,7 @@ export function useProjectLaunch(options?: {
         // message atomically.  This avoids an observable IDLE Project between
         // navigation and the follow-up /messages request.
         initialGoal:
-          attachments.length === 0 && !pendingUrl
-            ? projectDescription.trim()
-            : undefined,
+          attachments.length === 0 && !pendingUrl ? goalText : undefined,
       };
       const projectSignature = JSON.stringify(projectPayload);
       const project = await createProject({
@@ -741,7 +805,7 @@ export function useProjectLaunch(options?: {
       sourceRequestIds.current.clear();
       void continueLaunchInBackground({
         project,
-        goal: projectDescription.trim(),
+        goal: goalText,
         scriptAttachment,
         scriptIdempotencyKey,
         folderFiles,
@@ -770,6 +834,7 @@ export function useProjectLaunch(options?: {
     setAspectRatio,
     selectedTemplateId,
     setSelectedTemplateId,
+    isGenericReplica: selectedTemplateId === GENERIC_REPLICA_TEMPLATE_ID,
     subtitlePolicy,
     setSubtitlePolicy,
     subtitleTemplate,

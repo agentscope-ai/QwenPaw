@@ -340,7 +340,7 @@ def register_native(context, spec):
                 finally:
                     await run_async_to_completion(model.client.aclose())
 
-    class Adapter(LocalDecisionProviderMixin, OpenAIProvider):
+    class Adapter(OpenAIProvider):
         _sdk_binding: ClassVar[ProviderBinding] = binding
         connection_check_requires_activation: ClassVar[bool] = (
             spec.connect is not None or spec.check_connection is not None
@@ -357,11 +357,6 @@ def register_native(context, spec):
         @staticmethod
         def _create_chat_model(**kwargs):
             return Model(**kwargs)
-
-        @staticmethod
-        def _create_decision_model(**kwargs):
-            binding.guard()
-            return DecisionModel(**kwargs)
 
         async def check_model_connection(self, model_id, timeout=5):
             try:
@@ -471,11 +466,26 @@ def register_native(context, spec):
                     )
                 return result.success, result.message
 
+    provider_class = Adapter
+    if (
+        context.plugin_id == "local-llamacpp"
+        and spec.id == "qwenpaw-local"
+        and spec.is_local
+    ):
+        # Only the managed llama.cpp runtime implements native SystemOne.
+        class ManagedLocalAdapter(LocalDecisionProviderMixin, Adapter):
+            @staticmethod
+            def _create_decision_model(**kwargs):
+                binding.guard()
+                return DecisionModel(**kwargs)
+
+        provider_class = ManagedLocalAdapter
+
     context._guard()
     registration = context._register_contribution(
         context._api.register_provider,
         spec.id,
-        Adapter,
+        provider_class,
         label=spec.label,
         base_url=spec.base_url,
         require_api_key=spec.require_api_key,

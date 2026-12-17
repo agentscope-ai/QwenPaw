@@ -396,7 +396,7 @@ BM25 擅长“宁德时代”“CATL”“碳酸锂”这类明确名称；向�
 
 ## 参数配置
 
-默认的 `remelight` backend 在 QwenPaw 进程内运行，并复用当前 Agent 的模型完成记忆抽取和整理。你可以在控制台配置，也可以编辑 `agent.json` 中的 `running.reme_light_memory_config`。
+默认的 `remelight` backend 在 QwenPaw 进程内运行，并复用当前 Agent 的模型完成记忆抽取和整理；也可以配置独立的 `memory_model` 让记忆写入使用更轻量的模型。你可以在控制台配置，也可以编辑 `agent.json` 中的 `running.reme_light_memory_config`。
 
 ### 常用配置
 
@@ -495,9 +495,12 @@ API 执行，而不是 `/reme`。
 POST /api/agents/{agentId}/memory/reindex?scope=all
 POST /api/agents/{agentId}/memory/reindex?scope=bm25
 POST /api/agents/{agentId}/memory/reindex?scope=embedding
+POST /api/agents/{agentId}/memory/reindex?scope=tag
 ```
 
-`bm25` 只重建关键词索引，`embedding` 只重建向量索引，默认的 `all` 会先重建 BM25，再重建 Embedding。`embedding` 和 `all` 要求当前 Embedding 配置已经启用，否则返回 HTTP `409`；未配置向量模型时请使用 `bm25`。重建使用已经摄取的 `memory/` 和 `digest/` chunks，不会重新解析或删除源记忆，也不会修改 Wikilink 图谱。运行期间 CPU 和内存占用可能上升，同一个 Agent 同时只能运行一个重建任务。
+`bm25` 只重建关键词索引，`embedding` 只重建向量索引，`tag` 只重建标签索引，默认的 `all` 会重建 BM25、Embedding 和标签索引。`embedding` 和 `all` 要求当前 Embedding 配置已经启用，否则返回 HTTP `409`；未配置向量模型时请使用 `bm25` 或 `tag`。重建使用已经摄取的 `memory/` 和 `digest/` chunks，不会重新解析或删除源记忆，也不会修改 Wikilink 图谱。运行期间 CPU 和内存占用可能上升，同一个 Agent 同时只能运行一个重建任务。
+
+当标签索引不可用时，控制台会说明面板为空的原因，并提供 **重建索引** 按钮；该按钮只重建标签索引，不需要 Embedding 模型。重建成功后标签列表会刷新。
 
 更换 Embedding 后，向量搜索会保持不可用，直到 `embedding` 或 `all` 重建成功；BM25 仍可使用。如果不想继续这次尚未重建的向量空间变更，可以在控制台撤销，或调用：
 

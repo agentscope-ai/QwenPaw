@@ -164,6 +164,14 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
         )
     ):
         kind = "rate_limited"
+    elif "too many input tokens" in message or (
+        # Gateways such as Strata phrase it as "prompt (N tokens) + max
+        # tokens (M) exceeds the context (C); requests are never
+        # truncated".
+        "max tokens" in message
+        and "exceeds the context" in message
+    ):
+        kind = "context_overflow"
     elif status is not None and 400 <= status < 500:
         kind = "bad_request"
     else:

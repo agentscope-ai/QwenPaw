@@ -55,6 +55,7 @@ export function boundHistoryRows(
 
 export interface HistoryWindowSnapshot {
   sessionId: string;
+  liveVisit?: object;
   turnRows: IAgentScopeRuntimeWebUIMessage[][];
   activeMessageId?: string;
   initialScrollAnchor?: MessageScrollAnchor;
@@ -62,6 +63,7 @@ export interface HistoryWindowSnapshot {
   canLoadOlder: boolean;
   canLoadNewer?: boolean;
   newerLoadFailed?: boolean;
+  focusOnMount?: boolean;
   userMessages: HistoryUserMessage[];
   onLoadOlder: (target: HTMLElement) => void;
   onFillOlder: (target: HTMLElement) => void;
@@ -116,6 +118,12 @@ export const historyMessageWindow = {
     if (snapshot?.sessionId === sessionId && snapshot.loading !== loading) {
       publish({ ...snapshot, loading });
     }
+  },
+  consumeFocusOnMount(sessionId: string) {
+    if (snapshot?.sessionId !== sessionId || !snapshot.focusOnMount)
+      return false;
+    publish({ ...snapshot, focusOnMount: false });
+    return true;
   },
   setActiveMessage(sessionId: string, activeMessageId: string | undefined) {
     if (

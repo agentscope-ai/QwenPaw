@@ -832,6 +832,21 @@ class CronManager(ManagerBase):
         if self._scheduler.get_job(job.id) is job:
             self._scheduler.remove_job(job.id)
 
+    def _track_manual_task(self, task: asyncio.Task) -> None:
+        self._manual_tasks.add(task)
+        task.add_done_callback(self._manual_tasks.discard)
+
+    def run_heartbeat_now(self) -> None:
+        """Register before yielding so reload can drain the entire run."""
+        if self._successor is not None:
+            self._successor.run_heartbeat_now()
+            return
+        task = asyncio.create_task(
+            self._heartbeat_callback(),
+            name="heartbeat-manual",
+        )
+        self._track_manual_task(task)
+
     async def run_job(self, job_id: str) -> None:
         """Trigger a job to run in the background (fire-and-forget).
 
@@ -862,8 +877,7 @@ class CronManager(ManagerBase):
             ),
             name=f"cron-run-{job_id}",
         )
-        self._manual_tasks.add(task)
-        task.add_done_callback(self._manual_tasks.discard)
+        self._track_manual_task(task)
         task.add_done_callback(lambda t: self._task_done_cb(t, job))
 
     # ----- callbacks -----

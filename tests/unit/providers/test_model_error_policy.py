@@ -104,6 +104,8 @@ def test_client_rate_limit_messages_allow_retry_and_fallback(
     [
         "Invalid request: quota must be a positive integer",
         "Invalid parameter: rate limit is not supported",
+        "invalid tool schema; requests are never truncated",
+        "payload exceeds the context",
     ],
 )
 def test_unrelated_client_messages_remain_bad_request(message: str) -> None:
@@ -218,6 +220,85 @@ def test_context_overflow_does_not_fallback() -> None:
 
     assert decision.kind == "context_overflow"
     assert decision.fallback_eligible is False
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        (
+            "prompt (83000 tokens) + max tokens (32768) exceeds the "
+            "context (131072); requests are never truncated"
+        ),
+        "too many input tokens",
+    ],
+)
+def test_gateway_context_overflow_is_classified(message: str) -> None:
+    decision = classify_model_error(HttpError(400, message))
+
+    assert asdict(decision) == {
+        "kind": "context_overflow",
+        "status_code": 400,
+        "retryable": False,
+        "fallback_eligible": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_kind", "expected_retryable"),
+    [
+        ("rate_limit_exceeded", "rate_limited", True),
+        ("insufficient_quota", "quota_exceeded", False),
+    ],
+)
+def test_4xx_quota_and_rate_limit_precede_overflow_heuristic(
+    code: str,
+    expected_kind: str,
+    expected_retryable: bool,
+) -> None:
+    request = httpx.Request("POST", "https://example.invalid")
+    response = httpx.Response(400, request=request)
+    error = openai.BadRequestError(
+        "Error code: 400 - too many input tokens",
+        response=response,
+        body={"error": {"code": code, "message": "too many input tokens"}},
+    )
+
+    decision = classify_model_error(error)
+
+    assert asdict(decision) == {
+        "kind": expected_kind,
+        "status_code": 400,
+        "retryable": expected_retryable,
+        "fallback_eligible": True,
+    }
+
+
+def test_content_safety_precedes_4xx_rate_limit_heuristic() -> None:
+    request = httpx.Request("POST", "https://example.invalid")
+    response = httpx.Response(400, request=request)
+    message = (
+        "Content policy violation: rejected prompt mentioning "
+        "too many requests"
+    )
+    error = openai.BadRequestError(
+        f"Error code: 400 - {message}",
+        response=response,
+        body={
+            "error": {
+                "code": "content_policy_violation",
+                "message": message,
+            },
+        },
+    )
+
+    decision = classify_model_error(error)
+
+    assert asdict(decision) == {
+        "kind": "content_safety",
+        "status_code": 400,
+        "retryable": False,
+        "fallback_eligible": False,
+    }
 
 
 def test_response_status_is_rate_limited() -> None:

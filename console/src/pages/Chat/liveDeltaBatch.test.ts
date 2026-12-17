@@ -54,6 +54,8 @@ describe("live delta batching", () => {
   });
 
   it("preserves structural state across message and terminal boundaries", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-03T00:00:00Z"));
     const initial = {
       object: "response",
       id: "r1",

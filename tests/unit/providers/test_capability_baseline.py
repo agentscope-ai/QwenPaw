@@ -341,3 +341,90 @@ def test_registry_reload_replaces_snapshot_atomically(tmp_path: Path) -> None:
     capability = registry.get_expected("provider", "model")
     assert capability is not None
     assert capability.expected_image is True
+
+
+# ---------------------------------------------------------------------------
+# Provider image-size limits
+# ---------------------------------------------------------------------------
+
+
+def test_max_image_side_reads_exact_and_provider_default() -> None:
+    reg = ExpectedCapabilityRegistry()
+    assert reg.get_max_image_side("anthropic", "claude-opus-4-8") == 2576
+    assert reg.get_max_image_side("anthropic", "claude-3-5-sonnet") == 1568
+    assert reg.get_max_image_side("anthropic") == 1568
+    assert reg.get_max_image_side("openai", "gpt-5") == 2048
+    assert reg.get_max_image_side("gemini", "gemini-3-pro") == 3072
+
+
+def test_max_image_side_matches_dated_snapshot_names() -> None:
+    reg = ExpectedCapabilityRegistry()
+    assert (
+        reg.get_max_image_side(
+            "anthropic",
+            "claude-opus-4-7-20251101",
+        )
+        == 2576
+    )
+    # A longer family name is a different model, not a snapshot suffix.
+    assert reg.get_max_image_side("anthropic", "claude-opus-4-70") == 1568
+
+
+def test_max_image_side_unknown_provider_is_none() -> None:
+    reg = ExpectedCapabilityRegistry()
+    assert reg.get_max_image_side("no_such_provider", "model") is None
+    assert reg.get_max_image_side("") is None
+
+
+def test_reload_default_registry_replaces_request_time_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refreshed catalog must be visible to formatter construction.
+
+    ``model_factory`` reads the module-level registry, while the manager
+    reloads its own instance. Reloading only the latter left new formatters
+    on the previous ``max_image_side``.
+    """
+    created = []
+
+    class FakeRegistry:
+        def __init__(self) -> None:
+            created.append(self)
+
+        def get_max_image_side(
+            self,
+            provider_id: str,
+            model_id: str | None = None,
+        ) -> int:
+            _ = provider_id, model_id
+            return 1024 if len(created) == 1 else 2048
+
+    monkeypatch.setattr(
+        capability_baseline,
+        "ExpectedCapabilityRegistry",
+        FakeRegistry,
+    )
+    monkeypatch.setattr(capability_baseline, "_default_registry", None)
+
+    assert capability_baseline.get_provider_max_image_side("openai") == 1024
+    capability_baseline.reload_default_capability_registry()
+    assert capability_baseline.get_provider_max_image_side("openai") == 2048
+
+
+def test_capability_catalog_accepts_older_schema(tmp_path: Path) -> None:
+    packaged = tmp_path / "packaged.json"
+    ota = tmp_path / "ota.json"
+    local = tmp_path / "local.json"
+    _write_capability_catalog(
+        packaged,
+        [
+            {
+                "provider_id": "provider",
+                "model_id": "model",
+                "expected_image": True,
+                "expected_video": False,
+            },
+        ],
+    )
+    reg = ExpectedCapabilityRegistry(packaged, ota, local)
+    assert reg.get_expected("provider", "model") is not None

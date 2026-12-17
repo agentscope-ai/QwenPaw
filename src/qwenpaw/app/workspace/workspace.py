@@ -206,7 +206,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
         self._config = None  # Loaded before start()
         self._config_mtime: float | None = None
         self.cron_start_paused = False
-        self._history_retention_days = 0
         self._started = False
         self._mcp_feature_lock = asyncio.Lock()
         self._start_attempted = False
@@ -593,10 +592,14 @@ class Workspace:  # pylint: disable=too-many-public-methods
         failure = None
         lease = None
         lease_entered = False
+        # Channel-less entries (e.g. ACP) keep an empty identity so legacy
+        # session files stay at the sessions/ root; do not substitute a
+        # default like console/acp, which would rewrite past partitions.
+        request_channel = str(getattr(request, "channel", "") or "")
         identity_key = session_storage_identity(
             request.session_id,
             request.user_id,
-            request.channel,
+            request_channel,
         )
 
         cancelled_errors = (
@@ -680,7 +683,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             await recorder.start()
             if (
                 backend == "qwenpaw"
-                and request.channel == "console"
+                and request_channel == "console"
                 and recorder.ready
             ):
                 control = SteerControl(recorder)
@@ -1161,13 +1164,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     ]
                     await self._service_manager._start_service(descriptor)
 
-    async def start_history_retention(self) -> None:
-        """Apply maintenance only after this workspace owns the agent."""
-        if self.history_store is not None:
-            await self.history_store.start_retention(
-                self._history_retention_days,
-            )
-
     async def start(self):
         """Start workspace and initialize all components."""
         if self._started:
@@ -1201,10 +1197,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
         try:
             # 1. Load agent configuration
             self._config = load_agent_config(self.agent_id)
-            lcc = self._config.running.light_context_config
-            self._history_retention_days = (
-                lcc.scroll_config.history_retention_days
-            )
             logger.debug(
                 "Loaded config for agent: "
                 f"{sanitize_log_value(self.agent_id)}",

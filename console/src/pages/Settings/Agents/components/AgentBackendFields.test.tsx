@@ -143,7 +143,10 @@ describe("AgentBackendFields", () => {
     expect(screen.getByText("agent.backend.nativeTitle")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "agent.backend.installPlugin" }),
-    ).toHaveAttribute("href", "/market?tab=plugins&view=official");
+    ).toHaveAttribute(
+      "href",
+      "/market?tab=plugins&view=official&category=harness",
+    );
     expect(screen.queryByText("Codex")).not.toBeInTheDocument();
     expect(screen.queryByText("Qoder")).not.toBeInTheDocument();
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());

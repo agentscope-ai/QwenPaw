@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Feishu channel helpers (session id, sender display, markdown, table)."""
 
+from collections.abc import Iterator
 from itertools import groupby
 import json
 import re
@@ -251,34 +252,66 @@ def extract_interactive_text(content: Optional[str]) -> Optional[str]:
     return _extract_structured_text(content, blocks_key="elements")
 
 
+def _iter_post_items(content: Optional[str]) -> Iterator[dict[str, Any]]:
+    if not content:
+        return
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(data, dict):
+        return
+    content_blocks = data.get("content")
+    if not isinstance(content_blocks, list):
+        return
+    for block in content_blocks:
+        if not isinstance(block, list):
+            continue
+        for item in block:
+            if isinstance(item, dict):
+                yield item
+
+
 def _extract_post_keys(
     content: Optional[str],
     tag: str,
     key_name: str,
 ) -> list[str]:
     """Extract key_name values from items matching tag in post content."""
-    if not content:
-        return []
-    try:
-        data = json.loads(content)
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(data, dict):
-        return []
     keys: list[str] = []
-    content_blocks = data.get("content") or []
-    if isinstance(content_blocks, list):
-        for block in content_blocks:
-            if not isinstance(block, list):
-                continue
-            for item in block:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("tag") == tag:
-                    key = item.get(key_name)
-                    if isinstance(key, str) and key.strip():
-                        keys.append(key.strip())
+    for item in _iter_post_items(content):
+        if item.get("tag") == tag:
+            key = item.get(key_name)
+            if isinstance(key, str) and key.strip():
+                keys.append(key.strip())
     return keys
+
+
+_MENTION_ALL_TOKEN = re.compile(r"@_all(?![A-Za-z0-9_])")
+
+
+def has_broadcast_mention(message_type: str, content: str) -> bool:
+    """Detect Feishu broadcast mentions encoded in text or post content."""
+    if message_type == "text":
+        text = extract_json_key(content, "text") or ""
+        return bool(
+            _MENTION_ALL_TOKEN.search(text) or '<at user_id="all">' in text,
+        )
+    if message_type == "post":
+        for item in _iter_post_items(content):
+            tag = item.get("tag")
+            if tag == "at":
+                user_id = item.get("user_id")
+                if isinstance(user_id, str) and user_id.strip() in {
+                    "all",
+                    "@_all",
+                }:
+                    return True
+            elif tag == "text":
+                text = item.get("text")
+                if isinstance(text, str) and _MENTION_ALL_TOKEN.search(text):
+                    return True
+    return False
 
 
 def extract_post_image_keys(content: Optional[str]) -> list[str]:

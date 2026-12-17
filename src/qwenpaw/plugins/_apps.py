@@ -263,13 +263,12 @@ class Services:  # pylint: disable=protected-access
                 if field.name not in {"storage", "media", "identity"}
             },
             storage=storage,
-            media=MediaStore(
+            media=MediaStore._for_preview(
                 PluginStorage(
                     media_root,
                     self.guard,
                     _admission=self.plugin._storage_admission,
                 ),
-                "/api/files/preview/" + str(media_root),
             ),
             app_id=self.legacy.app_id,
             identity=RequestContext(
