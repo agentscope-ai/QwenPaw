@@ -9,12 +9,14 @@ export function SettingsFeedback({
   detail,
   retryLabel,
   disabled,
+  focusEditorOnRetry,
   onRetry,
 }: {
   label: string;
   detail?: string;
   retryLabel: string;
   disabled?: boolean;
+  focusEditorOnRetry?: boolean;
   onRetry(): void;
 }) {
   const labelId = useId();
@@ -38,7 +40,9 @@ export function SettingsFeedback({
         aria-describedby={labelId}
         disabled={disabled}
         onClick={(event) => {
-          if (event.detail === 0 && host?.target) {
+          if (focusEditorOnRetry) {
+            host?.focusEditor();
+          } else if (event.detail === 0 && host?.target) {
             const next = Array.from(
               host.target.querySelectorAll<HTMLButtonElement>("button:enabled"),
             ).find((button) => button !== event.currentTarget);

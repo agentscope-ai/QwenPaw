@@ -2214,10 +2214,16 @@ describe("independent next chat page", () => {
       commandCatalog.retrying = true;
       view.rerender(<ChatNext {...page.props} />);
       expect(button).toBeDisabled();
-      commandCatalog.failed = false;
       commandCatalog.retrying = false;
       view.rerender(<ChatNext {...page.props} />);
+      button.focus();
+      fireEvent.click(button, { detail: 1 });
+      expect(commandCatalog.retry).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("textbox")).toHaveFocus();
+      commandCatalog.failed = false;
+      view.rerender(<ChatNext {...page.props} />);
       expect(alert).not.toBeInTheDocument();
+      expect(screen.getByRole("textbox")).toHaveFocus();
       expect(view.container.querySelector("textarea")).toBe(input);
       expect(input).toHaveValue("unsent draft");
       expect(transport.send).not.toHaveBeenCalled();

@@ -1276,6 +1276,7 @@ export default function ActiveConversation({
                       label={t("chat.commandCatalogFailed")}
                       retryLabel={t("common.retry")}
                       disabled={commands.retrying}
+                      focusEditorOnRetry
                       onRetry={commands.retry}
                     />
                   )}

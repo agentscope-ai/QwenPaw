@@ -6862,3 +6862,24 @@ Chrome 880px 浅色和 320px 暗色，合成文件卡片和损坏的视频，art
 - [x] 新版复用执行步骤所属会话的预览回调，两版共用原生按钮。TXT 在两版均显示 Focus test 43a57ffad。Enter 打开后按 Escape、鼠标打开后点击关闭，两条路径均核对 document.activeElement 等于原按钮。新版 PDF 抽屉和 ZIP 不支持预览时的下载入口也验证了关闭后焦点。未验 PDF 页内交互或 ZIP 下载。
 - [x] 本机截图目录为 `~/.codex/visualizations/2026/12/17/01a281cf-2697-7e13-aa6e-415bbdd84320/preview/`，修复前见 new-0.png、legacy-open.png、legacy-escape.png、legacy-close.png，修复后见 final-*.png。热更新时曾只显示 JSON，刷新后恢复。自动滚动中一次 ZIP 点击落在外层，滚动稳定后复验通过。
 - [x] console 下运行 `vitest run ConversationChrome.test.tsx MediaPreview.test.tsx LegacyConversationPage.test.tsx SendFileCard.test.tsx ConversationRoute.test.tsx FilesDrawer.test.tsx ExecutionViewer.test.tsx`，8 文件 306 项通过。变更的 TS/TSX 定向 ESLint、Prettier 和 `tsc -p tsconfig.app.json --noEmit` 通过。仅关闭 §623 工具文件焦点检查项。
+
+## 630. 新版快捷指令和页面视觉复验（2026-12-17）
+
+基线 4cd7ea59f，5173 / 8001，独立无头 Chrome 159.0.8154.107。1440×900 和 440×956 均使用桌面浏览器模拟视口，通过设置中的外观菜单切换浅色和深色。下列 41 张截图保存在本机 `~/.codex/visualizations/2026/12/17/01a281cf-2697-7e13-aa6e-415bbdd84320/visual/`。测试后已切回默认智能体和浅色，关闭独立浏览器。
+
+- [x] FC02、FC03 部分证据。真实 /api/loops 仅 default、mission、goal，默认空命令未出现，另两项有中文帮助。默认智能体 22 个技能，切至 QwenPaw_QA_Agent_0.2 后 21 个中出现 14 个，7 个禁用项都未出现。切回后恢复 22 个，两次切换后的顺序均与名称 localeCompare 一致。见 default-slash、qa-slash、default-restored。console 下 `vitest run useCommandTrigger.test.tsx loopSlashSuggestions.test.ts` 通过 27 项。
+- [x] 四组空态、§629 真实工具对话折叠与展开、九行草稿均未见页面横向溢出。编辑区由 48 增至约 218 像素，保持焦点，未发送草稿。见 empty、collapsed、expanded、draft 截图。
+- [x] §627 的项目分析智能体历史「在对话中展示 Markdown」含 3 个表格。滚轮上翻后两次采样位置稳定，桌面 1578、窄屏 4586，消息区无横向溢出。点击回到最新消息后分别落在 3978 和 6986，均等于滚动上限。见四张 up 截图。
+- [x] 新建默认智能体对话 54b3967a-a915-4084-9d55-fbe207a7d5e6，仅发送一次虚构天气列表请求。流式期间切换尺寸和主题，浅色窄屏上翻时列表由 36 增至 40 项，滚动位置仍为 0。点击一次停止，只发出一次该 chat_id 的停止请求，页面显示本轮已取消，输入恢复。四组检查停止后状态，未重复执行停止。见 stream、stopped 截图。
+- [x] 复现并于 §631 修复。独立浏览器仅对首次 GET /api/skills 模拟 503，输入 / 后保留 6 个内置建议。点击重试后仅重新请求技能接口，真实返回 200。修复前四组场景均保留 /，输入框失焦，可见建议数变为 0。浅色窄屏再次复现后确认焦点在 body，点击输入框恢复 28 项。见 failed、recovered 和 retry-reopen 截图。
+- [ ] 缺少真实插件模式、频道排除及名称冲突样本。插件替换与隐藏、超长名称、时间与操作同步显隐、上翻跨页和消息失败重试未签收。技能目录重试不能替代消息重试。FC31 仍暂停。
+
+## 631. 技能重试焦点与页面交互（2026-12-17）
+
+基于 4cd7ea59f 工作树，在独立无头 Chrome 中访问 5173 / 8001。1440×900 和 440×956 两种视口分别切换浅色、深色。本机 20 张截图位于 `~/.codex/visualizations/2026/12/17/01a281cf-2697-7e13-aa6e-415bbdd84320/verification/`。
+
+- [x] 先复现 §630 的 body 失焦和鼠标点击回归测试失败。仅快捷指令目录重试在请求发起前聚焦编辑器，保留其他设置的焦点策略。首次技能请求模拟 503，四组场景点击重试后真实返回 200，焦点保留，/ 光标偏移 1，建议从 6 项恢复到 28 项。另测 /br 光标偏移 2 未变。延迟放行重试时将焦点移到切回原版按钮，响应未抢焦点。440×956 模拟触摸轻触重试也恢复 28 项。
+- [x] 复用 §629 的历史对话，仅在独立浏览器的历史响应中加入 209 字符的合成附件名，未上传、发送或修改服务端记录。四组均换行，页面、消息区和文件名元素无横向溢出。见 long-*。
+- [x] 四组场景悬停请求时仅请求时间和复制按钮所在行可见，聚焦回复复制按钮后仅回复时间和复制、分叉行可见，焦点移回编辑器并移开鼠标后两行隐藏。440×956 模拟触摸展开消息操作时显示时间和两个 44px 按钮，收起后时间隐藏。见 hover、focus、touch 截图。
+- [x] console 下运行 `vitest run src/pages/ChatNext/ChatNext.test.tsx useCommandTrigger.test.tsx ConversationComposer.test.tsx ConversationModel.test.tsx ConversationSettings.test.tsx ConversationAdvisor.test.tsx` 通过 333 项，另跑 `vitest run ConversationChrome.test.tsx` 通过 52 项。应用 tsc --noEmit、变更源码 ESLint 和 Prettier 通过。
+- [ ] /api/frontend_plugin 与 pawgit、qwenpaw-mcp、qwenpaw-creator、agent-kanban 四个前端入口均返回 200。/api/loops 仍只有内置模式。未找到实际执行聊天替换与隐藏的插件样本，组件测试不能替代真实插件组合。实体触屏、分页和消息失败重试仍待验。
