@@ -1593,10 +1593,14 @@ describe("ChatPage coverage", () => {
       // A finished on the server. Its response headers are still in transit.
       mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "B" });
       await act(async () => window.dispatchEvent(new Event("online")));
-      const successorStop = await screen.findByRole("button", {
-        name: "Stop generating",
-      });
-      const callsBeforeHeaders = mockStopChat.mock.calls.length;
+      // A new POST owns the sender until its headers arrive. A reconnect
+      // can already observe B while the previous response is in transit.
+      if (operation === "fetch") {
+        expect(mockExecutionResume).not.toHaveBeenCalled();
+      } else {
+        await screen.findByRole("button", { name: "Stop generating" });
+      }
+      expect(mockStopChat).not.toHaveBeenCalled();
       await act(async () => {
         deliverHeaders(
           new Response(null, {
@@ -1605,7 +1609,6 @@ describe("ChatPage coverage", () => {
         );
         await Promise.all([request, stop]);
       });
-      expect(callsBeforeHeaders).toBe(0);
       expect(mockStopChat).toHaveBeenCalledExactlyOnceWith(
         "test-session",
         "default",
@@ -1613,6 +1616,12 @@ describe("ChatPage coverage", () => {
       );
       expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
 
+      if (operation === "fetch") {
+        await act(async () => window.dispatchEvent(new Event("online")));
+      }
+      const successorStop = await screen.findByRole("button", {
+        name: "Stop generating",
+      });
       await act(async () => fireEvent.click(successorStop));
       expect(mockStopChat).toHaveBeenNthCalledWith(
         2,

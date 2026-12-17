@@ -46,6 +46,7 @@ from .unified_queue_manager import EnqueueResult, UnifiedQueueManager
 from .wechat_auth_custody import release_wechat_auth, reserve_wechat_auth
 from ...config import get_available_channels
 from ...runtime.session_input import InputReceipt
+from ...tool_calls import CancelReason
 
 if TYPE_CHECKING:
     from ...config.config import Config
@@ -2616,9 +2617,9 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             and self._queue_manager.has_pending_for_channel(key)
         ):
             return True
-        tracker = getattr(self._workspace, "task_tracker", None)
-        if tracker is not None:
-            tasks = await tracker.snapshot_active_tasks(
+        sessions = getattr(self._workspace, "sessions", None)
+        if sessions is not None:
+            tasks = await sessions.snapshot_active_tasks(
                 owner=self._workspace,
                 channel_id=key,
                 channel_handoff=channel_handoff,
@@ -2939,20 +2940,6 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
         if prelim:
             await asyncio.wait(prelim, timeout=1.0)
 
-        # Snapshot and cancel non-handoff-safe TaskTracker runs for *key*.
-        tracker_tasks: list[asyncio.Future] = []
-        tracker = getattr(self._workspace, "task_tracker", None)
-        if tracker is not None:
-            active_map = await tracker.snapshot_active_tasks(
-                owner=self._workspace,
-                channel_id=key,
-                channel_handoff=True,
-            )
-            tracker_tasks = list(active_map.values())
-            for task in tracker_tasks:
-                if not task.done() and not task.cancelling():
-                    task.cancel()
-
         # Drain queued items and cancel queue consumers for *key*.
         queue_interrupted = 0
         queue_settled = True
@@ -2965,18 +2952,29 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 grace_timeout=CHANNEL_FORCE_CANCEL_GRACE_TIMEOUT,
             )
 
-        tracker_settled = True
-        if tracker_tasks:
-            _, pending_tracker = await asyncio.wait(
-                tracker_tasks,
+        # Stop producers after ingress closes so a final admission cannot
+        # escape the snapshot. Session owners also retire tools and successors.
+        sessions = getattr(self._workspace, "sessions", None)
+        barriers = set()
+        if sessions is not None:
+            barriers = await sessions.begin_owned_stop(
+                self._workspace,
+                CancelReason.SHUTDOWN,
+                channel_id=key,
+            )
+
+        sessions_settled = True
+        if barriers:
+            _, pending_sessions = await asyncio.wait(
+                barriers,
                 timeout=CHANNEL_FORCE_CANCEL_GRACE_TIMEOUT,
             )
-            tracker_settled = not pending_tracker
+            sessions_settled = not pending_sessions
 
         # If tasks remain blocked (e.g. shielded RPC inside _response_scope),
         # stop the worker transport so hanging RPC calls fail fast and allow
         # stream_query settlement to finish.
-        if (not queue_settled or not tracker_settled) and isinstance(
+        if (not queue_settled or not sessions_settled) and isinstance(
             old,
             IsolatedChannelProxy,
         ):
@@ -2993,13 +2991,13 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                     grace_timeout=CHANNEL_FORCE_POST_STOP_TIMEOUT,
                 )
                 queue_interrupted = max(queue_interrupted, extra_q)
-            if tracker_tasks:
+            if barriers:
                 await asyncio.wait(
-                    tracker_tasks,
+                    barriers,
                     timeout=CHANNEL_FORCE_POST_STOP_TIMEOUT,
                 )
 
-        interrupted = max(queue_interrupted, len(tracker_tasks))
+        interrupted = max(queue_interrupted, len(barriers))
         logger.warning(
             f"Channel {key} drain deadline expired: "
             f"interrupted={interrupted} queue_settled={queue_settled}",

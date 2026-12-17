@@ -929,7 +929,7 @@ async def test_scheduler_limits_survive_repeated_handoffs(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "handoff",
-    ["committed", "pending", "rollback", "cancel", "sending"],
+    ["committed", "no_chat", "pending", "rollback", "cancel", "sending"],
 )
 async def test_retired_cron_delivers_through_replacement_channel_owner(
     cron_workspace,
@@ -956,16 +956,15 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
     new_channels = ChannelManager([new_transport])
     old, repo, _ = cron_workspace("old-owner", old_channels)
     new, _, _ = cron_workspace("new-owner", new_channels)
-    # Production binds channels to the workspace and registers cron runs by
-    # chat ID. Both are required to exercise the tracker drain during handoff.
     old_channels.set_workspace(old)
     new_channels.set_workspace(new)
-    old._service_manager.services["chat_manager"] = SimpleNamespace(
-        get_or_create_chat=AsyncMock(
-            return_value=SimpleNamespace(id="owner-handoff-chat"),
-        ),
-        mark_chat_finished=AsyncMock(),
-    )
+    if handoff != "no_chat":
+        old._service_manager.services["chat_manager"] = SimpleNamespace(
+            get_or_create_chat=AsyncMock(
+                return_value=SimpleNamespace(id="owner-handoff-chat"),
+            ),
+            mark_chat_finished=AsyncMock(),
+        )
     entered, release = asyncio.Event(), asyncio.Event()
     yielded = asyncio.Event()
     handoff_entered, finish_handoff = asyncio.Event(), asyncio.Event()
@@ -990,8 +989,9 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
             await second_release.wait()
             yield second_event
 
-    old.stream_query = stream
-    old_channels._process = stream
+    # Exercise both the run owner and its nested session writer.
+    old._stream_query = stream
+    old_channels._process = old.stream_query
     start_new_channels = new_channels.start_all
 
     async def gated_start_channels():
@@ -1002,7 +1002,7 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
             if handoff == "rollback":
                 raise RuntimeError("replacement activation failed")
 
-    if handoff not in {"committed", "sending"}:
+    if handoff not in {"committed", "no_chat", "sending"}:
         monkeypatch.setattr(new_channels, "start_all", gated_start_channels)
 
     def restore_transport(key, _config, **_kwargs):
@@ -1056,6 +1056,16 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
             args=[job.id],
         )
         await asyncio.wait_for(entered.wait(), 3)
+        active = await old.sessions.snapshot_active_tasks(
+            owner=old,
+            channel_id="console",
+        )
+        assert len(active) == 1
+        assert not await old.sessions.snapshot_active_tasks(
+            owner=old,
+            channel_id="console",
+            channel_handoff=True,
+        )
         if handoff == "sending":
             release.set()
             await asyncio.wait_for(send_entered.wait(), 3)
@@ -1073,7 +1083,7 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
                 asyncio.gather(*list(manager._cleanup_tasks)),
                 3,
             )
-        elif handoff == "committed":
+        elif handoff in {"committed", "no_chat"}:
             assert await manager.reload_agent(old.agent_id)
             assert old_channels.channels == []
             assert old._started

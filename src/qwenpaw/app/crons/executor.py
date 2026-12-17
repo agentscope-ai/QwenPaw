@@ -340,19 +340,32 @@ class CronExecutor:
 
         async def _run_tracked() -> None:
             sessions = getattr(self._workspace, "sessions", None)
-            if _chat_spec is None or sessions is None:
+            if sessions is None:
                 async with aclosing(_run(None)) as events:
                     async for _ in events:
                         pass
                 return
 
+            if _chat_spec is not None:
+                key = chat_id = _chat_spec.id
+            else:
+                # A job without a visible chat still owns its delivery route.
+                key, chat_id = await sessions.resolve_direct_target(
+                    self._workspace,
+                    req["session_id"],
+                    req["user_id"],
+                    target_channel,
+                )
             run = sessions.start_if_idle(
-                _chat_spec.id,
+                key,
                 RunRequest(
                     None,
                     _run,
                     owner=self._workspace,
-                    finished=chat_manager.mark_chat_finished,
+                    finished=chat_manager.mark_chat_finished
+                    if chat_id
+                    else None,
+                    replayable=chat_id is not None,
                     channel_id=target_channel,
                     stop_user=target_user_id or None,
                     handoff_safe=delivery is not None,
