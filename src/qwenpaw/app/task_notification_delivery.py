@@ -333,9 +333,21 @@ async def _deliver_caller(
     # Claim before starting the run, so a concurrent sweep pass cannot
     # deliver the same results a second time.
     claimed: list[dict[str, Any]] = []
-    for record in pending:
-        if await mark_notified(record.get("task_id") or ""):
-            claimed.append(record)
+    try:
+        for record in pending:
+            if await mark_notified(record.get("task_id") or ""):
+                claimed.append(record)
+    except BaseException:
+        # A claim failure must not strand earlier claims with no wake turn.
+        try:
+            await _release_claims(claimed)
+        except Exception:
+            logger.warning(
+                "task_notification: failed to release claims after "
+                "claim error",
+                exc_info=True,
+            )
+        raise
     if not claimed:
         return 0
 

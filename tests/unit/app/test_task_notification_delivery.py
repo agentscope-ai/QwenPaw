@@ -483,6 +483,38 @@ async def test_attach_failure_releases_the_claim(claimed):
 
 
 @pytest.mark.asyncio
+async def test_claim_failure_releases_earlier_claims(claimed, monkeypatch):
+    claimed["task-a"] = _record("task-a")
+    claimed["task-b"] = _record("task-b")
+    original_mark = delivery.mark_notified
+
+    async def _mark_notified(task_id: str) -> bool:
+        if task_id == "task-b":
+            raise RuntimeError("store unavailable")
+        return await original_mark(task_id)
+
+    monkeypatch.setattr(delivery, "mark_notified", _mark_notified)
+    tracker = _FakeTracker()
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
+    )
+
+    with pytest.raises(RuntimeError, match="store unavailable"):
+        await delivery.deliver_for_caller(
+            manager,
+            caller_agent_id="agent-1",
+            caller_session_id="session-1",
+            caller_user_id="user-1",
+            caller_channel="console",
+        )
+
+    assert claimed["task-a"]["notified_at"] is None
+    assert claimed["task-b"]["notified_at"] is None
+    assert tracker.attached is None
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_wake_stops_the_run(claimed):
     claimed["task-a"] = _record("task-a")
     block = asyncio.Event()
