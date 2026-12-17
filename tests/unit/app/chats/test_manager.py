@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -549,6 +550,81 @@ async def test_delete_chats_returns_false_when_missing(manager: ChatManager):
 # ---------------------------------------------------------------------------
 # get_chat_id_by_session
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_stop_and_touch_normalize_self_user_without_crossing_users(
+    manager: ChatManager,
+):
+    from qwenpaw.app.task_tracker import TaskTracker
+    from qwenpaw.runtime.commands.control.stop_handler import (
+        StopCommandHandler,
+    )
+
+    session_id = "console:shared"
+    chat = await manager.create_chat(
+        _make_spec(session_id=session_id, user_id=""),
+    )
+    other = await manager.create_chat(
+        _make_spec(session_id=session_id, user_id="other"),
+    )
+    running = await manager.get_or_create_chat(
+        session_id=session_id,
+        user_id=session_id,
+        channel=DEFAULT_CHANNEL,
+    )
+    assert running.id == chat.id
+    touched = await manager.touch_chat_by_session(
+        session_id,
+        DEFAULT_CHANNEL,
+        user_id=session_id,
+    )
+    assert touched.id == chat.id
+    assert (
+        await manager.get_chat_id_by_session(
+            session_id,
+            DEFAULT_CHANNEL,
+            user_id="other",
+        )
+        == other.id
+    )
+    assert (
+        await manager.get_chat_id_by_session(
+            session_id,
+            DEFAULT_CHANNEL,
+            user_id="unknown",
+        )
+        is None
+    )
+
+    tracker = TaskTracker()
+
+    async def stream(_):
+        await asyncio.Event().wait()
+        yield ""
+
+    context = SimpleNamespace(
+        args={},
+        session_id=session_id,
+        user_id=session_id,
+        channel=SimpleNamespace(channel=DEFAULT_CHANNEL),
+        workspace=SimpleNamespace(
+            chat_manager=manager,
+            task_tracker=tracker,
+            channel_manager=SimpleNamespace(
+                clear_queue=AsyncMock(return_value=0),
+            ),
+        ),
+    )
+    try:
+        await tracker.attach_or_start(running.id, None, stream)
+        await tracker.attach_or_start(other.id, None, stream)
+        result = await StopCommandHandler().handle(context)
+        assert "Task Stopped" in result
+        assert await tracker.list_active_tasks() == [other.id]
+    finally:
+        await tracker.request_stop(running.id)
+        await tracker.request_stop(other.id)
 
 
 @pytest.mark.asyncio

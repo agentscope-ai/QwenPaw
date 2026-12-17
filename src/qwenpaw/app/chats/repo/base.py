@@ -120,7 +120,15 @@ class BaseChatRepository(ABC):
             for index, chat in enumerate(cf.chats)
             if chat.session_id == session_id
             and chat.channel == channel
-            and (not user_id or chat.user_id == user_id)
+            and (
+                not user_id
+                or session_storage_identity(
+                    chat.session_id,
+                    chat.user_id,
+                    chat.channel,
+                )
+                == session_storage_identity(session_id, user_id, channel)
+            )
         ]
         if not matching:
             return None
