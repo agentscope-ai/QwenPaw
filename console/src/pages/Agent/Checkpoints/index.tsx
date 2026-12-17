@@ -36,6 +36,7 @@ import type {
 } from "@/api/types/checkpoints";
 import { useAgentStore } from "@/stores/agentStore";
 import { useAppMessage } from "@/hooks/useAppMessage";
+import { addRouterBasename } from "@/utils/navigationMode";
 import { buildChatPath } from "@/utils/sessionRoute";
 import { buildGraphRows, graphLaneCount } from "./graphLayout";
 import { CheckpointGraph } from "./CheckpointGraph";
@@ -668,7 +669,12 @@ export default function CheckpointsPage() {
         onClose={() => setRestoreOpen(false)}
         onRestored={() => {
           if (selected?.chat_id) {
-            window.location.assign(buildChatPath(selected.chat_id));
+            window.location.assign(
+              addRouterBasename(
+                window.location.pathname,
+                buildChatPath(selected.chat_id),
+              ),
+            );
             return;
           }
           void load(true);

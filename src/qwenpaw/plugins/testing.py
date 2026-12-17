@@ -963,8 +963,12 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
         workspace = await self._workspace(workspace_id)
         manager = workspace.channel_manager
         channel = await manager.get_channel(name) if manager else None
-        if channel is None or not hasattr(channel, "_sdk_context"):
+        if channel is None:
             raise SDKError("SDK channel is not running")
+        if not hasattr(channel, "_sdk_context"):
+            raise SDKError(
+                "Only in-process SDK channels support host-side message injection",
+            )
         channel._sdk_context.receive(message)
 
     async def stop_channel(

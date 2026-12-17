@@ -13,6 +13,7 @@ Two tiers:
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
@@ -147,6 +148,50 @@ def test_cli_chats_list(app_server) -> None:
     """qwenpaw chats list reads sessions over HTTP."""
     proc = _run_cli("chats", "list", "--base-url", app_server.base_url)
     assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+def test_fresh_cli_uses_running_mount_after_env_save(app_server, monkeypatch):
+    # A standalone CLI discovers the running endpoint from disk.
+    for key in (
+        "QWENPAW_RUNTIME_ID",
+        "QWENPAW_INTERNAL_HOST_API_HOST",
+        "QWENPAW_INTERNAL_HOST_API_PORT",
+        "QWENPAW_INTERNAL_HOST_API_BASE_PATH",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("QWENPAW_WORKING_DIR", str(app_server.working_dir))
+    monkeypatch.setenv(
+        "QWENPAW_SECRET_DIR",
+        str(app_server.working_dir.parent / "working.secret"),
+    )
+    response = app_server.api_request(
+        "PATCH",
+        "/api/envs",
+        json={"QWENPAW_BASE_PATH": "/next"},
+    )
+    assert response.status_code == 200, app_server.logs_tail()
+    try:
+        saved = {"key": "QWENPAW_BASE_PATH", "value": "/next"}
+        assert saved in response.json()
+        inactive = app_server.api_request("GET", "/next/api/chats")
+        # With a built Console, unknown paths return the SPA document instead
+        # of 404. Neither response may expose the chats API at the saved mount.
+        if inactive.status_code != 404:
+            assert inactive.status_code == 200
+            assert inactive.headers.get("content-type", "").startswith(
+                "text/html",
+            )
+        proc = _run_cli("chats", "list")
+        assert proc.returncode == 0, proc.stderr
+        assert isinstance(json.loads(proc.stdout), list)
+    finally:
+        cleanup = app_server.api_request(
+            "DELETE",
+            "/api/envs/QWENPAW_BASE_PATH",
+        )
+        assert cleanup.status_code == 200, app_server.logs_tail()
 
 
 @pytest.mark.integration

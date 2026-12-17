@@ -2,6 +2,7 @@
 // Types
 // ---------------------------------------------------------------------------
 import { chatApi } from "../../api/modules/chat";
+import { encodedPreviewPath } from "../../utils/filePreview";
 export type CopyableContent = {
   type?: string;
   text?: string;
@@ -173,23 +174,11 @@ function decodeUriPathSegments(path: string): string {
 
 /** Convert file URL to stored path for backend: keep full path after `/files/preview/`. */
 export function toStoredName(v: string): string {
-  const marker = "/files/preview/";
-  const idx = v.indexOf(marker);
-  if (idx !== -1) {
-    let rest = v.slice(idx + marker.length);
-    const q = rest.indexOf("?");
-    if (q !== -1) rest = rest.slice(0, q);
-    const h = rest.indexOf("#");
-    if (h !== -1) rest = rest.slice(0, h);
-    if (rest) {
-      const decoded = decodeUriPathSegments(rest);
-      // Windows absolute path: C:\... or C:/...
-      const isWindowsAbsolute = /^[a-zA-Z]:[\\/]/.test(decoded);
-      if (isWindowsAbsolute) return decoded;
-      return decoded.startsWith("/") ? decoded : `/${decoded}`;
-    }
-  }
-  return v;
+  const path = encodedPreviewPath(v);
+  if (!path) return v;
+  const decoded = decodeUriPathSegments(path);
+  if (/^[a-zA-Z]:[\\/]/.test(decoded)) return decoded;
+  return decoded.startsWith("/") ? decoded : `/${decoded}`;
 }
 
 /** Convert content part URLs to stored name format. */
