@@ -121,6 +121,18 @@ def _json_text(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
+def _format_task_metadata(metadata: Any) -> str:
+    """Render task metadata compactly for tool output."""
+    if not isinstance(metadata, dict) or not metadata:
+        return ""
+    return json.dumps(
+        metadata,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
 def normalize_id(id_to_normalize: Optional[str]) -> Optional[str]:
     """Trim surrounding whitespace and quotes from an ID."""
     if id_to_normalize is None:
@@ -753,7 +765,11 @@ def format_background_status_text(
 ) -> str:
     """Format background task status as plain text."""
     status = result.get("status", "unknown")
-    parts = [f"[TASK_ID: {task_id}]", f"[STATUS: {status}]", ""]
+    parts = [f"[TASK_ID: {task_id}]", f"[STATUS: {status}]"]
+    metadata_text = _format_task_metadata(result.get("metadata"))
+    if metadata_text:
+        parts.append(f"[METADATA: {metadata_text}]")
+    parts.append("")
 
     if status == "finished":
         task_result = result.get("result", {})
@@ -812,6 +828,9 @@ def format_task_list_text(result: Dict[str, Any]) -> str:
             parts.append(f"[PARENT: {item.get('parent_task_id')}]")
         if item.get("result_summary"):
             parts.append(f"[SUMMARY: {item.get('result_summary')}]")
+        metadata_text = _format_task_metadata(item.get("metadata"))
+        if metadata_text:
+            parts.append(f"[METADATA: {metadata_text}]")
         lines.append(" ".join(parts))
     if not tasks:
         lines.append("No background tasks.")
@@ -836,6 +855,9 @@ def format_wait_text(result: Dict[str, Any]) -> str:
         ]
         if item.get("result_summary"):
             parts.append(f"[SUMMARY: {item.get('result_summary')}]")
+        metadata_text = _format_task_metadata(item.get("metadata"))
+        if metadata_text:
+            parts.append(f"[METADATA: {metadata_text}]")
         lines.append(" ".join(parts))
     return "\n".join(lines)
 
@@ -1127,7 +1149,7 @@ async def check_agent_task(
     This tool queries a previously submitted background task by its task ID.
     If the task is still in progress, it returns the current lifecycle state.
     If the task has finished, it returns either the final agent response or a
-    failure message.
+    failure message. The task's metadata is included when it is non-empty.
 
     Args:
         task_id (`str`):
@@ -1135,8 +1157,9 @@ async def check_agent_task(
 
     Returns:
         `ToolChunk`:
-            A text response containing a ``[TASK_ID: ...]`` header and current
-            task status. Completed tasks also include the resolved session ID
+            A text response containing a ``[TASK_ID: ...]`` header, current
+            task status, and ``[METADATA: ...]`` when the task carries
+            metadata. Completed tasks also include the resolved session ID
             and final agent text when available.
     """
     normalized_task_id = normalize_id(task_id)
@@ -1220,7 +1243,8 @@ async def list_agent_tasks(
     """List the background tasks owned by the current conversation.
 
     Use this before submitting more work to see what is still running, or
-    after a restart to recover task IDs that were not saved.
+    after a restart to recover task IDs that were not saved. Task lines
+    include ``[METADATA: ...]`` when the task carries metadata.
 
     Args:
         state (`str`, optional):
@@ -1236,7 +1260,8 @@ async def list_agent_tasks(
     Returns:
         `ToolChunk`:
             A text response with one ``[TASK_ID: ...] [STATE: ...]`` line
-            per task, plus ``[NEXT_CURSOR: ...]`` when more pages exist.
+            per task (including ``[METADATA: ...]`` when present), plus
+            ``[NEXT_CURSOR: ...]`` when more pages exist.
     """
     from ...app.agent_context import (
         get_current_root_session_id,
@@ -1296,7 +1321,8 @@ async def wait_agent_tasks(
 
     This is the batch counterpart to ``check_agent_task``: one server-side
     long poll instead of repeated polling. Prefer calling it with
-    ``mode="all"`` after submitting several tasks.
+    ``mode="all"`` after submitting several tasks. Task lines include
+    ``[METADATA: ...]`` when the task carries metadata.
 
     Args:
         task_ids (`str`):
@@ -1311,7 +1337,8 @@ async def wait_agent_tasks(
         `ToolChunk`:
             A text response with ``[SATISFIED: ...]``. When satisfied,
             each task line is terminal; otherwise the lines are the
-            current states.
+            current states. Task lines include ``[METADATA: ...]`` when
+            present.
     """
     from ...app.agent_context import (
         get_current_root_session_id,

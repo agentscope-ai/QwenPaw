@@ -354,6 +354,7 @@ async def test_check_agent_task_formats_finished_background_result(
         "get_agent_chat_task_status",
         lambda *_args, **_kwargs: {
             "status": "finished",
+            "metadata": {"batch_id": "batch-1"},
             "result": {
                 "status": "completed",
                 "session_id": "sid-1",
@@ -372,6 +373,7 @@ async def test_check_agent_task_formats_finished_background_result(
 
     text = response.content[0].text
     assert "[TASK_ID: task-1]" in text
+    assert '[METADATA: {"batch_id":"batch-1"}]' in text
     assert "Background reply" in text
 
 
@@ -2397,6 +2399,11 @@ async def test_list_agent_tasks_forwards_caller_scope_and_formats(
                     "title": "Review",
                     "parent_task_id": "task-0",
                     "result_summary": "in progress",
+                    "metadata": {
+                        "doc_id": "doc-003",
+                        "doc_name": "通知",
+                        "batch_id": "batch-1",
+                    },
                 },
             ],
             "next_cursor": "cursor-2",
@@ -2414,6 +2421,10 @@ async def test_list_agent_tasks_forwards_caller_scope_and_formats(
     assert "[TASK_COUNT: 1]" in text
     assert "[TASK_ID: task-1] [STATE: running]" in text
     assert "[PARENT: task-0]" in text
+    assert (
+        '[METADATA: {"batch_id":"batch-1","doc_id":"doc-003",'
+        '"doc_name":"通知"}]'
+    ) in text
     assert "[NEXT_CURSOR: cursor-2]" in text
 
 
@@ -2456,6 +2467,7 @@ async def test_wait_agent_tasks_forwards_ids_and_formats(monkeypatch):
                     "task_id": "task-1",
                     "state": "completed",
                     "result_summary": "ok",
+                    "metadata": {"batch_id": "batch-1", "doc_id": "doc-1"},
                 },
                 {"task_id": "task-2", "state": "failed"},
             ],
@@ -2477,7 +2489,9 @@ async def test_wait_agent_tasks_forwards_ids_and_formats(monkeypatch):
     assert "[WAIT_TIMED_OUT: no]" in text
     assert "[TASK_ID: task-1] [STATE: completed]" in text
     assert "[SUMMARY: ok]" in text
+    assert '[METADATA: {"batch_id":"batch-1","doc_id":"doc-1"}]' in text
     assert "[TASK_ID: task-2] [STATE: failed]" in text
+    assert text.count("[METADATA:") == 1
 
 
 async def test_wait_agent_tasks_validates_inputs(monkeypatch):
