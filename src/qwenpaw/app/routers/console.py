@@ -645,10 +645,12 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
         message_metadata = (
             request_data.input[0].metadata if request_data.input else None
         )
+        root_session_id = getattr(request_data, "root_session_id", None)
     else:
         channel_id = request_data.get("channel", "console")
         sender_id = request_data.get("user_id", "default")
         session_id = request_data.get("session_id", "default")
+        root_session_id = request_data.get("root_session_id")
         input_data = request_data.get("input", [])
         content_parts = []
         message_metadata = None
@@ -674,6 +676,8 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
         "session_id": session_id,
         "user_id": sender_id,
     }
+    if isinstance(root_session_id, str) and root_session_id.strip():
+        meta["root_session_id"] = root_session_id.strip()
 
     # Preserve request_context (e.g. session-level approval_level)
     if isinstance(request_data, AgentRequest):

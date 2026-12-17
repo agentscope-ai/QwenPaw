@@ -20,9 +20,11 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from qwenpaw.app import task_artifacts, task_runtime, task_store
+from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.routers import console as console_mod
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
+from qwenpaw.schemas import AgentRequest
 
 
 @pytest.fixture(autouse=True)
@@ -597,6 +599,50 @@ async def test_cancel_stops_live_runner(app: FastAPI, console_workspace):
         assert status.json()["state"] == "cancelled"
 
     assert await console_workspace.task_tracker.get_status("chat-1") == "idle"
+
+
+@pytest.mark.parametrize(
+    "request_data",
+    [
+        {"session_id": "target", "root_session_id": "root"},
+        AgentRequest(session_id="target", root_session_id="root"),
+    ],
+)
+def test_extract_session_and_payload_keeps_root_session_id(request_data):
+    native = console_mod._extract_session_and_payload(request_data)
+    assert native["meta"]["session_id"] == "target"
+    assert native["meta"]["root_session_id"] == "root"
+
+
+def test_console_channel_sets_request_root_session_id():
+    channel = ConsoleChannel(
+        process=AsyncMock(),
+        enabled=True,
+        bot_prefix="",
+    )
+    rooted = channel.build_agent_request_from_native(
+        {
+            "channel_id": "console",
+            "sender_id": "default",
+            "content_parts": [],
+            "meta": {
+                "session_id": "target",
+                "root_session_id": "root",
+            },
+        },
+    )
+    assert rooted.session_id == "target"
+    assert rooted.root_session_id == "root"
+
+    fallback = channel.build_agent_request_from_native(
+        {
+            "channel_id": "console",
+            "sender_id": "default",
+            "content_parts": [],
+            "meta": {"session_id": "target"},
+        },
+    )
+    assert fallback.root_session_id == "target"
 
 
 def test_wait_tasks_returns_owned_views(client: TestClient):
