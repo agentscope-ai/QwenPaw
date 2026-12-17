@@ -17,7 +17,7 @@ class LocalModelConfig:
     max_context_length: int = 65536
     port: int | None = None
     gpu_acceleration: bool = True
-    auto_update: bool = True
+    auto_update: bool = False
 
 
 @dataclass(frozen=True)

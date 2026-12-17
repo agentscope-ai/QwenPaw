@@ -102,6 +102,10 @@ def test_local_server_status_reports_accelerator_fields(app_server) -> None:
 @pytest.mark.p1
 def test_local_model_config_auto_update_round_trip(app_server) -> None:
     """The auto-update preference is exposed and persisted."""
+    initial = app_server.api_request("GET", "/api/local-models/config")
+    assert initial.status_code == 200
+    assert initial.json()["auto_update"] is False
+
     response = app_server.api_request(
         "PUT",
         "/api/local-models/config",
@@ -118,6 +122,6 @@ def test_local_model_config_auto_update_round_trip(app_server) -> None:
     restore = app_server.api_request(
         "PUT",
         "/api/local-models/config",
-        json={"auto_update": True},
+        json={"auto_update": False},
     )
     assert restore.status_code == 200

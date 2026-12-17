@@ -33,11 +33,11 @@ On a fresh installation, **Settings → Models → Local & Custom** lists Ollama
 3. Download a recommended model, or choose ModelScope or Hugging Face and enter a GGUF repository ID. Already have the weights? [Import your GGUF files](./models#Local-Models) instead of downloading them again.
 4. Click **Start** beside the downloaded model. Flash sets the default chat model; Piccolo sets the default decision model. The two share one server: wait for active requests to finish before switching. **Stop** shuts down the server without deleting the weights.
 
-QwenPaw Local runs on Metal on Apple Silicon, on CUDA when the installed runtime includes a CUDA backend, and on the CPU otherwise. The engine panel shows the detected accelerator, for example `Metal · Apple M5 Max`. To force CPU inference, open **Advanced Local Settings** and turn off **GPU acceleration**; the setting applies the next time the local server starts.
+QwenPaw Local runs on Metal on Apple Silicon, on CUDA when the installed runtime includes a CUDA backend, and on the CPU otherwise. The engine panel shows the detected accelerator, for example `Metal · Apple M5 Max`. To force CPU inference, including for multimodal projectors, open **Advanced Local Settings** and turn off **GPU acceleration**; the setting applies the next time the local server starts.
 
 When QwenPaw restarts, it tries to restore a previously started local model selected by an enabled agent. If you use only cloud models, llama.cpp stays stopped.
 
-Runtime auto-update is on by default. QwenPaw checks periodically and installs a newer llama.cpp runtime when no local server is running; a running server is left untouched and the update is deferred to the next idle check. Turn off **Automatically update engine runtimes** in **Advanced Local Settings** to disable it.
+Runtime auto-update is off by default. Turn on **Automatically update engine runtimes** in **Advanced Local Settings** to opt in. QwenPaw checks when the plugin activates and when you enable the setting, and installs the pinned llama.cpp runtime when no local server is running. A running server is left untouched, and the update is retried after you stop it.
 
 ### Local Piccolo decision models
 

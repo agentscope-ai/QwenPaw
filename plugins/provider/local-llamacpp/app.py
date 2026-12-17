@@ -107,8 +107,8 @@ def create_app(provider):
         installable, install_message = await run_sync(
             manager.check_installability,
         )
-        accelerator = await manager.get_accelerator()
-        version = await manager.get_version()
+        accelerator = await manager.get_accelerator_snapshot()
+        version = await manager.get_version_snapshot()
         result = {
             "available": False,
             "installable": installable,
@@ -281,6 +281,8 @@ def create_app(provider):
             await manager.set_gpu_acceleration(payload.gpu_acceleration)
         if payload.auto_update is not None:
             await manager.set_auto_update(payload.auto_update)
+            if payload.auto_update:
+                provider.request_auto_update_check()
         if payload.generate_kwargs is not None:
             await provider.handle.update(
                 generate_kwargs=payload.generate_kwargs,
