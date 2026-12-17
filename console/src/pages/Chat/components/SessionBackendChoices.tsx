@@ -50,6 +50,8 @@ export function SessionBackendChoices({
   setupHarness,
   onConfigure,
   lockReason,
+  permissionSummary,
+  handoffNotice,
 }: {
   catalog: HarnessBackendDescriptor[];
   selected: string | null;
@@ -61,6 +63,8 @@ export function SessionBackendChoices({
   setupHarness?: string;
   onConfigure?: (id: string) => void;
   lockReason?: string;
+  permissionSummary?: string;
+  handoffNotice?: string;
 }) {
   const { t } = useTranslation();
   const effective = selected ?? agentDefault;
@@ -184,6 +188,7 @@ export function SessionBackendChoices({
       <div className={styles.scope} aria-live="polite">
         <span>
           {lockReason ||
+            handoffNotice ||
             (saving
               ? t("common.saving")
               : requested === selected
@@ -193,6 +198,19 @@ export function SessionBackendChoices({
               : selected !== null
               ? t("harnessSettings.chatOnly")
               : null)}
+          {!lockReason && !saving && (
+            <span className={styles.permission}>
+              {t("harnessSettings.switchScope")}
+            </span>
+          )}
+          {!lockReason && !saving && effective !== "qwenpaw" && (
+            <span className={styles.permission}>
+              {t("harnessSettings.loopNativeOnly")}
+            </span>
+          )}
+          {!lockReason && !saving && permissionSummary && (
+            <span className={styles.permission}>{permissionSummary}</span>
+          )}
         </span>
         {selected !== null && (
           <button
@@ -204,9 +222,14 @@ export function SessionBackendChoices({
               if (defaultRow?.status === "available") choose(null);
             }}
           >
-            {t("harnessSettings.restore", {
-              name: defaultRow?.label ?? agentDefault,
-            })}
+            {t(
+              selected === agentDefault
+                ? "harnessSettings.unpin"
+                : "harnessSettings.restore",
+              {
+                name: defaultRow?.label ?? agentDefault,
+              },
+            )}
           </button>
         )}
       </div>

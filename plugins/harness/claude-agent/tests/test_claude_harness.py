@@ -80,6 +80,7 @@ def test_effort_is_passed_to_new_and_resumed_cli_sessions(tmp_path):
         )
         assert options.cli_path == "/custom/claude"
         assert (options.model, options.effort) == ("large", "max")
+        assert options.system_prompt == {"type": "preset", "preset": "claude_code"}
         assert options.max_buffer_size >= 1_178_241  # Observed screenshot event
     del ctx.settings["reasoning_effort"]
     assert backend._options(ctx, "/custom/claude", thread="session").effort is None
@@ -272,6 +273,10 @@ async def test_final_result_must_confirm_current_input(
 @pytest.mark.parametrize(
     "assistant_error,receipt,terminal_error,recovered,expected",
     [
+        ("rate_limit", "mine", True, False, True),
+        ("rate_limit", None, True, False, True),
+        ("rate_limit", "other", True, False, False),
+        ("rate_limit", "mine", True, True, False),
         ("invalid_request", "mine", True, False, True),
         ("invalid_request", None, True, False, True),
         ("invalid_request", "other", True, False, False),
@@ -288,6 +293,11 @@ async def test_only_confirmed_provider_failure_carries_diagnostics(
         "Details: `[reasoning_extraction]`\nRequest ID: req_0123456789"
     )
 
+    if assistant_error == "rate_limit":
+        notice = (
+            "You've hit your 5-hour limit · resets 8:30pm (Asia/Singapore)"
+        )
+
     class Session:
         async def query(self, messages):
             assert [m["uuid"] async for m in messages] == ["mine"]
@@ -297,7 +307,7 @@ async def test_only_confirmed_provider_failure_carries_diagnostics(
             yield sdk.UserMessage(content="question", uuid="mine")
             yield sdk.AssistantMessage(
                 [sdk.TextBlock(notice)],
-                model="model",
+                model="<synthetic>" if assistant_error else "model",
                 session_id="thread",
                 error=assistant_error,
                 user_message_uuid=receipt,
@@ -328,10 +338,24 @@ async def test_only_confirmed_provider_failure_carries_diagnostics(
     assert [
         e.item_id for e in events if e.kind == adapter.Kind.INPUT_ACCEPTED
     ] == ["mine"]
+    replies = [
+        (event.text, event.data["model"])
+        for event in events if event.kind == adapter.Kind.TEXT_DELTA
+    ]
+    # Quoting the same notice in a normal answer must not trigger a refusal.
+    expected_replies = [] if assistant_error else [(notice, "model")]
+    if recovered:
+        expected_replies.append(("reply after retry", "model"))
+    assert replies == expected_replies
     assert events[-1].kind == (
         adapter.Kind.ERROR if terminal_error else adapter.Kind.COMPLETED
     )
-    if expected:
+    if expected and assistant_error == "rate_limit":
+        assert events[-1].data["error"] == {
+            "code": "harness_provider_quota",
+            "reset_at": "8:30pm (Asia/Singapore)",
+        }
+    elif expected:
         assert events[-1].data["error"] == {
             "code": "harness_provider_refusal",
             "reason": "reasoning_extraction",
@@ -385,3 +409,161 @@ def test_transcript_only_confirms_own_branch_and_worktree(
     assert adapter._transcript(binding, tmp_path) == ("unrelated", False)
     info.cwd = str(tmp_path / "another")
     assert adapter._transcript(binding, tmp_path) is None
+
+
+async def test_document_budget_accounts_for_resumed_usage_and_current_request():
+    usage = dict(
+        maxTokens=200000,
+        totalTokens=130000,
+        isAutoCompactEnabled=True,
+        autoCompactThreshold=160000,
+    )
+    client = SimpleNamespace(get_context_usage=AsyncMock(return_value=usage))
+    # One byte per token previously spilled this 3,000-row list to disk.
+    usage["totalTokens"] = 38000
+    assert await adapter._history_budget(client, "继续") > 141162
+    usage["totalTokens"] = 130000
+    budget = await adapter._history_budget(client, "继续")
+    assert 0 < budget < 60000
+    assert await adapter._history_budget(client, "x" * budget) < budget
+    usage["totalTokens"] = 160000
+    assert await adapter._history_budget(client, "continue") == 0
+    client.get_context_usage.side_effect = sdk.CLIConnectionError(
+        "unsupported"
+    )
+    assert 0 < await adapter._history_budget(client, "question") <= 128 * 1024
+
+
+async def test_chat_snapshot_grants_no_other_access(tmp_path):
+    approve = AsyncMock(return_value="denied")
+    policy = adapter.ClaudeToolPolicy(
+        SimpleNamespace(runtime_capabilities=None, request_approval=approve)
+    )
+    path = tmp_path / "history.txt"
+    path.write_text("dialogue")
+    policy.bind_history(path)
+    for name, args in [
+        ("Read", {"file_path": str(path)}),
+        ("Grep", {"path": str(path)}),
+    ]:
+        assert isinstance(
+            await policy.can_use_tool(name, args, None),
+            sdk.PermissionResultAllow,
+        )
+    approve.assert_not_awaited()
+    for name, path_arg in [
+        ("Edit", path),
+        ("Grep", tmp_path),
+        ("Glob", tmp_path),
+        ("Read", tmp_path / "other.txt"),
+    ]:
+        key = "path" if name in {"Grep", "Glob"} else "file_path"
+        args = {key: str(path_arg)}
+        decision = await policy.before(
+            {"tool_name": name, "tool_input": args}, None, None
+        )
+        assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+        result = await policy.can_use_tool(name, args, None)
+        assert isinstance(result, sdk.PermissionResultDeny)
+    approve.assert_not_awaited()
+    project = {"path": str(tmp_path.parent / "project")}
+    assert await policy.before(
+        {"tool_name": "Grep", "tool_input": project}, None, None
+    ) == {}
+    await policy.can_use_tool("Grep", project, None)
+    approve.assert_awaited_once()
+    info = path.lstat()
+    grants = {str(path): (info.st_dev, info.st_ino, info.st_ctime_ns)}
+    resumed = adapter.ClaudeToolPolicy(policy.context, history_files=grants)
+    other = tmp_path / "new.txt"
+    other.write_text("another handoff")
+    resumed.bind_history(other)
+    assert resumed.reads_history("Read", {"file_path": str(other)})
+    assert resumed.reads_history("Grep", {"path": str(path)})
+    assert not resumed.reads_history("Edit", {"file_path": str(path)})
+    replacement = tmp_path / "replacement"
+    replacement.write_text("not chat history")
+    replacement.replace(path)
+    assert not resumed.reads_history("Read", {"file_path": str(path)})
+    path.rename(tmp_path / "original")
+    path.symlink_to(tmp_path / "original")
+    assert not policy.reads_history("Read", {"file_path": str(path)})
+
+
+async def test_compaction_checks_the_actual_terminal_reply(
+    monkeypatch, tmp_path
+):
+    class Session:
+        async def query(self, messages):
+            [sent] = [frame async for frame in messages]
+            history, current = sent["message"]["content"]
+            assert (
+                history["type"] == "document"
+                and history["source"]["data"] == "original"
+            )
+            assert current == {"type": "text", "text": "continue"}
+
+        async def receive_response(self):
+            yield sdk.SystemMessage("init", {"session_id": "thread"})
+            yield sdk.UserMessage(content="continue", uuid="input")
+            yield sdk.SystemMessage(
+                "compact_boundary", {"session_id": "thread"}
+            )
+            yield sdk.AssistantMessage(
+                [sdk.TextBlock("answer")], model="x", uuid="last"
+            )
+            yield sdk.ResultMessage(
+                subtype="success",
+                session_id="thread",
+                user_message_uuid="input",
+                duration_ms=1,
+                duration_api_ms=1,
+                is_error=False,
+                num_turns=1,
+                stop_reason="end_turn",
+            )
+
+    backend = adapter.ClaudeAgentBackend()
+    request = adapter.HarnessRunRequest(
+        "continue",
+        delivery_id="input",
+        history="original",
+        prepared=adapter.HarnessPreparedTurn("owner", "thread", Session()),
+    )
+    events = [event async for event in backend.run_turn(None, request)]
+    boundary = next(e for e in events if e.kind == adapter.Kind.TURN_BOUNDARY)
+    assert boundary.data["boundary_id"] == "reply:last"
+    info = SimpleNamespace(session_id="thread", cwd=str(tmp_path))
+    monkeypatch.setattr(adapter, "get_session_info", lambda *a, **kw: info)
+
+    def row(role, uid, stop=None):
+        return SimpleNamespace(
+            session_id="thread",
+            type=role,
+            parent_tool_use_id=None,
+            uuid=uid,
+            message={"content": "text", "stop_reason": stop},
+        )
+
+    rows = [row("user", "summary"), row("assistant", "last", "end_turn")]
+    monkeypatch.setattr(adapter, "get_session_messages", lambda *a, **kw: rows)
+    binding = SimpleNamespace(
+        thread_id="thread", receipt="reply:last", namespace="me"
+    )
+    monkeypatch.setattr(adapter, "_namespace", lambda _: "me")
+    monkeypatch.setattr(backend, "_info", AsyncMock(return_value={}))
+    context = SimpleNamespace(cwd=tmp_path)
+    assert await backend._verify_thread(context, binding, "cli") == (
+        "reply:last",
+        True,
+    )
+    rows[-1].message["stop_reason"] = "tool_use"
+    with pytest.raises(adapter.SDKError):
+        await backend._verify_thread(context, binding, "cli")
+    rows[-1].message["stop_reason"] = "end_turn"
+    rows.append(row("user", "next"))
+    with pytest.raises(adapter.SDKError):
+        await backend._verify_thread(context, binding, "cli")
+    rows.append(row("assistant", "different", "end_turn"))
+    with pytest.raises(adapter.SDKError):
+        await backend._verify_thread(context, binding, "cli")

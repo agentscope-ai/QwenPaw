@@ -124,20 +124,27 @@ async def test_provider_refusal_reopens_with_only_public_diagnostics(
 ):
     path = tmp_path / "refusal.db"
     store = TranscriptStore(path)
-    recorder = TranscriptRecorder(store=store, request=_request())
+    recorder = TranscriptRecorder(
+        store=store, request=_request(), harness="claude-agent"
+    )
     try:
         await recorder.start()
-        await recorder.observe(
-            AgentResponse(
-                status=RunStatus.Failed,
-                error={
-                    "code": "harness_provider_refusal",
-                    "message": "private upstream body",
-                    "reason": "reasoning_extraction",
-                    "request_id": request_id,
-                },
-            )
+        response = AgentResponse(
+            status=RunStatus.Failed,
+            metadata={"other": True},
+            error={
+                "code": "harness_provider_refusal",
+                "message": "private upstream body",
+                "reason": "reasoning_extraction",
+                "request_id": request_id,
+            },
         )
+        await recorder.observe(response)
+        assert response.metadata == {
+            "other": True,
+            "turn_id": "client:client-1",
+            "harness": "claude-agent",
+        }
     finally:
         store.close()
     store = TranscriptStore(path, create=False)
@@ -145,7 +152,10 @@ async def test_provider_refusal_reopens_with_only_public_diagnostics(
         page = store.get_page(
             session_id="session-1", user_id="user-1", channel="console"
         )
-        state = page.messages[0].metadata["qwenpaw_turn_state"]
+        metadata = page.messages[0].metadata
+        position = metadata["qwenpaw_transcript_position"]
+        assert position["harness"] == "claude-agent"
+        state = metadata["qwenpaw_turn_state"]
         assert state["status"] == "failed"
         error = state["error"]
         assert error["reason"] == "reasoning_extraction"
@@ -338,6 +348,7 @@ async def test_regeneration_replaces_original_only_after_success(
             turn_id="original",
             message=message,
             ordinal=ordinal,
+            created_at="2025-10-10T08:00:00Z",
         )
     store.finish_turn(
         session_id="session-1",
@@ -361,6 +372,7 @@ async def test_regeneration_replaces_original_only_after_success(
     recorder = TranscriptRecorder(
         store=store,
         request=request,
+        harness="codex",
     )
     assistant = Message(
         id="assistant-replacement",
@@ -384,4 +396,28 @@ async def test_regeneration_replaces_original_only_after_success(
     )
     assert page is not None
     assert [message.id for message in page.messages] == expected_ids
+    if status == RunStatus.Completed:
+        assert page.messages[0].metadata["timestamp"] == "2025-10-10T08:00:00Z"
+        assert page.messages[1].metadata["timestamp"] != "2025-10-10T08:00:00Z"
+        for reply in (assistant, page.messages[1]):
+            position = reply.metadata["qwenpaw_transcript_position"]
+            assert position["harness"] == "codex"
     store.close()
+
+
+@pytest.mark.parametrize(
+    "reset", ["8:30pm (Asia/Singapore)", "private body", 42]
+)
+def test_quota_only_exposes_a_valid_reset_time(reset):
+    error = TranscriptRecorder._normalized_error({
+        "code": "harness_provider_quota",
+        "reset_at": reset,
+        "message": "private body",
+    })
+    assert error["code"] == "harness_provider_quota"
+    assert "private body" not in str(error)
+    if reset == "8:30pm (Asia/Singapore)":
+        assert error["reset_at"] == reset
+        assert reset in error["message"]
+    else:
+        assert "reset_at" not in error

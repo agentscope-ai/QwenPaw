@@ -67,6 +67,55 @@ class CodexStatus(HarnessStatus):
     runtime_version: str | None = None
 
 
+def _cached_window(model):
+    """New threads do not have a usage notification yet. Use local CLI metadata."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        catalog = json.loads((home / "models_cache.json").read_bytes())
+        for item in catalog["models"]:
+            if item["slug"] == model:
+                window = item.get("context_window")
+                percent = item.get("effective_context_window_percent", 95)
+                if (
+                    isinstance(window, int)
+                    and isinstance(percent, int)
+                    and 0 < percent <= 100
+                ):
+                    return window * percent // 100
+    except (KeyError, TypeError, ValueError, OSError):
+        pass
+    return None
+
+
+async def _history_budget(client, thread, model, config, resumed, prompt):
+    # 'total' accumulates every API call. Only 'last' describes the context.
+    usage = client.thread_usage.get(thread, {})
+    last = usage.get("last")
+    used = last.get("totalTokens") if isinstance(last, dict) else None
+    window = usage.get("modelContextWindow")
+    configured = config.get("model_context_window")
+    if (
+        not window and not configured and model
+        and config.get("model_provider") in (None, "openai")
+    ):
+        window = await run_io(_cached_window, model)
+    limits = [
+        n for n in (window, configured, config.get("model_auto_compact_token_limit"))
+        if isinstance(n, int) and n > 0
+    ]
+    # An older CLI may report neither the window nor the restored usage.
+    # Never treat an unknown resumed thread as empty.
+    fallback = max(0, 128 * 1024 - len(prompt.encode()))
+    if not limits:
+        return fallback
+    limit = min(limits)
+    if not resumed:
+        return HarnessPreparedTurn.history_bytes(limit, prompt)
+    if not isinstance(used, int) or used < 0:
+        return min(fallback, HarnessPreparedTurn.history_bytes(limit, prompt))
+    return HarnessPreparedTurn.history_bytes(limit - used, prompt)
+
+
 class CodexBackend:
     """Run Codex threads through one workspace-scoped app-server."""
 
@@ -594,17 +643,17 @@ class CodexBackend:
                 "skills/extraRoots/set",
                 {"extraRoots": list(projection.skill_roots)},
             )
-            namespace = await self._current_namespace(client, context.cwd)
+            namespace, config = await self._current_profile(client, context.cwd)
             options = self._thread_options(context.cwd, context.settings)
             if binding is not None:
                 await self._read_bound_thread(
                     client, binding, context, namespace
                 )
-                resumed = await client.request(
+                opened = await client.request(
                     "thread/resume", {"threadId": binding.thread_id, **options}
                 )
                 thread = self._check_bound_thread(
-                    resumed, binding, context.cwd
+                    opened, binding, context.cwd
                 )
                 if binding.legacy_fork_parent:
                     async with self._session_lock:
@@ -623,9 +672,8 @@ class CodexBackend:
                                 "The original Codex chat mapping changed"
                             )
             else:
-                thread = (await client.request("thread/start", options)).get(
-                    "thread"
-                ) or {}
+                opened = await client.request("thread/start", options)
+                thread = opened.get("thread") or {}
                 if not self._same_thread(
                     thread, thread.get("id"), context.cwd
                 ):
@@ -634,7 +682,17 @@ class CodexBackend:
                     )
             # Continuing an old local mapping does not attest its historical account.
             yield HarnessPreparedTurn(
-                None if binding and binding.legacy else namespace, thread["id"], client
+                None if binding and binding.legacy else namespace,
+                thread["id"],
+                client,
+                handoff_budget=lambda prompt: _history_budget(
+                    client,
+                    thread["id"],
+                    opened.get("model") or options.get("model"),
+                    config,
+                    binding is not None,
+                    prompt,
+                ),
             )
         finally:
             await finish(client.stop())
@@ -672,6 +730,10 @@ class CodexBackend:
         )
 
     async def _current_namespace(self, client, cwd):
+        namespace, _ = await self._current_profile(client, cwd)
+        return namespace
+
+    async def _current_profile(self, client, cwd):
         account = await client.request("account/read", {"refreshToken": False})
         if account.get("requiresOpenaiAuth") and not account.get("account"):
             raise CodexAppServerError(
@@ -683,7 +745,7 @@ class CodexBackend:
                 {"cwd": str(cwd), "includeLayers": False},
             )
         ).get("config") or {}
-        return self._account_namespace(account.get("account") or {}, config)
+        return self._account_namespace(account.get("account") or {}, config), config
 
     @staticmethod
     def _account_namespace(account, config):
@@ -1148,6 +1210,9 @@ class CodexBackend:
             else {"decision": "decline"}
         )
         if context is None or (owner is not None and context is not owner):
+            return denied
+        # A read-only turn must never be upgraded by a native approval.
+        if context.settings.get("sandbox") == "read-only":
             return denied
         if method not in {
             "mcpServer/elicitation/request",

@@ -51,11 +51,33 @@ export const chatApi = {
       `/chats/${encodeURIComponent(chatId)}/harness`,
       { headers: { "X-Agent-Id": agentId }, signal },
     ),
-  getHarnessAdmission: (chatId: string, agentId: string, expected?: string) =>
-    request<{ harness: string; issue: { code: string; message: string; action?: "update_plugin"; replacement?: HarnessReplacement } | null }>(
-      `/chats/${encodeURIComponent(chatId)}/harness/admission${expected ? "?" + new URLSearchParams({ expected }) : ""}`,
+  getHarnessAdmission: (
+    chatId: string,
+    agentId: string,
+    expected?: string,
+    approval?: string,
+  ) => {
+    const params = new URLSearchParams();
+    if (expected) params.set("expected", expected);
+    if (approval) params.set("expected_approval", approval);
+    return request<{
+      harness: string;
+      effective_approval?: string | null;
+      issue: {
+        code: string;
+        message: string;
+        action?:
+          | "update_plugin"
+          | "replace_diverged_thread"
+          | "replace_incomplete_thread";
+        previous_project?: string;
+        replacement?: HarnessReplacement;
+      } | null;
+    }>(
+      `/chats/${encodeURIComponent(chatId)}/harness/admission${params.size ? "?" + params : ""}`,
       { headers: { "X-Agent-Id": agentId } },
-    ),
+    );
+  },
   authorizeHarnessReplacement: (
     chatId: string,
     agentId: string,

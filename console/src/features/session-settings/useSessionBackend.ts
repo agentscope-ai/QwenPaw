@@ -33,6 +33,7 @@ export function useSessionBackend(
   const version = useRef(0);
   const activeWrite = useRef("");
   const ready = loaded?.key === identity || !chat;
+  const shouldRead = !running || !ready;
   const view =
     loaded?.key === identity
       ? loaded.view
@@ -62,7 +63,9 @@ export function useSessionBackend(
         });
       } else {
         message.error(
-          typeof detail === "string"
+          detail?.code === "harness_switch_changed"
+            ? t("harnessSettings.permissionChanged")
+            : typeof detail === "string"
             ? detail
             : detail?.message ?? String(error),
         );
@@ -99,7 +102,9 @@ export function useSessionBackend(
             message.error(String(error));
         });
     };
-    if (!running) refresh();
+    // The first send can create the chat while the response is streaming.
+    // Load its persisted selection before allowing a next-turn choice.
+    if (shouldRead) refresh();
     const onDraftReset = (event: Event) => {
       if (
         !chat &&
@@ -120,7 +125,7 @@ export function useSessionBackend(
       window.removeEventListener("online", refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [agent, session, chat, identity, message, running]);
+  }, [agent, session, chat, identity, message, shouldRead]);
   const update = useCallback(
     async (change: SessionBackendUpdate) => {
       if (!ready || activeWrite.current === identity) return;
@@ -153,17 +158,12 @@ export function useSessionBackend(
       view,
     ],
   );
-  const select = useCallback(
-    (backend: string | null) => update({ backend_id: backend }),
-    [update],
-  );
   const refreshSelection = useCallback(
     () => refreshAfterConflict(version.current),
     [refreshAfterConflict],
   );
   return {
     view,
-    select,
     update,
     ready,
     refreshSelection,

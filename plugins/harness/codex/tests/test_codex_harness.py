@@ -652,7 +652,9 @@ async def test_account_change_blocks_chat_admission_before_dispatch(
     }
     descriptor = SimpleNamespace(
         status="available",
-        capabilities=SimpleNamespace(session_handoff=True, verified_resume=True),
+        capabilities=SimpleNamespace(
+            session_handoff=True, verified_resume=True, approval_presets=(),
+        ),
     )
     sent = AsyncMock()
     workspace = SimpleNamespace(
@@ -682,6 +684,7 @@ async def test_account_change_blocks_chat_admission_before_dispatch(
     monkeypatch.setattr(execution, "call", verify)
     workspace.backend_runtime = execution
     chat = SimpleNamespace(
+        meta={},
         session_id=context.session_id,
         user_id=context.user_id,
         channel=context.channel,
@@ -852,6 +855,15 @@ async def test_approval_and_other_rpc_can_progress(runtime, outcome, expected):
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_read_only_cannot_be_elevated_by_native_approval(runtime):
+    approve = AsyncMock(return_value="approved")
+    call = runtime.call(_request_approval=approve)
+    call.settings["sandbox"] = "read-only"
+    await collect(runtime.backend(), call, "approve")
+    assert runtime.processes[-1].decisions == [{"decision": "decline"}]
+    approve.assert_not_awaited()
+
+
 async def test_cancel_then_continue_and_close_reaps_client(runtime):
     backend, call = runtime.backend(), runtime.call()
     ready = asyncio.Event()
@@ -968,6 +980,40 @@ async def test_quoted_history_is_written_as_thread_items(runtime, monkeypatch):
     monkeypatch.setattr(CodexProcess, "reject_injection", True)
     async with backend.prepare_turn(call, None) as prepared:
         assert await backend.inject_history(call, prepared, history) is False
+
+
+async def test_context_budget_uses_the_thread_not_lifetime_tokens(
+    runtime, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    models = [
+        {"slug": "other", "context_window": 8192},
+        {"slug": "large", "context_window": 272000},
+    ]
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": models}))
+    backend = runtime.backend()
+    call = replace(runtime.call(), settings={"model": "large"})
+    async with backend.prepare_turn(call, None) as prepared:
+        assert await prepared.handoff_budget("继续") > 141162
+        tid = prepared.thread_id
+        namespace = prepared.namespace
+    binding = HarnessThreadBinding(namespace, tid)
+    async with backend.prepare_turn(call, binding) as prepared:
+        assert await prepared.handoff_budget("继续") <= 128 * 1024
+        process = runtime.processes[-1]
+        for thread, used in ((tid, 120000), ("other", 199999)):
+            process.notify(
+                "thread/tokenUsage/updated",
+                threadId=thread,
+                tokenUsage={
+                    "modelContextWindow": 200000,
+                    "last": {"totalTokens": used},
+                    "total": {"totalTokens": 900000},
+                },
+            )
+        await prepared.handle.request("config/read", {})
+        assert 90000 < await prepared.handoff_budget("继续") < 130000
+        assert await prepared.handoff_budget("x" * 150000) == 0
 
 
 async def test_unknown_codex_terminal_preserves_uncertainty(runtime):

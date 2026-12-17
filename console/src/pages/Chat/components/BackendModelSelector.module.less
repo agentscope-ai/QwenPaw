@@ -1,7 +1,7 @@
 .layout {
-  container-type: inline-size;
+  container: harness-picker / inline-size;
   display: grid;
-  grid-template-columns: clamp(142px, 31%, 184px) minmax(0, 1fr);
+  grid-template-columns: clamp(142px, 31%, 184px) minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100%;
   min-height: 0;
@@ -36,15 +36,10 @@
 .effortCaption {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   min-height: 32px;
-  gap: 4px;
-  span {
-    font-weight: 400;
-  }
 }
 .details {
-  grid-area: 1 / 2;
+  grid-area: 1 / 2 / 2 / -1;
   min-width: 0;
   min-height: 0;
   margin: 0;
@@ -127,8 +122,12 @@
 .defaultBadge {
   font-weight: 400;
 }
+.permission {
+  display: block;
+  color: var(--app-text-secondary);
+}
 .scope {
-  grid-column: 1 / -1;
+  grid-column: 1 / 3;
   grid-row: 2;
   min-height: 32px;
   display: flex;
@@ -142,8 +141,18 @@
     width: auto;
     color: var(--app-accent);
   }
-  &:has(> span:empty:only-child) {
-    display: none;
+}
+.done {
+  grid-area: 2 / 3;
+  padding: 8px 14px;
+  border: 0;
+  border-top: 1px solid var(--app-border-subtle);
+  background: transparent;
+  color: var(--app-accent);
+  font: inherit;
+  cursor: pointer;
+  &:hover {
+    background: var(--app-surface-hover);
   }
 }
 .search {

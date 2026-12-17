@@ -60,6 +60,7 @@ from ...agents.skill_system import (
     is_installer_owned_skills_entry,
 )
 from ...plugins._harness_http import backend_catalog
+from ...runtime.backends.approval import resolve_approval
 from ...plugins.registry import PluginRegistry
 from ..agent_startup import AgentStartupStatus
 from ..multi_agent_manager import MultiAgentManager
@@ -112,6 +113,7 @@ class AgentSummary(BaseModel):
     ] = "available"
     backend_plugin_id: str | None = None
     backend_label: str | None = None
+    backend_approval_defaults: dict[str, str] = Field(default_factory=dict)
     backend_model_defaults: dict[str, dict[str, str]] = Field(default_factory=dict)
     backend_model: str | None = None
     backend_reasoning_effort: str | None = None
@@ -520,6 +522,12 @@ async def list_agents(request: Request = None) -> AgentListResponse:
     ordered_agent_ids = _display_agent_order(config)
 
     agents = []
+    managed_presets = {
+        desc.id: desc.capabilities.approval_presets
+        for desc in PluginRegistry().backend_registry.descriptors()
+        if desc.capabilities and desc.capabilities.session_handoff
+        and desc.capabilities.approval_presets
+    }
     for agent_id in ordered_agent_ids:
         agent_ref = config.agents.profiles[agent_id]
         enabled = getattr(agent_ref, "enabled", True)
@@ -579,6 +587,11 @@ async def list_agents(request: Request = None) -> AgentListResponse:
                     backend_status=backend_metadata["status"],
                     backend_plugin_id=backend_metadata["plugin_id"],
                     backend_label=backend_metadata.get("label", agent_config.backend),
+                    backend_approval_defaults={
+                        name: approval.key
+                        for name, presets in managed_presets.items()
+                        if (approval := resolve_approval(agent_config, name, presets))
+                    },
                     backend_model_defaults={
                         backend_id: {
                             key: settings[key]

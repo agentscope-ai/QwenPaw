@@ -561,6 +561,19 @@ class Workspace:  # pylint: disable=too-many-public-methods
             raise ValueError(
                 "The chat Harness changed. Review the selection before sending."
             )
+        approval = None
+        if chat:
+            from ...runtime.backends.approval import chat_approval
+
+            caps = (
+                self.backend_runtime.approval_capabilities(backend)
+                if backend != "qwenpaw" else None
+            )
+            approval = chat_approval(
+                config, backend, chat, caps, context.get("expected_approval")
+            )
+            if approval and approval.key == "unavailable":
+                raise ValueError("This Harness cannot apply the chat permissions.")
         if backend != "qwenpaw":
             if context.get("source") == "portability_adaptation":
                 raise PermissionError(
@@ -580,13 +593,12 @@ class Workspace:  # pylint: disable=too-many-public-methods
             for key in ("model", "reasoning_effort"):
                 if saved.get(key):
                     settings[key] = saved[key]
-            controls = context.get("backend_controls") or saved.get(
-                "approval_preset"
-            )
-            if controls:
+            if approval:
+                settings.update(approval.settings)
+            elif context.get("backend_controls"):
                 settings.update(
                     self.backend_runtime.approval_preset_settings(
-                        backend, controls
+                        backend, context["backend_controls"]
                     )
                 )
             cwd = (

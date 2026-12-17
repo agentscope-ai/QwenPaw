@@ -14,6 +14,7 @@ import {
   type BackendModelSettings,
 } from "../components/BackendModelSelector";
 import harnessStyles from "../components/BackendModelSelector.module.less";
+import { getActiveSenderTextarea } from "../utils";
 import { AdvisorPairLabel } from "./AdvisorModelsPill";
 import pairStyles from "./AdvisorModelsPill.module.less";
 import { ModelPickerPopover } from "./ModelPickerPopover";
@@ -40,7 +41,7 @@ export function SessionModelPicker({
   const native = useSessionThinking(scope, isNative);
   const hasExternalModels = externalBackend?.capabilities?.model_selection;
   const external = useBackendModelSettings(
-    hasExternalModels ? externalBackend : undefined,
+    hasExternalModels ? { ...externalBackend, backendLabel } : undefined,
     open,
   );
   const harnessId = externalBackend?.backendId ?? "qwenpaw";
@@ -93,7 +94,7 @@ export function SessionModelPicker({
       open={open}
       onOpenChange={changeOpen}
       picker={Boolean(backendChoices) || (isNative && native.showPicker)}
-      fixedHeight={Boolean(backendChoices)}
+      withHarness={Boolean(backendChoices)}
       content={
         backendChoices ? (
           <div className={harnessStyles.layout}>
@@ -101,6 +102,16 @@ export function SessionModelPicker({
             <fieldset className={harnessStyles.details} disabled={locked}>
               {content}
             </fieldset>
+            <button
+              type="button"
+              className={harnessStyles.done}
+              onClick={() => {
+                changeOpen(false);
+                getActiveSenderTextarea()?.focus({ preventScroll: true });
+              }}
+            >
+              {t("common.done")}
+            </button>
           </div>
         ) : (
           content
@@ -131,6 +142,9 @@ export function SessionModelPicker({
           <HarnessIcon id={harnessId} />
         )}
         <span className={styles.selection} data-composer-collapse-content>
+          {backendChoices && backendLabel && backendLabel !== modelLabel && (
+            <strong>{backendLabel} · </strong>
+          )}
           {advisor && !externalBackend ? <AdvisorPairLabel /> : modelLabel}
           {effortLabel && <small> {effortLabel}</small>}
         </span>

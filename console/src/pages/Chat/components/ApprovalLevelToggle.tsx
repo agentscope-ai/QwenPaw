@@ -19,6 +19,8 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   LEVELS,
+  approvalStorageKey,
+  savedApprovalLevel,
   normalizeLevel,
   type ToolExecutionLevel,
 } from "../../../utils/approval";
@@ -36,10 +38,6 @@ const LEVEL_META: Record<
   AUTO: { color: "var(--app-accent-text)", icon: <Shield size={12} /> },
   OFF: { color: "#52c41a", icon: <CheckCircle size={12} /> },
 };
-
-function storageKey(chatId: string): string {
-  return `approval_level-${chatId}`;
-}
 
 interface ApprovalLevelToggleProps {
   /** Agent-scoped draft key or canonical Chat UUID. */
@@ -72,12 +70,7 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
   onChangeRef.current = onChange;
 
   useEffect(() => {
-    const saved = localStorage.getItem(storageKey(sessionId));
-    if (saved && LEVELS.includes(saved as ToolExecutionLevel)) {
-      setSessionLevel(saved as ToolExecutionLevel);
-    } else {
-      setSessionLevel(null);
-    }
+    setSessionLevel(savedApprovalLevel(sessionId));
   }, [sessionId]);
 
   const requestedLevel = sessionLevel ?? runningConfigApprovalLevel;
@@ -100,7 +93,7 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
       if (level === "JEV" && decisionModelConfigured !== true) return;
       setSessionLevel(level);
       setOpen(false);
-      localStorage.setItem(storageKey(sessionId), level);
+      localStorage.setItem(approvalStorageKey(sessionId), level);
       onChangeRef.current?.(level);
     },
     [decisionModelConfigured, sessionId],

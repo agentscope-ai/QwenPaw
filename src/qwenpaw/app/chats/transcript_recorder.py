@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...utils.io_utils import run_sync_io
 from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
-from ...plugins.harnesses import public_harness_refusal
+from ...plugins.harnesses import public_harness_error
 from ..._session_signals import (
     TRANSCRIPT_RECORDING_READY_KEY,
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -218,6 +218,7 @@ class TranscriptRecorder:
                 "qwenpaw_transcript_position": {
                     "turn_id": self._turn_id,
                     "ordinal": self._ordinals[value.id],
+                    **({"harness": self._harness} if self._harness else {}),
                 },
             }
             replay_receipt.set(
@@ -257,13 +258,19 @@ class TranscriptRecorder:
                 finished_at=value.completed_at,
             )
             if not self._degraded:
+                identity = {"turn_id": self._turn_id}
+                if self._harness:
+                    identity["harness"] = self._harness
+                # Empty failures have no message to carry the reply identity.
+                if not value.output:
+                    value.metadata = {**(value.metadata or {}), **identity}
                 for message in value.output:
                     if message.id not in self._ordinals:
                         continue
                     message.metadata = {
                         **dict(message.metadata or {}),
                         "qwenpaw_transcript_position": {
-                            "turn_id": self._turn_id,
+                            **identity,
                             "ordinal": self._ordinals[message.id],
                         },
                     }
@@ -415,7 +422,7 @@ class TranscriptRecorder:
         if not value:
             return None
         if isinstance(value, dict):
-            return public_harness_refusal(value) or {
+            return public_harness_error(value) or {
                 "code": str(value.get("code") or "error"),
                 "message": "",
             }

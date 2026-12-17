@@ -24,6 +24,7 @@ export interface AgentSummary {
   backend_plugin_id?: string | null;
   backend_capabilities?: Partial<HarnessCapabilities>;
   backend_label?: string | null;
+  backend_approval_defaults?: Record<string, string>;
   backend_model_defaults?: Record<
     string,
     { model?: string; reasoning_effort?: string }

@@ -42,12 +42,18 @@ const ShellCard: React.FC<ShellCardProps> = ({ content, isStreaming }) => {
     "";
   const intent =
     (content.params?.title as string) || compactCommandFallback(command);
-  const isCompleted = content.status === "done";
+  const label = content.declined
+    ? "shellDeclined"
+    : content.interrupted
+    ? "shellInterrupted"
+    : content.status === "error"
+    ? "shellFailed"
+    : content.status === "done"
+    ? "shellCompleted"
+    : "shell";
   const title = intent
-    ? t(isCompleted ? "tool.shellCompleted" : "tool.shell", {
-        command: intent,
-      })
-    : t(isCompleted ? "tool.shellCompletedDefault" : "tool.shellDefault");
+    ? t(`tool.${label}`, { command: intent })
+    : t(`tool.${label}Default`);
 
   if (content.status === "error") {
     return (

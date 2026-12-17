@@ -137,6 +137,19 @@
   gap: 4px;
   font-size: var(--app-font-caption);
 }
+@container harness-picker (max-width: 490px) {
+  .header {
+    grid-template-columns: 64px 1fr;
+  }
+  .identity {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+  .identity .modelChoice span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 .identity {
   min-width: 0;
   text-align: center;
@@ -293,8 +306,18 @@
 }
 
 .switchableTrigger {
-  width: 166px;
+  width: fit-content;
   color: var(--app-text-primary);
+
+  strong {
+    font-weight: 600;
+  }
+
+  > .selection {
+    --composer-model-label-width: min(275px, 38vw);
+    flex: 0 1 auto;
+    max-width: var(--composer-model-label-width);
+  }
 }
 .thinkingIndicator {
   display: inline-flex;

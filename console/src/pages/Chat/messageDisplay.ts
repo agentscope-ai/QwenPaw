@@ -71,6 +71,7 @@ export function getCollapsedStepRenderKey(
 
 export function getCollapsedStepPresentation(
   status: AgentScopeRuntimeRunStatus,
+  messages: IAgentScopeRuntimeMessage[] = [],
 ): CollapsedStepPresentation {
   if (
     status === AgentScopeRuntimeRunStatus.Created ||
@@ -98,6 +99,20 @@ export function getCollapsedStepPresentation(
       titleKey: "chat.messageDisplay.stepsCanceled",
       defaultOpen: false,
     };
+  }
+  // A completed answer may include a command the Harness declined.
+  for (const message of messages) {
+    for (const part of message.content ?? []) {
+      if (!("data" in part) || !part.data || typeof part.data !== "object") continue;
+      const result = part.data as Record<string, unknown>;
+      if (result.status === "declined" || result.status === "failed") {
+        return {
+          status: "error",
+          titleKey: result.status === "declined" ? "chat.stepsDeclined" : "chat.stepsWithFailure",
+          defaultOpen: false,
+        };
+      }
+    }
   }
   return {
     status: "finished",

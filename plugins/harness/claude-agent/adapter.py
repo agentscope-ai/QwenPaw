@@ -6,7 +6,7 @@ import json
 import os
 import re
 from contextlib import aclosing, asynccontextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from pathlib import Path
 from uuid import uuid4
@@ -15,6 +15,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     CLINotFoundError,
     ClaudeAgentOptions,
+    ClaudeSDKError,
     ClaudeSDKClient,
     ResultMessage,
     SystemMessage,
@@ -39,8 +40,18 @@ from qwenpaw.plugins.harnesses import (
 from .projection import ClaudeToolPolicy
 
 
-def _provider_refusal(text):
+def _provider_error(text, *, rate_limited=False):
     """Extract public identifiers from an SDK error frame for this turn."""
+    if (
+        rate_limited
+        and text.startswith("You've hit your ")
+        and " limit" in text
+    ):
+        details = {"code": "harness_provider_quota"}
+        _, _, reset = text.partition(" · resets ")
+        if reset:
+            details["reset_at"] = reset.strip()
+        return details
     if not text.startswith("API Error:") or "safeguards flagged" not in text:
         return None
     details = {"code": "harness_provider_refusal"}
@@ -86,12 +97,21 @@ def _transcript(binding, cwd):
     ):
         return None
     receipt = None
+    by_reply = (getattr(binding, "receipt", None) or "").startswith("reply:")
     complete = False
     pending_compact = False
     for row in get_session_messages(thread, directory=str(cwd)):
         if row.session_id != thread or row.parent_tool_use_id:
             continue
         content = row.message.get("content")
+        if by_reply:
+            # A native auto-compact may have removed the original input.
+            # Only the completed assistant leaf, never a summary, can match.
+            receipt = f"reply:{row.uuid}" if row.type == "assistant" else None
+            complete = bool(
+                receipt and row.message.get("stop_reason") == "end_turn"
+            )
+            continue
         if (
             pending_compact
             and row.type == "user"
@@ -165,11 +185,61 @@ def _resolve_cli(binary):
     raise CLINotFoundError()
 
 
+async def _history_budget(client, prompt):
+    """Estimate safe inline bytes on the prepared, possibly resumed CLI."""
+    try:
+        usage = await asyncio.wait_for(client.get_context_usage(), timeout=10)
+        limit, used = usage["maxTokens"], usage["totalTokens"]
+        threshold = usage.get("autoCompactThreshold")
+        if usage.get("isAutoCompactEnabled") and isinstance(threshold, int):
+            limit = min(limit, threshold)
+        available = limit - used
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        ClaudeSDKError,
+        OSError,
+        asyncio.TimeoutError,
+    ):
+        # Older CLIs may not implement the control request. Preserve the
+        # previous conservative limit without discarding older dialogue.
+        return max(0, 128 * 1024 - len(prompt.encode()) - 4096)
+    return HarnessPreparedTurn.history_bytes(available, prompt)
+
+
+def _user_content(request):
+    if not request.history:
+        return request.prompt
+    if request.history_path is not None:
+        history = {"type": "text", "text": request.history}
+    else:
+        history = {
+            "type": "document",
+            "title": "本聊天此前的公开问答",
+            "source": {
+                "type": "text",
+                "media_type": "text/plain",
+                "data": request.history,
+            },
+        }
+    return [history, {"type": "text", "text": request.prompt}]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ClaudeTurn(HarnessPreparedTurn):
+    policy: ClaudeToolPolicy = field(repr=False, compare=False)
+
+
 class ClaudeAgentBackend:
     def __init__(self, binary=None):
         self.binary = binary or None
 
-    def _options(self, context, cli_path, *, thread=None, resume=False):
+    def _options(
+        self, context, cli_path, *, thread=None, resume=False, policy=None
+    ):
         common = dict(
             cli_path=cli_path,
             # Image tool results can include the same base64 payload twice
@@ -181,7 +251,7 @@ class ClaudeAgentBackend:
         )
         if not thread:
             return ClaudeAgentOptions(**common, tools=[])
-        policy = ClaudeToolPolicy(context)
+        policy = policy or ClaudeToolPolicy(context)
         mode = context.settings.get("permission_mode") or "default"
         if mode not in {"default", "read-only"}:
             raise SDKError("Unsupported Claude Agent permission mode")
@@ -357,17 +427,24 @@ class ClaudeAgentBackend:
         if resume:
             await self._verify_thread(context, binding, path)
         thread = binding.thread_id if resume else str(uuid4())
-        options = self._options(context, path, thread=thread, resume=resume)
+        policy = ClaudeToolPolicy(
+            context, history_files=binding.history_files if binding else None
+        )
+        options = self._options(
+            context, path, thread=thread, resume=resume, policy=policy
+        )
         async with ClaudeSDKClient(options=options) as client:
             namespace = _namespace(await client.get_server_info() or {})
             if resume and namespace != binding.namespace:
                 raise SDKError(
                     "Claude Agent account changed while opening the session"
                 )
-            yield HarnessPreparedTurn(
+            yield _ClaudeTurn(
                 namespace or "unidentified-" + uuid4().hex,
                 thread,
                 client,
+                handoff_budget=lambda prompt: _history_budget(client, prompt),
+                policy=policy,
             )
 
     async def run_turn(self, context, request):
@@ -383,6 +460,8 @@ class ClaudeAgentBackend:
             raise HarnessOperationNotSupportedError(
                 "Claude Agent attachment transport is unavailable"
             )
+        if request.history_path is not None:
+            prepared.policy.bind_history(request.history_path)
         receipt = request.delivery_id or str(uuid4())
         thread = prepared.thread_id
 
@@ -391,14 +470,15 @@ class ClaudeAgentBackend:
                 "type": "user",
                 "session_id": thread,
                 "uuid": receipt,
-                "message": {"role": "user", "content": request.prompt},
+                "message": {"role": "user", "content": _user_content(request)},
                 "parent_tool_use_id": None,
             }
 
         client = prepared.handle
         await client.query(user_input())
         accepted = initialized = saw_text = boundary = False
-        refusal = None
+        provider_error = None
+        reply_uuid = None
         tool_names = {}
         async for message in client.receive_response():
             if isinstance(message, SystemMessage):
@@ -413,6 +493,7 @@ class ClaudeAgentBackend:
                     and message.data.get("session_id") == thread
                 ):
                     boundary = True
+                    reply_uuid = None
                 continue
             if getattr(message, "parent_tool_use_id", None):
                 continue
@@ -448,13 +529,16 @@ class ClaudeAgentBackend:
                 elif message.is_error:
                     details = {"terminal": True}
                     if (
-                        refusal is None
+                        provider_error is None
                         and message.api_error_status
                         and message.result
                     ):
-                        refusal = _provider_refusal(message.result)
-                    if refusal:
-                        details["error"] = refusal
+                        provider_error = _provider_error(
+                            message.result,
+                            rate_limited=message.api_error_status == 429,
+                        )
+                    if provider_error:
+                        details["error"] = provider_error
                     yield HarnessEvent(
                         Kind.ERROR,
                         text=message.result or message.subtype,
@@ -481,7 +565,14 @@ class ClaudeAgentBackend:
                         data={
                             "external_session_id": thread,
                             "boundary_kind": "turn",
-                            "boundary_id": receipt,
+                            "boundary_id": (
+                                f"reply:{reply_uuid}"
+                                if boundary
+                                and not compact
+                                and reply_uuid
+                                and message.stop_reason == "end_turn"
+                                else receipt
+                            ),
                         },
                     )
                     yield HarnessEvent(Kind.COMPLETED)
@@ -494,21 +585,46 @@ class ClaudeAgentBackend:
                 )
                 current_reply = correlated or not has_receipt
                 if current_reply:
+                    reply_uuid = message.uuid
                     # A later SDK reply may have recovered from this error.
-                    refusal = None
+                    provider_error = None
                 for block in message.content:
                     if isinstance(block, TextBlock) and block.text:
-                        if message.error and current_reply:
-                            refusal = _provider_refusal(block.text) or refusal
+                        if message.error:
+                            # Synthetic notices belong to the terminal error,
+                            # never to the assistant's text or model metadata.
+                            notice = _provider_error(
+                                block.text,
+                                rate_limited=message.error == "rate_limit",
+                            )
+                            if notice:
+                                if current_reply:
+                                    provider_error = notice
+                                continue
                         saw_text = True
-                        yield HarnessEvent(Kind.TEXT_DELTA, text=block.text)
+                        yield HarnessEvent(
+                            Kind.TEXT_DELTA,
+                            text=block.text,
+                            data={"model": message.model},
+                        )
                     elif isinstance(block, ToolUseBlock):
-                        tool_names[block.id] = block.name
+                        # Keep this read visible without publishing a second
+                        # copy of the dialogue or its private storage path.
+                        archive = prepared.policy.targets_history(
+                            block.name, block.input
+                        )
+                        tool_names[block.id] = (block.name, archive)
                         yield HarnessEvent(
                             Kind.TOOL_STARTED,
                             item_id=block.id,
                             tool_name=block.name,
-                            data={"arguments": block.input},
+                            data={
+                                "arguments": (
+                                    {"source": "chat history"}
+                                    if archive
+                                    else block.input
+                                )
+                            },
                         )
             elif isinstance(message, UserMessage) and isinstance(
                 message.content, list
@@ -523,11 +639,12 @@ class ClaudeAgentBackend:
                             if isinstance(block.content, str)
                             else json.dumps(block.content, ensure_ascii=False)
                         )
+                        name, archive = tool_names.pop(block.tool_use_id)
                         yield HarnessEvent(
                             Kind.TOOL_COMPLETED,
                             item_id=block.tool_use_id,
-                            tool_name=tool_names.pop(block.tool_use_id),
-                            text=output,
+                            tool_name=name,
+                            text="(chat history)" if archive else output,
                             data={"is_error": bool(block.is_error)},
                         )
         raise SDKError("Claude Agent disconnected before confirming completion")

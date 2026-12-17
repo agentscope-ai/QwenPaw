@@ -1,5 +1,20 @@
+import type { TFunction } from "i18next";
+import type { HarnessApprovalPreset } from "@/api/modules/harness";
 import { request } from "@/api/request";
 import { chatApi } from "@/api/modules/chat";
+
+// "ask" is a plugin-local ID. The declared mode distinguishes asking
+// before every change from asking only for elevated access.
+export function approvalText(t: TFunction, preset: HarnessApprovalPreset) {
+  if (!preset.mode) return preset;
+  const key = `harnessSettings.permissions.${preset.mode}`;
+  return {
+    name: t(`${key}.name`, { defaultValue: preset.name }),
+    description: t(`${key}.description`, {
+      defaultValue: preset.description ?? "",
+    }),
+  };
+}
 
 export interface HarnessPreferences {
   model?: string | null;
@@ -10,8 +25,51 @@ export interface HarnessPreferences {
 export interface SessionBackendView {
   backend_id: string | null;
   effective_harness?: string;
+  effective_approval?: string | null;
+  approval_mode?: string | null;
   delivery_notice?: "unknown" | "not_sent" | null;
+  needs_handoff?: boolean;
   settings: Record<string, HarnessPreferences>;
+}
+
+// Keep the declared narrowing order in sync with runtime/backends/approval.py.
+// Plugin-local preset IDs ("ask" in particular) do not identify a policy.
+const narrower: Record<string, string[]> = {
+  "full-access": ["workspace", "workspace-ask", "ask", "read-only"],
+  workspace: ["workspace-ask", "ask", "read-only"],
+  "workspace-ask": ["ask", "read-only"],
+  ask: ["read-only"],
+};
+
+export function needsApprovalConfirmation(
+  from?: string | null,
+  to?: string | null,
+) {
+  return !(from && to && (from === to || narrower[from]?.includes(to)));
+}
+
+// The service resolves persisted selections. Drafts and switch previews
+// use the Agent defaults and the same ordered fallbacks as the service.
+export function displayedApproval(
+  view: SessionBackendView,
+  backend: string,
+  presets: HarnessApprovalPreset[],
+  agentDefault?: string,
+) {
+  if (view.effective_approval !== undefined)
+    return view.effective_approval ?? undefined;
+  const explicit = view.settings[backend]?.approval_preset;
+  if (explicit) return explicit;
+  const mode = view.approval_mode;
+  if (mode) {
+    if (backend === "qwenpaw" && mode === "full-access") return undefined;
+    for (const candidate of [mode, ...(narrower[mode] ?? [])]) {
+      const matching = presets.find((p) => p.mode === candidate);
+      if (matching) return matching.id;
+    }
+    return "unavailable";
+  }
+  return agentDefault ?? presets.find((p) => p.is_default)?.id;
 }
 
 export type SessionBackendUpdate =
@@ -19,11 +77,19 @@ export type SessionBackendUpdate =
       backend_id: string | null;
       settings?: HarnessPreferences;
       preferences_only?: false;
+      expected_switch?: {
+        source: string;
+        source_approval: string | null;
+        chat_mode: string | null;
+        target: string;
+        target_approval: string | null;
+      };
     }
   | {
       backend_id: string;
       settings: HarnessPreferences;
       preferences_only: true;
+      approvalMode?: string | null;
     };
 
 export const defaultBackendView: SessionBackendView = {
@@ -145,6 +211,12 @@ export async function saveBackend(
 ) {
   const { backend_id: backend, settings: changes } = update;
   const settings = { ...current.settings };
+  if (changes && "approval_preset" in changes) {
+    for (const [id, values] of Object.entries(settings)) {
+      settings[id] = { ...values };
+      delete settings[id].approval_preset;
+    }
+  }
   if (backend && changes) {
     const merged = { ...settings[backend], ...changes };
     settings[backend] = Object.fromEntries(
@@ -153,6 +225,12 @@ export async function saveBackend(
   }
   const next = {
     ...current,
+    ...(changes && "approval_preset" in changes
+      ? {
+          approval_mode:
+            (update.preferences_only && update.approvalMode) || null,
+        }
+      : {}),
     backend_id: update.preferences_only ? current.backend_id : backend,
     settings,
   };
@@ -165,7 +243,14 @@ export async function saveBackend(
     {
       method: "PUT",
       headers: { "X-Agent-Id": agent },
-      body: JSON.stringify(update),
+      body: JSON.stringify({
+        backend_id: backend,
+        settings: changes,
+        preferences_only: update.preferences_only,
+        expected_switch: !update.preferences_only
+          ? update.expected_switch
+          : undefined,
+      }),
     },
   );
   sessionStorage.removeItem(key(agent, session));

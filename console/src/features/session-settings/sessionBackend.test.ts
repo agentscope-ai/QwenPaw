@@ -2,7 +2,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { request } from "@/api/request";
 import {
   defaultBackendView,
+  displayedApproval,
   loadBackend,
+  needsApprovalConfirmation,
   migratePendingBackend,
   pendingBackend,
   saveBackend,
@@ -10,6 +12,15 @@ import {
 } from "./sessionBackend";
 
 vi.mock("@/api/request", () => ({ request: vi.fn() }));
+
+it("requires confirmation on expansion and on incomparable permissions", () => {
+  expect(needsApprovalConfirmation("ask", "ask")).toBe(false);
+  expect(needsApprovalConfirmation("workspace-ask", "ask")).toBe(false);
+  expect(needsApprovalConfirmation("ask", "read-only")).toBe(false);
+  expect(needsApprovalConfirmation("read-only", "ask")).toBe(true);
+  expect(needsApprovalConfirmation("read-only", undefined)).toBe(true);
+  expect(needsApprovalConfirmation("custom", "ask")).toBe(true);
+});
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -47,12 +58,18 @@ it("retains each backend's preferences on switching back to the agent default", 
     backend_id: "review",
     settings: { review: { model: "small", approval_preset: "strict" } },
   };
-  vi.mocked(request).mockResolvedValueOnce({ backend_id: null, settings: initial.settings });
+  vi.mocked(request).mockResolvedValueOnce({
+    backend_id: null,
+    settings: initial.settings,
+  });
   const reset = await saveBackend("agent", "s", "c", initial, {
     backend_id: null,
   });
   expect(reset.settings).toEqual(initial.settings);
-  vi.mocked(request).mockResolvedValueOnce({ backend_id: "review", settings: { review: { approval_preset: "strict" } } });
+  vi.mocked(request).mockResolvedValueOnce({
+    backend_id: "review",
+    settings: { review: { approval_preset: "strict" } },
+  });
   const selected = await saveBackend("agent", "s", "c", reset, {
     backend_id: "review",
     settings: { model: null },
@@ -68,7 +85,10 @@ it.each([null, "existing-chat"])(
       settings: { model: "small" },
       preferences_only: true,
     } as const;
-    vi.mocked(request).mockResolvedValue({ backend_id: null, settings: { "claude-agent": { model: "small" } } });
+    vi.mocked(request).mockResolvedValue({
+      backend_id: null,
+      settings: { "claude-agent": { model: "small" } },
+    });
     const result = await saveBackend(
       "agent",
       "s",
@@ -126,4 +146,58 @@ it("retains a second backend's draft preferences when the first message follows 
   vi.mocked(request).mockResolvedValueOnce(draft);
   await loadBackend("agent", "draft", "chat");
   expect(pendingBackend("agent", "draft")).toBeNull();
+});
+
+it("uses Agent permissions on first send and retains one explicit choice across switches", async () => {
+  const presets = [
+    {
+      id: "write",
+      name: "Write",
+      description: "",
+      settings: {},
+      mode: "workspace",
+    },
+    {
+      id: "ask",
+      name: "Ask",
+      description: "",
+      settings: {},
+      mode: "ask",
+      is_default: true,
+    },
+    {
+      id: "read",
+      name: "Read",
+      description: "",
+      settings: {},
+      mode: "read-only",
+    },
+  ];
+  expect(displayedApproval(defaultBackendView, "a", presets)).toBe("ask");
+  expect(displayedApproval(defaultBackendView, "a", presets, "read")).toBe(
+    "read",
+  );
+  const draft = await saveBackend("agent", "new", null, defaultBackendView, {
+    backend_id: "a",
+    preferences_only: true,
+    settings: { model: "m", approval_preset: "read" },
+    approvalMode: "read-only",
+  });
+  expect(displayedApproval(draft, "b", presets, "write")).toBe("read");
+  expect(displayedApproval(draft, "qwenpaw", [])).toBe("unavailable");
+  const changed = await saveBackend("agent", "new", null, draft, {
+    backend_id: "b",
+    preferences_only: true,
+    settings: { approval_preset: "ask" },
+    approvalMode: "ask",
+  });
+  expect(changed.settings.a).toEqual({ model: "m" });
+  expect(displayedApproval(changed, "a", presets, "write")).toBe("ask");
+  expect(
+    displayedApproval(
+      { ...changed, effective_approval: "custom:abc" },
+      "a",
+      presets,
+    ),
+  ).toBe("custom:abc");
 });

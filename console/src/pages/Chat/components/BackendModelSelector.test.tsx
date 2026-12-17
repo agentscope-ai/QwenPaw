@@ -88,6 +88,8 @@ function setupAgent(backendModel: string | null) {
 describe("BackendModelSelector", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
+    localStorage.clear();
     setupAgent(null);
     vi.mocked(harnessApi.listModels).mockResolvedValue({ models });
     vi.mocked(agentsApi.updateBackendSettings).mockResolvedValue({
@@ -141,6 +143,10 @@ describe("BackendModelSelector", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveAccessibleName("harnessSettings.chooseHarnessAndModel");
+    await waitFor(() =>
+      expect(within(dialog).getByText("harnessSettings.switchScope")).toBeVisible(),
+    );
     const reconnect = await within(dialog).findByRole("button", {
       name: "harnessSettings.continueSetup",
     });
@@ -177,6 +183,33 @@ describe("BackendModelSelector", () => {
       expect(mockUpdateAgent).not.toHaveBeenCalled();
     },
   );
+  it.each(["low", "high"])(
+    "keeps %s on a model switch only when supported",
+    async (level) => {
+      const save = vi.fn().mockResolvedValue(undefined);
+      renderWithProviders(
+        <BackendModelSelector
+          backendId="codex"
+          capabilities={{ reasoning_effort: true }}
+          sessionControl={{
+            values: { model: "gpt-codex", reasoning_effort: level },
+            save,
+          }}
+        />,
+      );
+      fireEvent.click(await screen.findByRole("button", { expanded: false }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(
+        await within(dialog).findByRole("button", { name: "Codex Mini" }),
+      );
+      expect(save).toHaveBeenCalledWith(
+        level === "low"
+          ? { model: "codex-mini" }
+          : { model: "codex-mini", reasoning_effort: null },
+      );
+    },
+  );
+
   it("saves effort alone while using the backend's default model", async () => {
     const save = vi.fn().mockResolvedValue(undefined);
     renderWithProviders(
@@ -197,11 +230,11 @@ describe("BackendModelSelector", () => {
     const defaultLevel = within(options).getByRole("button", {
       name: "medium",
     });
-    expect(defaultLevel).toHaveAccessibleDescription(
-      "agent.backend.defaultBadge",
-    );
-    expect(defaultLevel).toHaveAttribute("aria-pressed", "true");
-    expect(within(options).getAllByRole("button")).toHaveLength(2);
+    const follow = within(options).getByRole("button", {
+      name: "harnessSettings.followEffort",
+    });
+    expect(follow).toHaveAttribute("aria-pressed", "true");
+    expect(defaultLevel).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(within(options).getByRole("button", { name: "high" }));
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith({ reasoning_effort: "high" }),
@@ -210,10 +243,15 @@ describe("BackendModelSelector", () => {
       expect(defaultLevel).toHaveAttribute("aria-disabled", "false"),
     );
     fireEvent.click(defaultLevel);
+    expect(save).toHaveBeenLastCalledWith({ reasoning_effort: "medium" });
+    await waitFor(() =>
+      expect(follow).toHaveAttribute("aria-disabled", "false"),
+    );
+    fireEvent.click(follow);
     expect(save).toHaveBeenLastCalledWith({ reasoning_effort: null });
     expect(agentsApi.updateBackendSettings).not.toHaveBeenCalled();
   });
-  it("reads the selected model's missing default without applying it as a chat override", async () => {
+  it("keeps CLI effort inherited when the model catalog has no recommendation", async () => {
     const rows = models.map((item) => ({
       ...item,
       default_reasoning_effort: null,
@@ -235,10 +273,8 @@ describe("BackendModelSelector", () => {
       { name: "agent.backend.reasoningEffort" },
     );
     const low = within(effort).getByRole("button", { name: "low" });
-    await waitFor(() =>
-      expect(low).toHaveAccessibleDescription("agent.backend.defaultBadge"),
-    );
-    expect(low).toHaveAttribute("aria-pressed", "true");
+    expect(low).toHaveAttribute("aria-pressed", "false");
+    expect(harnessApi.listModels).toHaveBeenCalledTimes(1);
     expect(save).not.toHaveBeenCalled();
   });
   it.each([null, "sonnet"])(
@@ -320,6 +356,34 @@ describe("BackendModelSelector", () => {
       expect(reset).not.toBeInTheDocument();
     },
   );
+  it("restores the Claude alias label and explicit effort without starting the CLI on reload", async () => {
+    const settings = {
+      backendId: "claude-agent",
+      capabilities: { reasoning_effort: true },
+      sessionControl: {
+        values: { model: "opus", reasoning_effort: "high" },
+        save: vi.fn(),
+      },
+    };
+    vi.mocked(harnessApi.listModels).mockResolvedValue({
+      models: [
+        { ...models[1], id: "opus", alias_for: "opus-5-5" },
+        { ...models[1], id: "opus-5-5", name: "Opus 5.5" },
+      ],
+    });
+    const first = renderWithProviders(<BackendModelSelector {...settings} />);
+    const button = screen.getByRole("button", { expanded: false });
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveTextContent("Opus 5.5 High"));
+    first.unmount();
+    sessionStorage.clear(); // A second tab has a separate session store.
+    renderWithProviders(<BackendModelSelector {...settings} />);
+    expect(screen.getByRole("button", { expanded: false })).toHaveTextContent(
+      "Opus 5.5 High",
+    );
+    expect(harnessApi.listModels).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the Codex mark and compact model and effort, keeping the catalog name in the picker", async () => {
     const model = {
       ...models[1],
@@ -338,7 +402,10 @@ describe("BackendModelSelector", () => {
         externalBackend={{
           backendId: "codex",
           capabilities: { model_selection: true, reasoning_effort: true },
-          sessionControl: { values: {}, save: vi.fn() },
+          sessionControl: {
+            values: { reasoning_effort: "xhigh" },
+            save: vi.fn(),
+          },
         }}
       />,
     );
@@ -348,7 +415,7 @@ describe("BackendModelSelector", () => {
     expect(harnessApi.listModels).not.toHaveBeenCalled();
     fireEvent.click(trigger);
     await waitFor(() =>
-      expect(trigger).toHaveTextContent(/^6\.2 Astra Extra High$/),
+      expect(trigger).toHaveTextContent(/^Codex · 6\.2 Astra Extra High$/),
     );
     expect(trigger).toHaveAccessibleDescription(
       "Codex · GPT-6.2-Astra · Extra High",
@@ -406,6 +473,7 @@ describe("BackendModelSelector", () => {
               agentDefault="qwenpaw"
               disabled={false}
               saving={false}
+              handoffNotice={backend === "codex" ? "Pending handoff to Codex" : undefined}
               onSelect={setSelected}
             />
           }
@@ -423,13 +491,21 @@ describe("BackendModelSelector", () => {
       );
     }
     try {
-      renderWithProviders(<ComposerPicker />);
+      renderWithProviders(
+        <>
+          <div className="sender">
+            <textarea aria-label="composer" />
+          </div>
+          <ComposerPicker />
+        </>,
+      );
       const trigger = screen.getByRole("button", {
         name: "harnessSettings.chooseForChat",
       });
-      await waitFor(() => expect(trigger).toHaveTextContent("Qwen"));
+      await waitFor(() => expect(trigger).toHaveTextContent("qwenpaw · Qwen"));
       fireEvent.click(trigger);
       const dialog = await screen.findByRole("dialog");
+      await waitFor(() => expect(dialog).toBeVisible());
       const rail = within(dialog).getByRole("group", { name: "Harness" });
       const item = (id: string) =>
         within(rail).getByRole("button", { name: id });
@@ -455,15 +531,19 @@ describe("BackendModelSelector", () => {
         const button = item(id);
         button.focus();
         fireEvent.click(button);
-        expect(
-          trigger.querySelector(`[data-harness-icon="${id}"]`),
-        ).toBeInTheDocument();
-        expect(
-          button.querySelector(`[data-harness-icon="${id}"]`),
-        ).toBeInTheDocument();
-        expect(trigger.textContent).not.toContain(id);
+        for (const control of [trigger, button]) {
+          const icon = control.querySelector(`[data-harness-icon="${id}"]`);
+          expect(icon).toBeInTheDocument();
+          if (id === "claude-agent") {
+            expect(icon).toHaveAttribute("data-icon", "claude");
+          }
+        }
+        if (id !== "qwenpaw") expect(trigger).toHaveTextContent(id);
         expect(screen.getByRole("dialog")).toBe(dialog);
         expect(item(id)).toBe(button);
+        const handoff = within(dialog).queryByText("Pending handoff to Codex");
+        if (id === "codex") expect(handoff).toBeVisible();
+        else expect(handoff).toBeNull();
         expect(item(id)).toHaveFocus();
         expect(button).toHaveAttribute("aria-pressed", "true");
         expect(trigger).toHaveAttribute("aria-expanded", "true");
@@ -486,6 +566,12 @@ describe("BackendModelSelector", () => {
         expect(trigger).toHaveAttribute("aria-expanded", "false"),
       );
       expect(trigger).toHaveFocus();
+      fireEvent.click(trigger);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "common.done" }),
+      );
+      expect(screen.getByRole("textbox", { name: "composer" })).toHaveFocus();
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
       expect(agentsApi.updateBackendSettings).not.toHaveBeenCalled();
     } finally {
       native.mockRestore();

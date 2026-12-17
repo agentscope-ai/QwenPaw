@@ -40,7 +40,7 @@ from ...plugins.harnesses import (
     HarnessOperationNotSupportedError,
     HarnessRunRequest,
     HarnessThreadBinding,
-    public_harness_refusal,
+    public_harness_error,
 )
 from ...plugins.storage import PluginStorage
 from ...schemas import AgentResponse, ContentType, MessageType, RunStatus
@@ -55,7 +55,10 @@ logger = logging.getLogger(__name__)
 class HarnessResumeError(SDKError):
     """A saved native conversation needs attention before another input."""
 
-    def __init__(self, harness, reason, *, replacement=None, action=None):
+    def __init__(
+        self, harness, reason, *, replacement=None, action=None, previous_project=None
+    ):
+        self.previous_project = previous_project
         self.harness = harness
         self.reason = reason
         self.replacement = replacement
@@ -68,6 +71,10 @@ class HarnessResumeError(SDKError):
             "harness": self.harness,
             "message": self.reason,
             **({"action": self.action} if self.action else {}),
+            **(
+                {"previous_project": self.previous_project}
+                if self.previous_project else {}
+            ),
             **({"replacement": self.replacement} if self.replacement else {}),
         }
 
@@ -122,6 +129,12 @@ class BackendExecution:
                 f"backend_unavailable: Backend {backend_id!r}: {exc}",
             ) from exc
         return entry
+
+    def approval_capabilities(self, backend_id):
+        descriptor = self._registry.describe(backend_id)
+        if descriptor and descriptor.status == "available":
+            return descriptor.capabilities
+        return None
 
     def approval_preset_settings(self, backend_id, requested):
         """Resolve user controls to a preset declared by the installed plugin."""
@@ -182,7 +195,10 @@ class BackendExecution:
         if managed and not descriptor.capabilities.verified_resume:
             if binding and binding.get("cwd") != str(cwd):
                 raise HarnessResumeError(
-                    harness, "The project differs from the saved session.", replacement=consent
+                    harness,
+                    "The project differs from the saved session.",
+                    replacement=consent,
+                    previous_project=binding.get("cwd"),
                 )
             return None
         if not managed and (
@@ -244,16 +260,23 @@ class BackendExecution:
                 harness,
                 "The selected project differs from the saved thread's project.",
                 replacement=consent,
+                previous_project=saved_cwd,
             )
         if state["diverged"]:
             raise HarnessResumeError(
                 harness,
                 "The native thread contains turns outside the active chat history.",
                 replacement=consent,
+                action=(
+                    "replace_diverged_thread"
+                    if state.get("superseded")
+                    else "replace_incomplete_thread"
+                ),
             )
         thread = HarnessThreadBinding(
             namespace, binding["external_session_id"], state["receipt"], legacy=legacy,
             legacy_fork_parent=state.get("legacy_fork_parent") if legacy else None,
+            history_files=state.get("history_files", {}),
         )
         if verify_live:
             try:
@@ -344,18 +367,25 @@ class BackendExecution:
                     )
                 origin = {"replacement_origin": replacement}
             history = ""
+            document = None
             items = None
-            # A runtime that can store history as thread items gets it that
-            # way. Other runtimes get the same history as text ahead of the
-            # user's message.
+            # Budget and transport are independent: a native reader can also
+            # report how much space is left in its prepared thread.
+            budget = None
             inject = backend.inject_history if capabilities.native_history_injection else None
 
             async def quoted(**shape):
                 from ...app.chats import harness_history
 
+                # Leave room for the omission note and recall reference
+                # even when the native window is at its compact threshold.
+                limit = (
+                    harness_history.HANDOFF_BUDGET_BYTES
+                    if budget is None else max(2048, budget)
+                )
                 return await run_sync_io(
                     self._store.public_handoff,
-                    budget=harness_history.HANDOFF_BUDGET_BYTES,
+                    budget=limit,
                     after_turn=0 if replacement else after_turn,
                     recall_tool="recall_history"
                     if capabilities.qwenpaw_mcp_projection
@@ -371,13 +401,31 @@ class BackendExecution:
             if self._store is not None and (
                 replacement or after_turn is not None
             ):
-                if inject is not None and allow_injection:
-                    items = await quoted(
-                        native_messages=True, note_as_message=True
+                if prepared.handoff_budget is not None:
+                    budget = await prepared.handoff_budget(request.prompt)
+                if budget is not None and inject is None:
+                    document = await run_sync_io(
+                        self._store.handoff_document,
+                        session_id=context.session_id,
+                        user_id=context.user_id,
+                        channel=context.channel,
+                        after_turn=0 if replacement else after_turn,
+                        budget=budget,
                     )
-                if not items:
-                    items = None
-                    history = await quoted()
+                    if document:
+                        request = replace(
+                            request,
+                            history=document.text,
+                            history_path=document.path,
+                        )
+                else:
+                    if inject is not None and allow_injection:
+                        items = await quoted(
+                            native_messages=True, note_as_message=True
+                        )
+                    if not items:
+                        items = None
+                        history = await quoted()
             yield HarnessEvent(
                 HarnessEventKind.SESSION_BOUND,
                 data={
@@ -388,6 +436,19 @@ class BackendExecution:
                 },
             )
             if turn_id:
+                delivery = digest = None
+                snapshot = {}
+                if document:
+                    delivery = "file" if document.path else "document"
+                    digest = document.sha256
+                    if document.path is not None:
+                        snapshot["handoff_file"] = [
+                            document.path.name, *document.file_identity
+                        ]
+                elif history or items:
+                    delivery = "native" if items else "inline"
+                    content = history or "\n\n".join(text for _, text in items)
+                    digest = hashlib.sha256(content.encode()).hexdigest()
                 await run_sync_io(
                     self._store.record_delivery,
                     session_id=context.session_id,
@@ -401,19 +462,9 @@ class BackendExecution:
                         "namespace": prepared.namespace,
                         "cwd": str(context.cwd),
                         "after_turn": after_turn,
-                        "handoff_sha256": hashlib.sha256(
-                            (
-                                history
-                                or "\n\n".join(text for _, text in items or ())
-                            ).encode()
-                        ).hexdigest()
-                        if history or items
-                        else None,
-                        "handoff_delivery": "native"
-                        if items
-                        else "inline"
-                        if history
-                        else None,
+                        "handoff_sha256": digest,
+                        "handoff_delivery": delivery,
+                        **snapshot,
                     },
                 )
             if items:
@@ -612,6 +663,18 @@ class BackendExecution:
                             "channel": channel,
                         },
                     )
+
+                # External MCP tools can write outside a file sandbox. Only
+                # project them for a known writable policy. The read-only
+                # history reader is bound separately in _run_prepared.
+                presets = entry.spec.capabilities.approval_presets
+                if running and any(p.mode == "read-only" for p in presets):
+                    if not any(
+                        p.mode and p.mode != "read-only"
+                        and all(settings.get(k) == v for k, v in p.settings.items())
+                        for p in presets
+                    ):
+                        capabilities = replace(capabilities, mcp_servers=())
 
                 async def approval(summary, *, timeout):
                     entry.assert_active()
@@ -1215,6 +1278,7 @@ class BackendExecution:
                                 else MessageType.REASONING
                             ),
                             event.text,
+                            model=event.data.get("model"),
                         )
                     elif event.kind == HarnessEventKind.TOOL_STARTED:
                         items = text_stream.finish() + tool_stream.start(event)
@@ -1225,7 +1289,7 @@ class BackendExecution:
                     else:
                         items = []
                         if event.kind == HarnessEventKind.ERROR:
-                            provider_error = public_harness_refusal(
+                            provider_error = public_harness_error(
                                 event.data.get("error")
                             )
                             error_text = (

@@ -21,6 +21,7 @@ from fastapi import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...plugins.harnesses import HarnessEvent
+from ...runtime.backends.approval import ApprovalChanged, chat_approval
 from ...plugins.registry import PluginRegistry
 from ..task_tracker import RunUnavailableError
 from .session import DatabaseSession, LegacyConversationSnapshot
@@ -2136,10 +2137,21 @@ class SessionHarnessSettings(BaseModel):
     )
 
 
+class HarnessSwitchExpectation(BaseModel):
+    """The choices shown before switching. None of these grant permission."""
+
+    source: str
+    source_approval: str | None
+    chat_mode: str | None
+    target: str
+    target_approval: str | None
+
+
 class SessionBackendUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     backend_id: str | None = Field(min_length=1, max_length=128)
     settings: SessionHarnessSettings | None = None
+    expected_switch: HarnessSwitchExpectation | None = None
     preferences_only: bool = False
     draft_settings: dict[str, SessionHarnessSettings] = Field(
         default_factory=dict
@@ -2247,12 +2259,25 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
         updates[target] = choice.settings
 
     patches = {}
+    approval_mode = ...
     catalogs = {}
     for backend, settings in updates.items():
         patch = settings.model_dump(exclude_unset=True) if settings else {}
         if "model" in patch and patch["model"] is None:
             patch.setdefault("reasoning_effort", None)
+        if "approval_preset" in patch:
+            if approval_mode is not ...:
+                raise HTTPException(422, "Select one approval mode per chat")
+            approval_mode = None
+            if patch["approval_preset"] is None:
+                patch.pop("approval_preset")
         catalog = await _backend_preference_catalog(workspace, backend, patch)
+        if patch.get("approval_preset"):
+            caps = workspace.backend_runtime.require_session_handoff(backend)
+            approval_mode = next(
+                p.mode for p in caps.approval_presets
+                if p.id == patch["approval_preset"]
+            )
         if catalog is not None:
             catalogs[backend] = catalog
         if patch:
@@ -2292,6 +2317,31 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
                         )
                 except SDKError as exc:
                     raise HTTPException(409, str(exc)) from exc
+        if choice.expected_switch is not None:
+            expected = choice.expected_switch
+            source = await workspace.chat_harness(workspace.config, current)
+            before = _effective_approval(workspace, current, source)
+            # Reset and switch are committed together. Recheck the actual
+            # target default if confirmation would clear a chat restriction.
+            candidate = current
+            if approval_mode is None:
+                candidate = current.model_copy(update={"meta": {}})
+            after = _effective_approval(workspace, candidate, effective)
+            if (
+                source != expected.source
+                or (before.key if before else None) != expected.source_approval
+                or runtime.get("harness_approval") != expected.chat_mode
+                or effective != expected.target
+                or (after.key if after else None) != expected.target_approval
+                or (after and after.key == "unavailable")
+            ):
+                raise HTTPException(
+                    409,
+                    {
+                        "code": "harness_switch_changed",
+                        "message": "The chat permissions changed. Review them before switching.",
+                    },
+                )
         saved = runtime.get("harness_settings") or {}
         for backend, catalog in catalogs.items():
             combined = {**saved.get(backend, {}), **patches[backend]}
@@ -2301,6 +2351,7 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
             target,
             preferences=patches.pop(target, None),
             draft_settings=patches,
+            approval_mode=approval_mode,
             preferences_only=choice.preferences_only,
             if_unset=if_unset,
         )
@@ -2311,21 +2362,34 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
 
 async def _chat_harness_view(workspace, chat):
     runtime = (chat.meta or {}).get("runtime_context") or {}
+    backend = await workspace.chat_harness(workspace.config, chat)
     notice = None
-    if workspace.transcript_store is not None:
-        notice = await asyncio.to_thread(
-            workspace.transcript_store.latest_delivery_notice,
+    needs_handoff = False
+    store = workspace.transcript_store
+    if store is not None:
+        identity = dict(
             session_id=chat.session_id,
             user_id=chat.user_id,
             channel=chat.channel,
         )
+        notice = await asyncio.to_thread(
+            store.latest_delivery_notice, **identity
+        )
+        # Preview the same gap used on send. Selecting a Harness must not
+        # open a native thread or deliver any messages.
+        state = await asyncio.to_thread(
+            store.harness_resume_state, harness=backend, **identity
+        )
+        needs_handoff = bool(state.get("needs_handoff"))
+    approval = _effective_approval(workspace, chat, backend)
     return {
         "backend_id": runtime.get("backend"),
-        "effective_harness": await workspace.chat_harness(
-            workspace.config, chat
-        ),
+        "effective_harness": backend,
+        "effective_approval": approval.key if approval else None,
+        "approval_mode": runtime.get("harness_approval"),
         "settings": runtime.get("harness_settings") or {},
         "delivery_notice": notice,
+        "needs_handoff": needs_handoff,
     }
 
 
@@ -2376,16 +2440,54 @@ async def set_chat_harness(
     return await _chat_harness_view(workspace, updated)
 
 
-async def check_harness_admission(workspace, chat, *, expected=None):
-    """Report a blocked resume before the client releases its draft."""
-    from ...plugins.errors import SDKError
-    from ...runtime.backends.execution import HarnessResumeError
+def _effective_approval(workspace, chat, harness, expected_approval=None):
+    capabilities = (
+        workspace.backend_runtime.approval_capabilities(harness)
+        if harness != "qwenpaw" else None
+    )
+    try:
+        return chat_approval(
+            workspace.config, harness, chat, capabilities, expected_approval
+        )
+    except ApprovalChanged as exc:
+        raise HTTPException(
+            409,
+            {
+                "code": "harness_approval_changed",
+                "message": str(exc),
+                "effective_approval": exc.current,
+            },
+        ) from exc
 
+
+async def check_harness_selection(
+    workspace, chat, *, expected=None, expected_approval=None,
+):
+    """Check only local state. Also called within the run registration lock."""
     harness = await workspace.chat_harness(workspace.config, chat)
     if expected is not None and expected != harness:
         raise HTTPException(
             409, "The chat Harness changed. Review its current selection."
         )
+    approval = _effective_approval(workspace, chat, harness, expected_approval)
+    if approval and approval.key == "unavailable":
+        raise HTTPException(409, {
+            "code": "harness_approval_unavailable",
+            "message": "This Harness cannot apply the chat permissions.",
+        })
+    return harness, approval
+
+
+async def check_harness_admission(
+    workspace, chat, *, expected=None, expected_approval=None,
+):
+    """Report a blocked resume before the client releases its draft."""
+    from ...plugins.errors import SDKError
+    from ...runtime.backends.execution import HarnessResumeError
+
+    harness, approval = await check_harness_selection(
+        workspace, chat, expected=expected, expected_approval=expected_approval
+    )
     if harness != "qwenpaw":
         try:
             cwd = await workspace.harness_project(workspace.config, chat)
@@ -2401,7 +2503,11 @@ async def check_harness_admission(workspace, chat, *, expected=None):
                 allow_legacy=True,
             )
         except HarnessResumeError as exc:
-            return {"harness": harness, "issue": exc.detail()}
+            return {
+                "harness": harness,
+                "issue": exc.detail(),
+                "effective_approval": approval.key if approval else None,
+            }
         except SDKError as exc:
             if not str(exc).startswith("backend_unavailable:"):
                 raise
@@ -2422,17 +2528,23 @@ async def check_harness_admission(workspace, chat, *, expected=None):
                     "message": str(exc),
                 },
             }
-    return {"harness": harness, "issue": None}
+    return {
+        "harness": harness, "issue": None,
+        "effective_approval": approval.key if approval else None,
+    }
 
 
 @router.get("/{chat_id}/harness/admission")
 async def get_harness_admission(
-    chat_id: str, expected: str | None = None, workspace=Depends(get_workspace)
+    chat_id: str, expected: str | None = None,
+    expected_approval: str | None = None, workspace=Depends(get_workspace),
 ):
     chat = await workspace.chat_manager.get_chat(chat_id)
     if chat is None or _is_app_owned_chat(chat):
         raise HTTPException(404, "Chat not found")
-    return await check_harness_admission(workspace, chat, expected=expected)
+    return await check_harness_admission(
+        workspace, chat, expected=expected, expected_approval=expected_approval
+    )
 
 
 class HarnessReplacementRequest(BaseModel):

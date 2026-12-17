@@ -935,6 +935,9 @@ export default function SessionProjectDirectory({
             }
             allowClear
           />
+          {pendingPath && (
+            <small>{t("projectDirectory.enterToApply")}</small>
+          )}
           {dirs.length > 0 || pendingPath ? (
             <ul className={styles.boundList} ref={listRef}>
               {dirs.map((entry, index) => (
@@ -1313,7 +1316,7 @@ export default function SessionProjectDirectory({
               data-composer-collapse-content
               title={t("projectDirectory.countTitle")}
             >
-              ·{appliedCount}
+              {t("projectDirectory.boundCount", { count: appliedCount })}
             </em>
           )}
           {!showFullPath && (

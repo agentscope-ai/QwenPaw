@@ -20,14 +20,14 @@ export function ModelPickerPopover({
   content,
   children,
   picker = true,
-  fixedHeight = false,
+  withHarness = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   content: ReactNode;
   children: ReactNode;
   picker?: boolean;
-  fixedHeight?: boolean;
+  withHarness?: boolean;
 }) {
   const { t } = useTranslation();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -60,12 +60,17 @@ export function ModelPickerPopover({
       window.visualViewport?.removeEventListener("resize", measure);
     };
   }, [open]);
+  const title = t(
+    withHarness
+      ? "harnessSettings.chooseHarnessAndModel"
+      : picker
+      ? "modelSelector.selectModel"
+      : "thinkingControl.title",
+  );
   const panel = (
     <div
       role="dialog"
-      aria-label={t(
-        picker ? "modelSelector.selectModel" : "thinkingControl.title",
-      )}
+      aria-label={title}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -77,11 +82,11 @@ export function ModelPickerPopover({
       }}
       className={styles.pickerViewport}
       style={{
-        width: fixedHeight ? "min(650px, calc(100vw - 24px))" : 360,
+        width: withHarness ? "min(650px, calc(100vw - 24px))" : 360,
         borderRadius: 20,
         background: "var(--app-surface)",
-        height: fixedHeight
-          ? Math.max(120, Math.min(360, layout.height))
+        height: withHarness
+          ? `min(320px, 45dvh, ${Math.max(120, layout.height)}px)`
           : undefined,
         maxHeight: Math.max(120, layout.height),
       }}
@@ -91,7 +96,7 @@ export function ModelPickerPopover({
           display: "flex",
           flexDirection: "column",
           minHeight: 0,
-          flex: fixedHeight ? 1 : undefined,
+          flex: withHarness ? 1 : undefined,
         }}
       >
         {content}
@@ -125,9 +130,7 @@ export function ModelPickerPopover({
           <BottomSheet
             open={open}
             onOpenChange={onOpenChange}
-            title={t(
-              picker ? "modelSelector.selectModel" : "thinkingControl.title",
-            )}
+            title={title}
             tall={picker}
             onCloseFocus={() =>
               anchor.current

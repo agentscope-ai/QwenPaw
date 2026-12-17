@@ -64,13 +64,15 @@ class Plugin:
                     approval_presets=(
                         HarnessApprovalPreset(
                             "ask",
-                            "Ask before changes",
+                            "Workspace write · ask to elevate",
                             "Allow workspace changes and ask before "
                             "elevated actions.",
                             {
                                 "sandbox": "workspace-write",
                                 "approval_policy": "on-request",
                             },
+                            mode="workspace-ask",
+                            is_default=True,
                         ),
                         HarnessApprovalPreset(
                             "read-only",
@@ -80,6 +82,7 @@ class Plugin:
                                 "sandbox": "read-only",
                                 "approval_policy": "on-request",
                             },
+                            mode="read-only",
                         ),
                         HarnessApprovalPreset(
                             "workspace",
@@ -89,6 +92,7 @@ class Plugin:
                                 "sandbox": "workspace-write",
                                 "approval_policy": "never",
                             },
+                            mode="workspace",
                         ),
                         HarnessApprovalPreset(
                             "full-access",
@@ -99,6 +103,7 @@ class Plugin:
                                 "sandbox": "danger-full-access",
                                 "approval_policy": "never",
                             },
+                            mode="full-access",
                         ),
                     ),
                 ),

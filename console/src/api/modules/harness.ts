@@ -8,6 +8,8 @@ export interface HarnessCommand {
 }
 
 export interface HarnessApprovalPreset {
+  is_default?: boolean;
+  mode?: string | null;
   id: string;
   name: string;
   description: string;

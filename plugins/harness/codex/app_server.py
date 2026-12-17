@@ -110,6 +110,7 @@ class CodexAppServerClient:
         self._subscribers: set[_Notifications] = set()
         self._server_tasks: set[asyncio.Task] = set()
         self._request_id = 0
+        self.thread_usage: dict[str, dict] = {}
         self._write_lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._server_request_handler: ServerRequestHandler | None = None
@@ -391,6 +392,12 @@ class CodexAppServerClient:
             self._server_tasks.add(task)
             task.add_done_callback(self._server_request_done)
             return
+        # A resume can report usage before the turn starts subscribing.
+        if message.get("method") == "thread/tokenUsage/updated":
+            params = message.get("params") or {}
+            thread, usage = params.get("threadId"), params.get("tokenUsage")
+            if isinstance(thread, str) and isinstance(usage, dict):
+                self.thread_usage[thread] = usage
         for queue in tuple(self._subscribers):
             await queue.put(line)
 

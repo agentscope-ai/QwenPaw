@@ -21,7 +21,8 @@ export function TurnRegenerateAction({ data, title, onRegenerate }: {
       title={title}
       bordered={false}
       size="small"
-      icon={<RotateCcw size={16} />}
+      iconSize={16}
+      icon={<RotateCcw />}
       onClick={() => onRegenerate(turn, () => dispatch("handleReplace", { id }))}
     />
   );

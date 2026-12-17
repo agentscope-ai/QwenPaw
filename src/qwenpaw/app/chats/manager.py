@@ -602,6 +602,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         *,
         preferences=None,
         draft_settings=None,
+        approval_mode=...,
         preferences_only=False,
         if_unset=False,
     ):
@@ -628,6 +629,13 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             updates = dict(draft_settings or {})
             if backend and preferences:
                 updates[backend] = preferences
+            if approval_mode is not ...:
+                # A chat has one permission choice, even across providers.
+                by_backend = {
+                    name: remaining
+                    for name, values in by_backend.items()
+                    if (remaining := {k: v for k, v in values.items() if k != "approval_preset"})
+                }
             for target, changes in updates.items():
                 settings = dict(by_backend.get(target) or {})
                 for key, value in changes.items():
@@ -639,6 +647,11 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                     by_backend[target] = settings
                 else:
                     by_backend.pop(target, None)
+            if approval_mode is not ...:
+                if approval_mode:
+                    runtime["harness_approval"] = approval_mode
+                else:
+                    runtime.pop("harness_approval", None)
             if by_backend:
                 runtime["harness_settings"] = by_backend
             else:

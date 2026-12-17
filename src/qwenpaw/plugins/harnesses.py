@@ -84,12 +84,24 @@ class HarnessEvent:
     data: dict[str, Any] = field(default_factory=dict)
 
 
-def public_harness_refusal(value: Any) -> dict[str, str] | None:
+def public_harness_error(value: Any) -> dict[str, str] | None:
     """Build the live and stored error from public fields, never raw provider prose."""
-    if (
-        not isinstance(value, dict)
-        or value.get("code") != "harness_provider_refusal"
-    ):
+    if not isinstance(value, dict):
+        return None
+    if value.get("code") == "harness_provider_quota":
+        result = {
+            "code": "harness_provider_quota",
+            "message": "The provider's usage limit has been reached.",
+        }
+        reset = value.get("reset_at")
+        if isinstance(reset, str) and re.fullmatch(
+            r"[0-9]{1,2}(?::[0-5][0-9])?(?:am|pm)? \([A-Za-z0-9_+/-]{1,64}\)",
+            reset,
+        ):
+            result["reset_at"] = reset
+            result["message"] += f" Expected reset at {reset}."
+        return result
+    if value.get("code") != "harness_provider_refusal":
         return None
     result = {"code": "harness_provider_refusal"}
     message = "The provider received this request and declined to complete it."
@@ -124,10 +136,18 @@ class HarnessCommand:
 
 @dataclass(frozen=True)
 class HarnessApprovalPreset:
+    """An optional shared mode maps a chat choice across managed Harnesses."""
+
     id: str
     name: str
     description: str = ""
     settings: dict[str, Any] = field(default_factory=dict)
+    # "ask" requires approval before edits. "workspace-ask" permits edits
+    # inside the workspace without prompting.
+    mode: Literal[
+        "read-only", "ask", "workspace-ask", "workspace", "full-access"
+    ] | None = None
+    is_default: bool = False
 
 
 @dataclass(frozen=True)
@@ -428,6 +448,9 @@ class HarnessRunRequest:
     attachments: tuple[HarnessAttachment, ...] = ()
     delivery_id: str = ""
     prepared: HarnessPreparedTurn | None = field(default=None, repr=False, compare=False)
+    # Only populated for a prepared session offering document handoff.
+    history: str = field(default="", repr=False)
+    history_path: Path | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -439,6 +462,11 @@ class HarnessThreadBinding:
     receipt: str | None = None
     legacy: bool = False
     legacy_fork_parent: str | None = None
+    # Only previously delivered, read-only snapshots for this exact thread.
+    # Map their absolute paths to the original (device, inode, ctime_ns).
+    history_files: dict[str, tuple[int, int, int]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -448,6 +476,18 @@ class HarnessPreparedTurn:
     namespace: str | None
     thread_id: str
     handle: Any = field(repr=False, compare=False)
+    # Called only on a gap. Return bytes available for native injection
+    # (or its text fallback), otherwise for a document before spilling to disk.
+    handoff_budget: Callable[[str], Awaitable[int]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    @staticmethod
+    def history_bytes(available_tokens: int, prompt: str) -> int:
+        """Estimate a UTF-8 budget without a tokenizer or another model call."""
+        # Allow two bytes per token for mixed text, hold back a quarter for
+        # token-dense inputs, and reserve the current question and reply.
+        return max(0, (available_tokens - 4096) * 3 // 2 - len(prompt.encode()))
 
     def __post_init__(self):
         if not isinstance(self.thread_id, str) or not self.thread_id.strip():

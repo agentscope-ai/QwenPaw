@@ -459,6 +459,7 @@ class TranscriptPageBuilder:
         metadata["qwenpaw_transcript_position"] = {
             "turn_id": str(row["turn_id"]),
             "turn_seq": int(row["turn_seq"]),
+            **({"harness": row["turn_harness"]} if row["turn_harness"] else {}),
             "ordinal": int(row["ordinal"]),
         }
 

@@ -941,6 +941,36 @@ describe("durable transcript pagination", () => {
     );
   });
 
+  it("keeps the latest conversation visible after an empty older-page probe", async () => {
+    const chatId = "55555555-5555-4555-8555-555555555555";
+    vi.spyOn(api, "getChat").mockResolvedValue({
+      messages: [msg({ id: "first" }), msg({ id: "last" })],
+      status: "idle",
+      history: { has_more: false, next_before: null },
+    });
+    vi.spyOn(api, "getChatMessages").mockResolvedValue({
+      messages: [],
+      has_more: false,
+      next_before: null,
+    });
+
+    const latest = await sessionApi.getSession(chatId);
+    const probe = await sessionApi.loadOlderHistory(
+      chatId,
+      undefined,
+      false,
+      "first",
+    );
+
+    expect(probe).toEqual({ messages: [], noMore: true });
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(false);
+    expect(latest.messages.map((message) => message.id)).toEqual([
+      "first",
+      "last",
+    ]);
+    expect(sessionApi.showLatestHistory(chatId)).toEqual(latest.messages);
+  });
+
   it("keeps only adjacent pages in the SDK history window", async () => {
     const chatId = "55555555-5555-4555-8555-555555555555";
     vi.spyOn(api, "getChat").mockResolvedValue({
@@ -2056,7 +2086,12 @@ describe("issue 9071 phase2: handoff identity regression", () => {
   it("keeps empty failed response beside its user in a complete snapshot", () => {
     const saved = T.convertMessages(
       [
-        raw("u1", "user", 1, { qwenpaw_turn_state: { status: "failed" } }),
+        raw("u1", "user", 1, {
+          qwenpaw_turn_state: { status: "failed" },
+          qwenpaw_transcript_position: {
+            turn_id: "client:r1", turn_seq: 1, ordinal: 0, harness: "claude-agent",
+          },
+        }),
         raw("u2", "user", 2),
         raw("a2", "assistant", 2),
       ],
@@ -2069,6 +2104,7 @@ describe("issue 9071 phase2: handoff identity regression", () => {
       "history-turn:client:r2",
     ]);
     expect(saved[1].cards![0].data.output).toEqual([]);
+    expect(saved[1].cards![0].data.metadata.harness).toBe("claude-agent");
     // A generic carry-over append would move the failed card after turn 2.
     const pendingFailure = { ...saved[1], id: "local-failed", history: false };
     const carried = T.mergeHistoryMessages(

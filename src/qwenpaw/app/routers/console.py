@@ -598,7 +598,7 @@ async def post_console_chat(
             # history. Returning a JSON null here left the chat blank.
             return _empty_sse_response()
     else:
-        from ..chats.api import check_harness_admission
+        from ..chats.api import check_harness_admission, check_harness_selection
 
         await _check_previous_submission(workspace, chat, native_payload)
         request_context = native_payload["meta"].get("request_context") or {}
@@ -622,9 +622,14 @@ async def post_console_chat(
             workspace,
             chat,
             expected=request_context.get("expected_session_backend"),
+            expected_approval=request_context.get("expected_approval"),
         )
         if admission["issue"]:
             raise HTTPException(409, detail=admission["issue"])
+        if admission.get("effective_approval"):
+            # A narrower decision at admission becomes the limit for this
+            # dispatch, even if settings change again before registration.
+            request_context["expected_approval"] = admission["effective_approval"]
         # The web UI allocates a Chat UUID before its first message. Give
         # that explicit placeholder the same first-turn naming behavior as
         # get_or_create_chat, without overwriting a user's renamed Chat.
@@ -649,6 +654,20 @@ async def post_console_chat(
         # ContextVarsSetupHook (from the chat meta persisted above);
         # the router no longer pre-resolves or injects them.
 
+        async def can_start():
+            if not await workspace.chat_manager.can_start_run(chat.id):
+                return False
+            if "expected_approval" in request_context:
+                current = await workspace.chat_manager.get_chat(chat.id)
+                if current is None:
+                    return False
+                await check_harness_selection(
+                    workspace, current,
+                    expected=request_context.get("expected_session_backend"),
+                    expected_approval=request_context["expected_approval"],
+                )
+            return True
+
         try:
             queue, is_new_run = await tracker.attach_or_start(
                 chat.id,
@@ -656,9 +675,7 @@ async def post_console_chat(
                 console_channel.stream_one,
                 owner=workspace,
                 on_finished=workspace.chat_manager.mark_chat_finished,
-                can_start=lambda: workspace.chat_manager.can_start_run(
-                    chat.id,
-                ),
+                can_start=can_start,
             )
         except RunUnavailableError as exc:
             raise HTTPException(409, str(exc)) from exc

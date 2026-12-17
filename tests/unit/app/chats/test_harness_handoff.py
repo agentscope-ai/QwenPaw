@@ -24,7 +24,7 @@ from qwenpaw.schemas import (
 )
 
 CHAT = dict(session_id="chat", user_id="owner", channel="console")
-HEAD = re.compile(r"— seq=(#\d+\.\d+\.\d+) (role=\w+(?: [a-z]+=\w+)*)")
+HEAD = re.compile(r"— seq=(#\d+\.\d+\.\d+) (role=\w+(?: [a-z]+=[\w.-]+)*)")
 SEAM = "═══════════════ END OF ARCHIVED HISTORY ═══════════════"
 LIVE = (
     "The CURRENT LIVE TURN is the message that follows this block. "
@@ -229,6 +229,26 @@ def test_records_are_chosen_in_the_documented_order(catalog):
         assert catalog.read_public_history(**CHAT, ref=ref)["offset"] == 0
 
 
+def test_long_chat_keeps_every_question_and_answer_that_fits(catalog):
+    expected = []
+    for n in range(1, 101):
+        question, answer = f"Q-{n}", f"A-{n}"
+        write(
+            catalog,
+            f"t{n}",
+            "claude-agent",
+            [said(f"u{n}", question), said(f"a{n}", answer, "assistant")],
+        )
+        expected.extend([question, answer])
+
+    budget = 16 * 1024
+    packet = catalog.public_handoff(**CHAT, budget=budget)
+    header, records, _ = parse(packet)
+    assert len(packet.encode()) <= budget
+    assert [text for _, _, text in records] == expected
+    assert not LEFT_OUT.search(header)
+
+
 def test_long_user_message_keeps_both_ends_and_stays_readable(catalog):
     secret = "SENSITIVE" * 90
     start, end = "先检查清单。", "末尾更正以蓝色为准。"
@@ -306,8 +326,7 @@ def test_tool_result_carries_its_call_and_status(catalog):
     # The answered call is part of its result. Unanswered calls stand alone.
     assert "#1.0.0" not in by_ref
     assert by_ref["#1.1.134"] == (["role=assistant"], "[tool_call name=Other]\ninput={}")
-    # The note and the provenance lines say what a record is, not which
-    # assistant wrote it. Naming them made one provider refuse the turn.
+    # Only assistant replies carry a source. Tool records stay neutral.
     for name in ("claude-agent", "codex", "qwenpaw", "assistants"):
         assert name not in packet.lower()
     page = catalog.read_public_history(**CHAT, ref="#1.3.0")
@@ -427,6 +446,7 @@ def test_built_in_agent_gets_history_under_the_original_roles(catalog, tmp_path)
     parts = handoff(native_messages=True)
     assert [role for role, _ in parts] == ["user", "assistant", "user"]
     assert "\n\n".join(text for _, text in parts) == packet
+    assert "harness=" not in packet and "claude-agent" not in packet
     assert parts[0][1].startswith(
         "<system-info>\n[chat history] The turns below are earlier turns of this chat."
     )
@@ -493,7 +513,23 @@ def test_an_uploaded_file_is_named_the_way_the_built_in_agent_is_told(catalog, t
         )
     _, tight, _ = parse(catalog.public_handoff(**CHAT, budget=4096))
     assert "#1.0.1" in [ref for ref, _, _ in tight]
-    assert len([1 for _, labels, _ in tight if labels == ["role=assistant"]]) < 11
+    assert len([1 for _, labels, _ in tight if labels[0] == "role=assistant"]) < 11
+
+
+def test_reply_source_is_kept_in_console_but_omitted_from_recall(catalog):
+    write(
+        catalog, "one", "codex",
+        [said("u1", "What is the budget?"), said("a1", "300", "assistant")],
+    )
+    reply = catalog.get_page(**CHAT).messages[-1]
+    assert reply.metadata["qwenpaw_transcript_position"]["harness"] == "codex"
+    [hit] = catalog.read_public_history(**CHAT, query="300")["matches"]
+    assert hit["role"] == "assistant" and "harness" not in hit
+    record = catalog.read_public_history(**CHAT, ref=hit["ref"])
+    assert record["text"] == "300" and "harness" not in record
+    excerpt = catalog.read_public_history(**CHAT, ref=hit["ref"], query="300")
+    assert excerpt["excerpt"] == "300" and "harness" not in excerpt
+    assert "harness" not in catalog.read_public_history(**CHAT, ref="#1.0.0")
 
 
 def test_recall_handles_resolve_only_inside_the_visible_chat(catalog, tmp_path):
@@ -548,6 +584,94 @@ def test_recall_handles_resolve_only_inside_the_visible_chat(catalog, tmp_path):
         with pytest.raises(ValueError, match="unavailable in this chat"):
             catalog.read_public_history(**CHAT, ref=ref)
     assert catalog.public_handoff(**CHAT, budget=2048) == ""
+
+
+@pytest.mark.parametrize("output", [None, "tool", "partial"])
+def test_quota_warning_requires_output_but_keeps_delivery_guard(catalog, output):
+    write(
+        catalog,
+        "ok",
+        "qwenpaw",
+        [said("u", "Book club"), said("a", "Six people", "assistant")],
+    )
+    catalog.start_turn(
+        **CHAT, turn_id="limited", harness="claude-agent", claim_delivery=True
+    )
+    catalog.upsert_message(
+        **CHAT, turn_id="limited", ordinal=0, message=said("q", "Make a note")
+    )
+    catalog.record_delivery(
+        **CHAT, turn_id="limited", phase="dispatch",
+        data={"harness": "claude-agent"},
+    )
+    if output:
+        catalog.upsert_message(
+            **CHAT, turn_id="limited", ordinal=1,
+            message=(
+                called("c", "write", {}, "call")
+                if output == "tool"
+                else said("partial", "Writing…", "assistant")
+            ),
+        )
+    catalog.finish_turn(
+        **CHAT, turn_id="limited", status="failed",
+        error={"code": "harness_provider_quota"},
+    )
+    expected = "unknown" if output else None
+    assert catalog.latest_delivery_notice(**CHAT) == expected
+    assert catalog.delivery_status(**CHAT, turn_id="limited") == "unknown"
+    state = catalog.harness_resume_state(**CHAT, harness="qwenpaw")
+    assert state["needs_handoff"] is bool(output)
+    delta = catalog.public_handoff(
+        **CHAT,
+        budget=4096,
+        after_turn=state["covered"],
+        foreign_only=True,
+        native_messages=True,
+    )
+    assert bool(delta) is bool(output)
+    assert catalog.harness_resume_state(**CHAT, harness="codex")["needs_handoff"]
+    packet = catalog.public_handoff(**CHAT, budget=4096)
+    assert "Six people" in packet
+    for history in (str(delta), packet):
+        assert ("Not confirmed finished: turn 2." in history) is bool(output)
+        assert "Make a note" not in history
+    assert catalog.read_public_history(**CHAT, ref="#2.0.0")["text"] == "Make a note"
+
+
+@pytest.mark.parametrize(
+    "code", ["harness_provider_refusal", "harness_provider_quota"]
+)
+def test_refusal_is_preserved_but_never_forwarded_automatically(catalog, code):
+    write(catalog, "ok", "qwenpaw", [
+        said("u", "Book club"), said("a", "Six people", "assistant")
+    ])
+    catalog.start_turn(**CHAT, turn_id="blocked", harness="claude-agent")
+    catalog.upsert_message(
+        **CHAT, turn_id="blocked", ordinal=0, message=said("u2", "Declined text")
+    )
+    catalog.record_delivery(
+        **CHAT, turn_id="blocked", phase="dispatch", data={"harness": "claude-agent"}
+    )
+    catalog.finish_turn(
+        **CHAT, turn_id="blocked", status="failed",
+        error={"code": code, "request_id": "req_Blocked"},
+    )
+
+    packet = catalog.public_handoff(**CHAT, budget=4096)
+    assert "Six people" in packet and "harness=" not in packet
+    for shape in ({}, {"native_messages": True}, {"foreign_only": True}):
+        for after in (0, 1):
+            history = catalog.public_handoff(
+                **CHAT, budget=4096, after_turn=after, **shape
+            )
+            if code == "harness_provider_refusal":
+                assert "Not confirmed finished: turn 2." in str(history)
+            elif after == 1:
+                assert not history
+            assert "Declined text" not in str(history)
+            assert "req_Blocked" not in str(history)
+    assert catalog.read_public_history(**CHAT, ref="#2.0.0")["text"] == "Declined text"
 
 
 def test_unconfirmed_turn_is_flagged_and_not_replayed(catalog, tmp_path):

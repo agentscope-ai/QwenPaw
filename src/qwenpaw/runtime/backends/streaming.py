@@ -44,13 +44,17 @@ class TextStream:
         self._message: Message | None = None
         self._text = ""
 
-    def push(self, kind: MessageType, text: str) -> list[Any]:
+    def push(
+        self, kind: MessageType, text: str, *, model: str | None = None,
+    ) -> list[Any]:
         emitted: list[Any] = []
         if self._kind is not None and self._kind != kind:
             emitted.extend(self.finish())
         if self._message is None:
             self._kind = kind
             self._message = _new_message(kind, Role.ASSISTANT)
+            if isinstance(model, str) and model and len(model) <= 256:
+                self._message.metadata = {"model_name": model}
             emitted.append(self._message.model_copy(deep=True))
         self._text += text
         emitted.append(

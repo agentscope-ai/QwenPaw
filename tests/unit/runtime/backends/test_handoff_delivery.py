@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -166,6 +167,47 @@ async def run_command(catalog, cwd, command, *events):
     return runtime
 
 
+@pytest.mark.parametrize("replaced", [True, False])
+async def test_diverged_thread_explains_why_a_new_thread_is_needed(
+    catalog, tmp_path, replaced
+):
+    write(catalog, "old", "codex", "Q", "A", cwd=tmp_path)
+    if replaced:
+        catalog.start_turn(
+            **CHAT, turn_id="new", replaces_turn_id="old", harness="qwenpaw"
+        )
+        catalog.finish_turn(**CHAT, turn_id="new", status="completed")
+    else:
+        catalog.start_turn(**CHAT, turn_id="new", harness="codex")
+        catalog.record_provider_fact(
+            **CHAT, turn_id="new", kind="turn_boundary",
+            data={
+                "provider": "codex",
+                "external_session_id": "codex-1",
+                "boundary_id": "partial",
+            },
+        )
+        catalog.finish_turn(**CHAT, turn_id="new", status="failed")
+    descriptor = SimpleNamespace(
+        status="available",
+        capabilities=HarnessCapabilities(
+            session_handoff=True, verified_resume=True
+        ),
+    )
+    runtime = BackendExecution(
+        tmp_path,
+        workspace=SimpleNamespace(transcript_store=catalog),
+        registry=SimpleNamespace(describe=lambda _: descriptor),
+    )
+    with pytest.raises(HarnessResumeError) as changed:
+        await runtime.resume_binding("codex", CHAT, cwd=tmp_path)
+    detail = changed.value.detail()
+    assert detail["action"] == (
+        "replace_diverged_thread" if replaced else "replace_incomplete_thread"
+    )
+    assert detail["replacement"]["project"] == str(tmp_path)
+
+
 async def test_compact_advances_native_receipt_without_closing_gap(
     catalog, tmp_path
 ):
@@ -189,6 +231,11 @@ async def test_compact_advances_native_receipt_without_closing_gap(
     )
     binding = await runtime.resume_binding("codex", CHAT, cwd=tmp_path)
     assert binding.thread_id == "codex-1" and binding.receipt == "compacted"
+    with pytest.raises(HarnessResumeError) as changed:
+        await runtime.resume_binding("codex", CHAT, cwd=tmp_path / "other")
+    detail = changed.value.detail()
+    assert detail["previous_project"] == str(tmp_path)
+    assert detail["replacement"]["project"] == str(tmp_path / "other")
     assert gap(catalog, "codex") == 1
     prompt = await deliver(
         catalog, "continue", after_turn=gap(catalog, "codex")
@@ -446,6 +493,33 @@ async def test_history_becomes_thread_items_when_the_runtime_can_store_them(cata
     assert not backend.injected
 
 
+@pytest.mark.parametrize("accepts", [True, False])
+async def test_native_budget_keeps_middle_of_large_record(catalog, accepts):
+    class SizedBackend(InjectingBackend):
+        @asynccontextmanager
+        async def prepare_turn(self, context, binding):
+            self.open_turn = HarnessPreparedTurn(
+                "account", "thread-1", object(), handoff_budget=budget
+            )
+            yield self.open_turn
+
+    original = "清单" * 12000 + "红杉-1358" + "清单" * 12000
+    write(catalog, "a", "claude-agent", original, "已收")
+    budget = AsyncMock(return_value=180000)
+    backend = SizedBackend(accepts)
+    received = await deliver(catalog, "查贴纸", backend, after_turn=0)
+    budget.assert_awaited_once_with("查贴纸")
+    assert original in backend.injected[0][1][1]
+    if accepts:
+        assert received == "查贴纸"
+    else:
+        assert original in received and received.endswith("查贴纸")
+    budget.return_value = 0
+    backend = SizedBackend()
+    await deliver(catalog, "继续", backend, after_turn=0)
+    assert not any("红杉-1358" in text for _, text in backend.injected[0])
+
+
 async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
     write(catalog, "t1", "codex", "Q1-own", "A1-own")
     write(catalog, "t2", "claude-agent", "Q2-missed", "A2-missed")
@@ -455,6 +529,7 @@ async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
     assert received.startswith("<system-info>\n[chat history] ")
     assert received.endswith("</system-info>\n\n继续")
     assert received.count("Q2-missed") == 1
+    assert "harness=" not in received
     # An earlier injection into this thread never got its confirmation.
     skipped = InjectingBackend()
     inline = await deliver(catalog, "继续", skipped, after_turn=1, allow_injection=False)
@@ -480,3 +555,180 @@ def test_an_interrupted_injection_is_remembered_until_the_thread_catches_up(cata
     assert not catalog.harness_resume_state(**CHAT, harness="claude-agent")["injection_unconfirmed"]
     write(catalog, "t4", "codex", "继续", "A4")
     assert not catalog.harness_resume_state(**CHAT, harness="codex")["injection_unconfirmed"]
+
+
+class DocumentBackend(Backend):
+    def __init__(self, limit):
+        super().__init__()
+        self.budget = AsyncMock(return_value=limit)
+
+    @asynccontextmanager
+    async def prepare_turn(self, context, binding):
+        yield HarnessPreparedTurn(
+            "account", "thread-1", object(), handoff_budget=self.budget
+        )
+
+    async def run_turn(self, context, request):
+        self.request = request
+        self.prompts.append(request.prompt)
+        yield HarnessEvent(HarnessEventKind.COMPLETED)
+
+
+async def test_document_delivers_the_whole_gap_or_a_private_file(
+    catalog, tmp_path
+):
+    write(catalog, "old", "claude-agent", "seen", "already delivered")
+    original = "首行\n" + "纸" * 60000 + "\n最后一行"
+    write(
+        catalog, "a", "codex", 'Q1 {"access_token":"MUST_NOT_LEAK"}', original
+    )
+    write(catalog, "b", "qwenpaw", "Q2", "A2")
+    gap_start = gap(catalog, "claude-agent")
+    backend = DocumentBackend(300000)
+    assert (
+        await deliver(catalog, "只改标题", backend, after_turn=gap_start) == "只改标题"
+    )
+    req = backend.request
+    backend.budget.assert_awaited_once_with("只改标题")
+    assert req.history_path is None and "seen" not in req.history
+    assert (
+        "MUST_NOT_LEAK" not in req.history
+        and "[secret redacted]" in req.history
+    )
+    assert original in req.history and req.history.endswith("第3轮·助手：A2\n")
+    assert not list(tmp_path.rglob("*.handoff-*.txt"))
+    raw = req.history.encode()
+    backend = DocumentBackend(len(raw) - 1)
+    await deliver(catalog, "只改标题", backend, after_turn=gap_start)
+    req = backend.request
+    file = req.history_path
+    assert file.parent == tmp_path / "transcripts"
+    assert file.read_bytes() == raw and "首行" not in req.history
+    assert (
+        req.prompt == "只改标题"
+        and "2～3" in req.history
+        and str(file) in req.history
+    )
+    assert not file.stat().st_mode & 0o222
+    exact = catalog.handoff_document(
+        **CHAT, budget=len(raw), after_turn=gap_start
+    )
+    assert (
+        exact.path is None and exact.sha256 == hashlib.sha256(raw).hexdigest()
+    )
+    backend = DocumentBackend(0)
+    await deliver(catalog, "继续", backend, after_turn=None)
+    backend.budget.assert_not_awaited()
+    assert backend.request.prompt == "继续" and not backend.request.history
+    assert file.read_bytes() == raw
+    staged = catalog.stage_session_deletion(**CHAT)
+    assert not file.exists()
+    catalog.restore_staged_session_deletion(staged)
+    assert file.read_bytes() == raw
+    catalog.write_runtime_state(**CHAT, state={}, reset_context=True)
+    assert not file.exists()
+    assert catalog.handoff_document(**CHAT, budget=1, after_turn=0) is None
+    write(catalog, "fresh", "codex", "new question", "new answer")
+    fresh = catalog.handoff_document(**CHAT, budget=1, after_turn=0)
+    assert "首行" not in fresh.path.read_text(encoding="utf-8")
+    assert catalog.delete_session(**CHAT) and not fresh.path.exists()
+
+
+async def test_snapshot_grants_follow_only_the_verified_thread(catalog, tmp_path):
+    write(catalog, "a", "codex", "earlier", "answer")
+    catalog.start_turn(**CHAT, turn_id="t", harness="claude-agent", claim_delivery=True)
+    backend = DocumentBackend(0)
+    await deliver(
+        catalog, "continue", backend, harness="claude-agent", after_turn=0, turn_id="t"
+    )
+    path = backend.request.history_path
+    info = path.lstat()
+    expected = {str(path): (info.st_dev, info.st_ino, info.st_ctime_ns)}
+
+    def bind(turn, thread, account="account", project="/project"):
+        for kind in ("session_bound", "turn_boundary"):
+            catalog.record_provider_fact(
+                **CHAT,
+                turn_id=turn,
+                kind=kind,
+                data=dict(
+                    provider="claude-agent", namespace=account, cwd=project,
+                    external_session_id=thread, boundary_id=turn,
+                ),
+            )
+        catalog.finish_turn(**CHAT, turn_id=turn, status="completed")
+
+    bind("t", "thread-1")
+    reopened = TranscriptCatalog(tmp_path)
+    try:
+        def grants(harness="claude-agent"):
+            return reopened.harness_resume_state(**CHAT, harness=harness)["history_files"]
+
+        assert grants() == expected
+        assert not grants("codex")
+        catalog.start_turn(**CHAT, turn_id="next", harness="claude-agent")
+        bind("next", "thread-1")
+        assert grants() == expected
+        for turn, thread, account, project in (
+            ("moved", "thread-1", "account", "/different"),
+            ("logout", "thread-1", "other", "/project"),
+            ("new", "thread-2", "account", "/project"),
+        ):
+            catalog.start_turn(**CHAT, turn_id=turn, harness="claude-agent")
+            bind(turn, thread, account, project)
+            assert not grants()
+        catalog.write_runtime_state(**CHAT, state={}, reset_context=True)
+        assert not grants() and not path.exists()
+    finally:
+        reopened.close()
+
+
+def test_retry_cleans_only_the_staged_chat_snapshot(catalog):
+    write(catalog, "q", "codex", "question", "answer")
+    snap = catalog.handoff_document(**CHAT, budget=0, after_turn=0)
+    storage_id = catalog.storage_id_for(**CHAT)
+    staged = catalog.stage_session_deletion(**CHAT)
+    leftover = dict(staged.files)[snap.path]
+    assert leftover.exists()
+    catalog.restore_staged_session_deletion(staged)
+    assert catalog.delete_session(**CHAT)
+    # A failed unlink left just the archive after removing the staged DB.
+    leftover.write_text("leftover", encoding="utf-8")
+    other = leftover.with_name(".deleting-other.db.handoff-test.txt")
+    other.write_text("other", encoding="utf-8")
+    catalog.cleanup_deletion_target({**CHAT, "storage_id": storage_id})
+    assert not leftover.exists() and other.exists()
+
+
+def test_handoff_document_excludes_replaced_and_refused_turns(catalog):
+    write(catalog, "old", "codex", "Q1", "discard this")
+    catalog.start_turn(
+        **CHAT, turn_id="new", replaces_turn_id="old", harness="codex"
+    )
+    catalog.upsert_message(
+        **CHAT,
+        turn_id="new",
+        ordinal=0,
+        message=said("new-answer", "kept", "assistant"),
+    )
+    catalog.finish_turn(**CHAT, turn_id="new", status="completed")
+    catalog.start_turn(
+        **CHAT, turn_id="rejected", harness="codex", claim_delivery=True
+    )
+    catalog.upsert_message(
+        **CHAT,
+        turn_id="rejected",
+        ordinal=0,
+        message=said("reject", "excluded"),
+    )
+    catalog.record_delivery(
+        **CHAT, turn_id="rejected", phase="dispatch", data={"harness": "codex"}
+    )
+    catalog.finish_turn(
+        **CHAT,
+        turn_id="rejected",
+        status="failed",
+        error={"code": "harness_provider_refusal"},
+    )
+    archive = catalog.handoff_document(**CHAT, budget=0, after_turn=0)
+    assert archive.path.read_text(encoding="utf-8") == "第2轮·助手：kept\n"

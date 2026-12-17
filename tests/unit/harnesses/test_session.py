@@ -42,6 +42,7 @@ async def test_bridge_persists_refreshable_reasoning_and_tools(
             Message(
                 role=Role.USER,
                 content=[TextContent(text="Fix it")],
+                metadata={"qwenpaw_client_message_id": "test-receipt"},
             ),
         ],
     )
@@ -104,6 +105,8 @@ async def test_bridge_persists_refreshable_reasoning_and_tools(
     state = AgentState.model_validate(persisted["agent"]["state"])
     restored = agentscope_msg_to_message(list(state.context))
 
+    assert state.context[0].id == request.input[0].id
+    assert state.context[0].metadata["qwenpaw_client_message_id"] == "test-receipt"
     assert [message.type for message in restored] == [
         MessageType.MESSAGE,
         MessageType.REASONING,

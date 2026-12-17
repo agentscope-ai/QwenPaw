@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from glob import escape
 from pathlib import Path
 from typing import Any, Iterator, Literal, cast
 from uuid import uuid4
@@ -48,6 +50,15 @@ _BUSY_TIMEOUT_MS = 5000
 TurnStatus = Literal["running", "completed", "failed", "cancelled"]
 _DEFAULT_PAGE_MAX_BYTES = 2 * 1024 * 1024
 _DEFAULT_PAGE_MAX_CONTENT_BLOCKS = 40
+# A quota denial before any reply or tool call leaves no work to verify.
+# Apply the same rule to the delivery notice, gap preview and handoff packet.
+# The dispatch record itself still guards against duplicate sends.
+QUOTA_WITHOUT_OUTPUT_SQL = (
+    "(json_extract(t.error_json, '$.code') IS 'harness_provider_quota' "
+    "AND NOT EXISTS (SELECT 1 FROM transcript_messages output "
+    "WHERE output.session_id=t.session_id AND output.turn_id=t.turn_id "
+    "AND output.role!='user'))"
+)
 _VISIBLE_TURN_AT_SNAPSHOT = (
     "NOT EXISTS (SELECT 1 FROM transcript_turns replacement "
     "JOIN event_log terminal ON terminal.turn_id = replacement.turn_id "
@@ -81,6 +92,19 @@ def _content_hash(codec: str, payload: bytes) -> str:
     digest.update(b"\0")
     digest.update(payload)
     return digest.hexdigest()
+
+
+def handoff_files(database: Path) -> Iterator[Path]:
+    """Return only the private dialogue snapshots owned by this database."""
+    return database.parent.glob(f"{escape(database.name)}.handoff-*.txt")
+
+
+def unlink_transcript_file(path: Path) -> None:
+    # Windows cannot unlink a read-only snapshot until its attribute is reset.
+    if os.name == "nt" and ".handoff-" in path.name and path.is_file():
+        if not path.is_symlink():
+            path.chmod(0o600)
+    path.unlink(missing_ok=True)
 
 
 # pylint: disable=too-many-public-methods
@@ -357,7 +381,7 @@ class TranscriptStore(SteerStoreMixin):
             "SELECT 1 FROM event_log p WHERE p.turn_id=t.turn_id AND "
             "p.event_type IN ('provider.session_bound','provider.turn_boundary')))) "
             "OR (t.status IN ('failed','cancelled') AND t.replaces_turn_id IS NULL "
-            "AND d.seq IS NOT NULL)) "
+            f"AND d.seq IS NOT NULL AND NOT {QUOTA_WITHOUT_OUTPUT_SQL})) "
             "AND NOT EXISTS (SELECT 1 FROM transcript_turns r "
             "WHERE r.session_id=t.session_id AND r.replaces_turn_id=t.turn_id "
             "AND r.status IN ('completed','running'))) GROUP BY origin",
@@ -383,7 +407,8 @@ class TranscriptStore(SteerStoreMixin):
         binding_seq = row["seq"] if row else cutoff
         thread_id = (binding or {}).get("external_session_id")
         receipt = (binding or {}).get("fork_receipt")
-        diverged = False
+        incomplete = False
+        superseded = False
         if thread_id:
             boundaries = db.execute(
                 "SELECT e.payload_json, t.status, EXISTS("
@@ -399,11 +424,12 @@ class TranscriptStore(SteerStoreMixin):
                 (session_id, cutoff, harness, thread_id),
             )
             for boundary in boundaries:
-                if boundary["superseded"] or boundary["status"] != "completed":
-                    diverged = True
+                superseded |= bool(boundary["superseded"])
+                incomplete |= boundary["status"] != "completed"
                 receipt = json.loads(boundary["payload_json"]).get(
                     "boundary_id"
                 )
+        diverged = superseded or incomplete
         # Only an acknowledged native boundary can advance this thread's coverage.
         # A fork inherits the parent's prefix through its stored fork receipt.
         covered = 0
@@ -484,12 +510,46 @@ class TranscriptStore(SteerStoreMixin):
                     receipt, covered = fork[0], latest["codex"]
                     legacy_fork_parent = fork[1]
             legacy_codex = bool(old_generation and receipt and covered == latest["codex"])
+        # The dispatch is durable across restarts. A completed turn in this
+        # generation can grant access only to its original thread's snapshot.
+        history_files = {}
+        if thread_id and not diverged:
+            snapshots = db.execute(
+                "SELECT json_extract(e.payload_json,'$.handoff_file') "
+                "FROM event_log e JOIN transcript_turns t ON e.turn_id=t.turn_id "
+                "WHERE e.event_type='harness.dispatch' AND e.seq>? "
+                "AND t.session_id=? AND t.status='completed' "
+                "AND json_extract(e.payload_json,'$.handoff_delivery')='file' "
+                "AND json_type(e.payload_json,'$.handoff_file')='array' "
+                "AND json_extract(e.payload_json,'$.harness')=? "
+                "AND json_extract(e.payload_json,'$.thread_id')=? "
+                "AND json_extract(e.payload_json,'$.namespace')=? "
+                "AND json_extract(e.payload_json,'$.cwd')=?",
+                (
+                    cutoff, session_id, harness, thread_id,
+                    binding.get("namespace"), binding.get("cwd"),
+                ),
+            )
+            for (snapshot,) in snapshots:
+                record = json.loads(snapshot)
+                if len(record) != 4 or not isinstance(record[0], str):
+                    continue
+                name, device, inode, ctime = record
+                if (
+                    Path(name).name == name
+                    and name.startswith(self.path.name + ".handoff-")
+                    and name.endswith(".txt")
+                ):
+                    path = self.path.absolute().with_name(name)
+                    history_files[str(path)] = (device, inode, ctime)
         return {
             "binding": binding,
+            "history_files": history_files,
             "legacy_codex": legacy_codex,
             "legacy_fork_parent": legacy_fork_parent,
             "receipt": receipt,
             "diverged": diverged,
+            "superseded": superseded,
             "revision": revision,
             "first_visit": bool(latest)
             and None not in latest
@@ -562,6 +622,15 @@ class TranscriptStore(SteerStoreMixin):
                 },
                 idempotency_key=f"harness:replace:{revision}:{cwd}",
                 recorded_at=_utc_now(),
+            )
+
+    def handoff_document(self, *, session_id, after_turn, budget):
+        from .harness_history import handoff_document
+
+        with self._read_connection() as db:
+            db.execute("BEGIN")
+            return handoff_document(
+                db, session_id, after_turn, budget, self.path
             )
 
     def public_handoff(
@@ -682,11 +751,17 @@ class TranscriptStore(SteerStoreMixin):
     def latest_delivery_notice(self, *, session_id: str) -> str | None:
         with self._lock:
             turn = self._conn.execute(
-                "SELECT turn_id, status FROM transcript_turns WHERE session_id=? "
+                "SELECT t.turn_id, t.status, "
+                f"{QUOTA_WITHOUT_OUTPUT_SQL} AS quota_without_output "
+                "FROM transcript_turns t WHERE t.session_id=? "
                 "ORDER BY turn_seq DESC LIMIT 1",
                 (session_id,),
             ).fetchone()
-            if not turn or turn["status"] not in {"cancelled", "failed"}:
+            if (
+                not turn
+                or turn["status"] not in {"cancelled", "failed"}
+                or turn["quota_without_output"]
+            ):
                 return None
             key = f"delivery:{turn['turn_id']}:prepared"
             if not self._conn.execute(
@@ -1328,6 +1403,9 @@ class TranscriptStore(SteerStoreMixin):
                     recorded_at=timestamp,
                     turn_id=turn_id,
                 )
+            if reset_context:
+                for path in handoff_files(self.path):
+                    unlink_transcript_file(path)
             return generation, True
 
     def replace_runtime_state(
@@ -2630,12 +2708,27 @@ class TranscriptStore(SteerStoreMixin):
         blocks = message.model_dump(mode="json")["content"]
         with self._transaction():
             turn = self._conn.execute(
-                "SELECT 1 FROM transcript_turns "
+                "SELECT replaces_turn_id FROM transcript_turns "
                 "WHERE session_id = ? AND turn_id = ?",
                 (session_id, turn_id),
             ).fetchone()
             if turn is None:
                 raise ValueError("transcript turn does not exist")
+            if role == "user" and ordinal == 0 and turn["replaces_turn_id"]:
+                # Keep the question's display time across repeated regenerations.
+                # The new submission and its answer retain their own timestamps.
+                original = self._conn.execute(
+                    "SELECT COALESCE(json_extract(envelope_json, "
+                    "'$.metadata.timestamp'), created_at) "
+                    "FROM transcript_messages WHERE session_id=? AND "
+                    "turn_id=? AND role='user' ORDER BY ordinal DESC LIMIT 1",
+                    (session_id, turn["replaces_turn_id"]),
+                ).fetchone()
+                if original:
+                    metadata = dict(message.metadata or {}, timestamp=original[0])
+                    payload = message_envelope(
+                        message.model_copy(update={"metadata": metadata}),
+                    )
             existing = self._conn.execute(
                 "SELECT turn_id, ordinal, role, envelope_json, "
                 "client_message_id, created_at, finished_at "
@@ -3180,6 +3273,9 @@ class TranscriptStore(SteerStoreMixin):
                 "(SELECT COUNT(*) FROM transcript_blocks b "
                 "WHERE b.session_id = m.session_id "
                 "AND b.message_id = m.message_id) AS content_total, "
+                "(SELECT json_extract(e.payload_json, '$.harness') "
+                "FROM event_log e WHERE e.turn_id = t.turn_id "
+                "AND e.event_type = 'turn.started' LIMIT 1) AS turn_harness, "
                 "m.created_at AS message_created_at, "
                 "m.finished_at AS message_finished_at, m.ordinal, "
                 "t.turn_id, t.turn_seq, t.status AS turn_status, "
