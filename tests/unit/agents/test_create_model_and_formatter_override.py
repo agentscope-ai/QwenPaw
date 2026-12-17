@@ -1153,95 +1153,60 @@ def test_preloaded_agent_config_preserves_model_settings(monkeypatch):
     assert thinking_levels == ["high", "high"]
 
 
-def test_cooldown_policy_is_loaded_from_the_fallback_policy():
-    """The agent's fallback policy configures fallback cooldown."""
-    config = _patched_load_agent_config("agent-1")
-    config.fallback_policy = SimpleNamespace(
-        enabled=True,
-        target_scope="any",
-        cooldown_enabled=False,
-        cooldown_base_seconds=5.0,
-        cooldown_max_seconds=30.0,
-    )
-
-    settings = model_factory._load_agent_model_settings(
-        "agent-1",
-        agent_config=config,
-    )
-
-    assert settings.fallback_cooldown == CooldownPolicy(
-        enabled=False,
-        base_seconds=5.0,
-        max_seconds=30.0,
-    )
-
-
 def test_cooldown_policy_reaches_the_fallback_chain(monkeypatch):
-    """The loaded policy must survive every hand-off into FallbackChatModel.
-
-    The other wiring tests here replace FallbackChatModel with a lambda, so
-    dropping the ``cooldown=`` argument, or the settings hand-off that feeds
-    it, leaves them green while the Console switch becomes a no-op.
-    """
-    # The autouse fixture installs a bare string as the formatter, which
-    # only works while FallbackChatModel is patched out; keep the fake
-    # model's own object formatter instead.
+    """Configured cooldown policy flows from agent config to the chain."""
     monkeypatch.setattr(
         model_factory,
-        "_install_model_formatter",
+        f"_install_model_formatter",
         lambda model, provider_id=None, *, model_info=None: None,
     )
-    config = _patched_load_agent_config("agent-1")
+    config = _patched_load_agent_config(f"agent-1")
     config.fallback_models = [
-        ModelSlotConfig(provider_id="fallback-provider", model="fallback"),
+        ModelSlotConfig(provider_id=f"fallback-provider", model=f"fallback"),
     ]
     config.fallback_policy = SimpleNamespace(
         enabled=True,
-        target_scope="any",
+        target_scope=f"any",
         cooldown_enabled=False,
         cooldown_base_seconds=5.0,
         cooldown_max_seconds=30.0,
     )
-
-    model, _formatter = model_factory.create_model_and_formatter(
-        agent_id="agent-1",
-        agent_config=config,
-    )
-
-    assert isinstance(model, fallback_chat_model.FallbackChatModel)
-    assert model._cooldown == CooldownPolicy(
+    expected = CooldownPolicy(
         enabled=False,
         base_seconds=5.0,
         max_seconds=30.0,
     )
 
-
-def test_legacy_fallback_policy_keeps_cooldown_defaults():
-    """An agent.json written before these fields existed still works."""
-    config = _patched_load_agent_config("agent-1")
-    config.fallback_policy = SimpleNamespace(enabled=True, target_scope="any")
-
     settings = model_factory._load_agent_model_settings(
-        "agent-1",
+        f"agent-1",
         agent_config=config,
     )
+    assert settings.fallback_cooldown == expected
 
-    assert settings.fallback_cooldown == CooldownPolicy()
+    model, _formatter = model_factory.create_model_and_formatter(
+        agent_id=f"agent-1",
+        agent_config=config,
+    )
+    assert isinstance(model, fallback_chat_model.FallbackChatModel)
+    assert model._cooldown == expected
 
 
-def test_cooldown_defaults_agree_across_schema_and_runtime():
-    """The persisted schema and the runtime dataclass must not drift.
+def test_legacy_fallback_policy_and_schema_defaults():
+    """Legacy policies without cooldown fields match schema defaults."""
+    config = _patched_load_agent_config(f"agent-1")
+    config.fallback_policy = SimpleNamespace(enabled=True, target_scope=f"any")
 
-    ``FallbackPolicyConfig`` decides what a new or migrated ``agent.json``
-    stores; ``CooldownPolicy`` carries the defaults the loader falls back
-    to.  The same two numbers live in both, so pin them together.
-    """
+    settings = model_factory._load_agent_model_settings(
+        f"agent-1",
+        agent_config=config,
+    )
     policy = FallbackPolicyConfig()
-    cooldown = CooldownPolicy()
 
-    assert cooldown.enabled == policy.cooldown_enabled
-    assert cooldown.base_seconds == policy.cooldown_base_seconds
-    assert cooldown.max_seconds == policy.cooldown_max_seconds
+    assert settings.fallback_cooldown == CooldownPolicy(
+        enabled=policy.cooldown_enabled,
+        base_seconds=policy.cooldown_base_seconds,
+        max_seconds=policy.cooldown_max_seconds,
+    )
 
 
 def test_each_fallback_model_gets_its_own_formatter(monkeypatch):

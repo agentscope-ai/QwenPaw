@@ -18,7 +18,11 @@ from .model_cooldown import (
     record_model_failure,
     record_model_success,
 )
-from .model_error_policy import classify_model_error, is_fallback_eligible
+from .model_error_policy import (
+    ModelErrorDecision,
+    classify_model_error,
+    is_fallback_eligible,
+)
 from .stream_progress import has_meaningful_stream_content
 
 logger = logging.getLogger(__name__)
@@ -58,12 +62,8 @@ def get_model_identity(model: ChatModelBase) -> tuple[str, str]:
 class FallbackChatModel(ChatModelBase):
     """Try configured models in order before any response becomes visible.
 
-    A candidate that fails a hop is put on cooldown, so the next request
-    starts from a healthy candidate instead of paying the failing model's
-    retry cost again.  Cooldown never turns a slow request into a failed
-    one: a cooling candidate moves to the back of the order rather than
-    dropping out, so every candidate a plain chain would try is still
-    tried, and only the order changes.
+    Cooling candidates move to the back of the per-request plan rather than
+    dropping out, so cooldown reorders attempts without reducing availability.
     """
 
     def __init__(
@@ -73,19 +73,7 @@ class FallbackChatModel(ChatModelBase):
         fallback_on_any_error: bool = False,
         cooldown: CooldownPolicy | None = None,
     ) -> None:
-        """Wrap an ordered candidate chain.
-
-        Args:
-            models: Candidates in configuration order; the first is the
-                primary.
-            fallback_on_any_error: Whether any pre-output error from the
-                primary triggers fallback (used by dedicated secondary
-                chains such as ReMeLight memory models).
-            cooldown: Policy for skipping a candidate that just failed a
-                hop.  ``None`` selects the default policy, which is
-                **enabled**; pass ``CooldownPolicy(enabled=False)`` to
-                switch cooldown off entirely.
-        """
+        """Wrap an ordered candidate chain (``cooldown=None`` enables defaults)."""
         if not models:
             raise ValueError("FallbackChatModel requires at least one model")
         primary = models[0]
@@ -192,17 +180,11 @@ class FallbackChatModel(ChatModelBase):
 
     @property
     def context_size(self) -> int:
-        """Return the window to budget for, never above the primary's.
+        """Return the active or planned start window, capped at the primary's.
 
-        The serving model's window during a request, or the next planned
-        start model's window between requests, capped at the primary's
-        window.  Resolving the start model dynamically from
-        ``_request_plan()`` keeps pre-request compaction aligned with the
-        candidate that will actually serve (a smaller fallback while the
-        primary is cooling down, or the primary again once its cooldown
-        expires or is cleared).  Capping at the primary's window prevents
-        a larger fallback from handing an oversized history back to the
-        primary, since context overflow does not engage fallback.
+        Capping at the primary's window prevents a larger fallback from
+        leaving an oversized history once cooldown ends, because context
+        overflow does not engage fallback.
         """
         if hasattr(self, f"_models"):
             size = int(
@@ -254,28 +236,13 @@ class FallbackChatModel(ChatModelBase):
 
     @staticmethod
     def _key_for(model: ChatModelBase) -> str | None:
-        """Return the cooldown-registry key of one leaf candidate.
-
-        A nested ``FallbackChatModel`` manages cooldown for its own leaf
-        candidates and does not represent a single ``provider:model`` pair,
-        so it is never tracked as a leaf key in the outer chain.
-        """
+        """Return the cooldown key for a leaf candidate, or None if nested."""
         if isinstance(model, FallbackChatModel):
             return None
         return model_cooldown_key(*get_model_identity(model))
 
     def _request_plan(self) -> tuple[int, ...]:
-        """Return the candidate indexes to try for one request, in order.
-
-        Healthy candidates come first; candidates that are cooling down are
-        kept at the back as a last resort.  Leaving a cooling candidate out
-        entirely would turn a request that a plain chain serves into a hard
-        failure whenever the remaining candidates also fail -- measured: a
-        primary that recovered during its cooldown was never retried, and
-        the request raised even though the primary would have served it.
-        Keeping the cooling candidate costs one extra attempt, and only
-        after every healthy candidate has failed.
-        """
+        """Return candidate indexes: healthy first, cooling as last resort."""
         if not self._cooldown.enabled:
             return tuple(range(len(self._models)))
         ready: list[int] = []
@@ -287,12 +254,16 @@ class FallbackChatModel(ChatModelBase):
                 ready.append(index)
         return tuple(ready) + tuple(cooling)
 
-    def _record_failure(self, model: ChatModelBase, exc: Exception) -> None:
+    def _record_failure(
+        self,
+        model: ChatModelBase,
+        error: Exception | ModelErrorDecision,
+    ) -> None:
         """Cool down a leaf candidate the chain already decided to skip."""
         key = self._key_for(model)
         if key is None:
             return
-        record_model_failure(key, exc, self._cooldown)
+        record_model_failure(key, error, self._cooldown)
 
     def _record_success(self, model: ChatModelBase) -> None:
         """Clear the cooldown of a leaf candidate that just served."""
@@ -304,14 +275,7 @@ class FallbackChatModel(ChatModelBase):
         record_model_success(key)
 
     def _begin_request(self) -> tuple[Token, tuple[int, ...]]:
-        """Activate the request's start model and snapshot prior state.
-
-        The returned token MUST be passed to :meth:`_end_request` once the
-        request settles (response returned, stream exhausted, or error
-        raised).  The returned plan is the ordered tuple of candidate
-        indexes this request may use; the start model is ``plan[0]``,
-        which is the primary unless the primary is cooling down.
-        """
+        """Activate ``plan[0]`` for this request and return ``(token, plan)``."""
         plan = self._request_plan()
         start = self._models[plan[0]]
         token = self._active_model_var.set(start)
@@ -319,24 +283,14 @@ class FallbackChatModel(ChatModelBase):
         return token, plan
 
     def _end_request(self, token: Token) -> None:
-        """Clear the per-request active model override.
+        """Clear the per-request active model override back to ``None``.
 
-        Between requests ``_active_model_var`` must be ``None`` so
-        ``_active_model`` resolves dynamically from ``_request_plan()``.
-        Compaction sizes the context budget from it and capability
-        learning reads ``model_key``, so both see the candidate that will
-        actually serve -- including after cooldown expires, after a
-        provider update clears cooldown, or in another task context.
-        Token reset alone is not enough -- an abandoned stream closed late
-        resets out of order, and CPython then silently restores the
-        token's stale snapshot instead of raising.
+        Explicitly clears after ``reset(token)`` because out-of-order close
+        of an abandoned stream silently restores a stale snapshot.
         """
         try:
             self._active_model_var.reset(token)
         except ValueError:
-            # The stream was consumed in a different context than the
-            # one that started the request; fall through and clear the
-            # consumer's context below.
             pass
         if self._active_model_var.get() is not None:
             self._active_model_var.set(None)
@@ -496,17 +450,9 @@ class FallbackChatModel(ChatModelBase):
     ) -> bool:
         if position + 1 >= len(plan):
             return False
-        # Only the configured primary model's error class decides whether
-        # fallback engages at all.  Once the chain is running, a broken
-        # candidate (revoked key, deleted model, ...) must not mask the
-        # healthy candidates behind it, so its own error never stops the
-        # walk.
-        #
-        # A cooling candidate sits at the back of the plan, so this same
-        # rule applies at whatever position it lands on: the primary still
-        # gates when it is reached, and every other candidate never does.
-        # Gating on "the first attempt" instead would let one broken
-        # fallback hide the healthy models behind it.
+        # Only the configured primary's error class gates fallback; secondary
+        # candidates never block healthy models behind them, regardless of
+        # where cooldown placed them in the plan.
         return (
             self._fallback_on_any_error
             or plan[position] > 0
@@ -521,8 +467,9 @@ class FallbackChatModel(ChatModelBase):
     ) -> dict[str, str]:
         """Log one hop, cool the skipped model, and publish the hop."""
         self._log_fallback(current, following, exc)
-        self._record_failure(current, exc)
-        event = self._fallback_event(current, following, exc)
+        decision = classify_model_error(exc)
+        self._record_failure(current, decision)
+        event = self._event(current, following, decision.kind)
         self._publish_fallback(event, following)
         return event
 
@@ -531,12 +478,7 @@ class FallbackChatModel(ChatModelBase):
         plan: tuple[int, ...],
         fallback_events: list[dict[str, str]],
     ) -> None:
-        """Publish the hop cooldown already decided before this request.
-
-        The request starts from a fallback because the primary is cooling
-        down.  That is a model choice users must be able to see, so it
-        travels the same notice channel as an in-request hop.
-        """
+        """Publish a notice when cooldown starts the request on a fallback."""
         if plan[0] == 0:
             return
         primary = self._models[0]
@@ -583,19 +525,6 @@ class FallbackChatModel(ChatModelBase):
             f"to_model_id": to_model_id,
             f"reason_kind": reason_kind,
         }
-
-    @classmethod
-    def _fallback_event(
-        cls,
-        current: ChatModelBase,
-        following: ChatModelBase,
-        exc: Exception,
-    ) -> dict[str, str]:
-        return cls._event(
-            current,
-            following,
-            classify_model_error(exc).kind,
-        )
 
     @staticmethod
     def _actual_model_dict(active_model: ChatModelBase) -> dict[str, Any]:

@@ -600,105 +600,106 @@ async def test_cancelled_full_wrapper_chain_closes_provider_stream() -> None:
         _limiters.clear()
 
 
-async def test_each_request_starts_from_primary_when_cooldown_is_off() -> None:
-    primary = FakeModel(
-        "primary",
-        lambda: _stream(error=HttpError(503)),
+async def _drain_stream(model: FallbackChatModel) -> list[ChatResponse]:
+    """Call *model* and collect its streamed chunks."""
+    response = await model(messages=[], tools=[])
+    return [chunk async for chunk in response]
+
+
+def _ok_stream_model(
+    name: str,
+    text: str = f"ok",
+    *,
+    context_size: int = 32_768,
+    provider_id: str = f"",
+) -> FakeModel:
+    return FakeModel(
+        name,
+        lambda: _stream(_response(text)),
+        context_size=context_size,
+        provider_id=provider_id,
     )
-    fallback = FakeModel("fallback", lambda: _stream(_response("ok")))
-    model = FallbackChatModel(
-        [primary, fallback],
-        cooldown=_without_cooldown(),
+
+
+def _window_pair(
+    primary_size: int = 128_000,
+    fallback_size: int = 8_192,
+) -> tuple[FakeModel, FakeModel]:
+    return (
+        FakeModel(
+            f"primary",
+            HttpError(503),
+            context_size=primary_size,
+            provider_id=f"p-main",
+        ),
+        _ok_stream_model(
+            f"fallback",
+            context_size=fallback_size,
+            provider_id=f"p-small",
+        ),
     )
+
+
+@pytest.mark.parametrize(
+    (f"cooldown", f"expected_primary_calls"),
+    [(_without_cooldown(), 2), (None, 1)],
+    ids=[f"cooldown-off", f"cooldown-on"],
+)
+async def test_cooldown_controls_whether_next_request_skips_primary(
+    cooldown: CooldownPolicy | None,
+    expected_primary_calls: int,
+) -> None:
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    fallback = _ok_stream_model(f"fallback")
+    model = FallbackChatModel([primary, fallback], cooldown=cooldown)
 
     for _ in range(2):
-        response = await model(messages=[], tools=[])
-        _ = [chunk async for chunk in response]
+        await _drain_stream(model)
 
-    assert primary.calls == 2
-    assert fallback.calls == 2
-
-
-async def test_next_request_skips_a_cooling_down_primary() -> None:
-    """The failing primary is not paid for again on the next request."""
-    primary = FakeModel(
-        "primary",
-        lambda: _stream(error=HttpError(503)),
-    )
-    fallback = FakeModel("fallback", lambda: _stream(_response("ok")))
-    model = FallbackChatModel([primary, fallback])
-
-    for _ in range(2):
-        response = await model(messages=[], tools=[])
-        _ = [chunk async for chunk in response]
-
-    assert primary.calls == 1
+    assert primary.calls == expected_primary_calls
     assert fallback.calls == 2
 
 
 async def test_cooling_candidate_is_a_last_resort_not_a_hole() -> None:
-    """A cooling candidate moves to the back; it is never dropped.
-
-    Dropping cooling candidates from the plan turned a request a plain
-    chain serves into a hard failure: the primary recovered during its
-    cooldown, the fallback also failed, and nothing retried the primary,
-    so every request in that window failed the same way.
-    """
-    primary = FakeModel("primary", lambda: _stream(_response("primary-ok")))
-    fallback = FakeModel("fallback", HttpError(503))
+    """A cooling candidate moves to the back rather than being dropped."""
+    primary = _ok_stream_model(f"primary", f"primary-ok")
+    fallback = FakeModel(f"fallback", HttpError(503))
     model = FallbackChatModel([primary, fallback])
-
     model_cooldown.record_model_failure(
         f":primary",
         HttpError(503),
         CooldownPolicy(),
     )
+
     assert model._request_plan() == (1, 0)
-
-    response = await model(messages=[], tools=[])
-    chunks = [chunk async for chunk in response]
-
-    assert chunks[-1].content[0]["text"] == "primary-ok"
-    assert primary.calls == 1
-    assert fallback.calls == 1
+    chunks = await _drain_stream(model)
+    assert chunks[-1].content[0]["text"] == f"primary-ok"
+    assert (primary.calls, fallback.calls) == (1, 1)
 
 
 async def test_cooling_down_primary_is_retried_after_its_window(
     cooldown_clock,
 ) -> None:
-    """Cooldown is self-healing: the primary returns to the front."""
-    primary = FakeModel(
-        "primary",
-        lambda: _stream(error=HttpError(503)),
-    )
-    fallback = FakeModel("fallback", lambda: _stream(_response("ok")))
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    fallback = _ok_stream_model(f"fallback")
     model = FallbackChatModel([primary, fallback])
 
-    first = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in first]
+    await _drain_stream(model)
     assert primary.calls == 1
 
-    primary.behavior = lambda: _stream(_response("recovered"))
+    primary.behavior = lambda: _stream(_response(f"recovered"))
     cooldown_clock.value += 61.0
-
-    second = await model(messages=[], tools=[])
-    chunks = [chunk async for chunk in second]
+    chunks = await _drain_stream(model)
 
     assert primary.calls == 2
-    assert chunks[-1].content[0]["text"] == "recovered"
+    assert chunks[-1].content[0]["text"] == f"recovered"
 
 
 async def test_all_candidates_cooling_down_uses_the_configured_order() -> None:
-    """The safety valve: cooldown never short-circuits to an empty plan.
-
-    The registry is process-wide, so a chain can legitimately find every
-    candidate cooling down -- another chain may have cooled them, or an
-    entry may outlive its window.  The request must still run.
-    """
-    primary = FakeModel("primary", lambda: _stream(_response("primary-ok")))
-    fallback = FakeModel("fallback", lambda: _stream(_response("unused")))
+    """When every candidate is cooling down, the configured order runs."""
+    primary = _ok_stream_model(f"primary", f"primary-ok")
+    fallback = _ok_stream_model(f"fallback", f"unused")
     model = FallbackChatModel([primary, fallback])
-
     for key in (f":primary", f":fallback"):
         model_cooldown.record_model_failure(
             key,
@@ -707,233 +708,131 @@ async def test_all_candidates_cooling_down_uses_the_configured_order() -> None:
         )
 
     assert model._request_plan() == (0, 1)
-
-    response = await model(messages=[], tools=[])
-    chunks = [chunk async for chunk in response]
-
+    chunks = await _drain_stream(model)
     assert primary.calls == 1
-    assert chunks[-1].content[0]["text"] == "primary-ok"
+    assert chunks[-1].content[0]["text"] == f"primary-ok"
 
 
 async def test_skips_every_cooling_down_candidate() -> None:
-    primary = FakeModel(
-        "primary",
-        lambda: _stream(error=HttpError(503)),
-    )
-    first_fallback = FakeModel("first-fallback", HttpError(503))
-    second_fallback = FakeModel(
-        "second-fallback",
-        lambda: _stream(_response("ok")),
-    )
-    model = FallbackChatModel(
-        [primary, first_fallback, second_fallback],
-    )
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    first_fallback = FakeModel(f"first-fallback", HttpError(503))
+    second_fallback = _ok_stream_model(f"second-fallback")
+    model = FallbackChatModel([primary, first_fallback, second_fallback])
 
-    first = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in first]
-
+    await _drain_stream(model)
     assert (primary.calls, first_fallback.calls) == (1, 1)
     assert model_cooldown.is_on_cooldown(f":primary") is True
     assert model_cooldown.is_on_cooldown(f":first-fallback") is True
 
-    second = await model(messages=[], tools=[])
-    chunks = [chunk async for chunk in second]
-
-    assert chunks[-1].content[0]["text"] == "ok"
-    assert (primary.calls, first_fallback.calls) == (1, 1)
-    assert second_fallback.calls == 2
-
-
-async def test_request_level_failure_does_not_cool_down_a_candidate() -> None:
-    """A request the model could not serve is not the model's fault."""
-    primary = FakeModel(
-        "primary",
-        lambda: _stream(error=HttpError(503)),
+    chunks = await _drain_stream(model)
+    assert chunks[-1].content[0]["text"] == f"ok"
+    assert (primary.calls, first_fallback.calls, second_fallback.calls) == (
+        1,
+        1,
+        2,
     )
+
+
+async def test_request_level_and_post_output_failures_do_not_cool() -> None:
+    """Request-level errors and post-output stream breaks leave models hot."""
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
     first_fallback = FakeModel(
-        "first-fallback",
+        f"first-fallback",
         ValueError(f"context length exceeded"),
     )
-    second_fallback = FakeModel(
-        "second-fallback",
-        lambda: _stream(_response("ok")),
+    second_fallback = _ok_stream_model(f"second-fallback")
+    await _drain_stream(
+        FallbackChatModel([primary, first_fallback, second_fallback]),
     )
-    model = FallbackChatModel(
-        [primary, first_fallback, second_fallback],
-    )
-
-    response = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in response]
-
-    # The primary could not serve the request, so it cools down ...
     assert model_cooldown.is_on_cooldown(f":primary") is True
-    # ... but an oversized request says nothing about the fallback.
     assert model_cooldown.is_on_cooldown(f":first-fallback") is False
 
-
-async def test_post_output_failure_does_not_cool_down_the_primary() -> None:
-    primary = FakeModel(
-        "primary",
-        lambda: _stream(_response("partial"), error=HttpError(503)),
+    partial_primary = FakeModel(
+        f"partial",
+        lambda: _stream(_response(f"partial"), error=HttpError(503)),
     )
-    fallback = FakeModel("fallback", lambda: _stream(_response("unused")))
-    model = FallbackChatModel([primary, fallback])
-
-    response = await model(messages=[], tools=[])
+    model = FallbackChatModel(
+        [partial_primary, _ok_stream_model(f"unused")],
+    )
     with pytest.raises(HttpError):
-        _ = [chunk async for chunk in response]
-
-    # The model was serving until the stream broke mid-flight, so it
-    # stays in front for the next request.
-    assert model_cooldown.is_on_cooldown(f":primary") is False
+        await _drain_stream(model)
+    assert model_cooldown.is_on_cooldown(f":partial") is False
 
 
 async def test_cooldown_start_publishes_a_notice() -> None:
     sink = install_fallback_notice_sink()
-    primary = FakeModel(
-        "primary",
-        lambda: _stream(error=HttpError(503)),
-    )
-    fallback = FakeModel(
-        "fallback",
-        lambda: _stream(_response("ok")),
-        provider_id="fallback-provider",
-    )
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    fallback = _ok_stream_model(f"fallback", provider_id=f"fallback-provider")
     model = FallbackChatModel([primary, fallback])
 
-    first = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in first]
-
+    await _drain_stream(model)
     sink["events"] = []
     sink["actual_model"] = None
-
-    second = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in second]
+    await _drain_stream(model)
 
     assert sink["events"] == [
         {
-            "type": "model_fallback",
-            "from_provider_id": "",
-            "from_model_id": "primary",
-            "to_provider_id": "fallback-provider",
-            "to_model_id": "fallback",
-            "reason_kind": f"cooldown",
+            f"type": f"model_fallback",
+            f"from_provider_id": f"",
+            f"from_model_id": f"primary",
+            f"to_provider_id": f"fallback-provider",
+            f"to_model_id": f"fallback",
+            f"reason_kind": f"cooldown",
         },
     ]
-    assert (sink["actual_model"] or {})["model_id"] == "fallback"
+    assert (sink["actual_model"] or {})["model_id"] == f"fallback"
 
 
-async def test_settled_request_exposes_the_next_start_model() -> None:
-    primary = FakeModel("primary", HttpError(503), context_size=32_768)
-    fallback = FakeModel(
-        "fallback",
-        lambda: _stream(_response("ok")),
-        context_size=262_144,
-    )
-    model = FallbackChatModel([primary, fallback])
-
-    response = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in response]
-
-    # The primary is cooling down, so the next request starts from the
-    # fallback.  The window stays capped at the primary's, because the
-    # primary takes over again the moment its cooldown expires and
-    # compaction reads the window before the next request begins.
-    assert model.model == "fallback"
-    assert model.model_key == "fallback"
-    assert model.context_size == 32_768
-
-
-async def test_reported_window_never_rises_with_a_larger_fallback(
+async def test_larger_fallback_exposes_next_start_capped_at_primary(
     cooldown_clock,
 ) -> None:
-    """A bigger fallback must not raise the budget for the next request.
-
-    Compaction reads the window between requests and uses it as the hard
-    limit, while the primary serves again as soon as its cooldown expires.
-    Reporting the fallback's larger window would let an oversized history
-    through to the primary, and a context overflow does not engage
-    fallback -- the request would fail instead of being compacted.
-    """
-    primary = FakeModel("primary", HttpError(503), context_size=32_768)
-    fallback = FakeModel(
-        "fallback",
-        lambda: _stream(_response("ok")),
-        context_size=262_144,
+    """Between requests, window stays capped at primary's and tracks expiry."""
+    primary, fallback = _window_pair(
+        primary_size=32_768,
+        fallback_size=262_144,
     )
     model = FallbackChatModel([primary, fallback])
 
-    response = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in response]
-
+    await _drain_stream(model)
+    assert model.model == f"fallback"
+    assert model.model_key == f"fallback"
     assert model.context_size == 32_768
 
     cooldown_clock.value += 120.0
-
-    # The cooldown has expired with no request in between, so the next
-    # request starts from the primary and the budget already fits it.
     assert model._request_plan() == (0, 1)
-    assert model.model == "primary"
+    assert model.model == f"primary"
     assert model.context_size == 32_768
 
 
-def test_fresh_chain_reports_smaller_fallback_window_during_cooldown() -> None:
-    """A new chain built while primary is cooling exposes the fallback."""
-    primary = FakeModel(
-        f"primary",
-        HttpError(503),
-        context_size=128_000,
-        provider_id=f"p-main",
-    )
-    fallback = FakeModel(
-        f"fallback",
-        lambda: _stream(_response(f"ok")),
-        context_size=8_192,
-        provider_id=f"p-small",
-    )
-    model_cooldown.record_model_failure(
-        f"p-main:primary",
-        HttpError(503),
-        CooldownPolicy(),
-    )
-
-    model = FallbackChatModel([primary, fallback])
-
-    assert model.model == f"fallback"
-    assert model.model_key == f"fallback"
-    assert model.context_size == 8_192
-
-
-async def test_between_request_window_recovers_after_cooldown_expiry_and_clear(
+async def test_smaller_fallback_window_tracks_fresh_chain_expiry_clear_and_task(
     cooldown_clock,
 ) -> None:
-    """Between-request context_size tracks cooldown expiry without a call."""
-    primary = FakeModel(
-        f"primary",
-        HttpError(503),
-        context_size=128_000,
-        provider_id=f"p-main",
-    )
-    fallback = FakeModel(
-        f"fallback",
-        lambda: _stream(_response(f"ok")),
-        context_size=8_192,
-        provider_id=f"p-small",
-    )
+    """Dynamic resolution keeps pre-request budget accurate across states."""
+    primary, fallback = _window_pair(primary_size=128_000, fallback_size=8_192)
     model = FallbackChatModel([primary, fallback])
 
-    first = await model(messages=[], tools=[])
-    _ = [chunk async for chunk in first]
-    assert model.model == f"fallback"
-    assert model.context_size == 8_192
+    async def read_in_other_task() -> tuple[str, int]:
+        return model.model, model.context_size
 
-    # Advancing past cooldown restores the 128K window immediately before the
-    # next request runs compaction.
+    await asyncio.create_task(_drain_stream(model))
+    # Another task and a freshly built chain both see the cooling 8K budget.
+    assert await asyncio.create_task(read_in_other_task()) == (
+        f"fallback",
+        8_192,
+    )
+
+    fresh = FallbackChatModel(list(_window_pair(128_000, 8_192)))
+    assert (fresh.model, fresh.model_key, fresh.context_size) == (
+        f"fallback",
+        f"fallback",
+        8_192,
+    )
+
+    # Cooldown expiry restores 128K without requiring another call.
     cooldown_clock.value += 61.0
-    assert model.model == f"primary"
-    assert model.context_size == 128_000
+    assert (model.model, model.context_size) == (f"primary", 128_000)
 
-    # Re-cooling then clearing the provider's cooldowns restores it too.
+    # Re-cooling then clearing the provider's cooldowns restores 128K too.
     model_cooldown.record_model_failure(
         f"p-main:primary",
         HttpError(503),
@@ -941,107 +840,45 @@ async def test_between_request_window_recovers_after_cooldown_expiry_and_clear(
     )
     assert model.context_size == 8_192
     model_cooldown.clear_provider_cooldowns(f"p-main")
-    assert model.model == f"primary"
-    assert model.context_size == 128_000
-
-
-async def test_other_task_sees_smaller_fallback_window_while_cooling() -> None:
-    """Separate asyncio tasks must see the live cooldown-adjusted window."""
-    primary = FakeModel(
-        f"primary",
-        HttpError(503),
-        context_size=128_000,
-        provider_id=f"p-main",
-    )
-    fallback = FakeModel(
-        f"fallback",
-        lambda: _stream(_response(f"ok")),
-        context_size=8_192,
-        provider_id=f"p-small",
-    )
-    model = FallbackChatModel([primary, fallback])
-
-    async def run_first_request() -> None:
-        response = await model(messages=[], tools=[])
-        _ = [chunk async for chunk in response]
-
-    async def inspect_before_next_request() -> tuple[str, int]:
-        return model.model, model.context_size
-
-    await asyncio.create_task(run_first_request())
-    next_model, next_window = await asyncio.create_task(
-        inspect_before_next_request(),
-    )
-
-    assert next_model == f"fallback"
-    assert next_window == 8_192
+    assert (model.model, model.context_size) == (f"primary", 128_000)
 
 
 async def test_structured_output_skips_a_cooling_down_primary() -> None:
-    primary = FakeModel("primary", HttpError(503))
+    primary = FakeModel(f"primary", HttpError(503))
     fallback = FakeModel(
-        "fallback",
-        lambda: StructuredResponse(content={"answer": "ok"}),
+        f"fallback",
+        lambda: StructuredResponse(content={f"answer": f"ok"}),
     )
     model = FallbackChatModel([primary, fallback])
 
     await model.generate_structured_output(messages=[], tools=[])
-    assert primary.calls == 1
-
     await model.generate_structured_output(messages=[], tools=[])
-
-    assert primary.calls == 1
-    assert fallback.calls == 2
+    assert (primary.calls, fallback.calls) == (1, 2)
 
 
 async def test_cooldown_is_shared_across_chain_instances() -> None:
-    """Every agent and cron job builds its own chain, so a cooldown must
-    be process-wide rather than per-instance."""
-    failing = FakeModel(
-        "primary",
-        lambda: _stream(error=HttpError(503)),
-    )
     first = FallbackChatModel(
         [
-            failing,
-            FakeModel("fallback", lambda: _stream(_response("ok"))),
+            FakeModel(f"primary", lambda: _stream(error=HttpError(503))),
+            _ok_stream_model(f"fallback"),
         ],
     )
-
-    response = await first(messages=[], tools=[])
-    _ = [chunk async for chunk in response]
+    await _drain_stream(first)
 
     second_primary = FakeModel(
-        "primary",
+        f"primary",
         lambda: _stream(error=HttpError(503)),
     )
-    second = FallbackChatModel(
-        [
-            second_primary,
-            FakeModel("fallback", lambda: _stream(_response("ok"))),
-        ],
-    )
-
-    response = await second(messages=[], tools=[])
-    _ = [chunk async for chunk in response]
-
+    second = FallbackChatModel([second_primary, _ok_stream_model(f"fallback")])
+    await _drain_stream(second)
     assert second_primary.calls == 0
 
 
 async def test_cooldown_keys_follow_the_wrapped_chain() -> None:
-    """Keys must come from the real wrapper chain, not from bare fakes.
-
-    Production candidates are ``RetryChatModel(TokenRecordingModelWrapper(
-    model))`` and the key is derived through ``model_key`` plus the
-    wrapper's ``_provider_id``.  Every other cooldown test builds bare
-    fakes, whose keys are literally ``":primary"``, so a regression in that
-    forwarding would collapse every candidate onto ``":<model>"`` -- or
-    drop the provider scope, so ``openai:gpt-4o`` and ``azure:gpt-4o`` cool
-    together -- and the rest of this file would still pass.
-    """
+    """Keys preserve provider scope across Retry + TokenRecording wrappers."""
     _limiters.clear()
-    primary = FakeModel("primary", HttpError(503))
-    fallback = FakeModel("fallback", lambda: _stream(_response("ok")))
+    primary = FakeModel(f"primary", HttpError(503))
+    fallback = _ok_stream_model(f"fallback")
     retry_config = RetryConfig(enabled=False)
     rate_limit_config = RateLimitConfig(
         max_concurrent=1,
@@ -1058,37 +895,31 @@ async def test_cooldown_keys_follow_the_wrapped_chain() -> None:
                 rate_limit_config=rate_limit_config,
             )
             for provider_id, inner in (
-                ("p-prov", primary),
-                ("f-prov", fallback),
+                (f"p-prov", primary),
+                (f"f-prov", fallback),
             )
         ],
     )
     sink = install_fallback_notice_sink()
 
     try:
-        response = await model(messages=[], tools=[])
-        _ = [chunk async for chunk in response]
-
+        await _drain_stream(model)
         assert model_cooldown.is_on_cooldown(f"p-prov:primary") is True
         assert model_cooldown.is_on_cooldown(f"f-prov:fallback") is False
-        # The notice identity comes from the same derivation.
         assert sink["events"] == [
             {
-                "type": "model_fallback",
-                "from_provider_id": "p-prov",
-                "from_model_id": "primary",
-                "to_provider_id": "f-prov",
-                "to_model_id": "fallback",
-                "reason_kind": f"transient",
+                f"type": f"model_fallback",
+                f"from_provider_id": f"p-prov",
+                f"from_model_id": f"primary",
+                f"to_provider_id": f"f-prov",
+                f"to_model_id": f"fallback",
+                f"reason_kind": f"transient",
             },
         ]
 
-        response = await model(messages=[], tools=[])
-        chunks = [chunk async for chunk in response]
-
-        assert chunks[-1].content[0]["text"] == "ok"
-        assert primary.calls == 1
-        assert fallback.calls == 2
+        chunks = await _drain_stream(model)
+        assert chunks[-1].content[0]["text"] == f"ok"
+        assert (primary.calls, fallback.calls) == (1, 2)
     finally:
         _limiters.clear()
 
@@ -1099,65 +930,49 @@ async def test_quota_exceeded_4xx_cools_down_the_primary() -> None:
         HttpError(402, f"insufficient quota"),
         provider_id=f"p-quota",
     )
-    fallback = FakeModel(
-        f"fallback",
-        lambda: _stream(_response(f"ok")),
-        provider_id=f"p-backup",
-    )
+    fallback = _ok_stream_model(f"fallback", provider_id=f"p-backup")
     model = FallbackChatModel([primary, fallback])
 
     for _ in range(2):
-        response = await model(messages=[], tools=[])
-        chunks = [chunk async for chunk in response]
+        chunks = await _drain_stream(model)
         assert chunks[-1].content[0]["text"] == f"ok"
 
-    assert primary.calls == 1
-    assert fallback.calls == 2
+    assert (primary.calls, fallback.calls) == (1, 2)
     assert model_cooldown.is_on_cooldown(f"p-quota:primary") is True
 
 
 async def test_nested_fallback_chain_manages_its_own_cooldowns() -> None:
     """Nested FallbackChatModel candidates delegate leaf cooldowns inward."""
-    memory_model = FakeModel(
-        f"memory",
-        HttpError(503),
-        provider_id=f"mem-prov",
-    )
+    memory_model = FakeModel(f"memory", HttpError(503), provider_id=f"mem")
     main_primary = FakeModel(
         f"main-primary",
         HttpError(503),
-        provider_id=f"main-prov",
+        provider_id=f"main",
     )
-    main_backup = FakeModel(
+    main_backup = _ok_stream_model(
         f"main-backup",
-        lambda: _stream(_response(f"from-backup")),
-        provider_id=f"backup-prov",
+        f"from-backup",
+        provider_id=f"backup",
     )
-    inner = FallbackChatModel([main_primary, main_backup])
     outer = FallbackChatModel(
-        [memory_model, inner],
+        [memory_model, FallbackChatModel([main_primary, main_backup])],
         fallback_on_any_error=True,
     )
+    assert outer._cooldown_keys == (f"mem:memory", None)
 
-    assert outer._cooldown_keys == (f"mem-prov:memory", None)
-
-    first = await outer(messages=[], tools=[])
-    first_chunks = [chunk async for chunk in first]
-    assert first_chunks[-1].content[0]["text"] == f"from-backup"
+    chunks = await _drain_stream(outer)
+    assert chunks[-1].content[0]["text"] == f"from-backup"
     assert (memory_model.calls, main_primary.calls, main_backup.calls) == (
         1,
         1,
         1,
     )
-    assert model_cooldown.is_on_cooldown(f"mem-prov:memory") is True
-    assert model_cooldown.is_on_cooldown(f"main-prov:main-primary") is True
+    assert model_cooldown.is_on_cooldown(f"mem:memory") is True
+    assert model_cooldown.is_on_cooldown(f"main:main-primary") is True
 
-    # Both memory_model and inner's primary are cooling down; the second
-    # request skips straight to main_backup without retrying either.
     sink = install_fallback_notice_sink()
-    second = await outer(messages=[], tools=[])
-    second_chunks = [chunk async for chunk in second]
-    assert second_chunks[-1].content[0]["text"] == f"from-backup"
+    chunks = await _drain_stream(outer)
+    assert chunks[-1].content[0]["text"] == f"from-backup"
     assert (memory_model.calls, main_primary.calls, main_backup.calls) == (
         1,
         1,
@@ -1172,23 +987,16 @@ async def test_forced_fallback_non_availability_error_does_not_cool() -> None:
     memory_model = FakeModel(
         f"memory",
         HttpError(400, f"malformed schema"),
-        provider_id=f"mem-prov",
-    )
-    main_model = FakeModel(
-        f"main",
-        lambda: _stream(_response(f"ok")),
-        provider_id=f"main-prov",
+        provider_id=f"mem",
     )
     model = FallbackChatModel(
-        [memory_model, main_model],
+        [memory_model, _ok_stream_model(f"main", provider_id=f"main")],
         fallback_on_any_error=True,
     )
 
-    response = await model(messages=[], tools=[])
-    chunks = [chunk async for chunk in response]
-
+    chunks = await _drain_stream(model)
     assert chunks[-1].content[0]["text"] == f"ok"
-    assert model_cooldown.is_on_cooldown(f"mem-prov:memory") is False
+    assert model_cooldown.is_on_cooldown(f"mem:memory") is False
 
 
 async def test_concurrent_requests_keep_fallback_state_isolated() -> None:

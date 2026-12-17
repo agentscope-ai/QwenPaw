@@ -1894,18 +1894,16 @@ describe("ModelSelector", () => {
     );
   });
 
-  it("preserves cooldown values that match no preset", async () => {
+  async function openCooldownSettings(
+    fallbackPolicy: NonNullable<
+      Awaited<ReturnType<typeof agentsApi.getAgent>>["fallback_policy"]
+    >,
+  ) {
     vi.mocked(agentsApi.getAgent).mockResolvedValue({
       id: "default",
       name: "Default",
       fallback_models: [],
-      fallback_policy: {
-        enabled: true,
-        target_scope: "configured",
-        cooldown_enabled: true,
-        cooldown_base_seconds: 600,
-        cooldown_max_seconds: 7200,
-      },
+      fallback_policy: fallbackPolicy,
       subagent_model: null,
       thinking_level: "inherit",
     });
@@ -1918,56 +1916,47 @@ describe("ModelSelector", () => {
         name: /modelSelector.agentModelSettings/,
       }),
     );
-    // Stored values that match no preset are offered as "custom" instead
-    // of being snapped to one, so saving cannot silently rewrite them.
-    await screen.findByText(/modelSelector.cooldownCustom/);
-    await user.click(screen.getByRole("button", { name: /common.save/ }));
+    return user;
+  }
 
+  async function saveAndReadFallbackPolicy(
+    user: ReturnType<typeof userEvent.setup>,
+  ) {
+    await user.click(screen.getByRole("button", { name: /common.save/ }));
     await waitFor(() =>
       expect(agentsApi.updateModelSettings).toHaveBeenCalledOnce(),
     );
-    const [, patch] = vi.mocked(agentsApi.updateModelSettings).mock.calls[0];
-    expect(patch?.fallback_policy).toEqual({
+    return vi.mocked(agentsApi.updateModelSettings).mock.calls[0][1]
+      ?.fallback_policy;
+  }
+
+  it("preserves cooldown values that match no preset", async () => {
+    const policy = {
       enabled: true,
-      target_scope: "configured",
+      target_scope: "configured" as const,
       cooldown_enabled: true,
       cooldown_base_seconds: 600,
       cooldown_max_seconds: 7200,
-    });
+    };
+    const user = await openCooldownSettings(policy);
+    await screen.findByText(/modelSelector.cooldownCustom/);
+
+    expect(await saveAndReadFallbackPolicy(user)).toEqual(policy);
   });
 
   it("writes the chosen cooldown preset pair", async () => {
-    vi.mocked(agentsApi.getAgent).mockResolvedValue({
-      id: "default",
-      name: "Default",
-      fallback_models: [],
-      fallback_policy: { enabled: true, target_scope: "configured" },
-      subagent_model: null,
-      thinking_level: "inherit",
+    const user = await openCooldownSettings({
+      enabled: true,
+      target_scope: "configured",
     });
-    const user = userEvent.setup();
-    renderWithProviders(<ModelSelector showAdvancedModelControls />);
-    await screen.findAllByText("GPT-4");
-    await user.click(screen.getAllByText("GPT-4")[0]);
-    await user.click(
-      await screen.findByRole("button", {
-        name: /modelSelector.agentModelSettings/,
-      }),
-    );
-
     fireEvent.mouseDown(
       await screen.findByRole("combobox", {
         name: "modelSelector.cooldownDuration",
       }),
     );
     fireEvent.click(await screen.findByText("modelSelector.cooldownLong"));
-    await user.click(screen.getByRole("button", { name: /common.save/ }));
 
-    await waitFor(() =>
-      expect(agentsApi.updateModelSettings).toHaveBeenCalledOnce(),
-    );
-    const [, patch] = vi.mocked(agentsApi.updateModelSettings).mock.calls[0];
-    expect(patch?.fallback_policy).toEqual({
+    expect(await saveAndReadFallbackPolicy(user)).toEqual({
       enabled: true,
       target_scope: "configured",
       cooldown_enabled: true,
@@ -1977,40 +1966,18 @@ describe("ModelSelector", () => {
   });
 
   it("keeps cooldown values when cooldown is turned off", async () => {
-    vi.mocked(agentsApi.getAgent).mockResolvedValue({
-      id: "default",
-      name: "Default",
-      fallback_models: [],
-      fallback_policy: {
-        enabled: true,
-        target_scope: "configured",
-        cooldown_enabled: true,
-        cooldown_base_seconds: 30,
-        cooldown_max_seconds: 600,
-      },
-      subagent_model: null,
-      thinking_level: "inherit",
+    const user = await openCooldownSettings({
+      enabled: true,
+      target_scope: "configured",
+      cooldown_enabled: true,
+      cooldown_base_seconds: 30,
+      cooldown_max_seconds: 600,
     });
-    const user = userEvent.setup();
-    renderWithProviders(<ModelSelector showAdvancedModelControls />);
-    await screen.findAllByText("GPT-4");
-    await user.click(screen.getAllByText("GPT-4")[0]);
-    await user.click(
-      await screen.findByRole("button", {
-        name: /modelSelector.agentModelSettings/,
-      }),
-    );
-
     await user.click(
       await screen.findByLabelText("modelSelector.cooldownEnabled"),
     );
-    await user.click(screen.getByRole("button", { name: /common.save/ }));
 
-    await waitFor(() =>
-      expect(agentsApi.updateModelSettings).toHaveBeenCalledOnce(),
-    );
-    const [, patch] = vi.mocked(agentsApi.updateModelSettings).mock.calls[0];
-    expect(patch?.fallback_policy).toEqual({
+    expect(await saveAndReadFallbackPolicy(user)).toEqual({
       enabled: true,
       target_scope: "configured",
       cooldown_enabled: false,

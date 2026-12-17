@@ -78,18 +78,7 @@ interface ModelOption {
 
 const EMPTY_KEY = "";
 
-/**
- * Cooldown duration choices.
- *
- * The backend doubles a candidate's cooldown per consecutive failure up to
- * a cap, so a choice is a (start, cap) pair rather than a single number.
- * Offering pairs keeps the two related values from drifting apart in the
- * UI; a value set through the API instead shows up as "custom".
- *
- * Display only: the stored values belong to the backend
- * (`FallbackPolicyConfig`), and these pairs merely decide which choice the
- * picker shows for a given (start, cap).
- */
+/** Cooldown (base, max) presets; unrecognized API pairs display as custom. */
 const COOLDOWN_PRESETS = [
   { value: "short", baseSeconds: 30, maxSeconds: 600 },
   { value: "standard", baseSeconds: 60, maxSeconds: 3600 },
@@ -97,40 +86,9 @@ const COOLDOWN_PRESETS = [
 ] as const;
 
 const CUSTOM_COOLDOWN = "custom";
-const DEFAULT_COOLDOWN_PRESET = "standard";
 const DEFAULT_COOLDOWN = { baseSeconds: 60, maxSeconds: 3600 };
 
-function cooldownPresetValue(
-  baseSeconds: number | undefined,
-  maxSeconds: number | undefined,
-): string {
-  const base = baseSeconds ?? DEFAULT_COOLDOWN.baseSeconds;
-  const max = maxSeconds ?? DEFAULT_COOLDOWN.maxSeconds;
-  const match = COOLDOWN_PRESETS.find(
-    (preset) => preset.baseSeconds === base && preset.maxSeconds === max,
-  );
-  return match ? match.value : CUSTOM_COOLDOWN;
-}
-
-function cooldownValues(
-  preset: string,
-  custom: { baseSeconds: number; maxSeconds: number } | null,
-): Pick<
-  FallbackPolicyConfig,
-  "cooldown_base_seconds" | "cooldown_max_seconds"
-> {
-  const match = COOLDOWN_PRESETS.find((item) => item.value === preset);
-  if (match) {
-    return {
-      cooldown_base_seconds: match.baseSeconds,
-      cooldown_max_seconds: match.maxSeconds,
-    };
-  }
-  return {
-    cooldown_base_seconds: custom?.baseSeconds ?? DEFAULT_COOLDOWN.baseSeconds,
-    cooldown_max_seconds: custom?.maxSeconds ?? DEFAULT_COOLDOWN.maxSeconds,
-  };
-}
+type CooldownDuration = { baseSeconds: number; maxSeconds: number };
 
 function formatSeconds(seconds: number): string {
   if (seconds % 3600 === 0) return `${seconds / 3600}h`;
@@ -171,13 +129,8 @@ export function AgentModelSettings({
   const [fallbackEnabled, setFallbackEnabled] = useState(true);
   const [fallbackKeys, setFallbackKeys] = useState<string[]>([]);
   const [cooldownEnabled, setCooldownEnabled] = useState(true);
-  const [cooldownPreset, setCooldownPreset] = useState<string>(
-    DEFAULT_COOLDOWN_PRESET,
-  );
-  const [customCooldown, setCustomCooldown] = useState<{
-    baseSeconds: number;
-    maxSeconds: number;
-  } | null>(null);
+  const [cooldownDuration, setCooldownDuration] =
+    useState<CooldownDuration>(DEFAULT_COOLDOWN);
   const [subagentKey, setSubagentKey] = useState(EMPTY_KEY);
   const [decisionModel, setDecisionModel] = useState<ModelSlotConfig | null>(
     null,
@@ -230,29 +183,29 @@ export function AgentModelSettings({
     }
     return slots;
   }, [config, options]);
+  const cooldownPreset =
+    COOLDOWN_PRESETS.find(
+      (preset) =>
+        preset.baseSeconds === cooldownDuration.baseSeconds &&
+        preset.maxSeconds === cooldownDuration.maxSeconds,
+    )?.value ?? CUSTOM_COOLDOWN;
   const cooldownOptions = useMemo(() => {
     const items = [
       { value: "short", label: t("modelSelector.cooldownShort") },
       { value: "standard", label: t("modelSelector.cooldownStandard") },
       { value: "long", label: t("modelSelector.cooldownLong") },
     ];
-    // Cooldowns set through the API match no preset; surface them so a
-    // later save writes the stored values back instead of overwriting them.
     if (cooldownPreset === CUSTOM_COOLDOWN) {
       items.push({
         value: CUSTOM_COOLDOWN,
         label: t("modelSelector.cooldownCustom", {
-          base: formatSeconds(
-            customCooldown?.baseSeconds ?? DEFAULT_COOLDOWN.baseSeconds,
-          ),
-          max: formatSeconds(
-            customCooldown?.maxSeconds ?? DEFAULT_COOLDOWN.maxSeconds,
-          ),
+          base: formatSeconds(cooldownDuration.baseSeconds),
+          max: formatSeconds(cooldownDuration.maxSeconds),
         }),
       });
     }
     return items;
-  }, [cooldownPreset, customCooldown, t]);
+  }, [cooldownPreset, cooldownDuration, t]);
   const activeOption = optionByKey.get(
     slotKey(activeProviderId ?? "", activeModelId ?? ""),
   );
@@ -269,21 +222,11 @@ export function AgentModelSettings({
     );
     const policy = next.fallback_policy;
     setCooldownEnabled(policy?.cooldown_enabled ?? true);
-    const preset = cooldownPresetValue(
-      policy?.cooldown_base_seconds,
-      policy?.cooldown_max_seconds,
-    );
-    setCooldownPreset(preset);
-    setCustomCooldown(
-      preset === CUSTOM_COOLDOWN
-        ? {
-            baseSeconds:
-              policy?.cooldown_base_seconds ?? DEFAULT_COOLDOWN.baseSeconds,
-            maxSeconds:
-              policy?.cooldown_max_seconds ?? DEFAULT_COOLDOWN.maxSeconds,
-          }
-        : null,
-    );
+    setCooldownDuration({
+      baseSeconds:
+        policy?.cooldown_base_seconds ?? DEFAULT_COOLDOWN.baseSeconds,
+      maxSeconds: policy?.cooldown_max_seconds ?? DEFAULT_COOLDOWN.maxSeconds,
+    });
     setSubagentKey(
       next.subagent_model
         ? slotKey(next.subagent_model.provider_id, next.subagent_model.model)
@@ -372,18 +315,32 @@ export function AgentModelSettings({
     slotByKey.set(key, slot);
     return key;
   };
+  function buildFallbackPolicy(
+    enabled: boolean,
+    nextCooldownEnabled: boolean,
+    duration: CooldownDuration,
+  ): FallbackPolicyConfig {
+    return {
+      ...config?.fallback_policy,
+      enabled,
+      target_scope: config?.fallback_policy?.target_scope ?? "configured",
+      cooldown_enabled: nextCooldownEnabled,
+      cooldown_base_seconds: duration.baseSeconds,
+      cooldown_max_seconds: duration.maxSeconds,
+    };
+  }
   function notifyDraft({
     fallbackEnabled: nextFallbackEnabled = fallbackEnabled,
     fallbackKeys: nextFallbackKeys = fallbackKeys,
     cooldownEnabled: nextCooldownEnabled = cooldownEnabled,
-    cooldownPreset: nextCooldownPreset = cooldownPreset,
+    cooldownDuration: nextCooldownDuration = cooldownDuration,
     subagentKey: nextSubagentKey = subagentKey,
     thinking: nextThinking = thinking,
   }: {
     fallbackEnabled?: boolean;
     fallbackKeys?: string[];
     cooldownEnabled?: boolean;
-    cooldownPreset?: string;
+    cooldownDuration?: CooldownDuration;
     subagentKey?: string;
     thinking?: ThinkingPreference;
   } = {}): void {
@@ -394,13 +351,11 @@ export function AgentModelSettings({
     });
     onDraftChange({
       fallback_models: fallbackModels,
-      fallback_policy: {
-        ...config.fallback_policy,
-        enabled: nextFallbackEnabled,
-        target_scope: config.fallback_policy?.target_scope ?? "configured",
-        cooldown_enabled: nextCooldownEnabled,
-        ...cooldownValues(nextCooldownPreset, customCooldown),
-      },
+      fallback_policy: buildFallbackPolicy(
+        nextFallbackEnabled,
+        nextCooldownEnabled,
+        nextCooldownDuration,
+      ),
       subagent_model: slotByKey.get(nextSubagentKey) ?? null,
       thinking_level: nextThinking.level,
       thinking_budget: nextThinking.budget_tokens ?? null,
@@ -423,13 +378,11 @@ export function AgentModelSettings({
       const settings = {
         ...(decisionProviders ? { decision_model: decisionModel } : {}),
         fallback_models: fallbackModels,
-        fallback_policy: {
-          ...config.fallback_policy,
-          enabled: fallbackEnabled,
-          target_scope: config.fallback_policy?.target_scope ?? "configured",
-          cooldown_enabled: cooldownEnabled,
-          ...cooldownValues(cooldownPreset, customCooldown),
-        },
+        fallback_policy: buildFallbackPolicy(
+          fallbackEnabled,
+          cooldownEnabled,
+          cooldownDuration,
+        ),
         subagent_model: subagentSlot ?? null,
         ...(showThinking && thinkingSupported
           ? {
@@ -726,8 +679,16 @@ export function AgentModelSettings({
                     disabled={saving}
                     options={cooldownOptions}
                     onChange={(next) => {
-                      setCooldownPreset(next);
-                      notifyDraft({ cooldownPreset: next });
+                      const preset = COOLDOWN_PRESETS.find(
+                        (item) => item.value === next,
+                      );
+                      if (!preset) return;
+                      const duration = {
+                        baseSeconds: preset.baseSeconds,
+                        maxSeconds: preset.maxSeconds,
+                      };
+                      setCooldownDuration(duration);
+                      notifyDraft({ cooldownDuration: duration });
                       schedulePersistence();
                     }}
                   />
