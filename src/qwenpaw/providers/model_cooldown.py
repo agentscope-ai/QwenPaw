@@ -27,6 +27,7 @@ import logging
 import time
 from dataclasses import dataclass
 
+from ..utils.logging import sanitize_log_value
 from .model_error_policy import ModelErrorDecision, classify_model_error
 
 logger = logging.getLogger(__name__)
@@ -135,7 +136,7 @@ def record_model_failure(
     logger.warning(
         f"Model %s cooling down for %.1fs after %d consecutive failure(s) "
         f"(%s)",
-        key,
+        sanitize_log_value(key),
         cooldown,
         failures,
         decision.kind,
@@ -146,7 +147,10 @@ def record_model_failure(
 def record_model_success(key: str) -> None:
     """Clear the cooldown and the failure counter for *key*."""
     if _states.pop(key, None) is not None:
-        logger.debug(f"Model %s is serving again; cooldown cleared", key)
+        logger.debug(
+            f"Model %s is serving again; cooldown cleared",
+            sanitize_log_value(key),
+        )
 
 
 def clear_provider_cooldowns(provider_id: str) -> int:
@@ -161,7 +165,7 @@ def clear_provider_cooldowns(provider_id: str) -> int:
         logger.info(
             f"Cleared %d model cooldown(s) for provider %s",
             len(stale),
-            provider_id,
+            sanitize_log_value(provider_id),
         )
     return len(stale)
 

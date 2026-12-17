@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from pydantic import ValidationError
 import pytest
 
@@ -188,6 +190,20 @@ def test_clear_provider_cooldowns_ignores_empty_provider_id() -> None:
 
     assert clear_provider_cooldowns(f"") == 0
     assert is_on_cooldown(f":primary") is True
+
+
+def test_clear_provider_cooldowns_sanitizes_logged_provider_id(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    unsafe_id = f"bad\r\nforged"
+    record_model_failure(f"{unsafe_id}:m1", _HttpError(503), _POLICY)
+
+    with caplog.at_level(logging.INFO, logger=model_cooldown.__name__):
+        assert clear_provider_cooldowns(unsafe_id) == 1
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(f"bad\\r\\nforged" in message for message in messages)
+    assert all(f"\n" not in message for message in messages)
 
 
 def test_fallback_policy_config_rejects_max_below_base() -> None:
