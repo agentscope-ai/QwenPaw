@@ -6883,3 +6883,27 @@ Chrome 880px 浅色和 320px 暗色，合成文件卡片和损坏的视频，art
 - [x] 四组场景悬停请求时仅请求时间和复制按钮所在行可见，聚焦回复复制按钮后仅回复时间和复制、分叉行可见，焦点移回编辑器并移开鼠标后两行隐藏。440×956 模拟触摸展开消息操作时显示时间和两个 44px 按钮，收起后时间隐藏。见 hover、focus、touch 截图。
 - [x] console 下运行 `vitest run src/pages/ChatNext/ChatNext.test.tsx useCommandTrigger.test.tsx ConversationComposer.test.tsx ConversationModel.test.tsx ConversationSettings.test.tsx ConversationAdvisor.test.tsx` 通过 333 项，另跑 `vitest run ConversationChrome.test.tsx` 通过 52 项。应用 tsc --noEmit、变更源码 ESLint 和 Prettier 通过。
 - [ ] /api/frontend_plugin 与 pawgit、qwenpaw-mcp、qwenpaw-creator、agent-kanban 四个前端入口均返回 200。/api/loops 仍只有内置模式。未找到实际执行聊天替换与隐藏的插件样本，组件测试不能替代真实插件组合。实体触屏、分页和消息失败重试仍待验。
+
+## 632. 上翻位置与消息发送失败（2026-12-17）
+
+基线 c6f644f04，5173 / 8001，playwright-core 独立无头 Chrome 159.0.8154.107，新版浅色。截图在本机 `~/.codex/visualizations/2026/12/17/01a281ef-ca83-7191-96cd-7cac89570b9c/`。浏览器拦截所有非 GET API 请求，无真实发送或配置变更。
+
+- [x] curl GET /api/chats/{id}/messages 检查 §630 天气和 §629 文件测试会话，分别 3、26 条，has_more 均为 false。real.png 为天气会话真实单页。
+- [x] 在天气会话拦截 messages 响应，合成两页各五轮。滚轮到顶后点击加载更早消息，仅一次 before=10。延迟第二页，历史样例 10 的 y 在点击前、等待中、完成后 700/1300ms 分别为 1440×900 下 120、120、120.375、120.375，440×956 下 107、107、107.234375、107.234375。scrollTop 从 0 增至 1508 / 2579。见 before、after 及 small- 同名截图。console 下 `node node_modules/vitest/vitest.mjs run --maxWorkers=1 src/features/conversation/runtime/historyWindow.test.ts` 26 项通过。
+- [x] 桌面 Enter 发送“验收草稿 632”，模拟 POST /api/console/chat 返回 400，编辑器恢复原文且聚焦。点击发送再次模拟 400，两次请求各含一次原文，草稿保留。见 first400、retry400。
+- [ ] 点击重发再次失败后 1 秒焦点落到 BODY，复测仍然失焦。待补点击与主动移焦测试，再确定修复范围。
+- [x] 桌面模拟 503 显示执行结果尚未确认，约 6 秒内未自动重发。点击恢复连接后第二次 POST 不含 input 或原文，另有历史 GET，模拟再次 503 后仍提示未确认。见 failure、late、restore。
+- [ ] 缺真实跨页、重发成功与重连成功证据。FC31 暂停。
+
+## 633. 真实六轮历史分页（2026-12-17）
+
+- [x] c6f644f04，内置浏览器 localhost:5173/chat 切换新版，新建[历史分页验收633](http://localhost:5173/chat/5ef1f0ee-15cf-479c-82e3-d14fc447d675)。逐轮发送编号 01–06 并确认六次真实回复，未拦截请求。刷新后只有 02–06，上翻点击加载更早消息，01–06 顺序完整且各一次，加载按钮消失。
+- [x] DOM 实测“收到02”顶部 y 加载前后及回到最新后的 scrollTop / 上限。593×772 为 299.016 → 299.039、954 / 954。1440×900 为 278.008 → 278.023、686 / 686。440×956 为 333.023 → 333.055、974 / 974。已恢复视口，保留新版测试页。本轮记录数值与会话链接，未保存截图。
+- [ ] 六次均成功，未触发真实发送失败。§632 的重发失焦、重发成功与重连成功仍待处理。FC31 继续暂停。
+
+## 634. 内置发送按钮失焦修复（2026-12-17）
+
+- [x] c6f644f04 工作树，新增测试先在失败后焦点断言处失败。内置按钮在提交前聚焦编辑器，不在响应后夺回焦点。键盘提交和插件入口未改。
+- [x] console 下 `vitest run --maxWorkers=1 ConversationComposer.test.tsx src/pages/ChatNext/ChatNext.test.tsx` 207 项通过。应用 tsc --noEmit、定向 ESLint、Prettier 和 git diff --check 无报错。
+- [x] 独立 Chrome 159 在 §630 天气页拦截发送并延迟 300ms 返回 400。1440×900、440×956 浅深色各点击两次，共八次请求，每次草稿和焦点均保留。截图见 §632 目录 fixed-*。窄屏未定位到切回原版按钮，改用桌面延迟 800ms 验证主动移焦到该按钮后焦点保持。
+- [ ] 未验真实重发成功和重连成功，FC31 暂停。

@@ -1257,7 +1257,10 @@ export const ConversationComposer = forwardRef<
               icon={<ArrowUp size={20} aria-hidden="true" />}
               aria-label={t("chat.send", "发送")}
               disabled={sendDisabled}
-              onClick={() => void submit()}
+              onClick={() => {
+                editor.current?.focus();
+                void submit();
+              }}
             />
           </ConversationComposerControl>
         </div>

@@ -352,6 +352,40 @@ describe("conversation composer", () => {
     expect(composer.read()).toBeNull();
   });
 
+  it("keeps the editor ready for retry without stealing later focus", async () => {
+    const retry = deferred<{ outcome: "rejected" }>();
+    const submit = vi
+      .fn()
+      .mockResolvedValueOnce({ outcome: "rejected" })
+      .mockReturnValueOnce(retry.promise);
+    render(
+      <>
+        <ConversationComposer
+          initialText="retry draft"
+          onSubmit={submit}
+          onOpenReference={vi.fn()}
+        />
+        <button>Elsewhere</button>
+      </>,
+    );
+    const send = screen.getByRole("button", { name: /Send|发送/ });
+    const input = screen.getByRole("textbox");
+    const elsewhere = screen.getByText("Elsewhere");
+    await waitFor(() => expect(send).toBeEnabled());
+    act(() => send.focus());
+    fireEvent.click(send);
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(input).toHaveFocus();
+    act(() => send.focus());
+    fireEvent.click(send);
+    expect(input).toHaveFocus();
+    act(() => elsewhere.focus());
+    await act(async () => retry.resolve({ outcome: "rejected" }));
+    expect(elsewhere).toHaveFocus();
+    expect(input).toHaveTextContent("retry draft");
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
   it("accepts linked initial text once without sending and preserves it when the URL input prop is cleared", async () => {
     const text = `Review this\n${formatFileMention("/project/a b.ts")} `;
     const onSubmit = vi.fn().mockResolvedValue({ outcome: "rejected" });
