@@ -4941,6 +4941,12 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         if instance is None:
             instance = self.lifecycle.ensure_instance(plugin_id)
 
+        from ..utils.io_utils import run_sync_io
+
+        await run_sync_io(
+            self.registry.retry_failed_session_storage_cleanup,
+            plugin_id,
+        )
         if mode is not UnloadMode.SHUTDOWN:
             self.registry.assert_session_storages_not_in_use(plugin_id)
             self.registry.assert_memory_backends_not_in_use(plugin_id)

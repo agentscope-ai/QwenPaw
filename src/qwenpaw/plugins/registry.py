@@ -1701,6 +1701,24 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             logger.error(f"Failed to save tool config: {e}")
             raise
 
+    def retry_failed_session_storage_cleanup(self, plugin_id: str) -> None:
+        """Retry orphaned factory cleanup; never close workspace-owned stores."""
+        from .session_storage import SessionStorageInUseError
+
+        for store in tuple(self.session_storages.values()):
+            if (
+                store.owner_plugin_id == plugin_id
+                and store.initialization_failed
+            ):
+                try:
+                    store.close()
+                except Exception as exc:
+                    raise SessionStorageInUseError(
+                        f"Cannot unload plugin '{plugin_id}'; failed storage "
+                        "initialization still needs cleanup. Resolve the "
+                        "storage failure and retry unloading.",
+                    ) from exc
+
     def assert_session_storages_not_in_use(self, plugin_id: str) -> None:
         """Keep provider code available until its last storage closes."""
         if any(

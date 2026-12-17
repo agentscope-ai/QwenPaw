@@ -133,12 +133,13 @@ async def test_provider_rejects_inherited_commit_stub_and_closes(
                     tmp_path / "workspace",
                     config=selection,
                 )
-            (retained,) = host._loader.registry.session_storages.values()
             with pytest.raises(SessionStorageInUseError):
                 await host.unload("extension-contract")
             failure_marker.unlink()
-            retained.close()
+            assert (await host.unload("extension-contract")).clean
+            assert (external / "closed").exists()
             assert not host._loader.registry.session_storages
+            return
         with pytest.raises(
             ConfigurationException,
             match="incomplete API",

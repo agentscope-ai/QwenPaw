@@ -107,7 +107,9 @@ users drain. Host-owned handles expose an explicit, read-only `selection`;
 providers are not responsible for supplying it. Checkpoint and statistics
 fallbacks borrow a live plugin instance and never construct another one.
 Offline SQLite fallbacks disable startup and orphaned-turn recovery.
-Factories must clean up on failure. Reloading, disabling, uninstalling or
+Factories must clean up on failure. If host validation fails and close also
+fails, the host retains the instance and retries cleanup during plugin unload.
+Reloading, disabling, uninstalling or
 updating the provider is blocked while storage remains open. Application shutdown may
 run plugin hooks before closing workspaces: each returned store must therefore
 own its connections independently of plugin hooks and remain usable until

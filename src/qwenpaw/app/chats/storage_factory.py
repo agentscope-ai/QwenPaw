@@ -86,6 +86,7 @@ class PluginSessionStorage:
         self._active = 0
         self._closing = False
         self._closed = False
+        self.initialization_failed = False
 
     def __getattr__(self, name: str) -> Any:
         method = getattr(self._backend, name)
@@ -219,6 +220,7 @@ def create_transcript_catalog(
         if missing:
             # Validation also owns cleanup: a failed close must retain the
             # instance and prevent unloading its provider, just like shutdown.
+            managed.initialization_failed = True
             managed.close()
             raise ConfigurationException(
                 f"Session storage '{selected.backend}' has an incomplete API: "
