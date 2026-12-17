@@ -287,10 +287,7 @@ def test_submit_derives_parent_lineage(
     client: TestClient,
     console_workspace,
 ):
-    parent = _seed(
-        "task-parent",
-        state=task_store.STATE_COMPLETED,
-    )
+    parent = _seed("task-parent")
     response = client.post(
         "/api/console/chat/task",
         json=_chat_task_body(parent_task_id="task-parent"),
@@ -310,6 +307,20 @@ def test_submit_derives_parent_lineage(
         json=_chat_task_body(parent_task_id="task-foreign"),
     )
     assert forbidden.status_code == 403
+
+
+@pytest.mark.parametrize("state", sorted(task_store.TERMINAL_STATES))
+def test_submit_rejects_terminal_parent(
+    client: TestClient,
+    console_workspace,
+    state: str,
+):
+    _seed("task-parent", state=state)
+    response = client.post(
+        "/api/console/chat/task",
+        json=_chat_task_body(parent_task_id="task-parent"),
+    )
+    assert response.status_code == 409, response.text
 
 
 def test_detail_projects_status_and_checks_owner(

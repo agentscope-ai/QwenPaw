@@ -173,6 +173,14 @@ async def _resolve_task_lineage(
             status_code=403,
             detail="Parent task belongs to another session",
         )
+    if parent.get("state") in task_store.TERMINAL_STATES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Parent task is already {parent.get('state')}: "
+                f"{parent_task_id}"
+            ),
+        )
     root_task_id = parent.get("root_task_id") or parent_task_id
     depth = int(parent.get("depth") or 0) + 1
     return root_task_id, depth
