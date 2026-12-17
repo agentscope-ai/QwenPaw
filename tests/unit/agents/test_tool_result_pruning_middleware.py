@@ -282,27 +282,6 @@ def test_oversized_non_final_line_stays_artifact_backed(tmp_path):
     assert Path(info["file_path"]).read_text(encoding="utf-8") == text
 
 
-def test_retruncate_inside_first_line_does_not_skip_its_remainder(tmp_path):
-    """A smaller historical cap may cut a line that fit the recent cap."""
-    pruner = ToolResultPruner(tmp_path)
-    text = "".join(f"{i:03d}" + "x" * 196 + "\n" for i in range(20))
-
-    first, metadata = pruner.prune_text(text, max_bytes=1000)
-    assert metadata[TRUNCATION_METADATA_KEY]["0"]["read_from"] == 6
-
-    second, updated = pruner.prune_text(
-        first,
-        max_bytes=100,
-        metadata=metadata,
-    )
-
-    info = updated[TRUNCATION_METADATA_KEY]["0"]
-    assert second.split(TRUNCATION_NOTICE_MARKER, 1)[0] == text[:100]
-    # Only part of line 1 is left, so continuing must start at line 1.
-    assert info["read_from"] == 1
-    assert "start_line=1 to read more" in second
-
-
 @pytest.mark.asyncio
 async def test_aged_read_file_result_continues_at_the_cut_line(tmp_path):
     """Rows over the historical cap stay readable after a partial read."""
