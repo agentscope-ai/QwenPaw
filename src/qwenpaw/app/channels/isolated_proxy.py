@@ -1241,47 +1241,38 @@ class IsolatedChannelProxy(BaseChannel):
         Drops ephemeral response handles and runtime state while preserving
         platform routing fields and enforcing the _reply_unknown fence.
         """
-        source_meta = meta or {}
-        replay_to_handle, clean_meta = super().prepare_replay(
-            to_handle,
-            source_meta,
-        )
-        orig_handle = clean_meta.pop(f"response_handle", None)
-        decoded = None
-        malformed_target = False
-        if isinstance(replay_to_handle, str):
-            try:
-                decoded = decode_reply_target(replay_to_handle)
-            except ProtocolValidationError:
-                decoded = None
-                malformed_target = True
-        if decoded is not None:
-            return replay_to_handle, clean_meta
-        ephemeral_prefixes = (
+        to_handle, clean_meta = super().prepare_replay(to_handle, meta)
+        response_handle = clean_meta.pop(f"response_handle", None)
+        if meta and meta.get(f"_bot_prefix_from_config"):
+            clean_meta.pop(f"bot_prefix", None)
+
+        try:
+            if decode_reply_target(to_handle) is not None:
+                return to_handle, clean_meta
+            native = to_handle.strip()
+        except ProtocolValidationError:
+            native = f""
+        reply_prefixes = (
             (f"{self.channel}:reply:", f"sdk:reply:")
             if self.channel
             else (f"sdk:reply:",)
         )
-        needs_rebuild = (
-            not isinstance(replay_to_handle, str)
-            or not replay_to_handle.strip()
-            or malformed_target
-            or (bool(orig_handle) and replay_to_handle == orig_handle)
-            or replay_to_handle.strip().startswith(ephemeral_prefixes)
+        if (
+            native
+            and to_handle != response_handle
+            and not native.startswith(reply_prefixes)
+        ):
+            return to_handle, clean_meta
+
+        user_id = self._target_identity_str(clean_meta.get(f"user_id"))
+        session_id = self._target_identity_str(clean_meta.get(f"session_id"))
+        if not (user_id.strip() or session_id.strip()):
+            raise ValueError(f"OUTBOUND_TARGET_UNKNOWN")
+        target = self.to_handle_from_target(
+            user_id=user_id,
+            session_id=session_id,
         )
-        if not needs_rebuild:
-            return replay_to_handle, clean_meta
-        user_id = self._target_identity_str(source_meta.get(f"user_id"))
-        session_id = self._target_identity_str(source_meta.get(f"session_id"))
-        if user_id.strip() or session_id.strip():
-            return (
-                self.to_handle_from_target(
-                    user_id=user_id,
-                    session_id=session_id,
-                ),
-                clean_meta,
-            )
-        raise ValueError(f"OUTBOUND_TARGET_UNKNOWN")
+        return target, clean_meta
 
     def get_on_reply_sent_args(self, request, to_handle):
         return request.user_id, request.session_id

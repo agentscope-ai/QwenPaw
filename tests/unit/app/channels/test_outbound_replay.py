@@ -24,7 +24,10 @@ from qwenpaw.channel_protocol.models import (
     OutboundResult,
     RUN_EVENTS_CAPABILITY,
 )
-from qwenpaw.channel_protocol.response_policy import ResponsePolicy
+from qwenpaw.channel_protocol.response_policy import (
+    ResponsePolicy,
+    SendFormatPolicy,
+)
 from qwenpaw.channel_protocol.shared import SharedChannelDescriptor
 from qwenpaw.channel_protocol.targets import (
     decode_reply_target,
@@ -692,6 +695,33 @@ def test_prepare_replay_empty_or_blank_to_handle(
 
     with pytest.raises(ValueError, match=f"OUTBOUND_TARGET_UNKNOWN"):
         proxy.prepare_replay(blank_handle, None)
+
+
+@pytest.mark.parametrize(
+    (f"meta", f"expected"),
+    [({}, f"hello"), ({f"bot_prefix": f"Bot:"}, f"Bot:hello")],
+)
+def test_prepare_replay_preserves_explicit_prefix_only(
+    tmp_path,
+    meta,
+    expected,
+) -> None:
+    """A configured prefix must not become an explicit prefix on replay."""
+    proxy = _build_proxy(tmp_path)
+    proxy.bot_prefix = f"Bot:"
+    original = proxy._with_bot_prefix(meta)
+    snapshot = dict(original)
+    target = encode_reply_target(user_id=f"42", session_id=f"telegram:42")
+
+    _, clean_meta = proxy.prepare_replay(target, original)
+    fields = proxy._format_send_fields(
+        {f"content_parts": [{f"type": f"text", f"text": f"hello"}]},
+        clean_meta,
+        SendFormatPolicy(configured_prefix=False),
+        f"direct",
+    )
+    assert fields[f"content_parts"][0][f"text"] == expected
+    assert original == snapshot
 
 
 def test_prepare_replay_enforces_reply_unknown_fence(tmp_path) -> None:
