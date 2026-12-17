@@ -2708,6 +2708,13 @@ def test_the_gentle_retry_overflowing_too_forces_the_whole_ladder():
 
 @pytest.mark.parametrize("failures", [3, 99])
 def test_host_recovery_budget_bounds_forced_attempts(failures):
+    """A terminal give-up stops the host loop even with retry budget left.
+
+    The refusal after the forced demotion has nothing left to move, so the
+    recovery raises ModelContextUnfitError marked recovery_terminal. Even a
+    provider that would answer the next call (failures=3) does not get it:
+    retrying would repeat work that just decided there is nothing to do.
+    """
     messages, derived, human = _overflow_payload()
 
     async def scenario():
@@ -2724,9 +2731,9 @@ def test_host_recovery_budget_bounds_forced_attempts(failures):
 
     provider, asked, forced, result = asyncio.run(scenario())
 
-    assert provider.calls == 4
-    assert asked == [derived, human, human]
-    assert forced == [_OVERFLOW_BUDGET // 2] * 2
+    assert provider.calls == 3
+    assert asked == [derived, human]
+    assert forced == [_OVERFLOW_BUDGET // 2]
     assert _request_media(provider.requests[0]) == [
         _media_id(derived),
         _media_id(human),
@@ -2737,16 +2744,12 @@ def test_host_recovery_budget_bounds_forced_attempts(failures):
         assert "user attachment moved out of this request" in _request_text(
             request,
         )
-    if failures == 3:
-        assert isinstance(result, AgentModelTurn)
-        assert result.content == "降级后的输入仍可用"
-    else:
-        assert isinstance(result, AgentModelError)
-        text = str(result)
-        assert "maximum context length" in text
-        assert "媒体降级记录" in text
-        assert "真人附件媒体 1 块（已存档 1 块）" in text
-        assert text.count("派生观察媒体") == 1
+    assert isinstance(result, ModelContextUnfitError)
+    text = str(result)
+    assert "maximum context length" in text
+    assert "媒体降级记录" in text
+    assert "真人附件媒体 1 块（已存档 1 块）" in text
+    assert text.count("派生观察媒体") == 1
 
 
 def test_a_provider_failure_that_is_not_about_length_leaves_the_input_alone():
@@ -3412,7 +3415,9 @@ def test_the_forced_step_is_handed_the_request_the_provider_just_refused():
     never sees that number. Handed the wire from before compaction it re-runs
     the retirement against the looser budget, so the completed exchanges the
     provider had already been denied come back into the very request built to
-    be smaller than the refusal it is answering.
+    be smaller than the refusal it is answering. A text-only refusal leaves
+    the ladder nothing to move, so the forced step gives up terminally and
+    the loop ends after that single hand-off.
     """
 
     async def scenario():
@@ -3429,8 +3434,8 @@ def test_the_forced_step_is_handed_the_request_the_provider_just_refused():
     provider, forced, handed = asyncio.run(scenario())
 
     assert provider.calls == 2
-    assert forced == [_TEXT_BUDGET // 2] * 2
-    assert len(handed) == 2
+    assert forced == [_TEXT_BUDGET // 2]
+    assert len(handed) == 1
     refused = _request_read_rows(provider.requests[1])
     assert 0 < refused < _TEXT_EXCHANGES
     for request in handed:

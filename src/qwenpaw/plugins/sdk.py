@@ -105,14 +105,12 @@ class PluginContext:  # pylint: disable=protected-access
                 .items()
             },
         )
-        self.media = MediaStore(
+        self.media = MediaStore._for_preview(
             PluginStorage(
                 DEFAULT_MEDIA_DIR / "plugins" / self.plugin_id,
                 self._storage_guard,
                 _admission=self._storage_admission,
             ),
-            "/api/files/preview/"
-            + str(DEFAULT_MEDIA_DIR / "plugins" / self.plugin_id),
         )
         self.resources = ResourceScope(
             ResourceOwner(
@@ -322,13 +320,12 @@ class PluginContext:  # pylint: disable=protected-access
                     _legacy_sources=self.storage._legacy_sources,
                 )
                 media_root = self.media._storage._root / "workspaces" / key
-                media = MediaStore(
+                media = MediaStore._for_preview(
                     PluginStorage(
                         media_root,
                         self._storage_guard,
                         _admission=self._storage_admission,
                     ),
-                    "/api/files/preview/" + str(media_root),
                 )
             context = ToolContext(
                 self.plugin_id,

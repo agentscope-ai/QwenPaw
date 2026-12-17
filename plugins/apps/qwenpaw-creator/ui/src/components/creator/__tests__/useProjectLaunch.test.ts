@@ -3,7 +3,12 @@ import { MemoryRouter } from "react-router-dom";
 import { createElement, type ReactNode } from "react";
 import { message } from "antd";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useProjectLaunch, type AttachmentDraft } from "../useProjectLaunch";
+import {
+  GENERIC_REPLICA_MARKER,
+  GENERIC_REPLICA_TEMPLATE_ID,
+  useProjectLaunch,
+  type AttachmentDraft,
+} from "../useProjectLaunch";
 import {
   countScriptContentMarkers,
   detectScriptUpload,
@@ -282,6 +287,49 @@ const PROSE = [
 function textFile(name: string, content: string): File {
   return new File([content], name, { type: "text/plain" });
 }
+
+describe("generic replica launch", () => {
+  it("suppresses the pseudo template id and marks the goal", async () => {
+    const { result } = setup();
+    act(() => {
+      result.current.setProjectDescription("用水豚替换人物");
+      result.current.setSelectedTemplateId(GENERIC_REPLICA_TEMPLATE_ID);
+    });
+    await act(async () => {
+      await result.current.handleLaunch();
+    });
+    expect(api.createProject).toHaveBeenCalledTimes(1);
+    const payload = api.createProject.mock.calls[0][0];
+    expect(payload.templateId).toBeUndefined();
+    expect(payload.initialGoal).toContain(GENERIC_REPLICA_MARKER);
+    expect(payload.initialGoal).toContain("用水豚替换人物");
+  });
+
+  it("carries the marker into the first message when files are attached", async () => {
+    const { result } = setup();
+    act(() => {
+      result.current.setProjectDescription("用水豚替换人物");
+      result.current.setSelectedTemplateId(GENERIC_REPLICA_TEMPLATE_ID);
+      result.current.addFiles([videoFile()]);
+    });
+    await waitFor(() =>
+      expect(byName(result.current.attachments, "cat.mp4").scriptKind).toBe(
+        "none",
+      ),
+    );
+    await act(async () => {
+      await result.current.handleLaunch();
+    });
+    await waitFor(() =>
+      expect(api.sendCreatorMessage).toHaveBeenCalledTimes(1),
+    );
+    const sent = api.sendCreatorMessage.mock.calls[0][1];
+    const text = sent.content.find(
+      (part: { type: string }) => part.type === "text",
+    );
+    expect(text.text).toContain(GENERIC_REPLICA_MARKER);
+  });
+});
 
 describe("scriptSuffixKind", () => {
   it("splits uploads into text, document and everything else", () => {
