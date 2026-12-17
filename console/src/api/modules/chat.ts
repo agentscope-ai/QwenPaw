@@ -38,6 +38,7 @@ export interface ConsoleQueueInput {
 }
 
 export interface ChatStatusResponse {
+  private_reply_id?: string;
   status: "idle" | "running";
   run_id?: string | null;
 }
@@ -177,10 +178,13 @@ export const chatApi = {
 
   getChatStatus: (
     chatId: string,
-    options?: { signal?: AbortSignal; agentId?: string },
+    options?: { signal?: AbortSignal; agentId?: string; replyChannel?: string },
   ) => {
+    const query = options?.replyChannel
+      ? "?reply_channel=" + encodeURIComponent(options.replyChannel)
+      : "";
     return request<ChatStatusResponse>(
-      `/chats/${encodeURIComponent(chatId)}/status`,
+      `/chats/${encodeURIComponent(chatId)}/status${query}`,
       {
         signal: options?.signal,
         headers: options?.agentId

@@ -20,7 +20,7 @@ import pytest
 def workspace_mock() -> Any:
     """A workspace mock with a ``channel_manager`` exposing ``send_text``."""
     workspace = MagicMock(name="Workspace")
-    workspace._app_services = None
+    workspace.app_services = None
     workspace.channel_manager = MagicMock(name="ChannelManager")
     workspace.channel_manager.send_text = AsyncMock(return_value=None)
     return workspace

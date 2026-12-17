@@ -293,6 +293,9 @@ class InboundDecoder:
 
             is_group = chat_type == "group"
             meta: Dict[str, Any] = {
+                "supports_private_reply": (
+                    body.get("chattype") == "single" and bool(chatid)
+                ),
                 "wecom_sender_id": sender_id,
                 "wecom_chatid": chatid,
                 "wecom_chat_type": chat_type,

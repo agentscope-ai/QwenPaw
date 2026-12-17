@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
+from time import monotonic_ns
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -30,7 +31,6 @@ from ...runtime.session_input import (
     InputReceipt,
     SessionInput,
     UserInput,
-    reply_scope,
 )
 from ..replay_persistence import replay_receipt
 from .events import RunEventStream
@@ -69,6 +69,24 @@ def response_outcome(object_type, status, error):
 
 
 @dataclass
+class InputCharge:
+    """A producer's payload reservation and its shorter-lived waiting slot."""
+
+    size: int
+    refund: Callable[[int], None]
+    release_slot: Callable[[], None] | None = None
+
+    def leave_backlog(self):
+        if self.release_slot is not None:
+            release, self.release_slot = self.release_slot, None
+            release()
+
+    def release(self):
+        self.leave_backlog()
+        self.refund(self.size)
+
+
+@dataclass
 class RunRequest:
     """Host-owned execution resources captured at admission."""
 
@@ -81,13 +99,18 @@ class RunRequest:
     envelope: SessionInput | None = None
     receipt: InputReceipt | None = None
     steering: bool = False
+    cancel_if_returned: bool = False
     reauthorize: Callable[[], Awaitable[bool]] | None = None
     discard: Callable[
         [str, InputReceipt | None],
         Awaitable[None],
     ] | None = None
     cancel_tools: Callable[..., Awaitable[int]] | None = None
-    release_channel_slots: Callable[[], None] | None = None
+    reserve_input: Callable[
+        [Any, list[InputCharge]],
+        tuple[InputCharge | None, str | None],
+    ] | None = None
+    input_charge: InputCharge | None = field(default=None, init=False)
     replayable: bool = True
     # A host-bound session owner for work that has no authored input.
     stop_user: str | None = None
@@ -137,8 +160,7 @@ class RunRequest:
                 (stop and not same_conversation)
                 or (
                     same_conversation
-                    and reply_scope(original.route.fields)
-                    == reply_scope(incoming.route.fields)
+                    and original.route.scope == incoming.route.scope
                 )
             )
             and (
@@ -156,12 +178,25 @@ class RunRequest:
             and isinstance(self.envelope.payload, UserInput)
             and not self.envelope.requires_active_run
             and self.receipt.status == "pending"
+            and self.receipt.disposition != "interrupt_accepted"
         )
 
+    def reserve(self, waiting):
+        """Reserve synchronously after deduplication, before publishing ownership."""
+        if self.reserve_input is None:
+            return None
+        charges = [item.input_charge for item in waiting if item.input_charge]
+        self.input_charge, reason = self.reserve_input(self.payload, charges)
+        return reason
+
+    def release_input(self):
+        if self.input_charge:
+            self.input_charge.release()
+            self.input_charge = None
+
     def leave_backlog(self):
-        if self.release_channel_slots is not None:
-            self.release_channel_slots()
-            self.release_channel_slots = None
+        if self.input_charge:
+            self.input_charge.leave_backlog()
 
 
 @dataclass(frozen=True)
@@ -191,6 +226,9 @@ class AgentRun:
     entered: bool = False
     used_route: bool = False
     successor: RunRequest | None = None
+    predecessor_id: str | None = None
+    predecessor_start: int | None = None
+    started_at: int = field(default_factory=monotonic_ns, init=False)
     tool_cleanup: asyncio.Task | None = None
     settling: bool = False
     background_results: BackgroundToolResults = field(
@@ -224,6 +262,25 @@ class AgentRun:
             self.error = error
             self.events.publish('data: {"type":"delivery_error"}\n\n')
 
+    def target_at(self, received_at):
+        """Only the handover directly following arrival may absorb a late Send Now."""
+        if self.started_at <= received_at:
+            return self.run_id
+        if (
+            self.predecessor_start is not None
+            and self.predecessor_start <= received_at
+        ):
+            return self.predecessor_id
+        return None
+
+    def can_join_handoff(self, target_id: str | None) -> bool:
+        """A late selection may join only the live direct successor."""
+        return (
+            target_id is not None
+            and target_id == self.predecessor_id
+            and not self.stopping
+        )
+
     def begin_stop(self):
         """Stopping one task preserves independent work unless the queue is closed."""
         if not self.stopping:
@@ -244,6 +301,24 @@ class AgentRun:
             )
         return self.tool_cleanup
 
+    def offer_input(self, work):
+        """Offer a distinct authored input without transferring its reply route."""
+        if self.inbox is None or self.inbox.closed:
+            return "run_not_accepting_steering"
+        try:
+            self.inbox.offer(
+                work.envelope,
+                work.receipt,
+                self.run_id,
+                work.leave_backlog,
+                authorize=work.reauthorize,
+            )
+        except ValueError as exc:
+            return str(exc)
+        work.receipt.disposition = "steer_accepted"
+        work.receipt.run_id = self.run_id
+        return None
+
     def offer_notice(self, work):
         """Offer authorized data only to the addressed workspace and reply scope."""
         target = work.envelope
@@ -256,13 +331,7 @@ class AgentRun:
             or current is None
         ):
             return False
-        if any(
-            expected and expected != actual
-            for expected, actual in zip(
-                reply_scope(target.route.fields),
-                reply_scope(current.route.fields),
-            )
-        ):
+        if not target.route.matches(current.route):
             return False
         self.inbox.offer_notice(
             target,
@@ -329,6 +398,7 @@ class AgentRun:
     def close(self, outcome):
         terminal_seen = self.outcome is not None
         self.outcome = outcome
+        self.request.release_input()
         self.background_results.finish_run(self.run_id, outcome)
         if self.inbox:
             if not self.inbox.closed:
@@ -388,6 +458,12 @@ class SessionRuntime:
             self.pending or self.paused or self.background_results
         )
 
+    def waiting_requests(self):
+        """A reserved successor still owns waiting resources until launch."""
+        if self.active and self.active.successor:
+            yield self.active.successor
+        yield from self.pending
+
     def admit(self, work, start_only):
         envelope, receipt = work.envelope, work.receipt
         run = self.active
@@ -433,6 +509,14 @@ class SessionRuntime:
             return "busy"
         compatible = run is not None and run.request.accepts_control_from(work)
         if envelope.intent == "interrupt":
+            target = envelope.submitted_during_run_id
+            if target and target != run.run_id:
+                if not run.can_join_handoff(target) or not compatible:
+                    return "stale_run"
+                if len(self.pending) + len(self.paused) >= self.max_pending:
+                    return "inbox_full"
+                self.join_handoff(work)
+                return None
             successor = run.successor
             if compatible and (
                 not run.stopping
@@ -444,6 +528,12 @@ class SessionRuntime:
             ):
                 if work.stream is None:
                     return "input_requires_original_turn"
+                if (
+                    successor
+                    and len(self.pending) + len(self.paused)
+                    >= self.max_pending
+                ):
+                    return "inbox_full"
                 receipt.disposition = "interrupt_accepted"
                 return None
             if envelope.requires_active_run:
@@ -464,29 +554,103 @@ class SessionRuntime:
             and not run.stopping
             and envelope.submitted_during_run_id in (None, run.run_id)
             and compatible
-            and run.inbox
-            and not run.inbox.closed
         ):
-            try:
-                run.inbox.offer(
-                    envelope,
-                    receipt,
-                    run.run_id,
-                    work.leave_backlog,
-                    authorize=work.reauthorize,
-                )
-            except ValueError as exc:
-                if envelope.requires_active_run:
-                    return str(exc)
-            else:
-                receipt.disposition = "steer_accepted"
-                receipt.run_id = run.run_id
+            reason = run.offer_input(work)
+            if reason and envelope.requires_active_run:
+                return reason
         if receipt.disposition != "steer_accepted":
             if envelope.requires_active_run:
                 return "run_not_accepting_steering"
             receipt.disposition = "followup_queued"
         self.pending.append(work)
         return None
+
+    def reserve_next(self, work):
+        """Preserve send order while the old execution drains its resources."""
+        if work.envelope.requires_active_run:
+            # Send now takes responsibility for executing this input independently.
+            work.envelope = work.envelope.model_copy(
+                update={"intent": "auto", "expected_run_id": None},
+            )
+        work.receipt.disposition = "interrupt_accepted"
+        work.receipt.run_id = None
+        if self.active.successor is None:
+            self.active.successor = work
+            work.receipt.status = "claimed"
+            return
+        # Subsequent selections remain owned by pending until the new inbox opens.
+        work.receipt.status = "pending"
+        index = 0
+        for entry in self.pending:
+            if entry.receipt.disposition != "interrupt_accepted":
+                break
+            index += 1
+        self.pending.insert(index, work)
+
+    def join_handoff(self, work):
+        """A selection addressed to the previous run can only join its successor."""
+        work.receipt.status = "pending"
+        self._offer_selected(self.active, work)
+        self.pending.append(work)
+
+    @staticmethod
+    def _offer_selected(run, work):
+        if not run.request.accepts_control_from(work) or run.offer_input(work):
+            work.receipt.disposition = "followup_queued"
+            work.receipt.run_id = None
+
+    def offer_waiting_inputs(self, run):
+        for work in self.pending:
+            if work.receipt.status != "pending":
+                continue
+            if work.passive:
+                run.offer_notice(work)
+            elif work.receipt.disposition == "interrupt_accepted":
+                # An incompatible policy or backend needs an independent turn.
+                self._offer_selected(run, work)
+
+    def numbered_inputs(self, caller):
+        """Project only ordinary, unclaimed inputs in the caller's reply scope."""
+        return [
+            work
+            for work in self.pending
+            if work.receipt.queue_number is not None
+            and work.receipt.disposition == "followup_queued"
+            and work.receipt.status == "pending"
+            and work.channel_id == caller.channel_id
+            and work.accepts_control_from(caller)
+        ]
+
+    def cancel_inputs(self, caller, selected, include_reserved):
+        """Revoke ownership before any route or tool cleanup can yield."""
+        run = self.active
+        if include_reserved and run:
+            reserved = run.successor
+            if reserved and reserved.accepts_control_from(caller):
+                run.successor = None
+                self.pending.appendleft(reserved)
+                selected.append(reserved)
+            selected.extend(
+                work
+                for work in self.pending
+                if work is not reserved
+                and work.receipt.disposition
+                in ("interrupt_accepted", "steer_accepted")
+                and work.receipt.status in ("pending", "claimed")
+                and work.accepts_control_from(caller)
+            )
+        for work in selected:
+            if (
+                work.receipt.status == "claimed"
+                and work.receipt.disposition == "steer_accepted"
+            ):
+                # The SDK may still commit this claim. Cancel only a returned offer.
+                work.cancel_if_returned = True
+                continue
+            if run and run.inbox:
+                run.inbox.withdraw_offer(work.receipt)
+            work.receipt.status = "cancelled"
+        return self.take_settled_inputs()
 
     def take_settled_inputs(self):
         """Return consumed inputs whose native routes can now be closed."""
@@ -516,6 +680,8 @@ class SessionRuntime:
 
     def _release_pending(self, work):
         work.leave_backlog()
+        if not work.discard:
+            work.release_input()
         self._archive_receipt(work.envelope)
 
     def has_user_follow_up(self) -> bool:
@@ -532,7 +698,6 @@ class SessionRuntime:
         for index, work in enumerate(self.pending):
             if not work.passive:
                 del self.pending[index]
-                work.leave_backlog()
                 return work
         return None
 
@@ -567,7 +732,7 @@ class SessionRuntime:
                 return False
             self.paused.remove(item)
         else:
-            item = self.take_pending_console_input(receipt)
+            item = self.take_pending_input(receipt)
             if item is None:
                 return False
         receipt.status = "deleted" if discard else "withdrawn"
@@ -629,7 +794,7 @@ class SessionRuntime:
             work for work in self.paused if work.receipt.status == "paused"
         )
 
-    def take_pending_console_input(
+    def take_pending_input(
         self,
         receipt: InputReceipt,
         owner=None,
@@ -638,6 +803,8 @@ class SessionRuntime:
         if receipt.status != "pending":
             return None
         for index, work in enumerate(self.pending):
+            if work.receipt.disposition == "interrupt_accepted":
+                continue
             if work.receipt is not receipt or (
                 owner is not None and work.owner is not owner
             ):
@@ -660,6 +827,9 @@ class SessionRuntime:
         for work in self.pending:
             receipt = work.receipt
             if receipt.status != "pending":
+                continue
+            if work.cancel_if_returned:
+                receipt.status = "cancelled"
                 continue
             if not work.envelope.requires_active_run:
                 if work.passive:

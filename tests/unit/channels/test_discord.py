@@ -33,6 +33,10 @@ class Channel:
         return NS(id=len(self.sent))
 
 
+class DMChannel(Channel):
+    pass
+
+
 class Thread(Channel):
     pass
 
@@ -75,6 +79,7 @@ class Client:
 async def discord(tmp_path, monkeypatch):
     native = module("discord", "platform")
     monkeypatch.setattr(native.discord, "Client", Client)
+    monkeypatch.setattr(native.discord, "DMChannel", DMChannel)
     monkeypatch.setattr(native.discord, "Thread", Thread)
     monkeypatch.setattr(native.discord, "Attachment", Attachment)
     driver = module("discord").DiscordDriver()
@@ -93,7 +98,10 @@ async def discord(tmp_path, monkeypatch):
 
 async def receive(value, kind="dm", *, author=None, attachments=(), ident=1):
     _, peer, _, client, _ = value
-    channel = Thread(456, 123) if kind == "thread" else Channel(123)
+    if kind == "thread":
+        channel = Thread(456, 123)
+    else:
+        channel = DMChannel(123) if kind == "dm" else Channel(123)
     client.channels[channel.id] = channel
     message = NS(
         id=ident,
@@ -123,6 +131,7 @@ async def test_native_dm_group_and_thread_keep_exact_reply_channel(
     assert event["acl_sender_id"] == event["sender_id"] == "42"
     assert event["sender_name"] == "Human"
     assert event["conversation"]["type"] == ("dm" if kind == "dm" else "group")
+    assert event["metadata"]["supports_private_reply"] == (kind == "dm")
     assert event["conversation"]["id"] == str(channel.id)
     assert event["conversation"]["thread_id"] == (
         "456" if kind == "thread" else None

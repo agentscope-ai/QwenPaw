@@ -818,6 +818,10 @@ class YuanbaoPlatform:
                 "content_parts": parts,
                 "route": target,
                 "meta": {
+                    "supports_private_reply": (
+                        inbound.get("callback_command") == "C2C.AfterSendMsg"
+                        and not inbound.get("group_code")
+                    ),
                     "chat_type": target["chat_type"],
                     "group_code": group_code,
                     "msg_id": msg_id,

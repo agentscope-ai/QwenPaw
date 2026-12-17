@@ -123,3 +123,22 @@ export function applyChatPayloadTransforms(
   }
   return requestBody;
 }
+
+/** A payload transform may change the session. Only the original address
+ * may receive a copy. Always replace any routing fields set by transforms. */
+export function bindChatSubmission(
+  body: Record<string, unknown>,
+  sessionId: string | undefined,
+  chatId: string | null | undefined,
+  privateReplyId?: string,
+  question?: string,
+) {
+  const expectedChatId = body.session_id === sessionId ? chatId : undefined;
+  const destination = expectedChatId ? privateReplyId : undefined;
+  return {
+    ...body,
+    expected_chat_id: expectedChatId,
+    private_reply_id: destination,
+    private_reply_question: destination ? question : undefined,
+  };
+}

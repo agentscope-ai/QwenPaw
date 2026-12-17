@@ -22,6 +22,7 @@ import {
 } from "./backgroundQueueRegistry";
 import {
   applyChatPayloadTransforms,
+  bindChatSubmission,
   queuedBizParams,
   queuedContent,
   chatRequestOptions,
@@ -167,13 +168,15 @@ async function sendBackgroundInput(
         ...buildAuthHeaders(),
         "X-Agent-Id": agentId,
       },
-      body: JSON.stringify({
-        ...pendingRequest.requestBody,
-        expected_chat_id:
-          pendingRequest.requestBody.session_id === sessionId
-            ? chatId
-            : undefined,
-      }),
+      body: JSON.stringify(
+        bindChatSubmission(
+          pendingRequest.requestBody,
+          sessionId,
+          chatId,
+          item.privateReplyId,
+          item.text,
+        ),
+      ),
     });
     void response.then(
       (res) => {

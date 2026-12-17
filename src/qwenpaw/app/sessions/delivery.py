@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Resolve trusted inputs to the existing chat and capture its execution route."""
+"""Bind authenticated producers to existing chats and submit host-owned work.
+
+This integration boundary resolves workspace and adapter capabilities. The
+session scheduler only needs the resulting request and admission policy.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from ...runtime.session_input import (
     authored_messages,
 )
 from ...schemas import AgentRequest
+from ..channels.input_capacity import reserve_channel_input
 from .runtime import RunRequest, foreground_tool_cancellation
 
 if TYPE_CHECKING:
@@ -41,7 +46,7 @@ class StartWork:
 
 
 async def workspace_accepts_input(workspace) -> bool:
-    wait_ready = getattr(workspace, "_wait_execution_ready", None)
+    wait_ready = getattr(workspace, "wait_execution_ready", None)
     if wait_ready is not None:
         try:
             await wait_ready()
@@ -63,7 +68,7 @@ async def _channel_admission_error(workspace, channel, envelope, request):
     if not await _channel_is_current(workspace, channel, envelope):
         return "stale_generation"
     if channel.channel != "console":
-        if await channel._access_control_gate(request):
+        if await channel.deny_unauthorized_input(request):
             return "access_denied"
         if not await _channel_is_current(workspace, channel, envelope):
             return "stale_generation"
@@ -122,10 +127,7 @@ def prepare_channel_run(workspace, channel, envelope, request, stream=None):
 
     return RunRequest(
         request,
-        stream
-        or (
-            channel.stream_one if console else channel._stream_session_response
-        ),
+        stream or channel.stream_one,
         workspace,
         channel.channel,
         workspace.chat_manager.mark_chat_finished,
@@ -133,8 +135,15 @@ def prepare_channel_run(workspace, channel, envelope, request, stream=None):
         steering=getattr(workspace.config, "backend", "qwenpaw") == "qwenpaw",
         reauthorize=reauthorize,
         discard=release if not console else None,
+        reserve_input=(
+            reserve_channel_input
+            if not console
+            and envelope.source.account
+            and envelope.intent != "stop"
+            else None
+        ),
         cancel_tools=foreground_tool_cancellation(
-            getattr(workspace, "_app_services", None),
+            getattr(workspace, "app_services", None),
             workspace,
             request.session_id,
         ),
@@ -169,6 +178,52 @@ async def receive_channel(
         start_only=start_only,
         resolve_chat=workspace.chat_manager.get_chat,
         authorize=authorize if channel.channel != "console" else None,
+        numbered=(
+            channel.channel != "console"
+            and bool(envelope.source.account)
+            and envelope.intent in ("follow_up", "interrupt")
+        ),
+    )
+
+
+async def control_channel_queue(
+    workspace,
+    channel,
+    envelope,
+    request,
+    control,
+):
+    """Recheck authority on the command's native route before touching work."""
+    if not await workspace_accepts_input(workspace):
+        return InputReceipt.for_input(envelope, "workspace_unavailable"), ()
+
+    async def authorize():
+        chat = await workspace.chat_manager.get_chat(envelope.session_id)
+        source = envelope.source
+        if chat is None or (chat.channel, chat.session_id, chat.user_id) != (
+            channel.channel,
+            source.conversation,
+            source.session_user,
+        ):
+            return "unknown_session"
+        return await _channel_admission_error(
+            workspace,
+            channel,
+            envelope,
+            request,
+        )
+
+    caller = RunRequest(
+        request,
+        None,
+        workspace,
+        channel.channel,
+        envelope=envelope,
+    )
+    return await workspace.sessions.control_numbered_inputs(
+        caller,
+        *control,
+        authorize,
     )
 
 
@@ -276,7 +331,7 @@ async def deliver(workspace, envelope, native_request=None):
             == "qwenpaw",
             reauthorize=still_authorized,
             cancel_tools=foreground_tool_cancellation(
-                getattr(workspace, "_app_services", None),
+                getattr(workspace, "app_services", None),
                 workspace,
                 request.session_id,
             ),

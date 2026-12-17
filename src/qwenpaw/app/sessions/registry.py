@@ -4,17 +4,23 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from itertools import count
+from pathlib import Path
 from typing import NamedTuple
 from weakref import WeakValueDictionary
 
-from ...utils.io_utils import run_async_to_completion, run_sync_io
+from filelock import FileLock
+
+from ...utils.io_utils import (
+    run_async_to_completion,
+    run_sync_io,
+    write_text_atomic,
+)
 from ...tool_calls._context import CancelReason
 from ..._session_request import session_storage_identity
 from ...runtime.session_input import InputReceipt, InputSource, SessionInput
@@ -28,22 +34,15 @@ _create_task = asyncio.create_task
 _RECENT_CONSOLE_STOPS = 4096
 
 
-def _steer_content_digest(envelope):
-    messages = envelope.payload.messages
-    if len(messages) == 1:
-        wire = messages[0].model_dump(mode="json", include={"content"})
-        return hashlib.sha256(
-            json.dumps(wire, sort_keys=True).encode(),
-        ).digest()
-    return None
-
-
 async def _release_routes(discarded):
     for work, outcome in discarded:
         try:
             await work.discard(outcome, work.receipt)
-        except Exception:
+        except (Exception, asyncio.CancelledError):
+            # The batch is shielded. A cancelled driver must not strand siblings.
             logger.exception("Failed to release unused channel response")
+        finally:
+            work.release_input()
 
 
 class RunUnavailableError(ValueError):
@@ -56,6 +55,17 @@ class _RetainedReplay(NamedTuple):
     run_id: str
     events: RunEventStream
     timer: asyncio.TimerHandle
+
+
+def _reserve_queue_numbers(directory):
+    """Keep only a high-water mark. Unused numbers expire with the registry."""
+    path = Path(directory) / ".queue-sequence"
+    with FileLock(str(path) + ".lock", timeout=2):
+        last = int(path.read_text(encoding="ascii")) if path.exists() else 0
+        # Amortize atomic disk updates across ordinary admissions.
+        end = last + 100
+        write_text_atomic(path, str(end))
+    return iter(range(last + 1, end + 1))
 
 
 class SessionRegistry:
@@ -101,6 +111,8 @@ class SessionRegistry:
         self._settled_batches = deque()
         self._settled_key_count = 0
         self._order = count(1)
+        self._queue_numbers = iter(())
+        self._number_lock = asyncio.Lock()
         self._writers = WeakValueDictionary()
         self.max_runs = max_runs
         self.receipt_limit = receipt_limit
@@ -310,7 +322,8 @@ class SessionRegistry:
         self._sessions[session.chat_id] = session
         self._last_start = datetime.now(timezone.utc)
 
-    def _launch(self, session, work, delayed=False):
+    def _launch(self, session, work, delayed=False, predecessor=None):
+        work.leave_backlog()
         run = AgentRun(
             work,
             RunEventStream(
@@ -318,6 +331,8 @@ class SessionRegistry:
                 replayable=work.replayable,
             ),
             background_results=session.background_results,
+            predecessor_id=predecessor.run_id if predecessor else None,
+            predecessor_start=predecessor.started_at if predecessor else None,
         )
 
         async def supervise():
@@ -334,9 +349,7 @@ class SessionRegistry:
         self._publish_run(session, run)
         if run.inbox:
             run.inbox.has_follow_up = session.has_user_follow_up
-            for waiting in session.pending:
-                if waiting.passive and waiting.receipt.status == "pending":
-                    run.offer_notice(waiting)
+        session.offer_waiting_inputs(run)
         if delayed:
             work.receipt.status = "claimed"
             work.receipt.run_id = run.run_id
@@ -400,11 +413,17 @@ class SessionRegistry:
         if run.request.receipt is not None:
             self._archive_receipt(run.request.envelope)
         work, run.successor = run.successor, None
+        predecessor = run if work else None
         if work is None:
             work = session.take_next_run()
         if work is not None:
             try:
-                self._launch(session, work, delayed=True)
+                self._launch(
+                    session,
+                    work,
+                    delayed=True,
+                    predecessor=predecessor,
+                )
                 self._last_finish = datetime.now(timezone.utc)
                 return
             except Exception:
@@ -429,6 +448,19 @@ class SessionRegistry:
         if session.can_retire:
             self._sessions.pop(session.chat_id, None)
         session.idle.set_result(None)
+
+    async def _next_queue_number(self, owner):
+        async with self._number_lock:
+            number = next(self._queue_numbers, None)
+            if number is None:
+                directory = getattr(owner, "workspace_dir", None)
+                self._queue_numbers = (
+                    await run_sync_io(_reserve_queue_numbers, directory)
+                    if directory
+                    else count(1)
+                )
+                number = next(self._queue_numbers)
+            return number
 
     async def _admission_error(
         self,
@@ -494,21 +526,42 @@ class SessionRegistry:
         start_only=False,
         resolve_chat=None,
         authorize=None,
+        numbered=False,
     ):
-        """Publish an input receipt only after its admission is complete."""
+        """Admit once. Producers can request short numbers for waiting inputs."""
         envelope = work.envelope
-        reason = await self._admission_error(
-            work,
-            start_only,
-            resolve_chat,
-            authorize,
-        )
-        if reason:
-            return InputReceipt.for_input(envelope, reason), None
+        number = None
+        while True:
+            reason = await self._admission_error(
+                work,
+                start_only,
+                resolve_chat,
+                authorize,
+            )
+            if reason:
+                return InputReceipt.for_input(envelope, reason), None
+            if (
+                number is not None
+                or not numbered
+                or not self.active_run(envelope.session_id)
+                or self.input_receipt(envelope)
+            ):
+                break
+            number = next(self._queue_numbers, None)
+            if number is not None:
+                break
+            # Revalidate the address and permissions after reserving a disk range.
+            try:
+                number = await self._next_queue_number(work.owner)
+            except (OSError, ValueError, TimeoutError):
+                logger.exception("Could not allocate a queue number")
+                return (
+                    InputReceipt.for_input(envelope, "queue_unavailable"),
+                    None,
+                )
         run = self.active_run(envelope.session_id)
         session = self._sessions.get(envelope.session_id)
         settled = session.take_settled_inputs() if session else []
-        previous = run.successor if run else None
         prior_receipt = work.receipt
         receipt, queue = self._admit(work, subscribe, start_only)
         accepted = (
@@ -517,14 +570,18 @@ class SessionRegistry:
             and receipt.disposition != "rejected"
         )
         if accepted:
+            if receipt.disposition in (
+                "followup_queued",
+                "interrupt_accepted",
+                "steer_accepted",
+            ):
+                receipt.queue_number = number
+                if number and receipt.disposition == "followup_queued":
+                    # Capture the transition before route cleanup can yield.
+                    receipt.opened_queue = (
+                        len(session.numbered_inputs(work)) == 1
+                    )
             self._remember(envelope, receipt)
-            if receipt.disposition == "interrupt_accepted" and previous:
-                previous.receipt.status = "cancelled"
-                previous.receipt.reason = "superseded"
-                previous.leave_backlog()
-                self._archive_receipt(previous.envelope)
-                if previous.discard:
-                    settled.append((previous, "cancelled"))
         stopping = accepted and receipt.disposition == "stopped"
         if settled or stopping:
 
@@ -547,23 +604,87 @@ class SessionRegistry:
             await run_async_to_completion(finish_admission())
         return receipt, queue
 
-    @staticmethod
-    def _matches_submission(work, previous):
-        envelope = work.envelope
-        if envelope._submission_digest is None:
-            return True
-        if previous._submission_digest is not None:
-            return previous._submission_digest == envelope._submission_digest
-        # An ordinary retry may acknowledge an offer from the older exact-turn
-        # endpoint. Its acknowledgement covers one message and no approval override.
-        return (
-            previous._steer_content_digest is not None
-            and envelope.intent == "auto"
-            and envelope.expected_run_id is None
-            and work.approval_override is None
-            and previous._steer_content_digest
-            == _steer_content_digest(envelope)
+    async def control_numbered_inputs(self, caller, action, number, authorize):
+        """Resolve, authorize and change waiting work on one event-loop turn."""
+        envelope = caller.envelope
+        reason = await self._admission_error(
+            caller,
+            False,
+            None,
+            authorize,
         )
+        if reason:
+            return InputReceipt.for_input(envelope, reason), ()
+        previous = self.input_receipt(envelope)
+        if previous:
+            return previous, ()
+        session = self._sessions.get(envelope.session_id)
+        run = session.active if session else None
+        items = session.numbered_inputs(caller) if session else []
+        if number is not None:
+            items = [
+                item for item in items if item.receipt.queue_number == number
+            ]
+            if not items:
+                return (
+                    self.reject_targeted_input(envelope, "unknown_input"),
+                    (),
+                )
+
+        receipt = InputReceipt.for_input(envelope)
+        receipt.disposition = "recorded"
+        receipt.status = "completed"
+        discarded = []
+        if action == "promote":
+            target = envelope.expected_run_id
+            if not run or not (
+                target == run.run_id or run.can_join_handoff(target)
+            ):
+                return self.reject_targeted_input(envelope, "stale_run"), ()
+            selected = items[0]
+            if not run.request.accepts_control_from(selected) or (
+                run.successor
+                and not run.successor.accepts_control_from(selected)
+            ):
+                return (
+                    self.reject_targeted_input(envelope, "run_control_denied"),
+                    (),
+                )
+            if (
+                run.stopping
+                and not run.successor
+                and run.pending_on_stop != "continue"
+            ):
+                return self.reject_targeted_input(envelope, "busy"), ()
+            # No await since selection. Claim the exact request, including its route.
+            selected = session.take_pending_input(selected.receipt)
+            if selected is None:
+                return (
+                    self.reject_targeted_input(envelope, "unknown_input"),
+                    (),
+                )
+            if target == run.predecessor_id:
+                session.join_handoff(selected)
+            else:
+                self._interrupt(session, selected)
+        elif action in ("cancel", "stop_all") and session:
+            stop = action == "stop_all"
+            if stop and run and run.run_id != envelope.expected_run_id:
+                return self.reject_targeted_input(envelope, "stale_run"), ()
+            discarded = session.cancel_inputs(caller, items, stop)
+            if stop and run:
+                if run.request.accepts_control_from(caller):
+                    if not run.stopping:
+                        run.stop_work(CancelReason.USER)
+                    receipt.run_id = run.run_id
+                    receipt.disposition = "stopped"
+                else:
+                    receipt.reason = "run_control_denied"
+        self._remember(envelope, receipt)
+        self._archive_receipt(envelope)
+        if discarded:
+            await run_async_to_completion(_release_routes(discarded))
+        return receipt, items
 
     def _admit(self, work, subscribe=False, start_only=False):
         envelope = work.envelope
@@ -571,13 +692,11 @@ class SessionRegistry:
             return InputReceipt.for_input(envelope, "unknown_session"), None
         previous = self.input_receipt(envelope)
         if previous:
-            if not self._matches_submission(work, previous):
+            if not previous.accept_retry(envelope, work.approval_override):
                 return (
                     InputReceipt.for_input(envelope, "idempotency_conflict"),
                     None,
                 )
-            if previous._submission_digest is None:
-                previous._submission_digest = envelope._submission_digest
             return previous, None
         receipt = work.receipt = InputReceipt.for_input(envelope)
         receipt.sequence = next(self._order)
@@ -604,11 +723,19 @@ class SessionRegistry:
             return receipt, None
         if session is None:
             session = self._new_session(envelope.session_id)
-        reason = session.admit(work, start_only)
+        if reason := work.reserve(session.waiting_requests()):
+            receipt.reason = reason
+            return receipt, None
+        try:
+            reason = session.admit(work, start_only)
+        except BaseException:
+            work.release_input()
+            raise
         if receipt.disposition == "started" and self._at_run_capacity():
             receipt.disposition = "rejected"
             reason = "capacity"
         if reason:
+            work.release_input()
             if (
                 envelope.intent in ("stop", "steer")
                 and envelope.source.channel != "console"
@@ -628,6 +755,7 @@ class SessionRegistry:
             try:
                 run = self._launch(session, work)
             except Exception:
+                work.release_input()
                 logger.exception("Could not reserve chat execution")
                 receipt.disposition = "rejected"
                 receipt.reason = "start_failed"
@@ -681,21 +809,19 @@ class SessionRegistry:
                 stored = await control.persist_offer(admission, content)
             except BaseException:
                 if fresh:
-                    self._sessions[
-                        envelope.session_id
-                    ].take_pending_console_input(admission)
+                    self._sessions[envelope.session_id].take_pending_input(
+                        admission,
+                    )
                 raise
             finally:
                 control.recording_input_id = None
             if fresh:
                 if stored["status"] != "accepted":
-                    self._sessions[
-                        envelope.session_id
-                    ].take_pending_console_input(admission)
+                    self._sessions[envelope.session_id].take_pending_input(
+                        admission,
+                    )
                     admission.status = stored["status"]
-                admission._steer_content_digest = _steer_content_digest(
-                    envelope,
-                )
+                admission.record_steer_content(envelope)
                 self._remember(envelope, admission)
                 if stored["status"] != "accepted":
                     self._archive_receipt(envelope)
@@ -829,11 +955,10 @@ class SessionRegistry:
     def _interrupt(self, session, work, cancel_tools=None):
         """Reserve one successor before closing the exact run's output and task."""
         run = session.active
-        run.successor = work
-        work.receipt.disposition = "interrupt_accepted"
-        work.receipt.run_id = None
-        work.receipt.status = "claimed"
-        run.stop(CancelReason.USER, cancel_tools)
+        session.reserve_next(work)
+        if run.successor is work:
+            run.begin_stop()
+            run.stop(CancelReason.USER, cancel_tools)
 
     async def send_console_input_now(
         self,
@@ -856,14 +981,15 @@ class SessionRegistry:
         ):
             return receipt, None
         run = session.active
-        if (
+        join = (
             run
             and expected_run_id is not None
             and run.run_id != expected_run_id
-        ):
+        )
+        if join and not run.can_join_handoff(expected_run_id):
             return receipt, "queue_changed"
-        if run and (
-            run.request.owner is not owner or run.successor is not None
+        if receipt.disposition == "interrupt_accepted" or (
+            run and run.request.owner is not owner
         ):
             return receipt, None
         if receipt.status == "paused":
@@ -880,6 +1006,8 @@ class SessionRegistry:
                 except Exception:
                     receipt.status = "paused"
                     raise
+            if join and not run.request.accepts_control_from(work):
+                return receipt, "queue_changed"
             session.paused.remove(selected)
         else:
             if any(
@@ -887,12 +1015,16 @@ class SessionRegistry:
                 for item in session.pending
             ):
                 return receipt, "input_requires_original_turn"
-            work = (
-                session.take_pending_console_input(receipt, owner)
-                if run
-                else None
-            )
-        if run and work:
+            if join and not any(
+                item.receipt is receipt
+                and run.request.accepts_control_from(item)
+                for item in session.pending
+            ):
+                return receipt, "queue_changed"
+            work = session.take_pending_input(receipt, owner) if run else None
+        if join and work:
+            session.join_handoff(work)
+        elif run and work:
             self.begin_stop(chat.id, run.run_id, pause_followups=True)
             session.pause_console_queue()
             self._interrupt(session, work, cancel_tools)
@@ -966,39 +1098,19 @@ class SessionRegistry:
             return found[0]
         return InputReceipt.for_input(envelope, "overlapping_batch")
 
-    def retain_pending_input(self, receipt, reserve, batch_size):
-        """Keep ingress capacity reserved while this input waits in the session."""
-        if not receipt.awaiting_execution or (
-            receipt.disposition not in ("steer_accepted", "followup_queued")
-        ):
-            return
-        session = self._sessions.get(receipt.session_id)
-        if session:
-            for work in reversed(session.pending):
-                if work.receipt is receipt:
-                    if work.release_channel_slots is None:
-                        work.release_channel_slots = reserve(batch_size)
-                    return
-
     def active_payloads(self, chat_id):
         session = self._sessions.get(chat_id)
         if not session:
             return ()
         return (
             *((session.active.request.payload,) if session.active else ()),
-            *(
-                (session.active.successor.payload,)
-                if session.active and session.active.successor
-                else ()
-            ),
+            *(entry.payload for entry in session.waiting_requests()),
             *(entry.payload for entry in session.paused),
-            *(entry.payload for entry in session.pending),
         )
 
     def _remember(self, envelope, receipt):
         if receipt.sequence is None:
             receipt.sequence = next(self._order)
-        receipt._submission_digest = envelope._submission_digest
         self._receipts.update((key, receipt) for key in envelope.delivery_keys)
 
     def _archive_receipt(self, envelope):
@@ -1063,7 +1175,9 @@ class SessionRegistry:
             return True
         if session.cancel_pending(work):
             if work.discard:
-                await work.discard("cancelled", work.receipt)
+                await run_async_to_completion(
+                    _release_routes([(work, "cancelled")]),
+                )
             return True
         return False
 

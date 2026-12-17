@@ -76,9 +76,7 @@ export default function ChatSenderTabsPanel({
   const runState = useMessageQueueStore(
     (s) => s.runStates[queueSessionId] ?? "idle",
   );
-  const handoffPending = useMessageQueueStore((s) =>
-    s.handoffs.has(queueSessionId),
-  );
+  const handoff = useMessageQueueStore((s) => s.handoffs.get(queueSessionId));
   const [batchBusy, setBatchBusy] = useState(false);
   const [showFinished, setShowFinished] = useState(false);
 
@@ -546,7 +544,7 @@ export default function ChatSenderTabsPanel({
             uploadingDraftIds={uploadingDraftIds}
             onReorder={onReorder}
             onSendInput={onSendInput}
-            handoffPending={handoffPending}
+            handoff={handoff}
             withdrawingIds={withdrawalBatchIds}
           />
         )}

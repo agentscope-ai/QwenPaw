@@ -1095,7 +1095,7 @@ async def test_delete_retry_finishes_original_storage(
     class WorkspaceHarness(SimpleNamespace):
         stream_query = Workspace.stream_query
         _stream_as_writer = Workspace._stream_as_writer
-        _wait_execution_ready = Workspace._wait_execution_ready
+        wait_execution_ready = Workspace.wait_execution_ready
 
     workspace = WorkspaceHarness(
         config=SimpleNamespace(backend="qwenpaw"),

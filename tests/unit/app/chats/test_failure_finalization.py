@@ -90,7 +90,7 @@ async def test_workspace_failure_keeps_terminal_and_releases_ownership(
         workspace_dir=tmp_path,
         transcript_store=store,
         session=None,
-        _app_services=None,
+        app_services=None,
         finalize_turn_usage=AsyncMock(),
     )
     control = request._run_inbox = RunInbox()

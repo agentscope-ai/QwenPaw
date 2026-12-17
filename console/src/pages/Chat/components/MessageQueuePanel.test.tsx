@@ -70,7 +70,6 @@ const handlers = {
   onDelete: vi.fn(),
   onEdit: vi.fn(),
   onReorder: vi.fn(),
-  handoffPending: false,
   onSendInput: vi.fn(),
 };
 

@@ -437,7 +437,7 @@ async def test_workspace_stop_at_steer_output_settles_history(
         workspace_dir=tmp_path,
         transcript_store=catalog,
         session=None,
-        _app_services=None,
+        app_services=None,
         finalize_turn_usage=AsyncMock(),
     )
     identity = dict(session_id="s", user_id="u", channel="console")

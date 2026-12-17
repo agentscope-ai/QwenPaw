@@ -265,20 +265,21 @@ async def test_commands_in_one_group_batch_keep_their_own_bodies_and_routes(
                 incoming("/steer idle", "idle-steer"),
                 incoming("hold-first", "first"),
                 incoming("  /QUEUE\n/stop", "second"),
-                incoming("/interrupt   ", "invalid"),
+                incoming("/sendnow   ", "invalid"),
             )
             await receive_batch(
                 host,
                 monkeypatch,
                 incoming("/steer idle", "idle-steer"),
-                incoming("/interrupt   ", "invalid"),
+                incoming("/sendnow   ", "invalid"),
             )
             await receive_batch(host, monkeypatch, stop)
             sent = ctx.storage.read_json("sent.json", [])
             assert [row["text"] for row in sent] == [
                 "There is no active task for this command.",
                 "There is no active task for this command.",
-                "Usage: /interrupt <message>",
+                "Queued #1. Waiting: 1. /queue to view · /sendnow #1 · /cancel #1",
+                "Usage: /sendnow <message>",
             ]
             assert all(row["target"] == "target:allowed-name" for row in sent)
         finally:

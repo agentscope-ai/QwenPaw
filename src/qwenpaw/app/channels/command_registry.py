@@ -15,6 +15,7 @@ Example:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Dict, Callable
 
 from ...runtime.slash_command_registry import (
@@ -30,6 +31,70 @@ def session_command(query: str) -> tuple[str, str] | None:
     if command and command[0] in SESSION_COMMAND_INTENTS:
         return command
     return None
+
+
+def queue_control(command):
+    """Distinguish operations on waiting work from content sent to the model."""
+    if not command:
+        return None
+    name, body = command
+    arg = body.strip()
+    if name == "queue" and not arg:
+        return "list", None
+    if name == "stop" and arg == "all":
+        return "stop_all", None
+    if name == "cancel" and arg == "all":
+        return "cancel", None
+    if name == "cancel" or (name == "sendnow" and arg.startswith("#")):
+        value = arg.removeprefix("#")
+        if (
+            arg.startswith("#")
+            and value.isascii()
+            and value.isdigit()
+            and len(value) <= 18
+        ):
+            return ("cancel" if name == "cancel" else "promote"), int(value)
+        return "invalid", None
+    return None
+
+
+def queue_preview(work, private):
+    """Only show authored text in private; never expand media into previews."""
+    parts = [
+        part for msg in work.envelope.payload.messages for part in msg.content
+    ]
+    media = Counter(part.type for part in parts if part.type != "text")
+    preview = ""
+    if private:
+        text = next(
+            (part.text for part in parts if part.type == "text" and part.text),
+            "",
+        )
+        preview = " ".join(text[:64].split()) + ("…" if len(text) > 64 else "")
+    attachments = ", ".join(f"{n} {kind}" for kind, n in media.items())
+    return f"#{work.receipt.queue_number} " + " · ".join(
+        filter(None, (preview, attachments)),
+    )
+
+
+def queue_feedback(action, receipt, items, private):
+    if action == "list":
+        if not items:
+            return "No messages waiting."
+        lines = [f"Waiting: {len(items)}"]
+        lines.extend(queue_preview(item, private) for item in items)
+        lines.append(
+            "/sendnow #N · /cancel #N · /cancel all · /stop · /stop all",
+        )
+        return "\n".join(lines)
+    if action == "promote":
+        return f"Sending #{items[0].receipt.queue_number} now."
+    result = f"Cancelled {len(items)} waiting."
+    if receipt.disposition == "stopped":
+        return "Stopping current task. " + result
+    if receipt.reason:
+        return result + " " + session_command_error(None, receipt.reason)
+    return result
 
 
 def session_command_request(request, command):
@@ -76,12 +141,13 @@ def session_command_error(command, reason):
         return (
             "The previous task could not stop. This message was not started."
         )
-    if not command:
-        return reason
-    if reason == "missing_command_body":
+    if command and reason == "missing_command_body":
         return f"Usage: /{command[0]} <message>"
     return {
-        "unexpected_stop_arguments": "Usage: /stop [session=<session_id>]",
+        "unexpected_stop_arguments": "Usage: /stop [all | session=<session_id>]",
+        "invalid_queue_command": "Use /queue, /cancel #N, /cancel all or /sendnow #N.",
+        "unknown_input": "That message is no longer waiting. Use /queue.",
+        "queue_unavailable": "Message not queued. Please try again later.",
         "no_active_run": "There is no active task for this command.",
         "stale_run": "The targeted task has already ended.",
         "run_not_accepting_steering": "This task cannot accept the requested input.",
@@ -91,7 +157,9 @@ def session_command_error(command, reason):
         "busy": "The current task is stopping.",
         "run_already_stopping": "The current task is already stopping.",
         "capacity": "The agent is at capacity. Please try again later.",
-        "inbox_full": "The session queue is full.",
+        "upload_full": "Attachment not accepted. Send a caption for earlier files first.",
+        "input_too_large": "Message too large. Send a smaller message or a file link.",
+        "inbox_full": "Queue full. Message not accepted. Use /queue or /cancel #N.",
     }.get(reason, reason)
 
 
@@ -264,6 +332,9 @@ class CommandRegistry:
         if self._control_resolver and self._control_resolver(query):
             return True
 
+        if queue_control(session_command(query)):
+            return True
+
         sorted_prefixes = sorted(
             self._command_to_level.keys(),
             key=len,
@@ -302,6 +373,9 @@ class CommandRegistry:
 
         if not query_lower.startswith("/"):
             return self._default_level
+
+        if queue_control(session_command(query)):
+            return 10
 
         sorted_prefixes = sorted(
             self._command_to_level.items(),

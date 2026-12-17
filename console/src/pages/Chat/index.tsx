@@ -197,6 +197,7 @@ import {
 } from "./chatRunLifecycle";
 import {
   applyChatPayloadTransforms,
+  bindChatSubmission,
   queuedContent,
   queuedBizParams,
   queuedQuery,
@@ -571,6 +572,8 @@ function createActiveRunSync(key: string, visit: object | null) {
 // Carried by the SDK's in-memory submission snapshot, never sent on the wire.
 const DIRECT_SUBMISSION = Symbol("directSubmission");
 type DirectSubmission = {
+  privateReplyId?: string;
+  question?: string;
   switchVersion: number;
 };
 type DirectSubmissionContext = Record<string, unknown> & {
@@ -1243,6 +1246,15 @@ export default function ChatPage() {
     }),
     [queueKey, selectedAgent],
   );
+  const privateReplyRef = useRef<{
+    visit: typeof queueVisit;
+    channel: string;
+    id: string;
+  } | null>(null);
+  const replyChannel =
+    sessionIdentity.channel !== DEFAULT_CHANNEL
+      ? sessionIdentity.channel
+      : undefined;
   const queueVisitRef = useRef(queueVisit);
   queueVisitRef.current = queueVisit;
   const queueExecutionScopeRef = useRef(new AbortController());
@@ -1447,7 +1459,14 @@ export default function ChatPage() {
               agent_id: agentId,
               biz_params: queuedBizParams(item),
               context: buildChatSubmissionContext(
-                item.requestContext,
+                {
+                  ...item.requestContext,
+                  [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+                    switchVersion: useSessionSwitchStore.getState().version,
+                    privateReplyId: item.privateReplyId,
+                    question: item.text,
+                  }),
+                },
                 { sessionId: runtimeSessionId, userId, channel },
                 agentId,
               ),
@@ -2076,11 +2095,17 @@ export default function ChatPage() {
       try {
         const requestRevision = syncState.executionRevision;
         const runStatus = await chatApi.getChatStatus(backendChatId, {
+          replyChannel,
           agentId: selectedAgent,
           signal: controller.signal,
         });
         if (!isCurrent(requestRevision)) return;
 
+        const id = runStatus.private_reply_id;
+        privateReplyRef.current =
+          replyChannel && id
+            ? { visit: queueVisit, channel: replyChannel, id }
+            : null;
         if (runStatus.status === "running") {
           // The host can advance the queue while the SDK still owns the
           // previous reader. Its recovery attempts belong to that run.
@@ -2215,6 +2240,7 @@ export default function ChatPage() {
     const retryWhenVisible = () => {
       if (!document.hidden) void syncRun();
     };
+    if (replyChannel) retryWhenVisible();
     const retryTimer = window.setInterval(
       retryWhenVisible,
       ACTIVE_RUN_POLL_INTERVAL_MS,
@@ -2245,6 +2271,7 @@ export default function ChatPage() {
   }, [
     applyRefreshedHistory,
     syncForVisit,
+    replyChannel,
     restoreLatestHistory,
     backendChatId,
     isSessionTransition,
@@ -3342,18 +3369,22 @@ export default function ChatPage() {
       // An empty target means the user saw no run. A peer starting one
       // while this click is in flight must not turn Send now into its Stop.
       const target = getObservedRunId() ?? "";
-      void trackQueueHandoff(queueKey, async () => {
-        if (
-          queueVisitRef.current !== queueVisit ||
-          !sessionSwitch.canSubmit(switchVersion)
-        )
-          return;
-        if (item.hostInput) {
-          await sendHostInputNow(item, target);
-        } else {
-          await sendLocalQueueItem(item, target);
-        }
-      });
+      void trackQueueHandoff(
+        queueKey,
+        async () => {
+          if (
+            queueVisitRef.current !== queueVisit ||
+            !sessionSwitch.canSubmit(switchVersion)
+          )
+            return;
+          if (item.hostInput) {
+            await sendHostInputNow(item, target);
+          } else {
+            await sendLocalQueueItem(item, target);
+          }
+        },
+        item.hostInput ? item.id : undefined,
+      );
     },
     [
       queueKey,
@@ -4302,13 +4333,15 @@ export default function ChatPage() {
         response = await fetch(getApiUrl("/console/chat"), {
           method: "POST",
           headers,
-          body: JSON.stringify({
-            ...requestBody,
-            expected_chat_id:
-              requestBody.session_id === fallbackIdentity.sessionId
-                ? expectedChatId
-                : undefined,
-          }),
+          body: JSON.stringify(
+            bindChatSubmission(
+              requestBody,
+              fallbackIdentity.sessionId,
+              expectedChatId,
+              submission?.privateReplyId,
+              submission?.question,
+            ),
+          ),
           signal: data.signal,
         });
       } finally {
@@ -5330,6 +5363,12 @@ export default function ChatPage() {
           (queueSessionId === "new" ? "" : queueSessionId),
       );
       const backendChatId = resolveBackendChatId(chatIdRef.current);
+      const route = privateReplyRef.current;
+      const privateReplyId =
+        route?.visit === admissionVisit &&
+        route.channel === enqueueIdentity.channel
+          ? route.id
+          : undefined;
       const val = data.query.trim();
       const files = getSubmissionAttachments(data);
       const content = {
@@ -5402,6 +5441,7 @@ export default function ChatPage() {
             backendSessionId: enqueueIdentity.sessionId,
             userId: enqueueIdentity.userId,
             channel: enqueueIdentity.channel,
+            privateReplyId,
             requestContext,
             bizParams: {
               ...data.biz_params,
@@ -5451,6 +5491,8 @@ export default function ChatPage() {
           {
             ...captureRequestContext(data.context),
             [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+              privateReplyId,
+              question: val,
               switchVersion,
             }),
           },
@@ -6227,7 +6269,22 @@ export default function ChatPage() {
           // still slips through, map it to the SDK's heartbeat no-op —
           // returning null here would crash the response builder
           // mid-stream and drop every subsequent live token.
-          if (payload.type === "replay_end") {
+          if (
+            payload.type === "private_reply" &&
+            (payload.status === "failed" || payload.status === "unknown")
+          ) {
+            message.warning(
+              t(
+                payload.status === "unknown"
+                  ? "chat.privateReplyUnknown"
+                  : "chat.privateReplyFailed",
+              ),
+            );
+          }
+          if (
+            payload.type === "replay_end" ||
+            payload.type === "private_reply"
+          ) {
             return { object: "message", type: "heartbeat" } as ReturnType<
               NonNullable<
                 NonNullable<

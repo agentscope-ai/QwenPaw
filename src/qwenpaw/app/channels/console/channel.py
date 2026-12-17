@@ -39,6 +39,7 @@ from ....token_usage.model_wrapper import TokenRecordingModelWrapper
 from ....exceptions import ModelQuotaExceededException
 from ....plugins.activity import PluginBusyError
 from ....plugins.errors import SDKError
+from ..private_reply import PrivateReply
 from ..renderer import ChannelDisplayConfig
 from ..base import (
     BaseChannel,
@@ -399,7 +400,11 @@ class ConsoleChannel(BaseChannel):
         )
         self._safe_print(f"📝 {turn_line}{ctx_line}")
 
-    async def stream_one(self, payload: Any) -> AsyncGenerator[str, None]:
+    async def stream_one(
+        self,
+        payload: Any,
+        private_reply: PrivateReply | None = None,
+    ) -> AsyncGenerator[str, None]:
         """Process one payload and yield SSE-formatted events"""
         if isinstance(payload, dict) and "content_parts" in payload:
             session_id = self.resolve_session_id(
@@ -510,16 +515,6 @@ class ConsoleChannel(BaseChannel):
                     ev_type,
                 )
 
-                if (
-                    event.object == "response"
-                    and event.status == RunStatus.Completed
-                ):
-                    event_output = event.output
-                    event.output = []
-                    if event_output is not None:
-                        for message in event_output:
-                            event.output.append(message)
-
                 if obj == "message" and status == RunStatus.Completed:
                     msg_id = str(
                         getattr(event, "msg_id", "")
@@ -580,6 +575,24 @@ class ConsoleChannel(BaseChannel):
                 yield sse
 
             if completed_response is not None:
+                if (
+                    private_reply
+                    and not err_msg
+                    and not _started_by_agent(request)
+                ):
+                    try:
+                        result = await private_reply.send(
+                            self._workspace,
+                            completed_response,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Private reply unavailable (%s)",
+                            type(exc).__name__,
+                        )
+                        result = "failed"
+                    delivery = {"type": "private_reply", "status": result}
+                    yield f"data: {_json.dumps(delivery)}\n\n"
                 data = self._serialize_event_for_sse(
                     completed_response,
                     headline_stream_states,

@@ -10,6 +10,8 @@ import pytest
 import pytest_asyncio
 from dingtalk_stream import CallbackMessage
 from qwenpaw.app.channels.utils import split_text
+from qwenpaw.channel_protocol.targets import encode_reply_target
+from qwenpaw.channel_protocol.errors import RpcError
 from qwenpaw.channel_protocol.models import ResponseFinishParams, SendParams
 from qwenpaw.channel_protocol.response_receipts import receipt_key
 from tests.channel_support.driver import bind, module
@@ -243,6 +245,7 @@ async def test_dm_and_group_mention_parse_and_reply_webhook(
     event = await ingress(rt, message("accepted", group=group))
     assert event["acl_sender_id"] == "ding1234"
     assert event["conversation"]["type"] == ("group" if group else "dm")
+    assert event["metadata"]["supports_private_reply"] is (not group)
     assert event["content_parts"] == [{"type": "text", "text": "hello"}]
     assert f"DingTalk received message: text_chars=5" in caplog.text
     assert f"hello" not in caplog.text
@@ -289,6 +292,39 @@ async def test_proactive_openapi_preserves_recipient(native, group):
         if group
         else request["userIds"] == ["staff-one"]
     )
+
+
+async def test_private_answer_requires_the_full_original_conversation(native):
+    event = await ingress(native, message("initial"))
+    meta = event["metadata"]
+    target = encode_reply_target(
+        user_id=meta["user_id"],
+        session_id=meta["session_id"],
+    )
+
+    async def open_reply(conversation):
+        return await native.peer.methods["channel.response.open"](
+            {
+                **native.identity,
+                "to_handle": target,
+                "meta": {
+                    "session_id": meta["session_id"],
+                    "conversation_id": conversation,
+                },
+            },
+            None,
+        )
+
+    with pytest.raises(RpcError) as error:
+        await open_reply("cid-other")
+    assert error.value.data["reason_code"] == "OUTBOUND_TARGET_UNKNOWN"
+    opened = await open_reply("cid-original")
+    assert (await send(native, opened["response_handle"]))[
+        "state"
+    ] == "acknowledged"
+    assert [row["url"] for kind, row in native.rows if kind == "webhook"] == [
+        WEBHOOK,
+    ]
 
 
 @pytest.mark.parametrize("native", ["card"], indirect=True)

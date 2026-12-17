@@ -88,7 +88,7 @@ vi.mock("../../../stores/messageQueueStore", async (importOriginal) => ({
   >()),
   useMessageQueueStore: (selector: (s: unknown) => unknown) =>
     selector({
-      handoffs: new Set(),
+      handoffs: new Map(),
       queues: { "sess-q": h.queueItems },
       runStates: { "sess-q": h.runState },
     }),

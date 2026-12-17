@@ -330,6 +330,22 @@ class AgentResponse(BaseModel):
     completed_at: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
 
+    @property
+    def final_answer(self) -> Message | None:
+        """Only the final live text segment can be delivered as an answer."""
+        if self.status != RunStatus.Completed or not self.output:
+            return None
+        message = self.output[-1]
+        if (
+            message.role == Role.ASSISTANT
+            and message.type == MessageType.MESSAGE
+            and message.status == RunStatus.Completed
+            and message._segment is not None
+            and not message._segment.superseded
+        ):
+            return message
+        return None
+
 
 __all__ = [
     "AgentRequest",

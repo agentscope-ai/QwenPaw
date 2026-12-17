@@ -50,7 +50,10 @@ from tests.channel_support.host import Host, rows, saved_texts
 from tests.channel_support.process import eventually
 
 
-async def test_failed_command_releases_its_slot_and_preserves_next_input():
+@pytest.mark.parametrize("error", [ConnectionError, asyncio.CancelledError])
+async def test_failed_command_releases_its_slot_and_preserves_next_input(
+    error,
+):
     from qwenpaw.app.channels.manager import _complete_queue_batch
     from qwenpaw.app.channels.unified_queue_manager import _AdmissionQueue
 
@@ -61,7 +64,7 @@ async def test_failed_command_releases_its_slot_and_preserves_next_input():
 
     async def receive(command):
         if command == "/stop":
-            raise ConnectionError("reply unavailable")
+            raise error("reply unavailable")
         received.append(command)
 
     channel = SimpleNamespace(
@@ -427,7 +430,7 @@ async def test_stream_delivery_error_keeps_runtime_exhausted_and_commits_usage(
             "chat-1",
             RunRequest(
                 _make_request(),
-                channel._stream_session_response,
+                channel.stream_one,
                 finished=mark_finished,
             ),
         )
@@ -512,9 +515,7 @@ async def test_channel_not_connected_does_not_cancel_runtime(
         fake_call,
         platform_state=lambda: state[f"platform_state"],
     )
-    items = [
-        item async for item in proxy._stream_session_response(_make_request())
-    ]
+    items = [item async for item in proxy.stream_one(_make_request())]
 
     assert items
     assert lifecycle == {f"exhausted": True, f"generator_exit": False}
@@ -595,9 +596,7 @@ async def test_isolated_proxy_unknown_errors_fence_later_sends(
         raise AssertionError(f"Unexpected RPC: {method}")
 
     _wire_proxy(proxy, monkeypatch, fake_call, diagnostics=diagnostics)
-    _ = [
-        item async for item in proxy._stream_session_response(_make_payload())
-    ]
+    _ = [item async for item in proxy.stream_one(_make_payload())]
 
     assert lifecycle == {f"exhausted": True, f"generator_exit": False}
     send_calls = [p for m, p in rpc_calls if m == f"channel.send"]
@@ -667,9 +666,7 @@ async def test_text_merge_unblocks_final_reply_after_determinate_failure(
         raise AssertionError(f"Unexpected RPC: {method}")
 
     _wire_proxy(proxy, monkeypatch, fake_call)
-    _ = [
-        item async for item in proxy._stream_session_response(_make_payload())
-    ]
+    _ = [item async for item in proxy.stream_one(_make_payload())]
 
     assert lifecycle == {f"exhausted": True, f"generator_exit": False}
     assert f"batch-one" in sent_texts
@@ -726,9 +723,7 @@ async def test_text_merge_keeps_lifecycle_and_unknown_errors_fenced(
         raise AssertionError(f"Unexpected RPC: {method}")
 
     _wire_proxy(proxy, monkeypatch, fake_call)
-    _ = [
-        item async for item in proxy._stream_session_response(_make_payload())
-    ]
+    _ = [item async for item in proxy.stream_one(_make_payload())]
 
     assert lifecycle == {f"exhausted": True, f"generator_exit": False}
     assert send_calls == 1
@@ -800,10 +795,7 @@ async def test_streaming_failures_do_not_cancel_runtime_or_double_send():
     channel.on_streaming_delta = fail_delta
     channel.on_streaming_end = fail_end
 
-    _ = [
-        item
-        async for item in channel._stream_session_response(_make_request())
-    ]
+    _ = [item async for item in channel.stream_one(_make_request())]
 
     assert lifecycle == {f"exhausted": True, f"generator_exit": False}
     assert delta_calls == 2
@@ -875,9 +867,7 @@ async def test_finish_and_completion_errors_isolated_while_proactive_raises(
         raise AssertionError(f"Unexpected RPC: {method}")
 
     usage = _wire_proxy(proxy, monkeypatch, fake_call, diagnostics=diagnostics)
-    _ = [
-        item async for item in proxy._stream_session_response(_make_payload())
-    ]
+    _ = [item async for item in proxy.stream_one(_make_payload())]
 
     assert lifecycle == {f"exhausted": True, f"generator_exit": False}
     usage.assert_awaited_once()
@@ -949,10 +939,7 @@ async def test_in_process_sdk_adapter_fences_unknown_errors(
             raise StaleContextError(f"stopped")
 
     adapter = _build_sdk_adapter(process, _Backend, guard_fn=guard)
-    _ = [
-        item
-        async for item in adapter._stream_session_response(_make_request())
-    ]
+    _ = [item async for item in adapter.stream_one(_make_request())]
 
     assert lifecycle == {f"exhausted": True, f"generator_exit": False}
     if mode == f"stale_guard":
@@ -996,7 +983,7 @@ async def test_real_runtime_error_and_cancellation_preserve_semantics():
 
     async def consume_failed():
         with pytest.raises(ValueError, match="runtime boom"):
-            async for _ in channel._stream_session_response(_make_request()):
+            async for _ in channel.stream_one(_make_request()):
                 pass
 
     async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
@@ -1022,7 +1009,7 @@ async def test_real_runtime_error_and_cancellation_preserve_semantics():
     cancel_channel = _StubChannel(hanging_process)
 
     async def consume():
-        async for _ in cancel_channel._stream_session_response(
+        async for _ in cancel_channel.stream_one(
             _make_request(),
         ):
             pass
@@ -1105,10 +1092,7 @@ async def test_text_merge_concurrent_waiter_retains_final_text(
 
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(release_once_waiting())
-        _ = [
-            item
-            async for item in proxy._stream_session_response(_make_payload())
-        ]
+        _ = [item async for item in proxy.stream_one(_make_payload())]
 
     assert sent_texts == [f"batch-1", f"final-body"]
     assert finish_outcomes == [f"failed"]
@@ -1170,9 +1154,7 @@ async def test_text_merge_flush_before_media_and_error_recovers(
         raise AssertionError(f"Unexpected RPC: {method}")
 
     _wire_proxy(proxy, monkeypatch, fake_call)
-    _ = [
-        item async for item in proxy._stream_session_response(_make_payload())
-    ]
+    _ = [item async for item in proxy.stream_one(_make_payload())]
 
     assert [parts[0][f"type"] for parts in sent_ops] == [
         f"text",
@@ -1229,10 +1211,7 @@ async def test_sdk_proactive_send_unaffected_by_auto_reply_fence():
     assert f"_reply_unknown" not in shared_meta
 
     await adapter.send(f"u1", f"proactive-2", shared_meta)
-    _ = [
-        item
-        async for item in adapter._stream_session_response(_make_request())
-    ]
+    _ = [item async for item in adapter.stream_one(_make_request())]
     assert sent_calls == [
         f"proactive-1",
         f"proactive-2",
@@ -1284,10 +1263,7 @@ async def test_sdk_stream_unknown_clears_contexts_and_produce_finally_safe():
         _UnknownStartBackend,
         streaming=True,
     )
-    _ = [
-        item
-        async for item in adapter._stream_session_response(_make_request())
-    ]
+    _ = [item async for item in adapter.stream_one(_make_request())]
     assert stream_calls == [(f"start", f"")]
     assert adapter._stream_contexts == {}
     assert run_events == [(f"start", f"running"), (f"end", f"failed")]
@@ -1318,7 +1294,7 @@ async def test_sdk_stream_unknown_clears_contexts_and_produce_finally_safe():
     with pytest.raises(ValueError, match=f"real runtime failure"):
         _ = [
             item
-            async for item in crash_adapter._stream_session_response(
+            async for item in crash_adapter.stream_one(
                 _make_request(),
             )
         ]
@@ -1369,10 +1345,7 @@ async def test_last_dispatch_gating_for_qq_placeholder_and_partial_success(
         raise AssertionError(f"Unexpected RPC: {method}")
 
     _wire_proxy(qq_proxy, monkeypatch, qq_call)
-    _ = [
-        item
-        async for item in qq_proxy._stream_session_response(_make_payload())
-    ]
+    _ = [item async for item in qq_proxy.stream_one(_make_payload())]
     qq_reply_sent.assert_not_awaited()
 
     # Case 2: text_merge_delay_ms=0 final flush fails -> no on_reply_sent.
@@ -1410,7 +1383,7 @@ async def test_last_dispatch_gating_for_qq_placeholder_and_partial_success(
     _wire_proxy(merge_fail_proxy, monkeypatch, merge_fail_call)
     _ = [
         item
-        async for item in merge_fail_proxy._stream_session_response(
+        async for item in merge_fail_proxy.stream_one(
             _make_payload(),
         )
     ]
@@ -1454,7 +1427,7 @@ async def test_last_dispatch_gating_for_qq_placeholder_and_partial_success(
     _wire_proxy(partial_proxy, monkeypatch, partial_call)
     _ = [
         item
-        async for item in partial_proxy._stream_session_response(
+        async for item in partial_proxy.stream_one(
             _make_payload(),
         )
     ]
@@ -1546,9 +1519,7 @@ async def test_deterministic_prepare_rejection_marks_failed_and_delivers(
         raise AssertionError(f"Unexpected RPC: {method}")
 
     _wire_proxy(proxy, monkeypatch, fake_call, diagnostics=diagnostics)
-    _ = [
-        item async for item in proxy._stream_session_response(_make_payload())
-    ]
+    _ = [item async for item in proxy.stream_one(_make_payload())]
 
     assert sent_texts == [f"final answer"]
     assert finish_outcomes == [f"failed"]

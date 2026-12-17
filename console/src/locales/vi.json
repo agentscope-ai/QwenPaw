@@ -1360,6 +1360,8 @@
     "description": "Tôi là trợ lý AI sẵn sàng hỗ trợ bạn.",
     "prompt1": "Hãy bắt đầu hành trình mới!",
     "prompt2": "Bạn có thể cho tôi biết những kỹ năng của mình không?",
+    "privateReplyFailed": "Không gửi được tới cuộc trò chuyện riêng.",
+    "privateReplyUnknown": "Chưa xác nhận gửi. Hãy kiểm tra cuộc trò chuyện riêng.",
     "inputPlaceholder": "\"↑↓\" điều hướng tin nhắn · \"/\" lệnh nhanh",
     "composer": {
       "attach": "Đính kèm tệp",

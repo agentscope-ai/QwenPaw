@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Literal
@@ -26,9 +28,14 @@ def authored_messages(messages: Sequence[Message]) -> list[dict]:
 
 def reply_scope(metadata):
     """Identify a native reply destination without using a per-message handle."""
+    # A thread owns many per-message handles. A handle outside a thread
+    # cannot address the thread, even when the platform reuses its ID.
+    thread = metadata.get("thread_id")
     return (
-        metadata.get("conversation_id") or "",
-        metadata.get("thread_id") or metadata.get("sdk_reply_to") or "",
+        metadata.get("conversation_id") or None,
+        metadata.get("is_group"),
+        thread or None,
+        None if thread else metadata.get("sdk_reply_to") or None,
     )
 
 
@@ -77,6 +84,25 @@ class InputRoute(BaseModel):
     requires_live_request: bool = False
 
     @property
+    def scope(self):
+        return reply_scope(self.fields)
+
+    def matches(self, destination: InputRoute) -> bool:
+        """A notice constrains only the address dimensions it specifies."""
+        return all(
+            expected is None or expected == actual
+            for expected, actual in zip(self.scope, destination.scope)
+        )
+
+    @property
+    def is_private(self) -> bool:
+        """An unknown type or shared session never grants a private scope."""
+        return (
+            self.fields.get("is_group") is False
+            and not self.shares_session_between_senders
+        )
+
+    @property
     def shares_session_between_senders(self) -> bool:
         return self.fields.get("_sdk_session_scope") == "group"
 
@@ -93,6 +119,7 @@ class InputRoute(BaseModel):
             "conversation_id",
             "conversation_type",
             "_sdk_session_scope",
+            "_sdk_private_reply",
             "_sdk_channel_instance",
             "message_id",
         }
@@ -183,7 +210,12 @@ class SessionInput(BaseModel):
         )
 
     @classmethod
-    def from_request(cls, chat_id: str, request: AgentRequest) -> SessionInput:
+    def from_request(
+        cls,
+        chat_id: str,
+        request: AgentRequest,
+        submission_digest: str | None = None,
+    ) -> SessionInput:
         """Snapshot the authored input after the transport admits its sender."""
         meta = getattr(request, "channel_meta", None) or {}
         event_ids = (
@@ -191,7 +223,7 @@ class SessionInput(BaseModel):
         )
         if not event_ids and meta.get("message_id"):
             event_ids = (meta["message_id"],)
-        return cls(
+        envelope = cls(
             session_id=chat_id,
             route=InputRoute.from_metadata(meta),
             source=InputSource(
@@ -208,6 +240,18 @@ class SessionInput(BaseModel):
             ),
             payload=UserInput(messages=tuple(request.input)),
         )
+        envelope._submission_digest = submission_digest
+        return envelope
+
+
+def _steer_content_digest(envelope):
+    messages = envelope.payload.messages
+    if len(messages) == 1:
+        wire = messages[0].model_dump(mode="json", include={"content"})
+        return hashlib.sha256(
+            json.dumps(wire, sort_keys=True).encode(),
+        ).digest()
+    return None
 
 
 class InputReceipt(BaseModel):
@@ -222,6 +266,8 @@ class InputReceipt(BaseModel):
         description="Run assigned at admission or by Send now.",
     )
     sequence: int | None = None
+    queue_number: int | None = None
+    opened_queue: bool = Field(default=False, exclude=True)
     guarantee: Literal["process_local", "durably_committed"] = "process_local"
     disposition: Literal[
         "started",
@@ -255,10 +301,34 @@ class InputReceipt(BaseModel):
 
     @classmethod
     def for_input(cls, envelope, reason=None):
-        return cls(
+        receipt = cls(
             session_id=envelope.session_id,
             input_id=envelope.input_id,
             disposition="rejected",
             status="failed",
             reason=reason,
         )
+        receipt._submission_digest = envelope._submission_digest
+        return receipt
+
+    def record_steer_content(self, envelope: SessionInput):
+        """Exact-turn offers only identify a single message's content."""
+        self._steer_content_digest = _steer_content_digest(envelope)
+
+    def accept_retry(self, envelope: SessionInput, approval_override) -> bool:
+        """Bind the first matching retry of an exact offer to its full submission."""
+        digest = envelope._submission_digest
+        if digest is None:
+            return True
+        if self._submission_digest is not None:
+            return self._submission_digest == digest
+        if (
+            self._steer_content_digest is None
+            or envelope.intent != "auto"
+            or envelope.expected_run_id is not None
+            or approval_override is not None
+            or self._steer_content_digest != _steer_content_digest(envelope)
+        ):
+            return False
+        self._submission_digest = digest
+        return True

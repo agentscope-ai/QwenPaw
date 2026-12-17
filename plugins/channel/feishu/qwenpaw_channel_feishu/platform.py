@@ -1875,7 +1875,7 @@ class LarkOapiPlatform:
         mentions = getattr(message, "mentions", None) or []
         mention_keys: list[str] = []
         content = str(getattr(message, "content", "") or "")
-        chat_type = str(getattr(message, "chat_type", "p2p") or "p2p")
+        chat_type = str(getattr(message, "chat_type", "") or "")
         message_type = str(getattr(message, "message_type", "text") or "text")
         direct_bot_mention = False
         broadcast_mention = False

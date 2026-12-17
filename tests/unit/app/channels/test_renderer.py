@@ -6,8 +6,7 @@ Covers:
 - parts_to_text merging (text + media fallback)
 - Streaming chunk splitting behavior (historical issue:
   multi-segment streaming merged → fixed via content_index split in
-  BaseChannel._on_stream_content_delta). The streaming logic lives in
-  BaseChannel, exercised here through ConsoleChannel which inherits it.
+  BaseChannel._on_stream_content_delta).
 """
 
 from __future__ import annotations
@@ -458,18 +457,16 @@ class TestPartsToText:
 # Streaming chunk splitting (historical: multi-segment streaming merged)
 # ---------------------------------------------------------------------------
 
-# We spawn ConsoleChannel with a tmp work dir; streaming logic is on
-# BaseChannel and inherited. Override async hooks to capture segment
-# boundaries.
-
 
 @pytest.fixture
-def streaming_channel(tmp_path):
-    from qwenpaw.app.channels.console.channel import ConsoleChannel
+def streaming_channel():
+    from qwenpaw.app.channels.base import BaseChannel
 
-    class SpyChannel(ConsoleChannel):
-        def __init__(self, *a, **kw):
-            super().__init__(*a, **kw)
+    class SpyChannel(BaseChannel):
+        channel = "test"
+
+        def __init__(self):
+            super().__init__(process=MagicMock())
             self.start_calls: list[tuple[str, str]] = []
             self.end_calls: list[tuple[str, str]] = []
             self.delta_calls: list[tuple[str, str]] = []
@@ -507,12 +504,7 @@ def streaming_channel(tmp_path):
         ):
             self.delta_calls.append((stream_type, accumulated_text))
 
-    ch = SpyChannel(
-        process=MagicMock(),
-        enabled=True,
-        bot_prefix="",
-        media_dir=str(tmp_path),
-    )
+    ch = SpyChannel()
     # Disable flush throttle so logic-path runs instantly in tests
     ch._STREAM_DELTA_MIN_INTERVAL_S = 999.0
     return ch
@@ -894,9 +886,7 @@ async def test_steered_reply_can_finish_generating_while_native_send_waits(
     request = AgentRequest(session_id="one", user_id="alice")
 
     async def read():
-        return [
-            frame async for frame in channel._stream_session_response(request)
-        ]
+        return [frame async for frame in channel.stream_one(request)]
 
     reader = asyncio.create_task(read())
     try:
@@ -971,7 +961,7 @@ async def test_native_reply_failure_preserves_completed_run(
     request = AgentRequest(session_id="one", user_id="alice")
     run = SessionRegistry().start_if_idle(
         "one",
-        RunRequest(request, channel._stream_session_response),
+        RunRequest(request, channel.stream_one),
     )
     await asyncio.wait_for(run.wait(), 3)
     assert run.outcome == "completed"
@@ -1037,7 +1027,7 @@ async def test_stop_during_delivery_keeps_completed_facts_and_attachment(
     registry = SessionRegistry()
     run = registry.start_if_idle(
         "one",
-        RunRequest(request, channel._stream_session_response),
+        RunRequest(request, channel.stream_one),
     )
     try:
         async with asyncio.timeout(3):

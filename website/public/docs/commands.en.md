@@ -936,9 +936,13 @@ Send `/daemon <subcommand>` or short names (e.g., `/status`) in chat, or run `qw
 
 ### /stop - Stop Task
 
-In native messaging channels, a new question interrupts your current task in the same conversation. Use `/steer focus on tech stocks` to add context, `/queue write a summary` for separate work, or `/interrupt what’s for dinner?` to switch tasks explicitly. `/stop` stops the current task. Queued work continues. The Console Stop button also pauses pending messages.
+In native messaging channels, messages sent while the agent is busy wait in order. You get one confirmation when your first message starts waiting. Use `/queue` to check later messages. Each conversation can hold up to 20 waiting messages. Large messages may fill the queue sooner. The bot tells you if it cannot accept a message. Pending work is held in memory and does not survive a restart. In Console, regular Send still tries to update the current answer.
 
-Immediately terminate the task currently executing in the session. Highest priority command that processes concurrently even when tasks are running.
+- Use `/queue` to list the waiting messages you control in this conversation. Use `/queue write a summary` for a separate task.
+- Use `/steer focus on tech stocks` to add instructions at the next input boundary of the current task.
+- Use `/sendnow #12` to bring waiting message #12 forward or `/sendnow what's for dinner?` to switch to a new question. When two selections target the same run, both inputs are kept and may share one answer. `/sendnow 2026` sends the text “2026”.
+- Use `/cancel #12` to remove one waiting message or `/cancel all` to clear your waiting messages. Current work continues.
+- Use `/stop` to stop the current task and let waiting work continue. `/stop all` also clears your waiting work. You can only stop tasks you control. The Console Stop button pauses pending messages.
 
 **Usage:**
 
