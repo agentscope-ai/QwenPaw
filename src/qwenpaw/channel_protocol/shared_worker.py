@@ -134,11 +134,7 @@ class ChannelRuntime:
         )
 
     def peer(self, transport):
-        from .errors import (
-            ProtocolValidationError,
-            RPC_LIFECYCLE_ERROR,
-            RpcError,
-        )
+        from .errors import RPC_LIFECYCLE_ERROR, RpcError
         from .outbound_budget import (
             OUTBOUND_METHODS,
             await_send,
@@ -182,7 +178,7 @@ class ChannelRuntime:
                     except ValueError as exc:
                         if (
                             method == f"channel.response.open"
-                            and not isinstance(exc, ProtocolValidationError)
+                            and type(exc) is ValueError
                             and exc.args == (f"OUTBOUND_TARGET_UNKNOWN",)
                         ):
                             raise RpcError(

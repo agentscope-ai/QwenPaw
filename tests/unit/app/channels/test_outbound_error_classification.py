@@ -513,11 +513,20 @@ async def test_channel_peer_whitelist_maps_bare_value_error(
         assert parts_exc.value.retryable is False
 
 
+class _DriverValueError(ValueError):
+    """A driver-specific error outside the bare ValueError fallback."""
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(f"effect_budget", [True, False])
 @pytest.mark.parametrize(
     (f"exc_factory", f"expected_code", f"expected_reason"),
     [
+        (
+            lambda: _DriverValueError(f"OUTBOUND_TARGET_UNKNOWN"),
+            JSONRPC_INTERNAL_ERROR,
+            f"INTERNAL_ERROR",
+        ),
         (
             lambda: ValueError(f"NOT_CONNECTED"),
             JSONRPC_INTERNAL_ERROR,
