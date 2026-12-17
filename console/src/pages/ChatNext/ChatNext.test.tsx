@@ -3806,7 +3806,7 @@ it("keeps plugin stop controls on the host execution path and retires their call
   }
 });
 
-it("offers recovery alongside readable history after the first resume fails", async () => {
+it.each([false, true])("reconnect, moved focus: %s", async (moved) => {
   const { factory, transport } = setup([
     {
       id: "prior",
@@ -3837,9 +3837,13 @@ it("offers recovery alongside readable history after the first resume fails", as
     expect(screen.getByText("Network unavailable")).not.toBeVisible();
     const input = view.container.querySelector("textarea")!;
     expect(input).toHaveValue("Keep my draft");
+    reconnect.focus();
     fireEvent.click(reconnect);
     await screen.findByText(i18n.t("chat.reconnectingExecution"));
     expect(reconnect).not.toBeInTheDocument();
+    const other = view.container;
+    other.tabIndex = -1;
+    if (moved) other.focus();
     await act(async () =>
       finish(
         new Response(
@@ -3855,6 +3859,9 @@ it("offers recovery alongside readable history after the first resume fails", as
     expect(screen.queryByText("Network unavailable")).toBeNull();
     expect(screen.queryByText(i18n.t("chat.executionUnconfirmed"))).toBeNull();
     expect(input).toHaveValue("Keep my draft");
+    await waitFor(() =>
+      expect(moved ? other : screen.getByRole("textbox")).toHaveFocus(),
+    );
     expect(transport.resume).toHaveBeenCalledTimes(2);
     expect(transport.send).not.toHaveBeenCalled();
     expect(transport.stop).not.toHaveBeenCalled();

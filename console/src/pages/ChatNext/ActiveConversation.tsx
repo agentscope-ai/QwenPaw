@@ -1065,7 +1065,18 @@ export default function ActiveConversation({
                 <Button
                   size="small"
                   htmlType="button"
-                  onClick={() => void activation.resume()}
+                  onClick={async () => {
+                    const composer = composerHandle.current;
+                    await activation.resume();
+                    requestAnimationFrame(() => {
+                      if (
+                        composerHandle.current === composer &&
+                        document.activeElement === document.body
+                      ) {
+                        composer?.focus();
+                      }
+                    });
+                  }}
                 >
                   {t("chat.reconnect")}
                 </Button>
