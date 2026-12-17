@@ -26,7 +26,9 @@ import base64
 import binascii
 import json
 import logging
+import os
 import time
+from pathlib import Path
 from typing import Any, Callable, Iterable, TypeVar
 
 from filelock import FileLock
@@ -84,12 +86,83 @@ def _sort_key(item: dict[str, Any]) -> tuple[float, str]:
     )
 
 
-def _load_tasks() -> list[dict[str, Any]]:
+def _lock_path() -> Path:
+    return _TASKS_PATH.with_name(_TASKS_PATH.name + ".lock")
+
+
+def _move_corrupt_store_aside(reason: str) -> None:
+    """Rename the current store file so its contents stay recoverable."""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    quarantine = _TASKS_PATH.with_name(
+        f"{_TASKS_PATH.name}.corrupt-{stamp}",
+    )
+    counter = 1
+    while quarantine.exists():
+        quarantine = _TASKS_PATH.with_name(
+            f"{_TASKS_PATH.name}.corrupt-{stamp}-{counter}",
+        )
+        counter += 1
+    try:
+        os.replace(_TASKS_PATH, quarantine)
+    except FileNotFoundError:
+        return
+    except OSError:
+        logger.warning(
+            "Failed to quarantine corrupt background task store %s",
+            _TASKS_PATH,
+            exc_info=True,
+        )
+        return
+    logger.warning(
+        "Quarantined corrupt background task store %s as %s: %s",
+        _TASKS_PATH,
+        quarantine,
+        reason,
+    )
+
+
+def _quarantine_corrupt_store(reason: str, *, locked: bool) -> None:
+    """Move a corrupt store aside instead of letting the next save wipe it.
+
+    Mutators already hold the cross-process lock. Readers take the lock
+    and re-check first, so a concurrent writer that already repaired the
+    file cannot have its replacement quarantined.
+    """
+    if locked:
+        _move_corrupt_store_aside(reason)
+        return
+    lock_path = _lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(lock_path), timeout=_FILE_LOCK_TIMEOUT):
+        try:
+            data = read_json(_TASKS_PATH)
+        except ValueError:
+            pass
+        except OSError:
+            return
+        else:
+            if isinstance(data, list):
+                return
+        _move_corrupt_store_aside(reason)
+
+
+def _load_tasks(*, locked: bool = False) -> list[dict[str, Any]]:
     if not _TASKS_PATH.exists():
         return []
     try:
         data = read_json(_TASKS_PATH)
-    except (ValueError, OSError) as exc:
+    except ValueError as exc:
+        logger.warning(
+            "Failed to load background tasks from %s: %s",
+            _TASKS_PATH,
+            exc,
+        )
+        _quarantine_corrupt_store(
+            f"invalid JSON: {exc}",
+            locked=locked,
+        )
+        return []
+    except OSError as exc:
         logger.warning(
             "Failed to load background tasks from %s: %s",
             _TASKS_PATH,
@@ -97,12 +170,25 @@ def _load_tasks() -> list[dict[str, Any]]:
         )
         return []
     if not isinstance(data, list):
+        logger.warning(
+            "Background task store %s is not a list",
+            _TASKS_PATH,
+        )
+        _quarantine_corrupt_store(
+            "top-level value is not a list",
+            locked=locked,
+        )
         return []
     return [item for item in data if isinstance(item, dict)]
 
 
 def _save_tasks(tasks: list[dict[str, Any]]) -> None:
-    write_json_atomic(_TASKS_PATH, tasks, sort_keys=True)
+    write_json_atomic(
+        _TASKS_PATH,
+        tasks,
+        sort_keys=True,
+        retry_windows_replace=True,
+    )
 
 
 def _trim(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -122,22 +208,36 @@ def _trim(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _update_locked(
     mutator: Callable[[list[dict[str, Any]]], _T],
+    after_save: Callable[[list[dict[str, Any]], _T], None] | None = None,
 ) -> _T:
-    """Run one read-modify-write cycle under the cross-process lock."""
+    """Run one read-modify-write cycle under the cross-process lock.
+
+    ``after_save`` runs while the lock is still held, with the post-trim
+    task list that was just persisted, for cleanup that must not race a
+    concurrent mutation.
+    """
     _TASKS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = _TASKS_PATH.with_name(_TASKS_PATH.name + ".lock")
-    with FileLock(str(lock_path), timeout=_FILE_LOCK_TIMEOUT):
-        tasks = _load_tasks()
+    with FileLock(str(_lock_path()), timeout=_FILE_LOCK_TIMEOUT):
+        tasks = _load_tasks(locked=True)
         result = mutator(tasks)
-        _save_tasks(_trim(tasks))
+        saved = _trim(tasks)
+        _save_tasks(saved)
+        if after_save is not None:
+            after_save(saved, result)
         return result
 
 
 async def _mutate(
     mutator: Callable[[list[dict[str, Any]]], _T],
+    *,
+    after_save: Callable[[list[dict[str, Any]], _T], None] | None = None,
 ) -> _T:
     async with _lock():
-        return await run_sync_io(_update_locked, mutator)
+        return await run_sync_io(
+            _update_locked,
+            mutator,
+            after_save,
+        )
 
 
 def _encode_cursor(item: dict[str, Any]) -> str:
@@ -595,17 +695,24 @@ async def purge_expired(ttl_seconds: int = _TERMINAL_TTL_SECONDS) -> int:
             tasks[:] = [item for item in tasks if id(item) not in dropped]
         return removed
 
-    removed = await _mutate(mutate)
-    if not removed:
-        return 0
-    for item in removed:
-        await _task_artifacts.delete_task_artifacts(
-            str(item.get("task_id") or ""),
+    def cleanup(
+        saved: list[dict[str, Any]],
+        removed: list[dict[str, Any]],
+    ) -> None:
+        # Runs under the same lock as the record removal, so a task
+        # created concurrently cannot have its artifact swept as an
+        # orphan between the save and the sweep.
+        if not removed:
+            return
+        for item in removed:
+            _task_artifacts.delete_task_artifacts_sync(
+                str(item.get("task_id") or ""),
+            )
+        _task_artifacts.cleanup_orphans_sync(
+            {str(item.get("task_id") or "") for item in saved},
         )
-    remaining = await run_sync_io(_load_tasks)
-    await _task_artifacts.cleanup_orphans(
-        {str(item.get("task_id")) for item in remaining},
-    )
+
+    removed = await _mutate(mutate, after_save=cleanup)
     return len(removed)
 
 

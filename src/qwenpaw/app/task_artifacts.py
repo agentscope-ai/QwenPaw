@@ -113,26 +113,32 @@ async def read_artifact(task_id: str, name: str) -> bytes:
     return await run_sync_io(path.read_bytes)
 
 
-async def delete_task_artifacts(task_id: str) -> None:
-    """Remove one task's artifact directory; missing is not an error."""
+def delete_task_artifacts_sync(task_id: str) -> None:
+    """Synchronous variant for callers that already hold a store lock."""
     try:
         base = artifact_dir(task_id)
     except ValueError:
         return
-    await run_sync_io(shutil.rmtree, base, ignore_errors=True)
+    shutil.rmtree(base, ignore_errors=True)
+
+
+async def delete_task_artifacts(task_id: str) -> None:
+    """Remove one task's artifact directory; missing is not an error."""
+    await run_sync_io(delete_task_artifacts_sync, task_id)
+
+
+def cleanup_orphans_sync(known_task_ids: set[str]) -> int:
+    """Synchronous variant for callers that already hold a store lock."""
+    if not _ARTIFACTS_DIR.is_dir():
+        return 0
+    removed = 0
+    for entry in _ARTIFACTS_DIR.iterdir():
+        if entry.is_dir() and entry.name not in known_task_ids:
+            shutil.rmtree(entry, ignore_errors=True)
+            removed += 1
+    return removed
 
 
 async def cleanup_orphans(known_task_ids: set[str]) -> int:
     """Drop artifact directories whose task record no longer exists."""
-
-    def sweep() -> int:
-        if not _ARTIFACTS_DIR.is_dir():
-            return 0
-        removed = 0
-        for entry in _ARTIFACTS_DIR.iterdir():
-            if entry.is_dir() and entry.name not in known_task_ids:
-                shutil.rmtree(entry, ignore_errors=True)
-                removed += 1
-        return removed
-
-    return await run_sync_io(sweep)
+    return await run_sync_io(cleanup_orphans_sync, known_task_ids)

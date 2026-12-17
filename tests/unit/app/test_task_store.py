@@ -14,6 +14,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -516,3 +517,106 @@ def test_summarize_result_extracts_text_and_error(store_path: Path):
         limit=10,
     )
     assert long_summary == "xxxxxxx..."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "corrupt_content",
+    ["{not json", '{"tasks": []}'],
+)
+async def test_corrupt_store_is_quarantined_before_rewrite(
+    store_path: Path,
+    corrupt_content: str,
+):
+    store_path.write_text(corrupt_content, encoding="utf-8")
+
+    created, is_new = await task_store.create_task(_record("task-a"))
+
+    assert is_new is True
+    assert created["task_id"] == "task-a"
+    quarantined = sorted(
+        store_path.parent.glob(f"{store_path.name}.corrupt-*"),
+    )
+    assert len(quarantined) == 1
+    assert quarantined[0].read_text(encoding="utf-8") == corrupt_content
+    stored = json.loads(store_path.read_text(encoding="utf-8"))
+    assert [item["task_id"] for item in stored] == ["task-a"]
+
+
+@pytest.mark.asyncio
+async def test_read_quarantines_corrupt_store_without_losing_it(
+    store_path: Path,
+):
+    store_path.write_text("{broken", encoding="utf-8")
+
+    assert await task_store.get_task("task-a") is None
+    assert not store_path.exists()
+    quarantined = list(
+        store_path.parent.glob(f"{store_path.name}.corrupt-*"),
+    )
+    assert len(quarantined) == 1
+    assert quarantined[0].read_text(encoding="utf-8") == "{broken"
+
+
+@pytest.mark.asyncio
+async def test_save_requests_windows_replace_retry(
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    calls: list[dict[str, Any]] = []
+    real_write = task_store.write_json_atomic
+
+    def spy(path, data, **kwargs):
+        calls.append(kwargs)
+        real_write(path, data, **kwargs)
+
+    monkeypatch.setattr(task_store, "write_json_atomic", spy)
+
+    await task_store.create_task(_record("task-a"))
+
+    assert calls
+    assert all(kwargs.get("retry_windows_replace") is True for kwargs in calls)
+
+
+@pytest.mark.asyncio
+async def test_purge_cleans_artifacts_while_holding_store_lock(
+    store_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    old = _record("task-old", state=task_store.STATE_COMPLETED)
+    old["finished_at"] = time.time() - 10 * 24 * 3600
+    await task_store.create_task(old)
+    artifacts_dir = task_artifacts._ARTIFACTS_DIR
+    (artifacts_dir / "task-old").mkdir(parents=True)
+    (artifacts_dir / "task-ghost").mkdir(parents=True)
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_delete = task_artifacts.delete_task_artifacts_sync
+
+    def slow_delete(task_id: str) -> None:
+        entered.set()
+        release.wait(timeout=5.0)
+        real_delete(task_id)
+
+    monkeypatch.setattr(
+        task_artifacts,
+        "delete_task_artifacts_sync",
+        slow_delete,
+    )
+
+    purge = asyncio.create_task(task_store.purge_expired())
+    assert await asyncio.to_thread(entered.wait, 2.0)
+    create = asyncio.create_task(
+        task_store.create_task(_record("task-new")),
+    )
+    await asyncio.sleep(0.1)
+    assert not create.done()
+    release.set()
+
+    assert await purge == 1
+    created, is_new = await create
+    assert is_new is True
+    assert created["task_id"] == "task-new"
+    assert not (artifacts_dir / "task-old").exists()
+    assert not (artifacts_dir / "task-ghost").exists()
