@@ -156,21 +156,20 @@ class SessionRegistry:
             lock = self._writers[key] = asyncio.Lock()
         return lock
 
-    async def stream_direct(
+    async def resolve_direct_target(
         self,
         workspace,
-        request,
-        execute,
-        wait_ready,
-        cancel_tools=None,
+        session_id,
+        user_id,
+        channel,
+        wait_ready=None,
     ):
-        """Register a direct caller with its existing chat and preserve typed output."""
-        channel = getattr(request, "channel", "") or ""
-        session_id, user_id = request.session_id, request.user_id
+        """Wait for an idle address, preserving any chat found before a wait."""
         chat_id = None
         direct_key = "direct:" + json.dumps([channel, user_id, session_id])
         while True:
-            await wait_ready()
+            if wait_ready is not None:
+                await wait_ready()
             if workspace.chat_manager:
                 resolved = await workspace.chat_manager.get_chat_id_by_session(
                     session_id,
@@ -183,9 +182,27 @@ class SessionRegistry:
             key = chat_id or direct_key
             prior = self.active_run(key)
             if prior is None:
-                break
+                return key, chat_id
             self.check_wait_target(key)
             await asyncio.wait([prior.task])
+
+    async def stream_direct(
+        self,
+        workspace,
+        request,
+        execute,
+        wait_ready,
+        cancel_tools=None,
+    ):
+        """Register a direct caller with its existing chat and preserve typed output."""
+        channel = getattr(request, "channel", "") or ""
+        key, chat_id = await self.resolve_direct_target(
+            workspace,
+            request.session_id,
+            request.user_id,
+            channel,
+            wait_ready,
+        )
         steerable = (
             chat_id is not None
             and channel == "console"
@@ -1220,30 +1237,43 @@ class SessionRegistry:
             work.receipt.status = "cancelled"
             session.pending.appendleft(work)
 
-    async def stop_owned_runs(self, owner, reason: CancelReason) -> None:
-        """Cancel and join the workspace's runs and independent session writers."""
-        runs = [
-            session.active
-            for session in self._active_sessions()
-            if session.active.request.owner is owner
-        ]
-        tasks = set((await self.snapshot_active_tasks(owner=owner)).values())
+    async def begin_owned_stop(
+        self,
+        owner,
+        reason: CancelReason,
+        channel_id=None,
+    ):
+        """Stop retiring work and return barriers for bounded channel drain.
+
+        A channel swap preserves runs that can route through its replacement.
+        Workspace shutdown also stops those runs.
+        """
+        snapshot = await self.snapshot_active_tasks(
+            owner=owner,
+            channel_id=channel_id,
+            channel_handoff=channel_id is not None,
+        )
+        tasks = set(snapshot.values())
         if asyncio.current_task() in tasks:
             raise RuntimeError("A workspace request cannot await its own stop")
-        writers = tasks.difference(run.task for run in runs)
+        barriers = set()
         for session in self._active_sessions():
-            if session.active.request.owner is owner:
-                self._cancel_reserved_input(session, session.active)
-                session.active.stop(reason)
-        for task in writers:
+            run = session.active
+            if run.task in tasks:
+                tasks.remove(run.task)
+                self._cancel_reserved_input(session, run)
+                run.stop(reason)
+                barriers.add(session.idle)
+        for task in tasks:
             if not task.done() and not task.cancelling():
                 task.cancel(reason.value)
+        return barriers | tasks
+
+    async def stop_owned_runs(self, owner, reason: CancelReason) -> None:
+        """Cancel and join the workspace's runs and independent session writers."""
+        barriers = await self.begin_owned_stop(owner, reason)
         await run_async_to_completion(
-            asyncio.gather(
-                *(run.wait() for run in runs),
-                *writers,
-                return_exceptions=True,
-            ),
+            asyncio.gather(*barriers, return_exceptions=True),
         )
         self.discard_owned_notices(owner)
 

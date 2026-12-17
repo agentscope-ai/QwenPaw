@@ -16,6 +16,7 @@ from qwenpaw.app.sessions.events import REPLAY_END_SSE
 from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.exceptions import ReplyDeliveryError
 from qwenpaw.schemas import Event, RunStatus
+from qwenpaw.tool_calls import CancelReason
 
 
 async def _drain(queue: asyncio.Queue, n: int) -> list:
@@ -576,6 +577,7 @@ async def test_channel_handoff_excludes_only_transferable_runs_from_drain():
     registry = SessionRegistry()
     owner, other_owner = object(), object()
     release = asyncio.Event()
+    cancel_tools = AsyncMock()
 
     async def stream(_):
         await release.wait()
@@ -596,6 +598,7 @@ async def test_channel_handoff_excludes_only_transferable_runs_from_drain():
                     owner=run_owner,
                     channel_id=channel,
                     handoff_safe=transferable,
+                    cancel_tools=cancel_tools,
                 ),
             )
         assert set(
@@ -611,10 +614,24 @@ async def test_channel_handoff_excludes_only_transferable_runs_from_drain():
                 channel_handoff=True,
             ),
         ) == {"inbound"}
-        assert await registry.get_status("cron") == "running"
+        inbound = registry.active_run("inbound")
+        barriers = await registry.begin_owned_stop(
+            owner,
+            CancelReason.SHUTDOWN,
+            channel_id="wechat",
+        )
+        assert await registry.wait_tasks_done(barriers, timeout=1)
+        cancel_tools.assert_awaited_once_with(
+            reason=CancelReason.SHUTDOWN,
+            run_id=inbound.run_id,
+        )
+        assert set(await registry.list_active_tasks()) == {
+            "cron",
+            "other-owner",
+            "other-channel",
+        }
         assert await registry.request_stop("cron")
         assert await registry.get_status("cron") == "idle"
-        assert await registry.get_status("inbound") == "running"
     finally:
         release.set()
         await registry.wait_all_done(1)
