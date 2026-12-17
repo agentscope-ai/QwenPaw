@@ -2,13 +2,14 @@
 
 [交接入口](README.md) · [完整计划及台账](2026-12-10-unified-conversation-implementation-plan.md) · [功能矩阵](2026-12-10-main-chat-feature-parity.md) · [设计与限制](2026-12-10-unified-conversation-architecture-design.md)
 
-以下按恢复后的建议执行顺序排列。开发、设备测试和真实业务操作均未因文档交接而获得新授权。每次完成一项，记录工作树版本、前置条件、真实或合成数据、命令、结果、失败与未验项，更新矩阵并在台账续记。不要重复实现已有证据充分的能力。
+负责人已于 2026-12-16 明确恢复开发。以下按恢复后的建议执行顺序排列。每次完成一项，记录工作树版本、前置条件、真实或合成数据、命令、结果、失败与未验项，更新矩阵并在台账续记。不要重复实现已有证据充分的能力。
 
 ## 1. 从 §623 继续
 
-- [ ] 对照 [DefaultBlock](../../src/components/Chat/ToolCards/shared/DefaultBlock.tsx) 和 [MediaPreview](../../src/components/Chat/ToolCards/shared/MediaPreview.tsx) 及同目录测试。复制反馈的 effect 清理仍有一条 `react-hooks/exhaustive-deps` 警告，位置在 `copyRequest.current`。确认过期回调失效和计时器释放后消除警告，不靠禁用规则。
-- [ ] 测连续复制乱序、复制未返回即折叠、流式替换内容、媒体 404 迟到、同 URL 不同媒体类型和失败重试。验证新内容不误报已复制，离开后无遗留请求，仍能用键盘预览并返回焦点。
-- [ ] 运行下列检查，在真实页面展开和收起工具详情。记录变更前后同场景截图。当前 §623 未经过扩大回归或完整类型复验。
+- [x] 对照 [DefaultBlock](../../src/components/Chat/ToolCards/shared/DefaultBlock.tsx) 和 [MediaPreview](../../src/components/Chat/ToolCards/shared/MediaPreview.tsx) 及同目录测试。复制请求改用作用域失效，定向 ESLint 已无 `copyRequest.current` 清理警告。
+- [x] 测连续复制乱序、待处理复制时卸载、流式替换内容、媒体 404 迟到、同 URL 不同媒体类型和同 URL 失败重试。模拟用例验证新内容不误报已复制、卸载后没有复制反馈计时器，键盘预览已有覆盖。
+- [ ] 在真实工具文件预览中验证关闭后焦点返回触发控件，并记录变更前后同场景截图。当前浏览器只找到可展开的文本工具输出。
+- [x] 已运行定向测试、ESLint、Prettier、应用类型检查和扩大联合回归。实际页面已展开并收起工具详情，但未保存前后截图证据。
 
 以下命令从仓库根目录进入 console，要求已有匹配 lockfile 的依赖。使用现有本地前端和后端，交接环境为 5176 / 8004，其他工作区以其配置为准。命令仅供恢复后使用。
 
@@ -31,6 +32,8 @@ node ./node_modules/vitest/vitest.mjs run --maxWorkers=1 src/components/Chat/Too
 | §622 | 并发运行十项失败、两个 worker 启动超时。单 worker 复跑 40 文件 716 项通过，原因未完全确定。该轮静态检查通过 |
 | §623 | 改动前四项新测试失败，改后两文件 21 项通过。包含 100 次文件探测替换和 100 次大输出复制卸载。未覆盖真实文件服务与长期堆保留 |
 
+恢复后的代码与验证记录见实施计划 §624。真实文件服务、焦点返回和现场截图仍待补验。
+
 ## 2. 页面完整性和视觉优先
 
 [功能矩阵](2026-12-10-main-chat-feature-parity.md) 中 FC01–FC30 有 16 项标记通过、14 项待验证。此处按原表汇总，不是当前工作树的重新签收。FC31 单列。恢复后优先在以下待验组补齐证据。
@@ -44,6 +47,10 @@ node ./node_modules/vitest/vitest.mjs run --maxWorkers=1 src/components/Chat/Too
 | FC22 | 真实插件组合。Computer Use 有产物证据，OpenUI 曾以源码接入，§602 时缺少 dist/index.js。核对实际安装产物，禁止绕过构建限制 |
 
 - [ ] 以桌面和窄屏、浅色和暗色对照空态、长对话、流式、停止与重试、折叠、上翻、输入增高、长名称、插件替换与隐藏。核对溢出、遮挡、跳动、焦点、抢滚动、时间与操作同步显隐。标注浏览器、尺寸和数据来源。
+- 2026-12-16 初步只读观察已打开的本机 Chrome / `localhost:5173` 浅色页面，见实施计划 §625。DevTools iPhone 16 Pro Max 模拟为 440×956，属于模拟视口。未保存截图文件；暗色及列出的交互状态均未完成验收。Console 有 runtime-status 503 和 ChatActionGroup 错误栈，原因待查。
+- 继续验收时 Chrome 焦点在多个窗口间变化，旧 AX 索引误开了一个 QQ 邀请新标签，已立即关闭，未登录、加入或提交信息。详见 §626。焦点稳定前暂停会话切换操作。
+- 2026-12-17 已在明确的 QwenPaw 回归会话检查长 Markdown、展开工具步骤、返回最新消息，以及历史附件预览关闭/键盘 Escape 的焦点返回，见 §627。它不是 §623 所需的工具输出文件卡。截图未落盘，暗色和其他交互矩阵仍待验。
+- 同一会话在 440×956 模拟视口中长内容可换行，未见页面级横向滚动条；DevTools 的 dark media 模拟没有让应用切换暗色。Console 记录 chat resolve 404 和 ApprovalLevelToggle 错误栈。已回到原“查询红手印公司信息”会话，详见 §628。
 - [ ] 复核子智能体和收件箱只读轨迹。§602 本地样本为空，勿通过会标记已读的入口证明只读。验证无发送、停止、配置写入和已读变更。B07 的服务端读取维护副作用另记。
 - [ ] 实测两版双向空闲切换、执行中拒绝、未知状态核对、请求在途时拒绝、刷新记忆、同 sessionId 不同 chatId 隔离、断线恢复。侧栏回调残留仅有静态风险证据，见 §620，暂不重写或改原版初始化器。
 

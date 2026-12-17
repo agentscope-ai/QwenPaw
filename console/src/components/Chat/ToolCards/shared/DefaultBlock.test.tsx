@@ -63,6 +63,51 @@ describe("DefaultBlock copy", () => {
     expect(screen.getByRole("button")).toHaveAccessibleName("common.copy");
   });
 
+  it("keeps the latest copy state when requests resolve out of order", async () => {
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    copyTextMock
+      .mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finishFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finishSecond = resolve;
+        }),
+      );
+    render(<DefaultBlock title="Output" content="same output" />);
+    const button = screen.getByRole("button");
+
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await act(async () => finishSecond());
+    expect(button).toHaveAccessibleName("common.copied");
+    await act(async () => finishFirst());
+    expect(button).toHaveAccessibleName("common.copied");
+  });
+
+  it("ignores a copy request that resolves after unmount", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let finish!: () => void;
+    copyTextMock.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    try {
+      const baseline = vi.getTimerCount();
+      const view = render(<DefaultBlock title="Output" content="pending" />);
+      fireEvent.click(screen.getByRole("button"));
+      view.unmount();
+      await act(async () => finish());
+      expect(vi.getTimerCount()).toBe(baseline);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases copy feedback on streaming updates and repeated large output unmounts", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

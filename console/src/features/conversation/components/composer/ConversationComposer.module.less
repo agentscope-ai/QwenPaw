@@ -422,6 +422,21 @@
       background: var(--app-selected-bg);
     }
   }
+  .controls > label,
+  .controls > button.toolsToggle,
+  .footer button.send,
+  .footer > div:not([data-composer-control]) > button {
+    --action-size: max(var(--app-control-md), var(--app-hit-target));
+    width: var(--action-size);
+    height: var(--action-size);
+    flex: none;
+    align-self: center;
+    padding: 0;
+    svg {
+      display: block;
+      flex: none;
+    }
+  }
   .loopIcon {
     margin-inline-start: var(--app-space-2);
   }

@@ -41,10 +41,14 @@ vi.mock("@agentscope-ai/design", () => ({
   ),
 }));
 
+const { translate } = vi.hoisted(() => ({
+  translate: (key: string, opts?: { defaultValue?: string }) =>
+    opts && "defaultValue" in opts ? opts.defaultValue ?? "" : key,
+}));
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: { defaultValue?: string }) =>
-      opts && "defaultValue" in opts ? opts.defaultValue ?? "" : key,
+    t: translate,
   }),
 }));
 
@@ -88,6 +92,31 @@ describe("MediaPreview error state", () => {
     });
     expect(screen.getByTestId("video")).toBeVisible();
     expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+  });
+
+  it("isolates previews that reuse a URL with a different media type", async () => {
+    let finish!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const view = render(
+      <MediaPreview media={{ type: "video", url: "/same", name: "clip" }} />,
+    );
+    fireEvent.error(screen.getByTestId("video"));
+    const previousSignal = fetchMock.mock.calls[0][1].signal;
+
+    view.rerender(
+      <MediaPreview media={{ type: "audio", url: "/same", name: "clip" }} />,
+    );
+    await act(async () => finish(new Response("{}", { status: 404 })));
+
+    expect(screen.getByTestId("audio")).toBeVisible();
+    expect(
+      screen.queryByText("preview.error.NOT_FOUND"),
+    ).not.toBeInTheDocument();
+    expect(previousSignal.aborted).toBe(true);
   });
 
   it("releases pending file probes on each replacement and unmount", () => {
@@ -285,6 +314,68 @@ describe("MediaPreview error state", () => {
       await screen.findByRole("button", { expanded: false, name: /file1.txt/ }),
     ).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByText("preview.error.NOT_FOUND")).not.toBeVisible();
+  });
+
+  it("retries a failed file preview using the same URL", async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({ detail: "NOT_FOUND" }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: null,
+      });
+    render(
+      <MediaPreview
+        media={{
+          url: "/api/files/preview/file1.txt",
+          name: "file1.txt",
+          type: "file",
+        }}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        expanded: false,
+        name: /file1.txt/,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText("preview.error.NOT_FOUND"),
+      ).not.toBeInTheDocument();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "file1.txt" })).toBeVisible();
+  });
+
+  it("retries a failed video player using the same URL", async () => {
+    mockFetchByUrl({ "/clip.mp4": 404 });
+    render(
+      <MediaPreview
+        media={{ url: "/clip.mp4", name: "clip.mp4", type: "video" }}
+      />,
+    );
+
+    fireEvent.error(screen.getByTestId("video"));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        expanded: false,
+        name: /clip\.mp4/,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+
+    expect(screen.getByTestId("video")).toBeVisible();
+    expect(
+      screen.queryByText("preview.error.NOT_FOUND"),
+    ).not.toBeInTheDocument();
   });
 
   it("opens a file card in Preview without downloading it", async () => {

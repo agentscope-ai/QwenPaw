@@ -1,8 +1,8 @@
 # QwenPaw 统一对话前端交接
 
-**2026-12-16 · 开发已暂停 · T08 未通过 · 首次访问仍走原版。**
+**2026-12-16 · 已恢复开发 · T08 未通过 · 首次访问仍走原版。**
 
-接手后先读 [§623 暂停检查点](2026-12-10-unified-conversation-implementation-plan.md#L6813) 和 [恢复执行清单](NEXT.md)。恢复开发需等负责人明确指令。恢复后先收尾工具详情，再验新版主聊天的完整性与视觉。首屏性能 FC31 单独暂停，侧栏独立重写暂缓。
+恢复工作从 [§624 继续记录](2026-12-10-unified-conversation-implementation-plan.md#L6819)，并参照 [§623 暂停检查点](2026-12-10-unified-conversation-implementation-plan.md#L6813) 与 [恢复执行清单](NEXT.md)。§623 的实现和定向回归已有进展，现场焦点返回与前后截图证据仍待补。之后继续验新版主聊天的完整性与视觉。首屏性能 FC31 单独暂停，侧栏独立重写暂缓。
 
 ## 工作区与文档
 
@@ -37,7 +37,7 @@
 | T02 展示与只读 | [ExecutionViewer](../../src/features/conversation/components/ExecutionViewer.tsx)、[ReadOnlyConversationViewer](../../src/features/conversation/components/ReadOnlyConversationViewer.tsx)、[InboxExecutionViewer](../../src/features/conversation/components/InboxExecutionViewer.tsx) | 子智能体已有样例，真实收件箱轨迹仍缺数据 |
 | T03 提交与恢复 | [activation](../../src/features/conversation/runtime/activation.ts)、[execution](../../src/features/conversation/runtime/execution.ts)、[transport](../../src/features/conversation/transport) | 准入复核、断线恢复、停止归属。Steer 修复见 §616–617 |
 | T04 输入 | [Composer](../../src/features/conversation/components/composer/ConversationComposer.tsx) | 保留 /、@、引用胶囊、输入召回、附件、语音、模型及模式选择。真实设备和配置待验 |
-| T05 主聊天 | [ChatNext](../../src/pages/ChatNext)、[ActiveConversation](../../src/pages/ChatNext/ActiveConversation.tsx) | 对照主路径和实际页面，工具详情停在 §623 |
+| T05 主聊天 | [ChatNext](../../src/pages/ChatNext)、[ActiveConversation](../../src/pages/ChatNext/ActiveConversation.tsx) | 对照主路径和实际页面，工具详情续记见 §624；整页验收未完成 |
 | T06 版本宿主 | [conversation-host](../../src/features/conversation-host) | 仅管理偏好、门禁和挂载。保留原版 [Chat](../../src/pages/Chat) 和 SDK |
 | T07 插件与主题 | [hostSdk](../../src/plugins/hostSdk)、[插件注册](../../src/plugins/registry)、[共享工具卡](../../src/components/Chat/ToolCards) | 展示替换已有测试，真实插件组合和 SDK 完全独立仍待证实 |
 | T08 综合验收 | [执行清单](NEXT.md)、台账 §602、§615–623 | 保持开放，不能按测试总数认定交付 |

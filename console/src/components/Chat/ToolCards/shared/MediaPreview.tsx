@@ -10,7 +10,7 @@ import { LegacyToolRenderers } from "./ToolDetailContext";
 import { Audio, Video } from "@agentscope-ai/design";
 import { Image, ConfigProvider, Tooltip } from "antd";
 import type { Locale } from "antd/es/locale";
-import { ChevronRight, FileText, FileX2 } from "lucide-react";
+import { ChevronRight, FileText, FileX2, RotateCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { MediaInfo } from "./utils";
 import { filePathFromPreviewUrl } from "../../../../features/files-workspace/internalFileLinks";
@@ -72,7 +72,14 @@ const PreviewSource: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
   );
 
   const [mediaFailed, setMediaFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const handleMediaError = useCallback(() => setMediaFailed(true), []);
+  const handleRetry = useCallback(() => {
+    setError(null);
+    setErrorExpanded(false);
+    setMediaFailed(false);
+    setRetryCount((count) => count + 1);
+  }, []);
 
   // Files have no native error event. Other media only need diagnostics
   // after the player reports an error, even when the URL returns HTTP 200.
@@ -86,7 +93,7 @@ const PreviewSource: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
       }
     });
     return () => controller.abort();
-  }, [media.type, media.url, mediaFailed, resolveError]);
+  }, [media.type, media.url, mediaFailed, resolveError, retryCount]);
 
   if (error) {
     return (
@@ -140,6 +147,14 @@ const PreviewSource: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
               <div className={styles.mediaErrorFullName}>{media.name}</div>
             )}
             <div>{error}</div>
+            <button
+              type="button"
+              className={styles.mediaErrorRetry}
+              onClick={handleRetry}
+            >
+              <RotateCw size={14} aria-hidden="true" />
+              <span>{t("common.retry")}</span>
+            </button>
           </div>
         </div>
       </div>

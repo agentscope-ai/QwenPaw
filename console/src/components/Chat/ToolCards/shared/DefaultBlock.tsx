@@ -155,19 +155,23 @@ const DefaultBlock: React.FC<DefaultBlockProps> = ({
   );
 
   const copyRequest = useRef(0);
+  const copyScope = useRef({ active: true });
   useLayoutEffect(() => {
+    const scope = { active: true };
+    copyScope.current = scope;
     setCopied(false);
     return () => {
-      copyRequest.current++;
+      scope.active = false;
       if (timerRef.current !== null) clearTimeout(timerRef.current);
     };
   }, [content]);
 
   const handleCopy = useCallback(() => {
+    const scope = copyScope.current;
     const request = ++copyRequest.current;
     void copyText(content)
       .then(() => {
-        if (request !== copyRequest.current) return;
+        if (!scope.active || request !== copyRequest.current) return;
         if (timerRef.current !== null) clearTimeout(timerRef.current);
         setCopied(true);
         timerRef.current = setTimeout(() => setCopied(false), 2000);

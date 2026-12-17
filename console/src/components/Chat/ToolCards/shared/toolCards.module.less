@@ -272,6 +272,29 @@ div.toolCallCompactSummary {
   color: var(--app-text);
 }
 
+.mediaErrorRetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: var(--app-surface-raised);
+  color: var(--app-text);
+  font: inherit;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--app-state-hover-bg);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mediaErrorTrigger,
   .mediaErrorChevron {
