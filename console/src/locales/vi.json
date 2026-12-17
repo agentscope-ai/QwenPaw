@@ -3426,10 +3426,12 @@
     "localRuntimeAcceleratorMetal": "Metal · {{device}}",
     "localRuntimeAcceleratorCuda": "CUDA · {{device}}",
     "localRuntimeAcceleratorCpu": "Chỉ CPU",
+    "localRuntimeAcceleratorPending": "Đang phát hiện bộ tăng tốc…",
     "localRuntimeAcceleratorGpu": "GPU",
     "localRuntimeAcceleratorCpuHint": "Không phát hiện GPU nên quá trình suy luận chạy trên CPU.",
+    "localRuntimeAcceleratorPendingHint": "QwenPaw đang kiểm tra môi trường chạy; quá trình suy luận vẫn có thể bắt đầu bình thường.",
     "localGpuAccelerationLabel": "Tăng tốc GPU",
-    "localGpuAccelerationHint": "Tắt để buộc llama.cpp chỉ chạy trên CPU. Có hiệu lực từ lần khởi động máy chủ cục bộ tiếp theo.",
+    "localGpuAccelerationHint": "Tắt để buộc llama.cpp chỉ chạy trên CPU, bao gồm cả bộ chiếu đa phương thức. Có hiệu lực từ lần khởi động máy chủ cục bộ tiếp theo.",
     "localRuntimeComputeHint": "Tự động dùng tăng tốc GPU khi có sẵn.",
     "localModelsLockedHint": "Hãy cài đặt công cụ suy luận đã chọn trước",
     "localAlternativeRuntimeHint": "Hãy thử công cụ cục bộ khác, Ollama hoặc LM Studio",
@@ -3438,7 +3440,7 @@
     "localRuntimeUpdateConfirmContentWithServer": "Cập nhật sẽ thay thế môi trường {{engine}} đã cài đặt và dừng mô hình đang chạy ({{model}}). Phiên bản mới nhất sẽ được tải xuống và cài đặt.",
     "localServerPortHint": "Để trống để công cụ tự chọn cổng trống khi khởi động. Cấu hình có hiệu lực từ lần khởi động máy chủ cục bộ tiếp theo.",
     "localAutoUpdateLabel": "Tự động cập nhật môi trường chạy",
-    "localAutoUpdateHint": "Khi bật, QwenPaw sẽ kiểm tra định kỳ và cài đặt môi trường llama.cpp hoặc MLX mới hơn khi không có máy chủ cục bộ nào đang chạy. Máy chủ đang chạy sẽ được cập nhật ở lần kiểm tra rảnh tiếp theo."
+    "localAutoUpdateHint": "Tắt theo mặc định. Khi bật, QwenPaw sẽ kiểm tra khi kích hoạt plugin, khi bạn bật cài đặt này và sau khi bạn dừng máy chủ cục bộ. QwenPaw cài đặt môi trường llama.cpp được ghim hoặc môi trường MLX mới hơn khi không có máy chủ cục bộ nào đang chạy."
   },
   "security": {
     "parent": "Cài đặt",

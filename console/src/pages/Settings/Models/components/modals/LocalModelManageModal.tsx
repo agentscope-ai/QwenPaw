@@ -71,8 +71,17 @@ function getInitialLocalModelConfig(config?: LocalModelConfig | null): {
         ? config.port
         : null,
     gpuAcceleration: config?.gpu_acceleration !== false,
-    autoUpdate: config?.auto_update !== false,
+    autoUpdate: config?.auto_update === true,
   };
+}
+
+function isRuntimeMetadataPending(
+  status: LocalServerStatus | null | undefined,
+): boolean {
+  return (
+    Boolean(status?.installed) &&
+    (status?.accelerator === null || status?.version === null)
+  );
 }
 
 function isSameServerStatus(
@@ -180,8 +189,8 @@ export function LocalModelManageModal({
   const [savedServerPort, setSavedServerPort] = useState<number | null>(null);
   const [gpuAcceleration, setGpuAcceleration] = useState(true);
   const [savedGpuAcceleration, setSavedGpuAcceleration] = useState(true);
-  const [autoUpdate, setAutoUpdate] = useState(true);
-  const [savedAutoUpdate, setSavedAutoUpdate] = useState(true);
+  const [autoUpdate, setAutoUpdate] = useState(false);
+  const [savedAutoUpdate, setSavedAutoUpdate] = useState(false);
   const [generateKwargsText, setGenerateKwargsText] = useState("");
   const [savedGenerateKwargsText, setSavedGenerateKwargsText] = useState("");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -461,6 +470,7 @@ export function LocalModelManageModal({
         if (
           !isBusyDownloadStatus(nextRuntimeDownload.status) &&
           !isBusyDownloadStatus(nextModelDownload.status) &&
+          !isRuntimeMetadataPending(nextServerStatus) &&
           !runtimeJustCompleted
         ) {
           stopPolling();
@@ -522,7 +532,8 @@ export function LocalModelManageModal({
         if (
           statuses &&
           (isBusyDownloadStatus(statuses.runtime.status) ||
-            isBusyDownloadStatus(statuses.model.status))
+            isBusyDownloadStatus(statuses.model.status) ||
+            isRuntimeMetadataPending(statuses.server))
         ) {
           startPolling();
         }
@@ -556,8 +567,8 @@ export function LocalModelManageModal({
     setSavedServerPort(null);
     setGpuAcceleration(true);
     setSavedGpuAcceleration(true);
-    setAutoUpdate(true);
-    setSavedAutoUpdate(true);
+    setAutoUpdate(false);
+    setSavedAutoUpdate(false);
     setGenerateKwargsText(initialLocalConfigRef.current.generateKwargsText);
     setSavedGenerateKwargsText(
       initialLocalConfigRef.current.generateKwargsText,
@@ -588,7 +599,8 @@ export function LocalModelManageModal({
       if (
         statuses &&
         (isBusyDownloadStatus(statuses.runtime.status) ||
-          isBusyDownloadStatus(statuses.model.status))
+          isBusyDownloadStatus(statuses.model.status) ||
+          isRuntimeMetadataPending(statuses.server))
       ) {
         startPolling();
       }

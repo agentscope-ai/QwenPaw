@@ -4,6 +4,7 @@ import {
   X as CloseOutlined,
   Download as DownloadOutlined,
   Cpu as CpuOutlined,
+  LoaderCircle,
   Zap as ZapOutlined,
 } from "lucide-react";
 import { Progress, Segmented } from "antd";
@@ -97,18 +98,21 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
   const mlxInfo = engines.find((item) => item.id === "mlx");
   const mlxDisabled = mlxInfo ? !mlxInfo.installable : false;
   const accelerator = serverStatus?.accelerator;
-  const acceleratorLabel =
-    accelerator === "metal"
-      ? t("models.localRuntimeAcceleratorMetal", {
-          device:
-            serverStatus?.device_name ?? t("models.localRuntimeAcceleratorGpu"),
-        })
-      : accelerator === "cuda"
-      ? t("models.localRuntimeAcceleratorCuda", {
-          device:
-            serverStatus?.device_name ?? t("models.localRuntimeAcceleratorGpu"),
-        })
-      : t("models.localRuntimeAcceleratorCpu");
+  const acceleratorPending = Boolean(installed) && accelerator === null;
+  const hasGpuAccelerator = accelerator === "metal" || accelerator === "cuda";
+  const acceleratorLabel = acceleratorPending
+    ? t("models.localRuntimeAcceleratorPending")
+    : accelerator === "metal"
+    ? t("models.localRuntimeAcceleratorMetal", {
+        device:
+          serverStatus?.device_name ?? t("models.localRuntimeAcceleratorGpu"),
+      })
+    : accelerator === "cuda"
+    ? t("models.localRuntimeAcceleratorCuda", {
+        device:
+          serverStatus?.device_name ?? t("models.localRuntimeAcceleratorGpu"),
+      })
+    : t("models.localRuntimeAcceleratorCpu");
 
   const handleConfirmUpdate = () => {
     Modal.confirm({
@@ -172,21 +176,29 @@ export const LocalRuntimePanel = memo(function LocalRuntimePanel({
       <div
         aria-label={t("models.localRuntimeAcceleratorLabel")}
         className={
-          accelerator && accelerator !== "cpu"
+          hasGpuAccelerator
             ? styles.localSectionNotice
             : `${styles.localSectionNotice} ${styles.localSectionNoticeMuted}`
         }
       >
         <span className={styles.localRuntimeAccelerator}>
-          {accelerator && accelerator !== "cpu" ? (
+          {hasGpuAccelerator ? (
             <ZapOutlined size="1em" aria-hidden="true" />
+          ) : acceleratorPending ? (
+            <LoaderCircle
+              size="1em"
+              aria-hidden="true"
+              className={styles.localRuntimeAcceleratorSpinner}
+            />
           ) : (
             <CpuOutlined size="1em" aria-hidden="true" />
           )}
           {acceleratorLabel}
         </span>{" "}
         <span>
-          {accelerator === "cpu"
+          {acceleratorPending
+            ? t("models.localRuntimeAcceleratorPendingHint")
+            : accelerator === "cpu"
             ? t("models.localRuntimeAcceleratorCpuHint")
             : t("models.localRuntimeComputeHint")}
         </span>

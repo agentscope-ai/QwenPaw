@@ -2438,12 +2438,14 @@
     "localRuntimeAcceleratorMetal": "Metal · {{device}}",
     "localRuntimeAcceleratorCuda": "CUDA · {{device}}",
     "localRuntimeAcceleratorCpu": "Только CPU",
+    "localRuntimeAcceleratorPending": "Обнаружение ускорителя…",
     "localRuntimeAcceleratorGpu": "GPU",
     "localRuntimeAcceleratorCpuHint": "GPU не обнаружен, поэтому вывод выполняется на CPU.",
+    "localRuntimeAcceleratorPendingHint": "QwenPaw проверяет среду выполнения; запуск вывода можно выполнить как обычно.",
     "localGpuAccelerationLabel": "Ускорение GPU",
-    "localGpuAccelerationHint": "Отключите, чтобы llama.cpp работал только на CPU. Применится при следующем запуске локального сервера.",
+    "localGpuAccelerationHint": "Отключите, чтобы llama.cpp работал только на CPU, включая мультимодальные проекторы. Применится при следующем запуске локального сервера.",
     "localAutoUpdateLabel": "Автоматически обновлять среды выполнения",
-    "localAutoUpdateHint": "Если включено, QwenPaw периодически проверяет и устанавливает новые среды llama.cpp или MLX, когда локальный сервер не запущен. Работающий сервер обновится при следующей проверке простоя."
+    "localAutoUpdateHint": "По умолчанию отключено. Если включено, QwenPaw проверяет при активации плагина, включении этой настройки и после остановки локального сервера. Он устанавливает закреплённую среду llama.cpp или более новую среду MLX, когда локальный сервер не запущен."
   },
   "files": {
     "title": "Файлы",

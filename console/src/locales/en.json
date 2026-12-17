@@ -3327,12 +3327,14 @@
     "localRuntimeAcceleratorMetal": "Metal · {{device}}",
     "localRuntimeAcceleratorCuda": "CUDA · {{device}}",
     "localRuntimeAcceleratorCpu": "CPU only",
+    "localRuntimeAcceleratorPending": "Detecting accelerator…",
     "localRuntimeAcceleratorGpu": "GPU",
     "localRuntimeAcceleratorCpuHint": "No GPU was detected for this runtime, so inference runs on the CPU.",
+    "localRuntimeAcceleratorPendingHint": "QwenPaw is probing the runtime; you can still start inference normally.",
     "localGpuAccelerationLabel": "GPU acceleration",
-    "localGpuAccelerationHint": "Turn off to force llama.cpp to run on the CPU. Takes effect the next time the local server starts.",
+    "localGpuAccelerationHint": "Turn off to force llama.cpp to run on the CPU, including multimodal projectors. Takes effect the next time the local server starts.",
     "localAutoUpdateLabel": "Automatically update engine runtimes",
-    "localAutoUpdateHint": "When enabled, QwenPaw checks periodically and installs newer llama.cpp or MLX runtimes while no local server is running. A running server is updated on the next idle check."
+    "localAutoUpdateHint": "Off by default. When enabled, QwenPaw checks on plugin activation, when you turn on this setting, and after you stop the local server. It installs the pinned llama.cpp runtime or a newer MLX runtime when no local server is running."
   },
   "files": {
     "title": "Files",

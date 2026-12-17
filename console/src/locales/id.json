@@ -4390,12 +4390,14 @@
     "localRuntimeAcceleratorMetal": "Metal · {{device}}",
     "localRuntimeAcceleratorCuda": "CUDA · {{device}}",
     "localRuntimeAcceleratorCpu": "Hanya CPU",
+    "localRuntimeAcceleratorPending": "Mendeteksi akselerator…",
     "localRuntimeAcceleratorGpu": "GPU",
     "localRuntimeAcceleratorCpuHint": "GPU tidak terdeteksi, sehingga inferensi berjalan di CPU.",
+    "localRuntimeAcceleratorPendingHint": "QwenPaw sedang memeriksa runtime; inferensi tetap dapat dimulai seperti biasa.",
     "localGpuAccelerationLabel": "Akselerasi GPU",
-    "localGpuAccelerationHint": "Matikan untuk memaksa llama.cpp berjalan di CPU. Berlaku saat server lokal berikutnya dimulai.",
+    "localGpuAccelerationHint": "Matikan untuk memaksa llama.cpp berjalan di CPU, termasuk proyektor multimodal. Berlaku saat server lokal berikutnya dimulai.",
     "localAutoUpdateLabel": "Perbarui runtime secara otomatis",
-    "localAutoUpdateHint": "Saat diaktifkan, QwenPaw memeriksa secara berkala dan memasang runtime llama.cpp atau MLX yang lebih baru saat tidak ada server lokal yang berjalan. Server yang berjalan akan diperbarui pada pemeriksaan idle berikutnya."
+    "localAutoUpdateHint": "Nonaktif secara default. Saat diaktifkan, QwenPaw memeriksa ketika plugin diaktifkan, saat Anda mengaktifkan pengaturan ini, dan setelah Anda menghentikan server lokal. QwenPaw memasang runtime llama.cpp yang dipatok atau runtime MLX yang lebih baru saat tidak ada server lokal yang berjalan."
   },
   "files": {
     "title": "File",

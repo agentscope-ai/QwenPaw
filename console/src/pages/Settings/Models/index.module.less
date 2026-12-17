@@ -3209,3 +3209,13 @@
   font-weight: 500;
   color: var(--app-text);
 }
+
+.localRuntimeAcceleratorSpinner {
+  animation: localRuntimeSpin 1s linear infinite;
+}
+
+@keyframes localRuntimeSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}

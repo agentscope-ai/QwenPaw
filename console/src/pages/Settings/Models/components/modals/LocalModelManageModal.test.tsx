@@ -255,6 +255,9 @@ const mockServerStatus: LocalServerStatus = {
   port: 8080,
   model_name: null,
   message: null,
+  accelerator: "metal",
+  device_name: "Apple M5 Max",
+  version: "0.9.0",
 };
 
 const mockLlamacppProgress: LocalDownloadProgress = {
@@ -834,6 +837,56 @@ describe("LocalModelManageModal", () => {
       ).toBeInTheDocument();
     });
 
+    it("探测中显示检测状态而不是 CPU", async () => {
+      vi.mocked(api.getLocalServerStatus).mockResolvedValue({
+        ...mockServerStatus,
+        accelerator: null,
+        device_name: null,
+        version: null,
+      });
+
+      renderModal();
+
+      expect(
+        await screen.findByText("models.localRuntimeAcceleratorPending"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("models.localRuntimeAcceleratorPendingHint"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("models.localRuntimeAcceleratorCpu"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("models.localRuntimeAcceleratorCpuHint"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("探测完成后从检测中更新为 Metal", async () => {
+      vi.mocked(api.getLocalServerStatus)
+        .mockResolvedValueOnce({
+          ...mockServerStatus,
+          accelerator: null,
+          device_name: null,
+          version: null,
+        })
+        .mockResolvedValue(mockServerStatus);
+
+      renderModal();
+
+      expect(
+        await screen.findByText("models.localRuntimeAcceleratorPending"),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByText(
+          "models.localRuntimeAcceleratorMetal",
+          {},
+          {
+            timeout: 5000,
+          },
+        ),
+      ).toBeInTheDocument();
+    });
+
     it("切换到 MLX 后按引擎重新获取状态和模型", async () => {
       const user = userEvent.setup();
       renderModal();
@@ -892,6 +945,21 @@ describe("LocalModelManageModal", () => {
           auto_update: true,
         });
       });
+    });
+
+    it("自动更新开关默认关闭", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.getLocalModelConfig).mockResolvedValue({
+        ...mockConfig,
+        auto_update: undefined,
+      });
+      renderModal();
+
+      await waitFor(() => expect(api.getLocalModelConfig).toHaveBeenCalled());
+      await user.click(screen.getByText("models.localAdvancedConfigTitle"));
+
+      const autoUpdateSwitch = screen.getAllByRole("checkbox")[1];
+      expect(autoUpdateSwitch).not.toBeChecked();
     });
 
     it("当 runtime 未安装时显示锁定面板", async () => {

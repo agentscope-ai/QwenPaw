@@ -2693,12 +2693,14 @@
     "localRuntimeAcceleratorMetal": "Metal · {{device}}",
     "localRuntimeAcceleratorCuda": "CUDA · {{device}}",
     "localRuntimeAcceleratorCpu": "Somente CPU",
+    "localRuntimeAcceleratorPending": "Detectando acelerador…",
     "localRuntimeAcceleratorGpu": "GPU",
     "localRuntimeAcceleratorCpuHint": "Nenhuma GPU foi detectada, então a inferência usa a CPU.",
+    "localRuntimeAcceleratorPendingHint": "O QwenPaw está verificando o runtime; a inferência ainda pode iniciar normalmente.",
     "localGpuAccelerationLabel": "Aceleração por GPU",
-    "localGpuAccelerationHint": "Desative para forçar o llama.cpp a usar somente a CPU. Vale na próxima inicialização do servidor local.",
+    "localGpuAccelerationHint": "Desative para forçar o llama.cpp a usar somente a CPU, incluindo projetores multimodais. Vale na próxima inicialização do servidor local.",
     "localAutoUpdateLabel": "Atualizar automaticamente os runtimes",
-    "localAutoUpdateHint": "Quando ativado, o QwenPaw verifica periodicamente e instala runtimes mais recentes do llama.cpp ou MLX quando nenhum servidor local estiver em execução. Um servidor em execução será atualizado na próxima verificação ociosa."
+    "localAutoUpdateHint": "Desativado por padrão. Quando ativado, o QwenPaw verifica na ativação do plugin, ao ativar esta configuração e após interromper o servidor local. Ele instala o runtime llama.cpp fixado ou um runtime MLX mais recente quando nenhum servidor local está em execução."
   },
   "files": {
     "title": "Arquivos",
