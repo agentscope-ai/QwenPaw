@@ -98,7 +98,7 @@ def test_reindex_job_exposes_explicit_scopes() -> None:
     reindex = cfg["jobs"]["reindex"]
     assert reindex["parameters"]["properties"]["scope"] == {
         "type": "string",
-        "enum": ["all", "bm25", "embedding"],
+        "enum": ["all", "bm25", "embedding", "tag"],
         "default": "all",
     }
     assert reindex["steps"] == [{"backend": "reindex_step"}]

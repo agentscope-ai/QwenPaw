@@ -184,6 +184,23 @@ async def test_manual_reindex_clears_persisted_requirement() -> None:
 
 
 @pytest.mark.asyncio
+async def test_tag_reindex_runs_without_an_embedding_config() -> None:
+    """A tag-only rebuild must not require an embedding model."""
+    disabled = _config(model_name="")
+    manager, _wrapper, _store = _manager(disabled)
+
+    response = await manager._rebuild_index("tag")
+
+    assert response.success is True
+    manager._run_reme_job.assert_awaited_once_with(
+        "reindex",
+        raise_on_error=True,
+        lifecycle_locked=True,
+        scope="tag",
+    )
+
+
+@pytest.mark.asyncio
 async def test_reindex_rejects_disabled_target_without_mutation() -> None:
     disabled = _config(model_name="")
     indexed = _config(model_name="indexed-model")

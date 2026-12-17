@@ -31,6 +31,8 @@ FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS creator-ui-builder
 WORKDIR /app
 COPY plugins/apps/qwenpaw-creator/ui /app/creator-ui
 COPY plugins/apps/qwenpaw-creator/templates /app/templates
+# vite.config.ts injects the shipped version from ../plugin.json.
+COPY plugins/apps/qwenpaw-creator/plugin.json /app/plugin.json
 RUN cd /app/creator-ui && npm ci --include=dev && npm run build
 
 # Keep the pinned Node distribution available for the runtime stage.

@@ -343,6 +343,12 @@ class CronExecutor:
         async def _run_tracked() -> None:
             tracker = getattr(self._workspace, "task_tracker", None)
             if _chat_spec is None or tracker is None:
+                if tracker is not None and delivery is not None:
+                    with tracker.channel_handoff_safe_scope():
+                        async with aclosing(_run()) as events:
+                            async for _ in events:
+                                pass
+                    return
                 async with aclosing(_run()) as events:
                     async for _ in events:
                         pass
