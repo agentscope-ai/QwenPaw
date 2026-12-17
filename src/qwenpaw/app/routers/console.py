@@ -267,6 +267,7 @@ async def _finalize_background_task(
 
 
 _CANCEL_POLICIES = frozenset({"abandon", "request_cancel", "terminate"})
+_CANCEL_RUNNER_WAIT_SECONDS = 5.0
 
 
 async def _collect_descendant_tasks(
@@ -314,7 +315,19 @@ async def _cancel_task_record(
         if atask is not None and not atask.done():
             atask.cancel()
             if wait:
-                await asyncio.gather(atask, return_exceptions=True)
+                done, pending = await asyncio.wait(
+                    {atask},
+                    timeout=_CANCEL_RUNNER_WAIT_SECONDS,
+                )
+                for finished in done:
+                    if not finished.cancelled():
+                        finished.exception()
+                if pending:
+                    logger.warning(
+                        "Task %s did not stop within %.1fs after cancel",
+                        task_id,
+                        _CANCEL_RUNNER_WAIT_SECONDS,
+                    )
     return record, changed
 
 

@@ -612,6 +612,64 @@ async def test_cancel_stops_live_runner(app: FastAPI, console_workspace):
     assert await console_workspace.task_tracker.get_status("chat-1") == "idle"
 
 
+@pytest.mark.asyncio
+async def test_cancel_wait_is_bounded_when_runner_swallows_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    await _seed_async("task-stuck")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _stubborn_runner():
+        started.set()
+        while not release.is_set():
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                continue
+
+    atask = asyncio.create_task(_stubborn_runner())
+    await started.wait()
+    task_runtime.register(
+        task_runtime.RunningTask(
+            task_id="task-stuck",
+            asyncio_task=atask,
+        ),
+    )
+    monkeypatch.setattr(
+        console_mod,
+        "_CANCEL_RUNNER_WAIT_SECONDS",
+        0.05,
+    )
+    try:
+        cancel = asyncio.create_task(
+            console_mod._cancel_task_record(
+                "task-stuck",
+                reason="Task cancelled",
+                wait=True,
+            ),
+        )
+        done, pending = await asyncio.wait({cancel}, timeout=1.0)
+        if pending:
+            release.set()
+            cancel.cancel()
+            await asyncio.gather(cancel, return_exceptions=True)
+            pytest.fail(
+                "cancel waited indefinitely for a runner that swallows "
+                "cancellation",
+            )
+        record, changed = cancel.result()
+        assert changed is True
+        assert record is not None
+        assert record["state"] == task_store.STATE_CANCELLED
+        assert not atask.done()
+    finally:
+        release.set()
+        atask.cancel()
+        await asyncio.gather(atask, return_exceptions=True)
+        task_runtime.unregister("task-stuck")
+
+
 @pytest.mark.parametrize(
     "request_data",
     [
