@@ -9,7 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from ..exceptions import AgentConfigConflictError
+from ..exceptions import AgentConfigConflictError, ChatIdentityConflictError
 
 
 def _replace_non_finite_numbers(value: Any) -> Any:
@@ -37,11 +37,11 @@ async def request_validation_error_handler(
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-async def agent_config_conflict_handler(
+async def conflict_handler(
     _request: Request,
-    exc: AgentConfigConflictError,
+    exc: AgentConfigConflictError | ChatIdentityConflictError,
 ) -> JSONResponse:
-    """Return a stable response for optimistic config conflicts."""
+    """Return a stable response for application conflicts."""
     return JSONResponse(
         status_code=409,
         content={
@@ -59,7 +59,5 @@ def register_exception_handlers(app: FastAPI) -> None:
         RequestValidationError,
         request_validation_error_handler,
     )
-    app.add_exception_handler(
-        AgentConfigConflictError,
-        agent_config_conflict_handler,
-    )
+    app.add_exception_handler(AgentConfigConflictError, conflict_handler)
+    app.add_exception_handler(ChatIdentityConflictError, conflict_handler)

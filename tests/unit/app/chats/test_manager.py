@@ -29,6 +29,7 @@ from qwenpaw.app.chats.repo import (
     JsonChatRepository,
 )
 from qwenpaw.app.channels.schema import DEFAULT_CHANNEL
+from qwenpaw.exceptions import ChatIdentityConflictError
 
 
 @pytest.fixture
@@ -523,14 +524,51 @@ async def test_get_chat_id_by_session_returns_none_when_no_match(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_duplicate_identity_rejects_access_without_writes(
+    manager: ChatManager,
+    reverse: bool,
+):
+    first = _make_spec(chat_id="first")
+    second = _make_spec(chat_id="second")
+    assert (await manager.create_chat(first)).id == first.id
+    assert (await manager.create_chat(second)).id == first.id
+    data = await manager._repo.load()
+    data.chats.append(second)
+    if reverse:
+        data.chats.reverse()
+    await manager._repo.save(data)
+    identity = (first.session_id, first.user_id, first.channel)
+    with patch.object(manager._repo, "save") as save:
+        for chat in (first, second):
+            with pytest.raises(ChatIdentityConflictError):
+                await manager.get_chat(chat.id)
+        with pytest.raises(ChatIdentityConflictError):
+            await manager.get_or_create_chat(*identity)
+        with pytest.raises(ChatIdentityConflictError):
+            await manager.create_chat(_make_spec())
+        with pytest.raises(ChatIdentityConflictError):
+            await manager.get_chat_id_by_session(
+                first.session_id,
+                first.channel,
+            )
+        with pytest.raises(ChatIdentityConflictError):
+            await manager.touch_chat_by_session(
+                first.session_id,
+                first.channel,
+            )
+        save.assert_not_awaited()
+    assert await manager._repo.load() == data
+
+
+@pytest.mark.asyncio
 async def test_get_chat_id_by_session_returns_most_recent_match(
     manager: ChatManager,
 ):
     old = await manager.create_chat(
         _make_spec(session_id="console:dup", name="old"),
     )
-    # Seed historical duplicate records; new creates are idempotent.
-    new = _make_spec(session_id="console:dup", name="new")
+    new = _make_spec(session_id="console:dup", user_id="u2", name="new")
     await manager._repo.upsert_chat(new)
     # Force ``new`` to be the most recent.
     await manager.patch_chat(new.id, ChatUpdate(name="new+1"))
@@ -551,7 +589,7 @@ async def test_touch_chat_by_session_uses_one_load_and_one_save(
     old = await manager.create_chat(
         _make_spec(session_id="console:dup", name="old"),
     )
-    latest = _make_spec(session_id="console:dup", name="latest")
+    latest = _make_spec(session_id="console:dup", user_id="u2", name="latest")
     await manager._repo.upsert_chat(latest)
     latest = await manager.patch_chat(
         latest.id,

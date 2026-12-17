@@ -6907,3 +6907,55 @@ Chrome 880px 浅色和 320px 暗色，合成文件卡片和损坏的视频，art
 - [x] console 下 `vitest run --maxWorkers=1 ConversationComposer.test.tsx src/pages/ChatNext/ChatNext.test.tsx` 207 项通过。应用 tsc --noEmit、定向 ESLint、Prettier 和 git diff --check 无报错。
 - [x] 独立 Chrome 159 在 §630 天气页拦截发送并延迟 300ms 返回 400。1440×900、440×956 浅深色各点击两次，共八次请求，每次草稿和焦点均保留。截图见 §632 目录 fixed-*。窄屏未定位到切回原版按钮，改用桌面延迟 800ms 验证主动移焦到该按钮后焦点保持。
 - [ ] 未验真实重发成功和重连成功，FC31 暂停。
+
+## 635. 重发和结果恢复（2026-12-17）
+
+63459255c，5173 / 8001，独立 Chrome 159.0.8154.107，1280×720。用 node -i 和 playwright-core 在[专用对话](http://localhost:5173/chat/12d64485-e19d-4c12-9bdd-5d29e8a28c54)记录 POST /api/console/chat 和 DOM。
+
+- [x] 635 首次 route.fulfill 模拟 400，草稿及焦点保留。点击发送放行真实请求，收到635，输入清空且聚焦。
+- [x] 636 route.fetch 收完真实 200 后向页面返回模拟 503。637 浏览器读取首块 922 字节后延迟 1.2 秒令页面流报错，底层继续读取。两次手动恢复均只新增一次 reconnect=true 且无 input 的 POST，显示对应真实回复。刷新后三轮正文和回复各一次。
+- [ ] 两次恢复期间保留另写的草稿，但点击后焦点均为 BODY。637 断流后点击前编辑器仍聚焦。刷新后草稿为空。未验证真实断网、执行中接回流。FC31 暂停。
+
+## 636. 恢复连接后编辑器焦点（2026-12-17）
+
+- [x] 63459255c 工作树，§635 同一专用对话。首次按状态切换聚焦，638 在浏览器仍失焦。最终等待 resume 返回，下一帧仅在编辑器实例相同且焦点位于 BODY 时聚焦。
+- [x] 1280×720 模拟 503，真实恢复请求延迟 800ms。640 保留草稿并聚焦编辑器，641 主动移焦至切回原版后仍停留在按钮。440×956 的 642 按 §635 模拟首块后断流，恢复后编辑器聚焦且保留草稿。三轮各一次带正文发送、一次无 input 重连，刷新后各一问一答。
+- [x] console 下 vitest run --maxWorkers=1 ConversationComposer.test.tsx src/pages/ChatNext/ChatNext.test.tsx 共 208 项通过，定向 ESLint、Prettier、应用 tsc --noEmit 通过。
+- [ ] 真实断网、执行中接回流未签收。FC31 暂停。
+
+## 637. 执行中恢复与版本切换（2026-12-17）
+
+- [x] 63459255c 加 §636 工作树，5173 / 8001，node -i 与 playwright-core 独立 Chrome 1280×720，沿用 §635 专用会话。页面 fetch 收到响应头后 850ms 用 AbortController 中止首个发送，手动恢复。仅模拟客户端中断，后端实际执行。
+- [x] 643 恢复后看到第 13 行部分内容，随后完成 20 行，草稿643 与编辑器焦点均保留。首轮请求监听不完整，重复次数以 644 为准。
+- [x] 644 全部 POST 仅两次，123ms 发送带 input，1262ms 恢复 reconnect=true 且无 input。4754、8404、9614ms 分别显示 3、12、15 个编号，10824ms 停止按钮消失。期间点击切回原版提示执行中不能切换，完成后草稿644 保留，焦点在按钮。
+- [x] 刷新新版、切回原版、刷新原版、使用新版、刷新新版均保持相同 URL 和 20、15 个编号，未新增 POST。未保存截图。
+- [ ] 真实断网、原版执行中拒绝切换、未知状态和请求在途保护、同 sessionId 不同 chatId 隔离未验。FC31 暂停。
+
+## 638. 切换保护与共享会话隔离（2026-12-17）
+
+63459255c 加 §636 工作树，5173 / 8001，node -i 与 playwright-core 独立 Chrome 1280×720，沿用 §635 专用对话。未保存截图。
+
+- [x] 原版 645 真实发送，提交初期提示本地操作尚未结束，执行中再次尝试提示执行中不能切换。完成后模拟该聊天 status 503，提示无法确认后端空闲。放行查询后切到新版，看到完整回复。
+- [x] 新版 646 在浏览器挂起发送 POST 时拒绝切换。模拟返回 503，普通切换被拒绝。点击核对空闲并放弃本地跟踪，确认后拦截到一次 status，模拟 503 仍停留新版。放行真实查询后重新确认才切回原版。646 只有一次被拦截的 POST，未送达后端。
+- [x] GET /api/chats 中十条 race-test 共享同一 session_id。新版在 1c7ee0f0-0375-4ec2-9c5d-6bdc349673f7 与 ceb44050-d815-43f1-9212-c6b9a2054295 之间侧栏往返，浏览器替换 messages 响应中的正文为各自编号，8→9→8→9→8 每次只显示目标编号。拦截所有非 GET、OPTIONS API，未见写请求。8 的未发送草稿未出现在 9，切回 8 也为空。
+- [x] console 下 vitest run --maxWorkers=1 ConversationVersionHost.test.tsx prepareVersionSwitch.test.ts submissionSettings.test.ts，3 文件 112 项通过。
+- [ ] 未签收真实非空共享历史或真实断网。设计 C12 已排除新增草稿持久化。FC31 暂停。
+
+## 639. 真实非空历史隔离（2026-12-17）
+
+- [x] 63459255c 加 §636 工作树。独立 Chrome 1280×720，5173 / 8001，node -i 与 playwright-core。用户提供的页面对应 BUANty，原聊天只读。POST /api/chats 用同一新 session_id、console 频道、verify639A 和 verify639B 创建[隔离验收639A](http://localhost:5173/chat/3da133ac-27b3-45fe-a577-d0eb8f65bf81) 和[隔离验收639B](http://localhost:5173/chat/d8d3ea74-a4f3-44be-9bb6-c5851ee076fe)。首次传空 id 校验失败，改为 UUID 后成功。
+- [x] 新版各发一次，真实回复回执639A 和回执639B。A 完成后 B 的 messages 为空。两轮完成后 GET /api/chats/{id}/messages 各三条记录，均只含自己的标记。两版侧栏 B→A→B、刷新 B、快速 A→B→A 后最终地址及正文正确。全程仅两次发送，无拦截或合成历史。未保存截图。
+- [ ] ChatManager.create_chat 对相同 session_id、user_id、channel 复用记录，未验证三者全同但 chatId 不同的历史重复数据。未验证切换瞬间逐帧表现或真实断网。FC31 暂停。
+
+## 640. 相同三元组重复记录（2026-12-17）
+
+- [x] 63459255c 加 §636 工作树。用 PYTHONPATH=src:tests/unit/app/chats .venv/bin/python 在 TemporaryDirectory 中运行 JsonChatRepository、ChatManager、TranscriptCatalog 和 test_transcript_api 的测试辅助函数。未改本机业务数据。
+- [x] 正常 create_chat 重复创建返回 chat-1。通过临时 repo.save 追加 chat-2，二者 session-1、user-1、console 相同，id 和 storage_id 分别为 chat-1、chat-2。追加同 session-1、console 但 user-2 的 chat-3 对照。
+- [ ] _append_turn 写入一次 marker-A，get_chat_messages 对 chat-1、chat-2 均返回 marker-A，chat-3 为空。get_or_create_chat 按三元组查找在反转记录前后分别返回 chat-1、chat-2。未调用模型或执行停止，未证明实际误发。独立历史不成立，等待确认重复数据处理策略。FC31 暂停。
+
+## 641. 重复运行身份保护（2026-12-17）
+
+- [x] 63459255c 工作树。§640 两种排列先复现失败。仓库按 session_id、user_id、channel 检查不同 chatId，歧义时拒绝解析。正常重复创建保留复用行为。未修改已有历史数据。
+- [x] 临时库两种排列下读两个 chatId 和解析发送目标均报冲突，chats.json 字节不变，临时库恢复单条记录后仍能读到 marker-A。FastAPI ASGI 测试覆盖两个历史入口目标、发送、重连、停止，均返回 409 CHAT_IDENTITY_CONFLICT，未启动流。未重启本机业务服务。
+- [x] pytest tests/unit/app/chats tests/unit/app/routers/test_console*.py tests/unit/app/routers/test_config_router*.py 首次 805 通过、2 失败、22 跳过。本机 official_channels 索引 2.3.0 与源码 2.3.1b3 不匹配，两个配置测试返回 422。临时目录以 scripts.pack.generate_plugin_metadata.build_official_channel_bundle 生成当前版本资源，隔离 PYTHONPATH 和 QWENPAW_WORKING_DIR 后原范围 807 通过、22 跳过（Windows 路径及不可用频道）。未替换本机资源。
+- [x] console 下 vitest run --maxWorkers=1 ConversationComposer.test.tsx src/pages/ChatNext/ChatNext.test.tsx ConversationVersionHost.test.tsx prepareVersionSwitch.test.ts submissionSettings.test.ts，320 项通过。六个 Python 文件 Black 检查、git diff --check 通过。FC31 暂停。

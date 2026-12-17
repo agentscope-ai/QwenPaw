@@ -3,7 +3,6 @@
 
 from typing import Any, Dict, Optional
 
-
 # ==================== Base Exceptions ====================
 
 
@@ -25,6 +24,16 @@ class AppBaseException(Exception):
         for key, value in kwargs.items():
             setattr(self, key, value)
         super().__init__(message or "")
+
+
+class ChatIdentityConflictError(AppBaseException):
+    """Multiple chat records point to the same runtime session."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            message="Multiple chats share this session. Access is blocked.",
+            error_code="CHAT_IDENTITY_CONFLICT",
+        )
 
 
 class ConfigurationException(AppBaseException):

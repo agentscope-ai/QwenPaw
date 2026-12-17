@@ -23,6 +23,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
+from qwenpaw.app.chats import api as chat_api
+from qwenpaw.app.chats.manager import ChatManager
+from qwenpaw.app.chats.models import ChatSpec
+from qwenpaw.app.chats.repo import JsonChatRepository
+from qwenpaw.app.exception_handlers import register_exception_handlers
 from qwenpaw.app.routers.console import (
     _extract_session_and_payload,
     post_console_chat,
@@ -84,6 +89,54 @@ def app(manager_mock, console_workspace) -> FastAPI:
 @pytest.fixture
 def client(app: FastAPI) -> TestClient:
     return TestClient(app)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_chat_identity_blocks_console_requests(
+    app,
+    console_workspace,
+    tmp_path,
+):
+    repo = JsonChatRepository(tmp_path / "chats.json")
+    manager = ChatManager(repo=repo)
+    console_workspace.chat_manager = manager
+    identity = {
+        "session_id": "console:default",
+        "user_id": "default",
+        "channel": "console",
+    }
+    for key in ("first", "second"):
+        await repo.upsert_chat(ChatSpec(id=key, **identity))
+    before = await repo.load()
+    register_exception_handlers(app)
+    app.include_router(chat_api.router, prefix="/api")
+    app.dependency_overrides[chat_api.get_workspace] = (
+        lambda: console_workspace
+    )
+    app.dependency_overrides[chat_api.get_chat_manager] = lambda: manager
+    message = {"role": "user", "content": [{"type": "text", "text": "hi"}]}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as http:
+        responses = [
+            await http.get("/api/chats/first/messages"),
+            await http.get("/api/chats/second/messages"),
+            await http.post("/api/console/chat/stop?chat_id=second"),
+            await http.post(
+                "/api/console/chat",
+                json={**identity, "reconnect": True},
+            ),
+            await http.post(
+                "/api/console/chat",
+                json={**identity, "input": [message]},
+            ),
+        ]
+    for response in responses:
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "CHAT_IDENTITY_CONFLICT"
+    assert console_workspace.console_channel.stream_calls == []
+    assert await repo.load() == before
 
 
 def test_reconnect_without_active_run_returns_empty_sse(
