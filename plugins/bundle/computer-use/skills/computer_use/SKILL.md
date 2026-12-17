@@ -52,8 +52,8 @@ grant it. Do not retry until the user confirms the permission was granted.
 
 ## Read an Observation
 
-`observe_window` returns a point-in-time window observation with screenshots
-and accessibility text. Start with:
+`observe_window` returns the current accessibility state and may attach a
+screenshot or a short window video. Start with:
 
 - `accessibility.focused_element`: the control that owns keyboard focus.
 - `accessibility.document_text`: a capped view of the focused document; never
@@ -73,6 +73,11 @@ window plus related menus, drop-downs, or dialogs. Treat the highest z-index
 related image as the frontmost visual surface, while keeping the original
 `window_id` as the stable target. Attached images and `screenshots` entries
 use the same order.
+
+For video, use earlier frames to understand changes. Use the last frame's
+pixel coordinates and pass `visual.screenshot_id` as `screenshot_id` only
+when `visual.coordinates_available` is true. Observe again if the target
+has moved since the last frame.
 
 Common markers:
 

@@ -331,9 +331,10 @@ async def computer_use(
     observation after every successful action; native rejects stale state.
     ``launch_app`` accepts an App ID returned by ``list_apps`` or an absolute
     platform-native application path.
-    ``observe_window`` returns screenshots and accessibility text.
-    Coordinate actions require the ``id`` of an attached screenshot as
-    ``screenshot_id``; coordinates are local to that image.
+    ``observe_window`` returns accessibility text and may attach visual media.
+    Use the attached screenshot's ID for image-local coordinates. For a video,
+    use ``visual.screenshot_id`` and coordinates in its last frame only when
+    ``visual.coordinates_available`` is true.
     Inspect the replacement observation after an action changes selection,
     focus, menus, editors, dialogs, or windows. Confirm editable focus before
     typing, and observe again after committing an edit.

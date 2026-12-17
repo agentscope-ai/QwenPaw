@@ -32,13 +32,14 @@ mod accessibility_tree;
 mod capture;
 mod input;
 mod permissions;
+pub(super) mod video;
 mod window;
 
 pub(super) use accessibility_tree::{
     element_is_transient_menu_item, element_requires_frontmost, set_value, validate_observation,
     AxElement,
 };
-pub(super) use capture::observe_window;
+pub(super) use capture::{observe_video_window, observe_window};
 pub(super) use input::{
     click, desktop_locked, drag, input_sequence, invoke_element, last_input_age_ms, press_key,
     scroll, type_text,

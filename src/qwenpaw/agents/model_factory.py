@@ -47,6 +47,8 @@ from .utils.message_request_normalizer import (
     normalize_messages_for_model_request_async,
 )
 from .utils.image_freezing import MAX_SNAPSHOT_IMAGE_BYTES
+from ..app.computer_use import get_current_computer_use_turn_id
+from ..app.computer_use.video import bind_clip, get_clip
 from ..exceptions import ProviderError, ModelFormatterError
 from ..providers import ProviderManager
 from ..providers.capability_baseline import get_provider_max_image_side
@@ -2272,6 +2274,16 @@ def _create_file_block_support_formatter(
                 supports_multimodal=supports_multimodal,
             )
 
+            desktop_turn_id = get_current_computer_use_turn_id()
+            desktop_clip = get_clip(desktop_turn_id)
+            if desktop_clip is not None:
+                max_bytes = getattr(self, "max_bytes", MAX_INLINE_MEDIA_BYTES)
+                if 0 < max_bytes < desktop_clip.size:
+                    raise ModelFormatterError(
+                        message="Desktop video exceeds the model's inline media limit.",
+                    )
+                normalized_msgs = bind_clip(normalized_msgs, desktop_clip)
+
             has_reasoning = False
             # Tool-call IDs are required to be unique within one assistant
             # response. A deque still preserves FIFO order when historical
@@ -2603,6 +2615,12 @@ def _create_file_block_support_formatter(
                     return await self.format(msgs)
                 finally:
                     self._qwenpaw_force_strip_media = previous_strip
+            if desktop_clip is not None:
+                if get_clip(desktop_turn_id) is not desktop_clip:
+                    raise ModelFormatterError(
+                        message="The desktop video observation expired before it could be sent.",
+                    )
+                desktop_clip.verify(wire_messages)
             return wire_messages
 
         def convert_tool_result_to_string(

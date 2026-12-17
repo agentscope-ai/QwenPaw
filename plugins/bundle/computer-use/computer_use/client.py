@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import threading
 import uuid
@@ -15,6 +16,7 @@ from qwenpaw.app.computer_use import (
     RuntimeCapability,
     get_current_computer_use_turn_id,
 )
+from qwenpaw.app.computer_use.video import clear_clip, put_clip
 from qwenpaw.config.context import (
     get_current_session_id as get_tool_session_id,
 )
@@ -144,9 +146,15 @@ class ComputerUseClient:
             self._check_turn_active(turn_id, clear_previous=True)
             transport = await self._ensure_transport()
             if self._turn_id and self._turn_id != turn_id:
+                clear_clip(self._turn_id)
                 await self._end_turn(transport, self._turn_id)
                 self._observation_id = None
             self._turn_id = turn_id
+            if method in _OBSERVED_METHODS or method in {
+                "observe_window",
+                "launch_app",
+            }:
+                clear_clip(turn_id)
             native_params = self._native_params(method, params)
             request_attempts = (
                 _REQUEST_ATTEMPTS if method in _READ_ONLY_METHODS else 1
@@ -161,7 +169,11 @@ class ComputerUseClient:
                         deadline_ms,
                     )
                     self._check_turn_active(turn_id)
-                    return self._accept_result(method, result)
+                    return self._accept_result(
+                        method,
+                        result,
+                        video=native_params.get("visual_mode") == "video",
+                    )
                 except asyncio.CancelledError:
                     # The native operation may already have changed the
                     # desktop. Stop this turn and abandon only its connection;
@@ -225,6 +237,16 @@ class ComputerUseClient:
     ) -> dict[str, Any]:
         """Attach the current native observation without exposing its ID."""
         native_params = dict(params)
+        if method == "observe_window":
+            mode = os.environ.get("QWENPAW_CU_OBSERVATION", "screenshot")
+            if mode == "video" and sys.platform == "darwin":
+                native_params["visual_mode"] = "video"
+            elif mode != "screenshot":
+                self._observation_id = None
+                raise ComputerUseProtocolError(
+                    "video_unavailable",
+                    "QWENPAW_CU_OBSERVATION must be screenshot, or video on macOS.",
+                )
         if method not in _OBSERVED_METHODS:
             return native_params
         if not self._observation_id:
@@ -239,10 +261,36 @@ class ComputerUseClient:
         self,
         method: str,
         result: Mapping[str, Any],
+        *,
+        video: bool = False,
     ) -> dict[str, Any]:
         """Advance the observation and return only model-facing data."""
         public_result = dict(result)
         observation_id = public_result.pop("observation_id", None)
+        b64 = public_result.pop("video_b64", None)
+        if video:
+            visual = public_result.get("visual")
+            target = (
+                visual.get("screenshot_id")
+                if isinstance(visual, dict)
+                else None
+            )
+            if (
+                not self._turn_id
+                or not observation_id
+                or not isinstance(target, str)
+                or not target
+                or not isinstance(b64, str)
+                or not b64
+                or visual.get("kind") != "video"
+                or visual.get("available") is not True
+                or public_result.get("screenshots")
+            ):
+                raise ComputerUseProtocolError(
+                    "video_unavailable",
+                    "The native helper did not return a usable window video.",
+                )
+            put_clip(self._turn_id, target, b64)
         if method == "observe_window" or method in _OBSERVED_METHODS:
             self._observation_id = (
                 observation_id
@@ -314,6 +362,7 @@ class ComputerUseClient:
         # marker when they acquire it and must not reach the native connection.
         self._stopped_turn = turn_id
         self._observation_id = None
+        clear_clip(turn_id)
         async with self._lock:
             transport = self._transport
             if transport is not None and self._turn_id == turn_id:
@@ -384,6 +433,7 @@ class ComputerUseClient:
             handle = asyncio.run_coroutine_threadsafe(operation(), loop)
         except RuntimeError:
             # The owning loop is gone, so its transport is unusable anyway.
+            clear_clip(self._turn_id)
             self._transport = None
             self._turn_id = None
             return None
@@ -489,6 +539,7 @@ class ComputerUseClient:
             turn_id=turn_id,
             deadline_ms=2000,
         )
+        clear_clip(turn_id)
         try:
             parse_response(await transport.request(request.to_message()))
         except ComputerUseProtocolError:
@@ -497,6 +548,7 @@ class ComputerUseClient:
     async def _discard_transport(self) -> None:
         """Detach and close the current transport, ignoring shutdown errors."""
         transport = self._transport
+        clear_clip(self._turn_id)
         self._transport = None
         self._turn_id = None
         self._observation_id = None

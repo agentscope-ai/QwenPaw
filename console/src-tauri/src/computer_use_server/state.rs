@@ -184,6 +184,8 @@ impl PendingAction {
 #[derive(Default)]
 pub(super) struct ServerState {
     pub(super) observations: HashMap<String, Observation>,
+    #[cfg(target_os = "macos")]
+    pub(super) video: Option<super::platform_macos::video::WindowVideo>,
     pending_action: Option<PendingAction>,
     last_action_at: HashMap<isize, Instant>,
     global_action_at: Option<Instant>,
@@ -228,6 +230,10 @@ impl ServerState {
     }
 
     pub(super) fn clear_turn(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.video = None;
+        }
         self.observations.clear();
         self.pending_action = None;
         self.last_action_at.clear();

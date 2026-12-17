@@ -10,11 +10,12 @@
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::app_identity::{launch_at, resolve_launch_target};
 use super::approval::request_approval;
 #[cfg(target_os = "macos")]
-use super::platform_macos::element_is_transient_menu_item;
+use super::platform_macos::{element_is_transient_menu_item, observe_video_window};
 use super::state::{
     accessibility_revision, Observation, PendingAction, ServerState, WindowInfo,
     INPUT_GUARD_GRACE_MS,
@@ -161,6 +162,17 @@ pub(super) fn dispatch_request(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let video = method == "observe_window"
+        && params.get("visual_mode").and_then(Value::as_str) == Some("video");
+    let deadline = video.then(|| {
+        Instant::now()
+            + Duration::from_millis(
+                meta.get("deadline_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10_000)
+                    .min(30_000),
+            )
+    });
 
     match method {
         "end_turn" => {
@@ -228,6 +240,15 @@ pub(super) fn dispatch_request(
         (current, None, Some(id))
     };
     let window = target;
+    #[cfg(target_os = "macos")]
+    if video
+        && state.video.as_ref().is_some_and(|stream| {
+            isize::try_from(stream.source.window_id).ok() != Some(window.hwnd)
+                || stream.source.pid != window.owner_pid
+        })
+    {
+        state.video = None;
+    }
     request_approval(connection, &window, &meta)?;
     ensure_permissions(method)?;
     // Mutations are serialized across agent sessions. Human input is a
@@ -277,7 +298,16 @@ pub(super) fn dispatch_request(
     let mut result = match method {
         "observe_window" => {
             state.settle_before_observe(window.hwnd);
-            observe_window(state, &window, true)
+            match deadline {
+                #[cfg(target_os = "macos")]
+                Some(deadline) => observe_video_window(state, &window, deadline),
+                #[cfg(windows)]
+                Some(_) => Err((
+                    "unsupported_operation",
+                    "Window video requires macOS.".to_string(),
+                )),
+                None => observe_window(state, &window, true),
+            }
         }
         "close_window" => close_window(&window),
         "click" => click(observation(state, observation_id)?, &params),
