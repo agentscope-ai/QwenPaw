@@ -197,3 +197,73 @@ async def test_setup_server_builds_mlx_lm_command(monkeypatch, tmp_path):
     assert command[command.index("server") + 1] == "--model"
     assert command[command.index("--model") + 1] == str(model_dir.resolve())
     assert command[command.index("--port") + 1] == "4567"
+
+
+@pytest.mark.asyncio
+async def test_setup_server_checks_running_users_before_restart(
+    monkeypatch,
+    tmp_path,
+):
+    backend = MlxBackend()
+    backend.target_dir = tmp_path / "mlx"
+    backend.venv_dir = backend.target_dir / "venv"
+    backend.log_dir = backend.target_dir / "logs"
+    backend.venv_dir.mkdir(parents=True)
+    (backend.venv_dir / "bin").mkdir()
+    (backend.venv_dir / "bin" / "python").write_text("", encoding="utf-8")
+    (backend.venv_dir / ".qwenpaw-mlx-lm-version").write_text(
+        MLX_LM_VERSION,
+        encoding="utf-8",
+    )
+    first = _write_mlx_model(tmp_path / "models" / "first")
+    second = _write_mlx_model(tmp_path / "models" / "second")
+    process = SimpleNamespace(pid=123, returncode=None, stdout=None)
+
+    async def fake_start(command, **_kwargs):
+        del command
+        return process
+
+    async def fake_ready(timeout=180.0):
+        del timeout
+        return True
+
+    monkeypatch.setattr(mlx_module, "start_command_async", fake_start)
+    monkeypatch.setattr(backend, "server_ready", fake_ready)
+    monkeypatch.setattr(backend, "_resolve_server_port", lambda port: 4567)
+    await backend.setup_server(first, "mlx-community/first")
+
+    checked = []
+
+    def busy(pid):
+        checked.append(pid)
+        raise RuntimeError("server is busy")
+
+    with pytest.raises(RuntimeError, match="server is busy"):
+        await backend.setup_server(
+            second,
+            "mlx-community/second",
+            before_restart=busy,
+        )
+
+    assert checked == [123]
+    assert backend._server_model_name == "mlx-community/first"
+    assert backend._server_process is process
+
+
+@pytest.mark.asyncio
+async def test_close_stops_mlx_server(monkeypatch, tmp_path):
+    backend = MlxBackend()
+    stopped = []
+
+    async def fake_shutdown():
+        stopped.append("server")
+
+    monkeypatch.setattr(backend, "shutdown_server", fake_shutdown)
+    process = SimpleNamespace(
+        returncode=None,
+        terminate=lambda: stopped.append("install"),
+    )
+    backend._install_process = process
+    await backend.close()
+    assert stopped == ["install", "server"]
+    assert backend._cancel_requested is True

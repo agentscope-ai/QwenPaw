@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from llamacpp.manager import LocalModelManager, normalize_engine
 from llamacpp.model_manager import ModelManager
+from llamacpp.mlx import MlxServerSetupResult
 from llamacpp.model_types import LocalModelInfo as ModelInfo
 
 
@@ -243,6 +246,67 @@ async def test_starting_mlx_stops_llama_and_persists_engine(tmp_path):
     assert (
         json.loads((tmp_path / "config.json").read_text())["engine"] == "mlx"
     )
+
+
+@pytest.mark.asyncio
+async def test_pydantic_mlx_result_keeps_engine_fields(tmp_path):
+    manager, _llama, mlx = _manager(tmp_path)
+
+    async def setup_server(**_kwargs):
+        mlx.running = True
+        return MlxServerSetupResult(
+            port=5001,
+            model_info=ModelInfo(id="demo", name="demo"),
+        )
+
+    mlx.setup_server = setup_server
+    result = await manager.setup_server("demo/model", engine="mlx")
+
+    assert result.engine == "mlx"
+    assert result.stopped_engine is None
+
+
+@pytest.mark.asyncio
+async def test_switching_engines_checks_running_users_first(tmp_path):
+    manager, llama, mlx = _manager(tmp_path)
+    llama.running = True
+    checked = []
+
+    def busy(pid):
+        checked.append(pid)
+        raise RuntimeError("server is busy")
+
+    with pytest.raises(RuntimeError, match="server is busy"):
+        await manager.setup_server(
+            "demo/model",
+            engine="mlx",
+            before_restart=busy,
+        )
+
+    assert checked == [1]
+    assert llama.running is True
+    assert llama.shutdown_calls == 0
+    assert mlx.running is False
+
+
+@pytest.mark.asyncio
+async def test_close_stops_mlx_backend(tmp_path):
+    stopped = []
+
+    async def stop_mlx():
+        stopped.append("mlx")
+
+    manager, llama, _mlx = _manager(tmp_path)
+    manager._model_manager = SimpleNamespace(
+        _download_controller=SimpleNamespace(close=lambda: None),
+    )
+    llama._download_controller = SimpleNamespace(close=lambda: None)
+    llama._shutdown_server_at_exit = object()
+    manager._mlx_backend = SimpleNamespace(close=stop_mlx)
+
+    await manager.close()
+
+    assert stopped == ["mlx"]
 
 
 @pytest.mark.asyncio

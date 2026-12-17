@@ -155,6 +155,17 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
                 atexit.unregister(backend._shutdown_server_at_exit)
 
             operations.append(("inference server", stop_backend()))
+        mlx_backend = getattr(self, "_mlx_backend", None)
+        if mlx_backend is not None:
+
+            async def stop_mlx_backend():
+                close = getattr(mlx_backend, "close", None)
+                if callable(close):
+                    await close()
+                else:
+                    await mlx_backend.shutdown_server()
+
+            operations.append(("MLX backend", stop_mlx_backend()))
         results = await asyncio.gather(
             *(operation for _, operation in operations),
             return_exceptions=True,
@@ -471,7 +482,16 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
             for other_id, other in self._backends.items():
                 if other_id == engine_id:
                     continue
-                if other.get_server_status().get("running"):
+                other_status = other.get_server_status()
+                if other_status.get("running"):
+                    if (
+                        before_restart is not None
+                        and other_status.get(
+                            "pid",
+                        )
+                        is not None
+                    ):
+                        before_restart(other_status["pid"])
                     await other.shutdown_server()
                     stopped_engine = other_id
             if engine_id == "llamacpp":
@@ -489,6 +509,7 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
                     model_name=model_id,
                     max_context_length=self._config.max_context_length,
                     port=self._config.port,
+                    before_restart=before_restart,
                 )
             try:
                 result.engine = engine_id
@@ -528,7 +549,7 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         """Return whether the selected engine's server is responding."""
         return await self.get_backend(engine).server_ready(timeout=timeout)
 
-    async def auto_update_engine(  # pylint: disable=too-many-return-statements
+    async def auto_update_engine(  # pylint: disable=too-many-return-statements,too-many-branches
         self,
         engine: str | None = None,
     ) -> str:

@@ -95,7 +95,7 @@ class LocalProvider:
                     )
                 if not self._auto_update_requested:
                     return
-        except asyncio.CancelledError:
+        except asyncio.CancelledError:  # pylint: disable=try-except-raise
             raise
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning(
@@ -199,6 +199,24 @@ class LocalProvider:
 
         await finish(publish())
         return result
+
+    def _active_engine(self, manager):
+        """Return the engine that owns the published or persisted server."""
+        engine = getattr(self._server_info, "engine", None)
+        if engine:
+            return engine
+        get_engine = getattr(manager, "get_engine", None)
+        if callable(get_engine):
+            return get_engine()
+        return "llamacpp"
+
+    @staticmethod
+    def _engine_server_status(manager, engine):
+        """Read one engine's server status, keeping legacy managers working."""
+        describe = getattr(manager, "get_engine_server_status", None)
+        if callable(describe):
+            return describe(engine)
+        return manager.get_server_status()
 
     async def _stopped(self):
         self._manually_stopped = True
@@ -310,19 +328,30 @@ class LocalProvider:
             raise PluginBusyError(self.context.plugin_id, active)
 
     async def _ensure_server(self, model_id):
-        status = self._manager.get_server_status()
+        manager = self._manager
+        engine = self._active_engine(manager)
+        status = self._engine_server_status(manager, engine)
         if (
             status["running"]
-            and status["model_name"] == model_id
             and self._server_info is not None
             and self._server_info.port == status["port"]
             and self._server_info.model_info.id == model_id
+            and status["model_name"]
+            in (model_id, self._server_info.model_info.name)
         ):
             return self._server_info
-        result = await self._manager.ensure_server(
-            model_id,
-            before_restart=self._check_restart,
-        )
+        setup = getattr(manager, "setup_server", None)
+        if engine != "llamacpp" and callable(setup):
+            result = await setup(  # pylint: disable=not-callable
+                model_id,
+                engine=engine,
+                before_restart=self._check_restart,
+            )
+        else:
+            result = await manager.ensure_server(
+                model_id,
+                before_restart=self._check_restart,
+            )
         return await self._publish(result)
 
     @asynccontextmanager
@@ -337,11 +366,18 @@ class LocalProvider:
                     raise SDKError(
                         "Start the local server in Local Model Management first",
                     )
-                status = manager.get_server_status()
+                engine = self._active_engine(manager)
+                status = self._engine_server_status(manager, engine)
                 if purpose == "check":
+                    expected = {model_id.strip()}
+                    if (
+                        self._server_info is not None
+                        and self._server_info.model_info.id == model_id.strip()
+                    ):
+                        expected.add(self._server_info.model_info.name)
                     if (
                         not status["running"]
-                        or status["model_name"] != model_id.strip()
+                        or status["model_name"] not in expected
                     ):
                         raise SDKError(
                             "Start this local model in Local Model Management first",
@@ -365,7 +401,7 @@ class LocalProvider:
                         )
                     result = await self._ensure_server(model_id)
                     port = result.port
-                    status = manager.get_server_status()
+                    status = self._engine_server_status(manager, engine)
                 self._users[key] = status["pid"]
             yield f"http://127.0.0.1:{port}/v1"
         finally:

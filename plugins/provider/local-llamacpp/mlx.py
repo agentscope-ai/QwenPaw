@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from pydantic import BaseModel
@@ -63,9 +63,11 @@ class MlxServerSetupResult(BaseModel):
 
     port: int
     model_info: Any
+    engine: str = "mlx"
+    stopped_engine: str | None = None
 
 
-class MlxBackend:
+class MlxBackend:  # pylint: disable=too-many-public-methods
     """Install and supervise an MLX OpenAI-compatible server."""
 
     def __init__(self, data_dir: Path | None = None) -> None:
@@ -473,6 +475,7 @@ class MlxBackend:
         model_name: str,
         max_context_length: int | None = None,
         port: int | None = None,
+        before_restart: Callable[[int], None] | None = None,
     ) -> MlxServerSetupResult:
         """Start the MLX server for a downloaded model directory."""
         del max_context_length
@@ -510,6 +513,8 @@ class MlxBackend:
             )
 
         if self._server_process and self._server_process.returncode is None:
+            if before_restart is not None:
+                before_restart(self._server_process.pid)
             await self.shutdown_server()
 
         self._server_transitioning = True
@@ -616,6 +621,17 @@ class MlxBackend:
                 graceful_timeout=5.0,
                 kill_timeout=1.0,
             )
+
+    async def close(self) -> None:
+        """Cancel a runtime install and stop the MLX server."""
+        self._cancel_requested = True
+        process = self._install_process
+        if process is not None and process.returncode is None:
+            process.terminate()
+        task = self._install_task
+        if task is not None and not task.done():
+            await asyncio.gather(task, return_exceptions=True)
+        await self.shutdown_server()
 
     def shutdown_install_sync(self) -> None:
         """Terminate a runtime install during application shutdown."""
