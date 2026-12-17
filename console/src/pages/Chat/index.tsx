@@ -1447,11 +1447,13 @@ export default function ChatPage() {
   >([]);
   const selectedAgentInfo = agents.find((agent) => agent.id === selectedAgent);
   const [chatLoading, setChatLoading] = useState<boolean | string>(false);
+  const agentDefault = selectedAgentInfo?.backend ?? "qwenpaw";
   const sessionBackend = useSessionBackend(
     selectedAgent,
     queueSessionId,
     backendChatId,
     Boolean(chatLoading),
+    agentDefault,
   );
   const {
     view: backendView,
@@ -1461,7 +1463,6 @@ export default function ChatPage() {
     ready: backendReady,
     refreshSelection,
   } = sessionBackend;
-  const agentDefault = selectedAgentInfo?.backend ?? "qwenpaw";
   const selectedAgentBackend = backendView.effective_harness ?? backendView.backend_id ?? agentDefault;
   const backendCatalog = useSyncExternalStore(
     harnessRegistry.subscribe,

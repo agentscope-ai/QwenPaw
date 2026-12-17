@@ -791,12 +791,18 @@ class CodexBackend:
                 {"threadId": prepared.thread_id, "items": items},
                 start_if_needed=False,
             )
-        except CodexAppServerError:
-            # An app-server without this request rejects it. The host then
-            # sends the same history as text, which every version accepts.
-            if not prepared.handle.connected:
-                raise
-            return False
+        except CodexAppServerError as exc:
+            # Some CLIs reject unknown methods while decoding the request
+            # enum (-32600). Other errors may follow a partial write.
+            unsupported = exc.rpc_code == -32601 or (
+                exc.rpc_code == -32600
+                and str(exc).startswith(
+                    "Invalid request: unknown variant `thread/inject_items`,"
+                )
+            )
+            if unsupported and prepared.handle.connected:
+                return False
+            raise
         return True
 
     # The preserved notification/turn protocol has several terminal cases.

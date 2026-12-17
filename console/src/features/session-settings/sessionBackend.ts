@@ -134,8 +134,11 @@ export function pendingBackend(
       draft.settings &&
       typeof draft.settings === "object" &&
       !Array.isArray(draft.settings)
-    )
+    ) {
+      // A cached result belongs to the previous Harness and Agent defaults.
+      delete draft.effective_approval;
       return draft;
+    }
   } catch {
     // An interrupted or older draft can be discarded without changing the chat.
   }
@@ -191,11 +194,11 @@ export async function loadBackend(
   agent: string,
   session: string,
   chat?: string | null,
+  agentDefault = "qwenpaw",
 ) {
   const draft = pendingBackend(agent, session);
-  if (!chat) return draft ?? defaultBackendView;
-  const saved = await chatApi.getChatHarness(chat, agent);
-  if (draft && saved.backend_id === draft.backend_id) {
+  const saved = chat ? await chatApi.getChatHarness(chat, agent) : null;
+  if (draft && saved && saved.backend_id === draft.backend_id) {
     const confirmed = Object.entries(draft.settings).every(([backend, prefs]) =>
       Object.entries(prefs).every(
         ([field, value]) =>
@@ -209,7 +212,18 @@ export async function loadBackend(
     }
   }
   // The first request can allocate the chat just before its selection is persisted.
-  return draft && !saved.backend_id ? draft : saved;
+  if (!draft || saved?.backend_id) return saved ?? defaultBackendView;
+  const active = draft.backend_id ?? agentDefault;
+  if (draft.approval_mode && !draft.settings[active]?.approval_preset) {
+    // Ask the host to map the previous Harness's restriction. The target
+    // preview can include a reset that the user has not approved.
+    const plan = await previewBackend(agent, null, draft, active, active);
+    return {
+      ...draft,
+      effective_approval: plan.expected_switch.source_approval,
+    };
+  }
+  return draft;
 }
 
 export async function saveBackend(

@@ -102,7 +102,7 @@ def test_command_receipts_remain_distinct_through_public_history():
 class CodexProcess:
     """JSON lines at the process boundary, consumed by the real RPC client."""
 
-    reject_injection = False
+    injection_error = None
 
     def __init__(self, args, environment, threads=None):
         self.threads = threads if threads is not None else {}
@@ -213,10 +213,8 @@ class CodexProcess:
             response = {"thread": {"id": params["threadId"]}}
         elif method == "thread/read":
             response = {"thread": self.historical_thread()}
-        elif method == "thread/inject_items" and self.reject_injection:
-            self.emit(
-                {"id": message["id"], "error": {"message": "unknown request"}}
-            )
+        elif method == "thread/inject_items" and self.injection_error:
+            self.emit({"id": message["id"], "error": self.injection_error})
             return
         elif method == "turn/start":
             self.previous_turn = self.current.get("turnId", "old-turn")
@@ -960,7 +958,7 @@ async def test_prepared_turn_closes_owned_process_on_unmatched_lifecycle(
     assert not backend._thread_contexts
 
 
-async def test_quoted_history_is_written_as_thread_items(runtime, monkeypatch):
+async def test_quoted_history_is_written_as_thread_items(runtime):
     backend, call = runtime.backend(), runtime.call()
     history = (
         ("user", "<system-info>\n[chat history] note\n</system-info>"),
@@ -977,10 +975,35 @@ async def test_quoted_history_is_written_as_thread_items(runtime, monkeypatch):
             ("message", "user", [{"type": "input_text", "text": history[1][1]}]),
             ("message", "assistant", [{"type": "output_text", "text": history[2][1]}]),
         ]
-    # An app-server without the request declines; the host then sends text.
-    monkeypatch.setattr(CodexProcess, "reject_injection", True)
+
+
+@pytest.mark.parametrize(
+    "code, message, unsupported",
+    [
+        (-32601, "Method not found", True),
+        (-32600, "Invalid request: unknown variant `thread/inject_items`, expected one of `initialize`", True),
+        (-32600, "Invalid request: unknown variant `message`, expected item", False),
+        (-32602, "Invalid params", False),
+        (-32603, "Failed to persist the injected items", False),
+        (None, "unknown request", False),
+    ],
+)
+async def test_only_unsupported_injection_allows_inline_fallback(
+    runtime, monkeypatch, code, message, unsupported
+):
+    error = {"message": message}
+    if code is not None:
+        error["code"] = code
+    monkeypatch.setattr(CodexProcess, "injection_error", error)
+    backend, call = runtime.backend(), runtime.call()
     async with backend.prepare_turn(call, None) as prepared:
-        assert await backend.inject_history(call, prepared, history) is False
+        attempt = backend.inject_history(call, prepared, (("user", "question"),))
+        if unsupported:
+            assert await attempt is False
+        else:
+            with pytest.raises(CodexAppServerError) as exc:
+                await attempt
+            assert str(exc.value) == message
 
 
 async def test_context_budget_uses_the_thread_not_lifetime_tokens(

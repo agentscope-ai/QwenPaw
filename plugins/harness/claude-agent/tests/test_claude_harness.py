@@ -591,12 +591,23 @@ async def test_resume_uses_the_submission_client_to_recheck_the_account(
     factory.reset_mock()
     async with backend.prepare_turn(ctx, binding) as prepared:
         assert prepared.handle is client and prepared.namespace == binding.namespace
+    assert [c.kwargs["options"].resume for c in factory.call_args_list] == [
+        None, "original",
+    ]
+    # Merely opening a transcript can append CLI metadata, even before query.
+    other = {"account": {"email": "new@example.org"}}
+    factory.reset_mock()
+    client.get_server_info.return_value = other
+    with pytest.raises(adapter.SDKError, match="account"):
+        async with backend.prepare_turn(ctx, binding):
+            pytest.fail("account changed before opening the original thread")
     factory.assert_called_once()
-    assert factory.call_args.kwargs["options"].resume == "original"
-    client.get_server_info.return_value = {"account": {"email": "new@example.org"}}
+    assert factory.call_args.kwargs["options"].resume is None
+
+    client.get_server_info.side_effect = [info, other]
     with pytest.raises(adapter.SDKError, match="account changed"):
         async with backend.prepare_turn(ctx, binding):
-            pytest.fail("account changed between admission and resume")
+            pytest.fail("account changed while opening the original thread")
     client.query.assert_not_awaited()
 
     factory.reset_mock()

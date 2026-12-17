@@ -191,6 +191,10 @@ def read_harness_resume_state(
             "AND t.status IN ('failed','cancelled') "
             "AND json_extract(e.payload_json,'$.thread_id')=? "
             "AND json_extract(e.payload_json,'$.handoff_delivery')='native' "
+            # A fallback records an explicit no-write result, even when
+            # the subsequent inline submission failed or was cancelled.
+            "AND NOT EXISTS (SELECT 1 FROM event_log f WHERE "
+            "f.idempotency_key='delivery:'||t.turn_id||':fallback') "
             "LIMIT 1",
             (session_id, covered, cutoff, thread_id),
         ).fetchone()

@@ -510,8 +510,10 @@ class HarnessBackend(Protocol):
     verify_thread(context, *, binding), a read-only preflight. prepare_turn
     must independently verify the current owner and branch before yielding.
     With handoff_transport="native", inject_history(context, prepared, messages)
-    receives role-tagged history before submission. Return True after writing
-    or False only if nothing was written and inline fallback is safe.
+    receives role-tagged history before submission. The return type is bool.
+    Return True after a confirmed write. Return False only when no item was
+    written and inline fallback is safe. Raise on partial or unknown outcomes.
+    None and all other non-boolean results abort the turn without fallback.
     With "document", consume request.history separately from
     prompt; history_path identifies a read-only snapshot when it did not fit.
     """

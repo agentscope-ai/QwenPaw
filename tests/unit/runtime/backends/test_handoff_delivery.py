@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import sqlite3
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -551,6 +553,34 @@ async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
     skipped = InjectingBackend()
     inline = await deliver(catalog, "继续", skipped, after_turn=1, allow_injection=False)
     assert not skipped.injected and inline == received
+
+
+async def test_declined_injection_records_actual_inline_delivery(catalog, tmp_path):
+    write(catalog, "earlier", "claude-agent", "question", "answer")
+    catalog.start_turn(**CHAT, turn_id="now", harness="codex", claim_delivery=True)
+    catalog.record_provider_fact(
+        **CHAT, turn_id="now", kind="session_bound",
+        data={"provider": "codex", "external_session_id": "thread-1"},
+    )
+    prompt = await deliver(
+        catalog, "continue", InjectingBackend(accepts=False), after_turn=0, turn_id="now"
+    )
+    catalog.finish_turn(**CHAT, turn_id="now", status="failed")
+    with sqlite3.connect(next((tmp_path / "transcripts").glob("*.db"))) as db:
+        facts = [
+            (kind, json.loads(payload)) for kind, payload in db.execute(
+                "SELECT event_type, payload_json FROM event_log WHERE turn_id='now' "
+                "AND event_type IN ('harness.dispatch', 'harness.fallback') ORDER BY seq"
+            )
+        ]
+    assert [kind for kind, _ in facts] == ["harness.dispatch", "harness.fallback"]
+    assert facts[0][1]["handoff_delivery"] == "native"
+    actual = facts[1][1]
+    assert actual["handoff_delivery"] == "inline"
+    prefix = prompt.removesuffix("continue")
+    assert actual["handoff_sha256"] == hashlib.sha256(prefix.encode()).hexdigest()
+    assert catalog.delivery_status(**CHAT, turn_id="now") == "unknown"
+    assert not catalog.harness_resume_state(**CHAT, harness="codex").injection_unconfirmed
 
 
 def test_an_interrupted_injection_is_remembered_until_the_thread_catches_up(catalog):

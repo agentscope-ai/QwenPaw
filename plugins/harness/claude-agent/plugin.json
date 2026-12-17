@@ -1,7 +1,7 @@
 {
   "id": "qwenpaw-harness-claude-agent",
   "name": "Claude Agent",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "The Claude Agent SDK includes the proprietary Claude Code CLI. Anthropic terms apply.",
   "description_i18n": {
     "zh-CN": "安装 Claude Agent SDK 时会一并安装专有的 Claude Code CLI，适用 Anthropic 条款。",

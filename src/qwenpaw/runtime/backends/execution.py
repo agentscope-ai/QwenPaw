@@ -406,21 +406,25 @@ class BackendExecution:
                     **origin,
                 },
             )
-            if turn_id:
-                await run_sync_io(
-                    self._store.record_delivery,
-                    **identity,
-                    turn_id=turn_id,
-                    phase="dispatch",
-                    data={
-                        "harness": harness,
-                        "thread_id": prepared.thread_id,
-                        "namespace": prepared.namespace,
-                        "cwd": str(context.cwd),
-                        "after_turn": after_turn,
-                        **handoff.dispatch_facts(),
-                    },
-                )
+
+            async def record(phase, delivery):
+                if turn_id:
+                    await run_sync_io(
+                        self._store.record_delivery,
+                        **identity,
+                        turn_id=turn_id,
+                        phase=phase,
+                        data={
+                            "harness": harness,
+                            "thread_id": prepared.thread_id,
+                            "namespace": prepared.namespace,
+                            "cwd": str(context.cwd),
+                            "after_turn": after_turn,
+                            **delivery.dispatch_facts(),
+                        },
+                    )
+
+            await record("dispatch", handoff)
             if handoff.messages:
                 accepted = await backend.inject_history(
                     context, prepared, handoff.messages
@@ -428,6 +432,7 @@ class BackendExecution:
                 # A missing acknowledgement may mean the write already happened.
                 if accepted is False:
                     handoff = await render("inline")
+                    await record("fallback", handoff)
                 elif accepted is not True:
                     raise SDKError("inject_history must return True or False")
             doc = handoff.document

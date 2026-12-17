@@ -35,6 +35,10 @@ ServerRequestHandler = Callable[
 class CodexAppServerError(SDKError):
     """Raised when the Codex app-server cannot satisfy a request."""
 
+    def __init__(self, message: str, *, rpc_code: int | None = None):
+        super().__init__(message)
+        self.rpc_code = rpc_code
+
 
 class _Notifications:
     """Buffer ordered wire frames without blocking RPC replies on a slow reader."""
@@ -382,8 +386,11 @@ class CodexAppServerClient:
             if future is None or future.done():
                 return
             if "error" in message:
-                detail = message["error"].get("message", "Unknown error")
-                future.set_exception(CodexAppServerError(f"{detail}"))
+                error = message["error"]
+                detail = error.get("message", "Unknown error")
+                future.set_exception(
+                    CodexAppServerError(str(detail), rpc_code=error.get("code"))
+                )
             else:
                 future.set_result(message.get("result"))
             return

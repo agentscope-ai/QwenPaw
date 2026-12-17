@@ -4292,7 +4292,7 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions?.theme?.rightHeader).toBeTruthy();
   });
 
-  it("preserves a draft on an incompatible switch until the user confirms", async () => {
+  it.each(["explicit", "inherited"])("preserves a draft with %s permissions until the user confirms a reset", async (origin) => {
     const { defaultBackendView, saveBackend, startBackendDraft, pendingBackend } =
       await import("@/features/session-settings/sessionBackend");
     const confirm = vi.spyOn(Modal, "confirm")
@@ -4317,11 +4317,15 @@ describe("ChatPage coverage", () => {
         reset, requires_confirmation: reset,
       });
     });
+    // A draft following the Agent may still have a preset for its old default.
+    const inherited = origin === "inherited";
+    const previous = inherited ? "claude-agent" : "codex";
+    if (inherited) mockAgentBackend.mockReturnValue("codex");
     const selected = await saveBackend("default", "new", null, defaultBackendView, {
-      backend_id: "codex",
+      backend_id: inherited ? null : "codex",
     });
     await saveBackend("default", "new", null, selected, {
-      backend_id: "codex",
+      backend_id: previous,
       preferences_only: true,
       approvalMode: "read-only",
       settings: { approval_preset: "read", model: "test-model" },
@@ -4342,7 +4346,7 @@ describe("ChatPage coverage", () => {
       const after = pendingBackend("default", "new");
       expect(after?.backend_id).toBe("qwenpaw");
       expect(after?.approval_mode).toBeNull();
-      expect(after?.settings.codex).toEqual({ model: "test-model" });
+      expect(after?.settings[previous]).toEqual({ model: "test-model" });
       expect(mockRuntimeSubmit).not.toHaveBeenCalled();
     } finally {
       confirm.mockRestore();
@@ -4355,6 +4359,17 @@ describe("ChatPage coverage", () => {
     const { defaultBackendView, saveBackend, startBackendDraft, pendingBackend } =
       await import("@/features/session-settings/sessionBackend");
     queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    vi.mocked(fetch).mockImplementation(async (url) =>
+      String(url).endsWith("/chats/harness/preview")
+        ? Response.json({
+            expected_switch: {
+              source: "qwenpaw", target: "qwenpaw", chat_mode: "read-only",
+              source_approval: "unavailable", target_approval: null,
+            },
+            reset: true, requires_confirmation: true,
+          })
+        : Response.json({}),
+    );
     await saveBackend("default", "new", null, defaultBackendView, {
       backend_id: "codex",
       preferences_only: true,

@@ -400,12 +400,15 @@ class ClaudeAgentBackend:
             )
         return tuple(models)
 
-    async def verify_thread(self, context, *, binding):
-        path, _ = await asyncio.to_thread(_resolve_cli, self.binary)
+    async def _verify_account(self, context, binding, path):
         if _namespace(await self._info(context, path)) != binding.namespace:
             raise SDKError(
                 "The Claude Agent account does not match the saved thread"
             )
+
+    async def verify_thread(self, context, *, binding):
+        path, _ = await asyncio.to_thread(_resolve_cli, self.binary)
+        await self._verify_account(context, binding, path)
         return await self._verify_transcript(context, binding)
 
     @staticmethod
@@ -426,9 +429,10 @@ class ClaudeAgentBackend:
         path, _ = await asyncio.to_thread(_resolve_cli, self.binary)
         resume = binding is not None
         if resume:
-            # Verify the local branch before opening it. The actual submission
-            # client below must attest its account before it can receive input.
+            # Opening a resumed CLI may append transcript metadata before
+            # query(). Check ownership before opening and on the actual client.
             await self._verify_transcript(context, binding)
+            await self._verify_account(context, binding, path)
         thread = binding.thread_id if resume else str(uuid4())
         policy = ClaudeToolPolicy(
             context, history_files=binding.history_files if binding else None

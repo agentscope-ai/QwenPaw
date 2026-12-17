@@ -207,3 +207,31 @@ it("uses Agent permissions on first send and retains one explicit choice across 
     ),
   ).toBe("custom:abc");
 });
+
+it("keeps an incompatible draft blocked even if a reset would allow writes", async () => {
+  const draft = {
+    backend_id: "b",
+    settings: { a: { approval_preset: "read" } },
+    approval_mode: "read-only",
+    effective_approval: "old-preset",
+  };
+  sessionStorage.setItem(
+    JSON.stringify(["qwenpaw-session-backend", "agent", "new"]),
+    JSON.stringify(draft),
+  );
+  vi.mocked(request).mockResolvedValueOnce({
+    expected_switch: {
+      source: "b",
+      target: "b",
+      source_approval: "unavailable",
+      target_approval: "write",
+      chat_mode: "read-only",
+    },
+    reset: true,
+    requires_confirmation: true,
+  });
+  const restored = await loadBackend("agent", "new", null);
+  expect(displayedApproval(restored, "b", [])).toBe("unavailable");
+  expect(restored.settings).toEqual(draft.settings);
+  expect(restored.approval_mode).toBe("read-only");
+});

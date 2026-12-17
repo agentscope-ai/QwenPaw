@@ -557,8 +557,8 @@ class TranscriptStore(SteerStoreMixin):
         phase: str,
         data: dict,
     ) -> None:
-        """Commit dispatch before external I/O and record its native receipt."""
-        if phase not in {"dispatch", "accepted"}:
+        """Keep the initial dispatch intent, any fallback and the native receipt."""
+        if phase not in {"dispatch", "fallback", "accepted"}:
             raise ValueError("invalid delivery phase")
         with self._transaction():
             if (
@@ -574,6 +574,13 @@ class TranscriptStore(SteerStoreMixin):
                 ).fetchone()
             ):
                 raise ValueError("submission already dispatched")
+            if phase == "fallback" and not self._conn.execute(
+                "SELECT 1 FROM event_log WHERE idempotency_key=? "
+                "AND json_extract(payload_json,'$.handoff_delivery')='native' "
+                "AND json_extract(payload_json,'$.thread_id')=?",
+                (f"delivery:{turn_id}:dispatch", data.get("thread_id")),
+            ).fetchone():
+                raise ValueError("fallback requires a native dispatch on this thread")
             self._append_fact(
                 event_type=f"harness.{phase}",
                 idempotency_key=key,

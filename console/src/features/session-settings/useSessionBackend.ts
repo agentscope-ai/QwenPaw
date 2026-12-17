@@ -20,10 +20,11 @@ export function useSessionBackend(
   session: string,
   chat?: string | null,
   running = false,
+  agentDefault = "qwenpaw",
 ) {
   const { message, modal } = useAppMessage();
   const { t } = useTranslation();
-  const identity = JSON.stringify([agent, session, chat]);
+  const identity = JSON.stringify([agent, session, chat, agentDefault]);
   const owner = useRef(identity);
   owner.current = identity;
   const [loaded, setLoaded] = useState<{
@@ -80,11 +81,11 @@ export function useSessionBackend(
         .getState()
         .refreshAgents()
         .catch(() => {});
-      const next = await loadBackend(agent, session, chat).catch(() => null);
+      const next = await loadBackend(agent, session, chat, agentDefault).catch(() => null);
       if (next && owner.current === identity && version.current === revision)
         setLoaded({ key: identity, view: next });
     },
-    [agent, session, chat, identity],
+    [agent, session, chat, agentDefault, identity],
   );
   useEffect(() => {
     let active = true;
@@ -93,7 +94,7 @@ export function useSessionBackend(
       if (activeWrite.current === identity) return;
       const read = ++reads;
       const revision = version.current;
-      void loadBackend(agent, session, chat)
+      void loadBackend(agent, session, chat, agentDefault)
         .then((view) => {
           if (active && read === reads && revision === version.current)
             setLoaded({ key: identity, view });
@@ -126,7 +127,7 @@ export function useSessionBackend(
       window.removeEventListener("online", refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [agent, session, chat, identity, message, shouldRead]);
+  }, [agent, session, chat, agentDefault, identity, message, shouldRead]);
   const withSelection = useCallback(
     async <T>(operation: () => Promise<T>) => {
       if (!ready || activeWrite.current === identity) return;
