@@ -4,6 +4,7 @@
 import hashlib
 import io
 import json
+import threading
 from pathlib import Path
 from queue import Queue
 import tarfile
@@ -29,6 +30,12 @@ def backend_for(target, directory):
     backend.cuda_version = (
         ".".join(target.get("cuda", "").split(".")[:2]) or None
     )
+    backend._accelerator_info = None
+    backend._version = None
+    backend._probe_lock = threading.Lock()
+    backend._probe_generation = 0
+    backend._accelerator_probe = None
+    backend._version_probe = None
     return backend
 
 

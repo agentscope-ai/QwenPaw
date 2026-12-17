@@ -131,8 +131,8 @@ def create_app(provider):
                 manager.check_installation,
             )
             state = await run_sync(manager.get_server_status)
-            accelerator = await manager.get_accelerator()
-            version = await manager.get_version()
+            accelerator = await manager.get_accelerator_snapshot()
+            version = await manager.get_version_snapshot()
             status = {
                 "id": engine or "llamacpp",
                 "name": "llama.cpp",
@@ -377,6 +377,8 @@ def create_app(provider):
             await manager.set_auto_update(payload.auto_update)
         if payload.engine is not None:
             await manager.set_engine(payload.engine)
+        if payload.auto_update:
+            provider.request_auto_update_check()
         if payload.generate_kwargs is not None:
             await provider.handle.update(
                 generate_kwargs=payload.generate_kwargs,

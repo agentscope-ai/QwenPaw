@@ -25,12 +25,6 @@ from .runtime_release import RELEASE
 
 logger = logging.getLogger(__name__)
 
-# Runtime auto-update is a background convenience, not a startup dependency:
-# the first check waits for the application to settle and later checks are
-# infrequent so an idle installation costs almost nothing.
-AUTO_UPDATE_INITIAL_DELAY_SECONDS = 30.0
-AUTO_UPDATE_INTERVAL_SECONDS = 3600.0
-
 LocalEngineId = Literal["llamacpp", "mlx"]
 LOCAL_ENGINE_IDS: tuple[str, ...] = ("llamacpp", "mlx")
 DEFAULT_LOCAL_ENGINE: LocalEngineId = "llamacpp"
@@ -55,15 +49,30 @@ class _StoredConfig(BaseModel):
         ),
     )
     auto_update: bool = Field(
-        default=True,
-        description=(
-            "Automatically install newer local engine runtimes when idle."
-        ),
+        default=False,
+        description="Automatically install local engine runtime updates when idle.",
     )
     engine: LocalEngineId = Field(
         default=DEFAULT_LOCAL_ENGINE,
         description="Last local engine used for model serving.",
     )
+
+
+def _read_stored_config(config_path: Path) -> _StoredConfig:
+    """Read persisted settings, falling back to defaults when unusable."""
+    if not config_path.exists():
+        return _StoredConfig()
+    try:
+        with open(config_path, "r", encoding="utf-8") as file_obj:
+            payload = json.load(file_obj)
+        return _StoredConfig.model_validate(payload)
+    except (OSError, ValueError, ValidationError) as exc:
+        logger.warning(
+            "Failed to load local model config from %s: %s",
+            config_path,
+            exc,
+        )
+        return _StoredConfig()
 
 
 class LocalModelManager:  # pylint: disable=too-many-public-methods
@@ -165,20 +174,7 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
 
     def _load_config(self) -> _StoredConfig:
         """Load persisted local runtime settings from disk."""
-        if not self._config_path.exists():
-            return _StoredConfig()
-
-        try:
-            with open(self._config_path, "r", encoding="utf-8") as file_obj:
-                payload = json.load(file_obj)
-            return _StoredConfig.model_validate(payload)
-        except (OSError, ValueError, ValidationError) as exc:
-            logger.warning(
-                "Failed to load local model config from %s: %s",
-                self._config_path,
-                exc,
-            )
-            return _StoredConfig()
+        return _read_stored_config(self._config_path)
 
     @staticmethod
     def _write_config_file(
@@ -199,41 +195,40 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         except OSError:
             pass
 
-    async def _save_config(self) -> None:
+    async def _save_config(self, config: _StoredConfig) -> None:
         """Finish the write before releasing the settings lock."""
         await run_io(
             self._write_config_file,
             self._config_path,
-            self._config.model_dump(),
+            config.model_dump(),
         )
 
     def get_config(self) -> LocalModelConfig:
         """Return the current local runtime settings."""
         return LocalModelConfig(**self._config.model_dump())
 
+    async def _update_config(self, **updates: Any) -> None:
+        """Persist a copy, publishing it in memory only after a successful write."""
+        async with self._server_lifecycle_lock:
+            updated = self._config.model_copy(update=updates)
+            await self._save_config(updated)
+            self._config = updated
+
     async def set_max_context_length(self, max_context_length: int) -> None:
         """Persist the max context length for future llama.cpp startups."""
-        async with self._server_lifecycle_lock:
-            self._config.max_context_length = max_context_length
-            await self._save_config()
+        await self._update_config(max_context_length=max_context_length)
 
     async def set_port(self, port: int | None) -> None:
         """Persist the llama.cpp server port for future startups."""
-        async with self._server_lifecycle_lock:
-            self._config.port = port
-            await self._save_config()
+        await self._update_config(port=port)
 
     async def set_gpu_acceleration(self, enabled: bool) -> None:
         """Persist whether llama.cpp should offload layers to the GPU."""
-        async with self._server_lifecycle_lock:
-            self._config.gpu_acceleration = bool(enabled)
-            await self._save_config()
+        await self._update_config(gpu_acceleration=bool(enabled))
 
     async def set_auto_update(self, enabled: bool) -> None:
         """Persist whether local engine runtimes should update themselves."""
-        async with self._server_lifecycle_lock:
-            self._config.auto_update = bool(enabled)
-            await self._save_config()
+        await self._update_config(auto_update=bool(enabled))
 
     # -----------------------------
     # Engine selection
@@ -253,9 +248,7 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
 
     async def set_engine(self, engine: str) -> None:
         """Persist the engine selected for model serving."""
-        async with self._server_lifecycle_lock:
-            self._config.engine = normalize_engine(engine)
-            await self._save_config()
+        await self._update_config(engine=normalize_engine(engine))
 
     def check_engine_installation(self, engine: str | None = None):
         """Return whether the selected engine runtime is installed."""
@@ -329,6 +322,41 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
             logger.debug("Failed to read local engine accelerator: %s", exc)
             return {"accelerator": None, "device_name": None}
 
+    async def get_engine_accelerator_snapshot(
+        self,
+        engine: str | None = None,
+    ) -> dict[str, str | None]:
+        """Return cached accelerator metadata without waiting for a probe."""
+        engine_id = normalize_engine(engine)
+        backend = self.get_backend(engine_id)
+        try:
+            snapshot = getattr(backend, "get_accelerator_snapshot", None)
+            if callable(snapshot):
+                return await snapshot()
+            return await backend.get_accelerator_info()
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.debug("Failed to read local engine accelerator: %s", exc)
+            return {"accelerator": None, "device_name": None}
+
+    async def get_engine_version_snapshot(
+        self,
+        engine: str | None = None,
+    ) -> str | None:
+        """Return cached runtime version without waiting for a probe."""
+        engine_id = normalize_engine(engine)
+        backend = self.get_backend(engine_id)
+        installed, _ = self.check_engine_installation(engine_id)
+        if not installed:
+            return None
+        try:
+            snapshot = getattr(backend, "get_version_snapshot", None)
+            if callable(snapshot):
+                return await snapshot()
+            return await backend.get_version()
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.debug("Failed to read local engine version: %s", exc)
+            return None
+
     async def get_engine_status(
         self,
         engine: str | None = None,
@@ -342,7 +370,7 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
             engine_id,
         )
         state = self.get_engine_server_status(engine_id)
-        accelerator = await self.get_engine_accelerator(engine_id)
+        accelerator = await self.get_engine_accelerator_snapshot(engine_id)
         return {
             "id": engine_id,
             "name": "MLX" if engine_id == "mlx" else "llama.cpp",
@@ -359,7 +387,7 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
             ),
             "accelerator": accelerator["accelerator"],
             "device_name": accelerator["device_name"],
-            "version": await self.get_engine_version(engine_id),
+            "version": await self.get_engine_version_snapshot(engine_id),
         }
 
     async def start_engine_download(
@@ -467,8 +495,9 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
                 result.stopped_engine = stopped_engine
             except (AttributeError, ValueError, TypeError):
                 pass
-            self._config.engine = engine_id
-            await self._save_config()
+            updated = self._config.model_copy(update={"engine": engine_id})
+            await self._save_config(updated)
+            self._config = updated
             return result
 
     async def ensure_server(
@@ -521,6 +550,8 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         if not await self.has_engine_update(engine_id):
             return "up-to-date"
         async with self._server_lifecycle_lock:
+            if not self._config.auto_update:
+                return "disabled"
             if backend.get_server_status().get("running"):
                 return "deferred"
             if backend.is_server_transitioning():
@@ -614,6 +645,10 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         # so the idle state is re-read under the lifecycle lock and the update
         # is deferred rather than interrupting a server that just started.
         async with self._server_lifecycle_lock:
+            # The preference is read before the manifest check, so the user may
+            # have opted out while that await was in flight.
+            if not self._config.auto_update:
+                return "disabled"
             if self._llamacpp_backend.get_server_status().get("running"):
                 return "deferred"
             if self._llamacpp_backend.is_server_transitioning():
@@ -648,12 +683,30 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
             logger.debug("Failed to read llama.cpp accelerator: %s", exc)
             return {"accelerator": None, "device_name": None}
 
+    async def get_accelerator_snapshot(self) -> dict[str, str | None]:
+        """Return cached accelerator metadata, scheduling a background probe."""
+        try:
+            return await self._llamacpp_backend.get_accelerator_snapshot()
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.debug("Failed to read llama.cpp accelerator: %s", exc)
+            return {"accelerator": None, "device_name": None}
+
     async def get_version(self) -> str | None:
         """Return the installed llama.cpp runtime version, when available."""
         if not self.check_installation()[0]:
             return None
         try:
             return await self._llamacpp_backend.get_version()
+        except (RuntimeError, ValueError, OSError) as exc:
+            logger.debug("Failed to read llama.cpp version: %s", exc)
+            return None
+
+    async def get_version_snapshot(self) -> str | None:
+        """Return the cached runtime version, scheduling a background probe."""
+        if not self.check_installation()[0]:
+            return None
+        try:
+            return await self._llamacpp_backend.get_version_snapshot()
         except (RuntimeError, ValueError, OSError) as exc:
             logger.debug("Failed to read llama.cpp version: %s", exc)
             return None

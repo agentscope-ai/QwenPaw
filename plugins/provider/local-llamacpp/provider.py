@@ -2,6 +2,7 @@
 """Local inference endpoint and management operations owned by one plugin."""
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,6 +26,8 @@ class LocalProvider:
         self._started = False
         self._manually_stopped = False
         self._auto_update_task: asyncio.Task[None] | None = None
+        self._auto_update_requested = False
+        self._closing = False
         self.closed = False
 
     def activate(self, context):
@@ -35,42 +38,76 @@ class LocalProvider:
             "local-model-provider",
             PROVIDER_CLOSE_SECONDS,
         )
-        self._auto_update_task = asyncio.create_task(
-            self._auto_update_loop(),
-            name="qwenpaw-local-runtime-auto-update",
-        )
+        try:
+            enabled = self._stored_auto_update_enabled()
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Failed to read local runtime auto-update preference: %s",
+                exc,
+            )
+            return
+        if enabled:
+            self.request_auto_update_check()
 
-    async def _auto_update_loop(self) -> None:
-        """Install newer local engine runtimes while nothing is running.
+    @staticmethod
+    def _read_auto_update_setting(config_path: Path) -> bool:
+        try:
+            with open(config_path, "r", encoding="utf-8") as file_obj:
+                payload = json.load(file_obj)
+        except (OSError, ValueError):
+            return False
+        return isinstance(payload, dict) and payload.get("auto_update") is True
 
-        The manager is initialised on the first check rather than at
-        activation, so loading the plugin stays cheap and a user who never
-        opens the local-model page still gets runtime updates.
-        """
-        from .manager import (
-            AUTO_UPDATE_INITIAL_DELAY_SECONDS,
-            AUTO_UPDATE_INTERVAL_SECONDS,
-        )
+    def _stored_auto_update_enabled(self) -> bool:
+        saved = self.context.storage.read_json("data-root.json", {})
+        data_dir = self._resolve_data_directory(saved)
+        return self._read_auto_update_setting(data_dir / "config.json")
 
-        await asyncio.sleep(AUTO_UPDATE_INITIAL_DELAY_SECONDS)
-        while True:
-            try:
-                manager = await self.manager()
-                await manager.run_auto_update_once()
-            except asyncio.CancelledError:
-                raise
-            except SDKError:
-                # The plugin is closing or failed to load; stop checking.
-                return
-            except Exception as exc:  # pylint: disable=broad-except
-                logger.warning(
-                    "Local runtime auto-update check failed: %s",
-                    exc,
-                )
-            await asyncio.sleep(AUTO_UPDATE_INTERVAL_SECONDS)
+    def request_auto_update_check(self) -> None:
+        """Schedule one coalesced update check without starting a poll loop."""
+        if self.closed or self._closing or self._failed:
+            return
+        self._auto_update_requested = True
+        task = self._auto_update_task
+        if task is None or task.done():
+            self._auto_update_task = asyncio.create_task(
+                self._auto_update_worker(),
+                name="qwenpaw-local-runtime-auto-update",
+            )
+
+    async def _auto_update_worker(self) -> None:
+        """Run requested update checks in the background, then go idle."""
+        try:
+            while True:
+                self._auto_update_requested = False
+                try:
+                    manager = await self.manager()
+                    await manager.run_auto_update_once()
+                except asyncio.CancelledError:
+                    raise
+                except SDKError:
+                    # The plugin is closing or failed to load; stop checking.
+                    return
+                except Exception as exc:  # pylint: disable=broad-except
+                    logger.warning(
+                        "Local runtime auto-update check failed: %s",
+                        exc,
+                    )
+                if not self._auto_update_requested:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Local runtime auto-update check failed: %s",
+                exc,
+            )
+        finally:
+            if self._auto_update_task is asyncio.current_task():
+                self._auto_update_task = None
 
     def _guard(self):
-        if self.closed or self._failed:
+        if self.closed or self._closing or self._failed:
             raise SDKError("Local model provider needs to be reloaded")
 
     def _resolve_data_directory(self, saved):
@@ -208,6 +245,8 @@ class LocalProvider:
                 await self._stopped()
 
             await finish(stop())
+        if manager.get_config().auto_update:
+            self.request_auto_update_check()
 
     async def start_runtime_download(self, engine=None):
         async with self._operation() as manager:
@@ -334,6 +373,7 @@ class LocalProvider:
 
     async def _stop_auto_update(self) -> None:
         """Cancel the background loop and wait for it to finish."""
+        self._auto_update_requested = False
         task = self._auto_update_task
         self._auto_update_task = None
         if task is None or task.done():
@@ -342,13 +382,31 @@ class LocalProvider:
         await asyncio.gather(task, return_exceptions=True)
 
     async def close(self):
-        await self._stop_auto_update()
         async with self._lock:
             if self.closed:
                 return
             if self._users:
                 raise PluginBusyError(self.context.plugin_id, len(self._users))
-            self._failed = True
-            if self._manager is not None:
-                await self._manager.close()
+            self._closing = True
+            try:
+                await self._stop_auto_update()
+                if self._manager is not None:
+                    await self._manager.close()
+            except BaseException:
+                self._closing = False
+                self._resume_auto_update_after_failed_close()
+                raise
             self.closed = True
+            self._closing = False
+            self._failed = True
+
+    def _resume_auto_update_after_failed_close(self) -> None:
+        manager = self._manager
+        if manager is None or self.closed:
+            return
+        try:
+            enabled = manager.get_config().auto_update
+        except Exception:  # pylint: disable=broad-except
+            enabled = False
+        if enabled:
+            self.request_auto_update_check()

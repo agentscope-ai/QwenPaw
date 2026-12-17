@@ -81,6 +81,7 @@ class MlxBackend:
         self._install_process: asyncio.subprocess.Process | None = None
         self._cancel_requested = False
         self._device_name: str | None = None
+        self._device_probe: asyncio.Task[str | None] | None = None
         self._latest_version: str | None = None
         self._latest_checked_at = 0.0
 
@@ -206,16 +207,50 @@ class MlxBackend:
         except OSError:
             return False
 
+    def _ensure_device_probe(self) -> asyncio.Task[str | None]:
+        current = self._device_probe
+        if current is not None and not current.done():
+            return current
+        task = asyncio.create_task(
+            asyncio.to_thread(self._resolve_device_name),
+            name="qwenpaw-mlx-device-probe",
+        )
+        self._device_probe = task
+
+        def clear_probe(done: asyncio.Task[str | None]) -> None:
+            if self._device_probe is done:
+                self._device_probe = None
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(clear_probe)
+        return task
+
+    async def get_accelerator_snapshot(self) -> dict[str, str | None]:
+        """Return MLX accelerator metadata without waiting for sysctl."""
+        if not self.check_installability()[0]:
+            return {"accelerator": "cpu", "device_name": None}
+        if self._device_name is None:
+            self._ensure_device_probe()
+        return {"accelerator": "metal", "device_name": self._device_name}
+
     async def get_accelerator_info(self) -> dict[str, str | None]:
         """Return the accelerator backing the MLX engine."""
-        if self.check_installability()[0]:
-            return {
-                "accelerator": "metal",
-                "device_name": await asyncio.to_thread(
-                    self._resolve_device_name,
-                ),
-            }
-        return {"accelerator": "cpu", "device_name": None}
+        if not self.check_installability()[0]:
+            return {"accelerator": "cpu", "device_name": None}
+        if self._device_name is None:
+            await asyncio.shield(self._ensure_device_probe())
+        return {"accelerator": "metal", "device_name": self._device_name}
+
+    async def get_version_snapshot(self) -> str | None:
+        """Return the installed MLX version without launching anything."""
+        installed, _ = self.check_installation()
+        if not installed:
+            return None
+        try:
+            return self._installed_version()
+        except OSError:
+            return None
 
     def _recover_install_state(self) -> None:
         """Restore the previous venv if an update was interrupted mid-swap."""

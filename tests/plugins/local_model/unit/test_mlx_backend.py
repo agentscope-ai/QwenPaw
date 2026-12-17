@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,6 +80,46 @@ def test_check_installation_recovers_interrupted_swap(tmp_path):
     assert backend.check_installation() == (True, "")
     assert backend.venv_dir.exists()
     assert not backup.exists()
+
+
+@pytest.mark.asyncio
+async def test_accelerator_snapshot_does_not_wait_for_device_probe(
+    monkeypatch,
+):
+    backend = MlxBackend()
+    monkeypatch.setattr(mlx_module.system_info, "get_os_name", lambda: "macos")
+    monkeypatch.setattr(
+        mlx_module.system_info,
+        "get_architecture",
+        lambda: "arm64",
+    )
+    monkeypatch.setattr(
+        mlx_module.system_info,
+        "get_macos_version",
+        lambda: (15, 0),
+    )
+    calls: list[str] = []
+
+    def resolve_device_name() -> str:
+        calls.append("resolve")
+        backend._device_name = "Test GPU"
+        return "Test GPU"
+
+    monkeypatch.setattr(backend, "_resolve_device_name", resolve_device_name)
+
+    assert await backend.get_accelerator_snapshot() == {
+        "accelerator": "metal",
+        "device_name": None,
+    }
+    assert calls == []
+    task = backend._device_probe
+    assert task is not None
+    await asyncio.wait_for(asyncio.shield(task), timeout=5)
+    assert await backend.get_accelerator_snapshot() == {
+        "accelerator": "metal",
+        "device_name": "Test GPU",
+    }
+    assert calls == ["resolve"]
 
 
 def test_build_model_info_uses_absolute_path_as_served_id(tmp_path):

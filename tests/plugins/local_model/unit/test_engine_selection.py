@@ -24,6 +24,14 @@ class _FakeBackend:
         self.update_available = False
         self.latest_version = "0.32.3"
         self.download_active = False
+        self.blocking_calls = 0
+        self.snapshot_calls = 0
+        self.download_calls = 0
+        self.accelerator_result = {
+            "accelerator": "metal" if engine == "mlx" else "cuda",
+            "device_name": "Test GPU",
+        }
+        self.version_result = "1.0"
 
     def check_installation(self):
         return self.installed, ""
@@ -49,13 +57,20 @@ class _FakeBackend:
         pass
 
     async def get_version(self):
-        return "1.0"
+        self.blocking_calls += 1
+        return self.version_result
 
     async def get_accelerator_info(self):
-        return {
-            "accelerator": "metal" if self.engine == "mlx" else "cuda",
-            "device_name": "Test GPU",
-        }
+        self.blocking_calls += 1
+        return self.accelerator_result
+
+    async def get_version_snapshot(self):
+        self.snapshot_calls += 1
+        return self.version_result
+
+    async def get_accelerator_snapshot(self):
+        self.snapshot_calls += 1
+        return self.accelerator_result
 
     async def has_update(self, _tag=None):
         return self.update_available
@@ -67,10 +82,10 @@ class _FakeBackend:
         return self.download_active
 
     def download(self, _base_url, _tag):
-        pass
+        self.download_calls += 1
 
     def start_download(self, version=None):
-        pass
+        self.download_calls += 1
 
     async def server_ready(self, timeout: float = 120.0):
         return True
@@ -177,6 +192,31 @@ async def test_auto_update_defers_running_engine(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_auto_update_engine_rechecks_disabled_preference(tmp_path):
+    manager, llama, _mlx = _manager(tmp_path)
+    await manager.set_auto_update(True)
+    llama.update_available = True
+
+    async def disable_after_check(_engine):
+        await manager.set_auto_update(False)
+        return True
+
+    setattr(manager, "has_engine_update", disable_after_check)
+
+    assert await manager.auto_update_engine("llamacpp") == "disabled"
+    assert llama.download_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_config_defaults_to_auto_update_disabled(tmp_path):
+    manager, _llama, _mlx = _manager(tmp_path)
+
+    config = manager.get_config()
+    assert config.auto_update is False
+    assert config.engine == "llamacpp"
+
+
+@pytest.mark.asyncio
 async def test_missing_model_does_not_stop_the_other_engine(tmp_path):
     manager, llama, _mlx = _manager(tmp_path)
     llama.running = True
@@ -217,6 +257,25 @@ async def test_engine_status_reports_accelerator_and_installability(tmp_path):
     assert status["message"] == "unsupported"
     assert status["accelerator"] == "metal"
     assert status["device_name"] == "Test GPU"
+    assert mlx.blocking_calls == 0
+    assert mlx.snapshot_calls > 0
+
+
+@pytest.mark.asyncio
+async def test_engine_status_returns_pending_snapshots_without_blocking(
+    tmp_path,
+):
+    manager, llama, _mlx = _manager(tmp_path)
+    llama.accelerator_result = {"accelerator": None, "device_name": None}
+    llama.version_result = None
+
+    status = await manager.get_engine_status("llamacpp")
+
+    assert status["accelerator"] is None
+    assert status["device_name"] is None
+    assert status["version"] is None
+    assert llama.blocking_calls == 0
+    assert llama.snapshot_calls > 0
 
 
 def test_is_model_serving_matches_mlx_absolute_path(tmp_path):

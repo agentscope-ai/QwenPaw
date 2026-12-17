@@ -202,14 +202,17 @@ class _FakeLlamaCppBackend:
         self.server_running = False
         self.has_update_result = False
         self.download_active = False
+        self.installed = True
+        self.installable = True
+        self.transitioning = False
 
     def check_llamacpp_installability(self) -> tuple[bool, str]:
         self.calls.append(("installability", None))
-        return True, ""
+        return self.installable, "" if self.installable else "unsupported"
 
     def check_llamacpp_installation(self) -> tuple[bool, str]:
         self.calls.append(("check", None))
-        return True, ""
+        return self.installed, "" if self.installed else "not installed"
 
     def get_server_status(self) -> dict[str, object]:
         self.calls.append(("server_status", None))
@@ -233,7 +236,7 @@ class _FakeLlamaCppBackend:
 
     def is_server_transitioning(self) -> bool:
         self.calls.append(("transitioning", None))
-        return False
+        return self.transitioning
 
     async def get_accelerator_info(self) -> dict[str, str | None]:
         self.calls.append(("accelerator", None))
@@ -432,131 +435,143 @@ async def test_local_model_manager_forwards_async_server_calls(
 
 
 @pytest.mark.asyncio
-async def test_set_max_context_length_persists_local_model_config(
+@pytest.mark.parametrize(
+    ("setter", "field", "value"),
+    [
+        ("set_max_context_length", "max_context_length", 131072),
+        ("set_port", "port", 43110),
+        ("set_gpu_acceleration", "gpu_acceleration", False),
+        ("set_auto_update", "auto_update", True),
+        ("set_engine", "engine", "mlx"),
+    ],
+)
+async def test_config_change_persists_before_publishing(
     tmp_path: Path,
+    setter: str,
+    field: str,
+    value: object,
 ) -> None:
     manager = make_manager(
         data_dir=tmp_path,
         model_manager=cast(ModelManager, _FakeModelManager()),
         llamacpp_backend=cast(LlamaCppBackend, _FakeLlamaCppBackend()),
     )
-
-    await manager.set_max_context_length(131072)
-
-    assert manager.get_config().max_context_length == 131072
-    config_path = tmp_path / LocalModelManager.CONFIG_FILE_NAME
-    assert json.loads(config_path.read_text(encoding="utf-8")) == {
-        "max_context_length": 131072,
-        "port": None,
-        "gpu_acceleration": True,
-        "auto_update": True,
-        "engine": "llamacpp",
-    }
-
-
-@pytest.mark.asyncio
-async def test_set_port_persists_local_model_config(
-    tmp_path: Path,
-) -> None:
-    manager = make_manager(
-        data_dir=tmp_path,
-        model_manager=cast(ModelManager, _FakeModelManager()),
-        llamacpp_backend=cast(LlamaCppBackend, _FakeLlamaCppBackend()),
-    )
-
-    await manager.set_port(43110)
-
-    assert manager.get_config().port == 43110
-    config_path = tmp_path / LocalModelManager.CONFIG_FILE_NAME
-    assert json.loads(config_path.read_text(encoding="utf-8")) == {
-        "max_context_length": 65536,
-        "port": 43110,
-        "gpu_acceleration": True,
-        "auto_update": True,
-        "engine": "llamacpp",
-    }
-
-
-@pytest.mark.asyncio
-async def test_set_gpu_acceleration_persists_local_model_config(
-    tmp_path: Path,
-) -> None:
-    manager = make_manager(
-        data_dir=tmp_path,
-        model_manager=cast(ModelManager, _FakeModelManager()),
-        llamacpp_backend=cast(LlamaCppBackend, _FakeLlamaCppBackend()),
-    )
-
-    await manager.set_gpu_acceleration(False)
-
-    assert manager.get_config().gpu_acceleration is False
-    config_path = tmp_path / LocalModelManager.CONFIG_FILE_NAME
-    assert json.loads(config_path.read_text(encoding="utf-8")) == {
-        "max_context_length": 65536,
-        "port": None,
-        "gpu_acceleration": False,
-        "auto_update": True,
-        "engine": "llamacpp",
-    }
-
-
-@pytest.mark.asyncio
-async def test_set_auto_update_persists_local_model_config(
-    tmp_path: Path,
-) -> None:
-    manager = make_manager(
-        data_dir=tmp_path,
-        model_manager=cast(ModelManager, _FakeModelManager()),
-        llamacpp_backend=cast(LlamaCppBackend, _FakeLlamaCppBackend()),
-    )
-
-    await manager.set_auto_update(False)
-
-    assert manager.get_config().auto_update is False
-    config_path = tmp_path / LocalModelManager.CONFIG_FILE_NAME
-    assert json.loads(config_path.read_text(encoding="utf-8")) == {
+    expected = {
         "max_context_length": 65536,
         "port": None,
         "gpu_acceleration": True,
         "auto_update": False,
         "engine": "llamacpp",
     }
+    assert manager._config.model_dump() == expected
+
+    await getattr(manager, setter)(value)
+
+    expected[field] = value
+    assert getattr(manager.get_config(), field) == value
+    config_path = tmp_path / LocalModelManager.CONFIG_FILE_NAME
+    assert json.loads(config_path.read_text(encoding="utf-8")) == expected
 
 
 @pytest.mark.asyncio
-async def test_auto_update_llamacpp_starts_download_when_idle(
+@pytest.mark.parametrize(
+    ("setter", "field", "value"),
+    [
+        ("set_max_context_length", "max_context_length", 131072),
+        ("set_port", "port", 43110),
+        ("set_gpu_acceleration", "gpu_acceleration", False),
+        ("set_auto_update", "auto_update", True),
+        ("set_engine", "engine", "mlx"),
+    ],
+)
+async def test_config_save_failure_preserves_memory(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setter: str,
+    field: str,
+    value: object,
+) -> None:
+    manager = make_manager(
+        data_dir=tmp_path,
+        model_manager=cast(ModelManager, _FakeModelManager()),
+        llamacpp_backend=cast(LlamaCppBackend, _FakeLlamaCppBackend()),
+    )
+    before = manager.get_config()
+
+    def fail_write(*_args, **_kwargs) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(manager, "_write_config_file", fail_write)
+    with pytest.raises(OSError, match="disk full"):
+        await getattr(manager, setter)(value)
+
+    assert manager.get_config() == before
+    assert manager._config.model_dump() == before.__dict__
+    assert not (tmp_path / LocalModelManager.CONFIG_FILE_NAME).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "options", "expected"),
+    [
+        (False, {"has_update_result": True}, "disabled"),
+        (True, {"has_update_result": True}, "started"),
+        (True, {"has_update_result": True, "running": True}, "deferred"),
+        (True, {"has_update_result": True, "transitioning": True}, "deferred"),
+        (
+            True,
+            {"has_update_result": True, "download_active": True},
+            "downloading",
+        ),
+        (True, {"has_update_result": False}, "up-to-date"),
+        (
+            True,
+            {"has_update_result": True, "installed": False},
+            "not-installed",
+        ),
+        (
+            True,
+            {"has_update_result": True, "installable": False},
+            "unsupported",
+        ),
+    ],
+)
+async def test_auto_update_outcomes(
+    tmp_path: Path,
+    enabled: bool,
+    options: dict[str, bool],
+    expected: str,
 ) -> None:
     backend = _FakeLlamaCppBackend()
-    backend.has_update_result = True
+    for attribute, value in options.items():
+        if attribute == "running":
+            backend.server_running = value
+        elif attribute == "download_active":
+            backend.download_active = value
+        else:
+            setattr(backend, attribute, value)
     manager = make_manager(
         data_dir=tmp_path,
         model_manager=cast(ModelManager, _FakeModelManager()),
         llamacpp_backend=cast(LlamaCppBackend, backend),
     )
+    if enabled:
+        await manager.set_auto_update(True)
 
-    assert await manager.run_auto_update_once() == {"llamacpp": "started"}
-    assert (
-        "download",
-        (manager.DEFAULT_LLAMA_CPP_BASE_URL, "piccolo-v1"),
-    ) in backend.calls
-
-
-@pytest.mark.asyncio
-async def test_auto_update_llamacpp_defers_while_running(
-    tmp_path: Path,
-) -> None:
-    backend = _FakeLlamaCppBackend()
-    backend.has_update_result = True
-    backend.server_running = True
-    manager = make_manager(
-        data_dir=tmp_path,
-        model_manager=cast(ModelManager, _FakeModelManager()),
-        llamacpp_backend=cast(LlamaCppBackend, backend),
-    )
-
-    assert await manager.auto_update_llamacpp() == "deferred"
-    assert not any(call[0] == "download" for call in backend.calls)
+    assert await manager.auto_update_llamacpp() == expected
+    downloads = [call for call in backend.calls if call[0] == "download"]
+    if expected == "started":
+        assert downloads == [
+            (
+                "download",
+                (
+                    manager.DEFAULT_LLAMA_CPP_BASE_URL,
+                    manager.DEFAULT_LLAMA_CPP_RELEASE_TAG,
+                ),
+            ),
+        ]
+    else:
+        assert downloads == []
 
 
 @pytest.mark.asyncio
@@ -577,6 +592,7 @@ async def test_auto_update_llamacpp_defers_when_server_starts_while_checking(
         model_manager=cast(ModelManager, _FakeModelManager()),
         llamacpp_backend=cast(LlamaCppBackend, backend),
     )
+    await manager.set_auto_update(True)
 
     assert await manager.auto_update_llamacpp() == "deferred"
     assert not any(call[0] == "download" for call in backend.calls)
@@ -584,7 +600,7 @@ async def test_auto_update_llamacpp_defers_when_server_starts_while_checking(
 
 
 @pytest.mark.asyncio
-async def test_auto_update_llamacpp_skips_when_disabled(
+async def test_auto_update_rechecks_disabled_preference_after_manifest_check(
     tmp_path: Path,
 ) -> None:
     backend = _FakeLlamaCppBackend()
@@ -594,59 +610,53 @@ async def test_auto_update_llamacpp_skips_when_disabled(
         model_manager=cast(ModelManager, _FakeModelManager()),
         llamacpp_backend=cast(LlamaCppBackend, backend),
     )
-    await manager.set_auto_update(False)
+    await manager.set_auto_update(True)
+    original_has_update = backend.has_update
+
+    async def disable_after_check(latest_version: str) -> bool:
+        result = await original_has_update(latest_version)
+        await manager.set_auto_update(False)
+        return result
+
+    backend.has_update = disable_after_check
 
     assert await manager.auto_update_llamacpp() == "disabled"
     assert not any(call[0] == "download" for call in backend.calls)
 
 
 @pytest.mark.asyncio
-async def test_auto_update_llamacpp_skips_when_no_update(
-    tmp_path: Path,
-) -> None:
-    backend = _FakeLlamaCppBackend()
-    manager = make_manager(
-        data_dir=tmp_path,
-        model_manager=cast(ModelManager, _FakeModelManager()),
-        llamacpp_backend=cast(LlamaCppBackend, backend),
-    )
-
-    assert await manager.auto_update_llamacpp() == "up-to-date"
-    assert not any(call[0] == "download" for call in backend.calls)
-
-
-@pytest.mark.asyncio
-async def test_auto_update_llamacpp_waits_for_active_download(
+async def test_run_auto_update_once_reports_engine_result(
     tmp_path: Path,
 ) -> None:
     backend = _FakeLlamaCppBackend()
     backend.has_update_result = True
-    backend.download_active = True
     manager = make_manager(
         data_dir=tmp_path,
         model_manager=cast(ModelManager, _FakeModelManager()),
         llamacpp_backend=cast(LlamaCppBackend, backend),
     )
+    await manager.set_auto_update(True)
 
-    assert await manager.auto_update_llamacpp() == "downloading"
-    assert not any(call[0] == "download" for call in backend.calls)
+    assert await manager.run_auto_update_once() == {"llamacpp": "started"}
 
 
 @pytest.mark.asyncio
-async def test_auto_update_llamacpp_leaves_missing_runtime_alone(
+async def test_ensure_server_passes_disabled_gpu_acceleration_to_backend(
     tmp_path: Path,
 ) -> None:
     backend = _FakeLlamaCppBackend()
-    backend.has_update_result = True
-    backend.check_llamacpp_installation = lambda: (False, "not installed")
     manager = make_manager(
         data_dir=tmp_path,
         model_manager=cast(ModelManager, _FakeModelManager()),
         llamacpp_backend=cast(LlamaCppBackend, backend),
     )
+    await manager.set_gpu_acceleration(False)
 
-    assert await manager.auto_update_llamacpp() == "not-installed"
-    assert not any(call[0] == "download" for call in backend.calls)
+    await manager.ensure_server("demo")
+
+    setup = next(call for call in backend.calls if call[0] == "setup")
+    assert isinstance(setup[1], tuple)
+    assert setup[1][-1] is False
 
 
 @pytest.mark.asyncio
