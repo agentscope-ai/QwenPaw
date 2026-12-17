@@ -48,7 +48,11 @@ from domain.errors import (
     ValidationError,
 )
 from models.config import is_media_review_enabled
-from models.reference_markers import canonical_marker, canonical_marker_indices
+from models.reference_markers import (
+    CANONICAL_MARKER_PATTERN,
+    canonical_marker,
+    canonical_marker_indices,
+)
 from models.image.base import (
     REFERENCE_DOWNLOAD_ERROR_CODE,
     image_reference_capability,
@@ -569,6 +573,81 @@ def _render_image_reference_markers(prompt: str, image_model_name: str) -> str:
         prompt,
         image_reference_marker_spec(image_model_name),
     )
+
+
+def _lineup_anchor_version_ids(project: Project) -> frozenset[str]:
+    """Artifact versions that are a cast lineup's selected group image."""
+
+    return frozenset(
+        lineup.selected_artifact_version_id
+        for lineup in project.visual.cast_lineups.items.values()
+        if lineup.selected_artifact_version_id
+    )
+
+
+def _select_versions_within_budget(
+    project: Project,
+    version_ids: Sequence[str],
+    limit: int,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Keep the budget-most-valuable references, in authored order.
+
+    A cast lineup group image anchors every character it covers in one
+    slot, so it outranks individual boards when the tail has to go
+    ("多角色同框优先保留阵容图"); everything else keeps authored order.
+    Only the *selection* is ranked: survivors keep their relative order,
+    so kept markers never shift, only compress.
+    """
+
+    lineup_ids = _lineup_anchor_version_ids(project)
+    ranked = sorted(
+        range(len(version_ids)),
+        key=lambda position: (
+            version_ids[position] not in lineup_ids,
+            position,
+        ),
+    )
+    kept_positions = sorted(ranked[:limit])
+    kept = tuple(version_ids[position] for position in kept_positions)
+    dropped = tuple(
+        version_ids[position] for position in sorted(ranked[limit:])
+    )
+    return kept, dropped
+
+
+def _renumber_canonical_markers(
+    prompt: str,
+    index_map: Mapping[int, int],
+) -> str:
+    """Point authored ``[Image N]`` at post-trim positions.
+
+    Markers whose reference was dropped lose their image, so the token is
+    removed (with one adjacent space, so no hole is left in the prose)
+    and the surrounding role text degrades to plain guidance instead of
+    addressing an input that is no longer sent. Kept markers and all
+    other text are copied verbatim.
+    """
+
+    text = prompt or ""
+    out: list[str] = []
+    last = 0
+    for match in CANONICAL_MARKER_PATTERN.finditer(text):
+        start, end = match.span()
+        new_index = index_map.get(int(match.group(1)))
+        if new_index is None:
+            if text[start - 1 : start] == " ":
+                start -= 1
+            elif text[end : end + 1] == " ":
+                end += 1
+        else:
+            out.append(text[last:start])
+            out.append(canonical_marker(new_index))
+            last = end
+            continue
+        out.append(text[last:start])
+        last = end
+    out.append(text[last:])
+    return "".join(out)
 
 
 def _stable_id(prefix: str, project_id: str, idempotency_key: str) -> str:
@@ -1320,41 +1399,110 @@ def _resolve_request(
                 for item in dropped_version_ids
             ],
         )
+    final_prompt = resolved.prompt
     if reference_limit is not None and len(urls) > reference_limit:
-        explicit_id_set = frozenset(
-            [*explicit_version_ids, *authored_storyboard_version_ids],
+        trimmed: (
+            tuple[tuple[str, ...], dict[int, int], tuple[str, ...]] | None
+        ) = None
+        if mode == "generate" and not explicit_urls and reference_limit >= 1:
+            # A marker beyond the pre-trim sequence is an authoring fault,
+            # not a budget casualty: keep refusing it instead of letting
+            # the trim swallow the evidence.
+            over_authored = sorted(
+                {
+                    index
+                    for index in canonical_marker_indices(resolved.prompt)
+                    if index > len(urls)
+                },
+            )
+            if over_authored:
+                raise ValidationError(
+                    "参考图编号超出本次实际图片序列；请核对 [Image N] 与参考图片列表，本次未调用图片模型。",
+                )
+            # Authored version-backed list over budget: degrade instead of
+            # blocking. The lineup anchor outranks individual boards, the
+            # survivors keep their order, and prompt markers are renumbered
+            # to the compressed sequence. Loud, recorded, deterministic.
+            kept_ids, dropped_ids = _select_versions_within_budget(
+                project,
+                active_version_ids,
+                reference_limit,
+            )
+            kept_position = {
+                version_id: index
+                for index, version_id in enumerate(kept_ids, start=1)
+            }
+            index_map = {
+                old_index: kept_position[version_id]
+                for old_index, version_id in enumerate(
+                    active_version_ids,
+                    start=1,
+                )
+                if version_id in kept_position
+            }
+            trimmed = (kept_ids, index_map, dropped_ids)
+        if trimmed is None:
+            # edit mode references ARE the canvas, raw URLs carry no
+            # version identity to rank, and a zero budget has nothing to
+            # keep: those stay a hard, actionable refusal.
+            explicit_id_set = frozenset(
+                [*explicit_version_ids, *authored_storyboard_version_ids],
+            )
+            automatic_ids = [
+                item
+                for item in active_version_ids
+                if item not in explicit_id_set
+            ]
+            explicit_ids = [
+                item for item in active_version_ids if item in explicit_id_set
+            ]
+            model_label = image_model_name.strip() or "当前图片模型"
+            raise ImageReferenceBudgetError(
+                f"IMAGE_REFERENCE_BUDGET_EXCEEDED: 本次解析后共 {len(urls)} 张"
+                f"参考图，但模型 {model_label} 单次最多接受 {reference_limit} 张。"
+                "显式指定的参考列表或提示词中的 [Image N] 固定了图片职责，"
+                "执行层不会替你截断，也没有调用 provider：请把参考列表缩减到"
+                "上限内，并同步检查提示词编号（多角色同框优先保留阵容图）。",
+                details={
+                    "modelName": model_label,
+                    "limit": reference_limit,
+                    "resolvedCount": len(urls),
+                    "automaticReferenceVersionIds": automatic_ids,
+                    "explicitReferenceVersionIds": explicit_ids,
+                    "explicitReferenceUrls": list(explicit_urls),
+                    "resolvedReferenceVersionIds": list(active_version_ids),
+                    "modelFamily": capability.family if capability else None,
+                    "documentationUrl": (
+                        capability.documentation_url if capability else None
+                    ),
+                },
+            )
+        kept_ids, index_map, dropped_ids = trimmed
+        budget_dropped_version_ids = dropped_ids
+        active_version_ids = kept_ids
+        local_urls, checksums, read_set = _resolve_version_references(
+            project=project,
+            project_root=project_root,
+            version_ids=active_version_ids,
         )
-        automatic_ids = [
-            item for item in active_version_ids if item not in explicit_id_set
-        ]
-        explicit_ids = [
-            item for item in active_version_ids if item in explicit_id_set
-        ]
-        model_label = image_model_name.strip() or "当前图片模型"
-        raise ImageReferenceBudgetError(
-            f"IMAGE_REFERENCE_BUDGET_EXCEEDED: 本次解析后共 {len(urls)} 张"
-            f"参考图，但模型 {model_label} 单次最多接受 {reference_limit} 张。"
-            "显式指定的参考列表或提示词中的 [Image N] 固定了图片职责，"
-            "执行层不会替你截断，也没有调用 provider：请把参考列表缩减到"
-            "上限内，并同步检查提示词编号（多角色同框优先保留阵容图）。",
-            details={
-                "modelName": model_label,
-                "limit": reference_limit,
-                "resolvedCount": len(urls),
-                "automaticReferenceVersionIds": automatic_ids,
-                "explicitReferenceVersionIds": explicit_ids,
-                "explicitReferenceUrls": list(explicit_urls),
-                "resolvedReferenceVersionIds": list(active_version_ids),
-                "modelFamily": capability.family if capability else None,
-                "documentationUrl": (
-                    capability.documentation_url if capability else None
-                ),
-            },
+        urls = tuple(local_urls)
+        final_prompt = _renumber_canonical_markers(resolved.prompt, index_map)
+        logger.warning(
+            "authored reference list exceeded the model budget; kept the "
+            "highest-priority %d of %d for %s, dropped %s and renumbered "
+            "the prompt markers",
+            len(kept_ids),
+            len(kept_ids) + len(dropped_ids),
+            str(target_ref).replace("\r", "\\r").replace("\n", "\\n"),
+            [
+                str(item).replace("\r", "\\r").replace("\n", "\\n")
+                for item in dropped_ids
+            ],
         )
     invalid_indices = sorted(
         {
             index
-            for index in canonical_marker_indices(resolved.prompt)
+            for index in canonical_marker_indices(final_prompt)
             if not 1 <= index <= len(urls)
         },
     )
@@ -1375,7 +1523,7 @@ def _resolve_request(
         target_ref=resolved.target_ref,
         prompt=media_prompt_entity_names(
             _labelled_reference_prompt(
-                resolved.prompt,
+                final_prompt,
                 project,
                 active_version_ids,
                 image_model_name=capability_model_name,

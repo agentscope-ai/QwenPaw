@@ -433,6 +433,33 @@ def test_every_ui_image_preset_has_a_reference_contract() -> None:
     ), f"Image presets missing reference capabilities: {missing}"
 
 
+def test_gateway_image_preset_leads_with_the_flagship_pro_model() -> None:
+    """The gateway image preset must default to the flagship pro model.
+
+    ``models[0]`` is what the dropdown pre-selects, so this pins the intent
+    of adding ``qwen-image-3.0-pro`` to the AgentScope gateway; the base_url
+    check doubles as proof the right preset block was parsed. Creator has no
+    backend allowlist table (interactive-video does), so the UI preset is the
+    only source of truth and is asserted here directly.
+    """
+    app_root = Path(__file__).resolve().parents[3]
+    source = (
+        app_root / "ui/src/components/creator/ModelConfigModal.tsx"
+    ).read_text(encoding="utf-8")
+    presets = source.split("const IMAGE_PRESETS:", 1)[1].split(
+        "const VIDEO_PRESETS:",
+        1,
+    )[0]
+    block = presets.split('"AgentScope（网关）":', 1)[1]
+    base_url = block.split('base_url: "', 1)[1].split('"', 1)[0]
+    array = block.split("models: [", 1)[1].split("]", 1)[0]
+    models = [name.strip().strip('"') for name in array.split(",")]
+    models = [name for name in models if name]
+    assert base_url == "https://{GatewayOrigin}/v1"
+    assert models[0] == "qwen-image-3.0-pro"
+    assert "qwen-image-3.0" in models[1:]
+
+
 _PNG = b"\x89PNG fake image bytes"
 
 
@@ -844,7 +871,7 @@ def test_agentscope_reference_uploads_through_the_proxy(monkeypatch) -> None:
     assert captured["base_url"] == "https://platform.agentscope.io/v1"
 
 
-def test_agentscope_image_request_is_synchronous_and_skips_oss_resolve() -> (
+def test_agentscope_image_request_queues_async_and_skips_oss_resolve() -> (
     None
 ):
     captured: dict = {}
@@ -862,7 +889,12 @@ def test_agentscope_image_request_is_synchronous_and_skips_oss_resolve() -> (
         "https://platform.agentscope.io/v1/services/aigc/"
         "multimodal-generation/generation"
     )
-    assert "X-DashScope-Async" not in captured["headers"]
+    # The gateway carries the async task transport (its queue absorbs
+    # bursts behind the key's 10-render concurrency), so the submit sends
+    # the async header. A gateway build that still answers synchronously
+    # gets the full render deadline on that connection; its key has no
+    # Bailian upload identity, so oss:// resolution stays off.
+    assert captured["headers"]["X-DashScope-Async"] == "enable"
     assert "X-DashScope-OssResourceResolve" not in captured["headers"]
     assert captured["timeout"] == model.timeout
 
@@ -881,3 +913,6 @@ def test_bailian_image_request_keeps_async_and_resolve_headers() -> None:
 
     assert captured["headers"]["X-DashScope-Async"] == "enable"
     assert captured["headers"]["X-DashScope-OssResourceResolve"] == "enable"
+    # Bailian honors the async header, so the submit keeps the short
+    # deadline: the task_id returns in seconds.
+    assert captured["timeout"] == dashscope_provider.SUBMIT_REQUEST_TIMEOUT

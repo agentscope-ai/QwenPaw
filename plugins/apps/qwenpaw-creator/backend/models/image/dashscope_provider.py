@@ -18,13 +18,17 @@ translation is a separate async task on
 ``/services/aigc/image2image/image-synthesis`` served by ``qwen-mt-image``
 and polled through the generic ``/tasks/{task_id}`` API.
 
-Generate/edit calls also run in async task mode when the account allows
-it: the same generation endpoint with ``X-DashScope-Async: enable``
-returns a ``task_id`` immediately and the result is fetched from
-``{api_root}/tasks/{task_id}``, so no HTTP exchange ever spans a render
-and slow models cannot die as client-side read timeouts. Accounts whose
-API rejects the header (403) fall back to the synchronous transport
-transparently and the discovery is cached for the process lifetime.
+Generate/edit calls run in async task mode on every endpoint, including
+the AgentScope gateway: the same generation endpoint with
+``X-DashScope-Async: enable`` returns a ``task_id`` immediately and the
+result is fetched from ``{api_root}/tasks/{task_id}``, so no HTTP exchange
+ever spans a render and slow models cannot die as client-side read
+timeouts. Queued tasks wait server-side (the experience-officer key
+queues up to 200 tasks behind its 10 concurrent renders) instead of
+failing the synchronous call outright. Accounts whose API rejects the
+header (403) fall back to the synchronous transport transparently and
+the discovery is cached for the process lifetime; an endpoint that
+answers synchronously despite the header is used as-is.
 """
 
 import asyncio
@@ -86,7 +90,14 @@ POLL_INTERVAL_SECONDS = 5
 POLL_REQUEST_TIMEOUT = 30
 SUBMIT_REQUEST_TIMEOUT = 60
 
+# Server-side queue wait is not render time: with the gateway's 200-deep
+# queue behind a 10-render key concurrency, a task can wait long before it
+# ever runs. Pending/queued waits draw from this budget; once the task is
+# RUNNING the render deadline restarts from that moment.
+QUEUE_WAIT_SECONDS = 1800
+
 _TASK_TERMINAL_FAILED = ("FAILED", "CANCELED", "UNKNOWN")
+_TASK_QUEUED = ("PENDING", "QUEUED")
 
 # Bailian inlines a Base64 reference image only when the original file is
 # under 7MB: Base64 inflates the payload ~33% against the 10MB per-image
@@ -101,11 +112,15 @@ class DashScopeImageModel(BaseImageModel):
     backend_name = "dashscope-multimodal"
     supported_modes = frozenset({"generate", "edit", "translate"})
 
-    # Discovery cache: once the account/endpoint rejects the async header
+    # Discovery cache: once an endpoint rejects the async header
     # (403 "does not support asynchronous calls"), stop paying a probe
-    # round-trip per image and go straight to the sync transport. Process
-    # restarts naturally re-probe.
-    _async_unsupported = False
+    # round-trip per image and go straight to the sync transport.
+    # Keyed by (api_root, model_name) so a rejecting gateway cannot strip
+    # async from a directly-reachable Bailian endpoint sharing this class,
+    # and one model that refuses async cannot poison a sibling model behind
+    # the same root: async support is decided per endpoint *and* model, so
+    # each pair keeps its own verdict. Process restarts naturally re-probe.
+    _async_unsupported: set[tuple[str, str]] = set()
 
     def __init__(
         self,
@@ -226,13 +241,14 @@ class DashScopeImageModel(BaseImageModel):
     def _media_via_platform_proxy(self) -> bool:
         """True when this endpoint is the AgentScope model proxy.
 
-        Measured: the proxy ignores ``X-DashScope-Async`` and answers the
-        generation call synchronously in 48-59 seconds, so the async submit
-        attempt would spend the short submit deadline on a connection that
-        was never going to carry a task id - and a client-side timeout there
-        abandons a render the provider has already billed. Its key also has
-        no identity on the Bailian upload API, so references leave through
-        the proxy's own upload endpoint instead.
+        The proxy now carries the async task transport (submit returns a
+        task_id, polling uses the shared ``/tasks/{id}`` route), so it no
+        longer opts out of async submission. What stays proxy-specific is
+        media transport: its key has no identity on the Bailian temporary
+        upload API (measured: ``GET /api/v1/uploads?action=getPolicy``
+        answers ``401 InvalidApiKey``), so no ``oss://`` reference can ever
+        be minted for it and references leave through the proxy's own
+        upload endpoint as public HTTPS URLs.
         """
         return model_config.is_agentscope_gateway(
             protocol=model_config.get_image_protocol(),
@@ -406,10 +422,8 @@ class DashScopeImageModel(BaseImageModel):
             # never sees an oss:// reference under this configuration, and
             # sending the header would only suggest that it does.
             base_headers["X-DashScope-OssResourceResolve"] = "enable"
-        if (
-            not type(self)._async_unsupported
-            and not self._media_via_platform_proxy
-        ):
+        async_key = (self.api_root, self.model_name)
+        if async_key not in type(self)._async_unsupported:
             submit = await client.post(
                 self.generation_url,
                 headers={
@@ -419,10 +433,18 @@ class DashScopeImageModel(BaseImageModel):
                     "X-DashScope-Async": "enable",
                 },
                 json=body,
-                timeout=SUBMIT_REQUEST_TIMEOUT,
+                # A gateway build that still answers synchronously needs
+                # the full render deadline on this connection (measured
+                # 48-59s on the old proxy); an async-capable endpoint
+                # returns the task_id in seconds either way.
+                timeout=(
+                    self.timeout
+                    if self._media_via_platform_proxy
+                    else SUBMIT_REQUEST_TIMEOUT
+                ),
             )
             if self._async_rejected(submit):
-                type(self)._async_unsupported = True
+                type(self)._async_unsupported.add(async_key)
                 logger.warning(
                     "DashScope endpoint rejects async mode; falling back "
                     "to the synchronous image transport",
@@ -484,8 +506,10 @@ class DashScopeImageModel(BaseImageModel):
         client: httpx.AsyncClient,
         task_id: str,
     ) -> httpx.Response:
-        """Poll the task endpoint until terminal or the render deadline."""
-        deadline = asyncio.get_running_loop().time() + self.timeout
+        """Poll the task endpoint until terminal or the wait deadline."""
+        started = asyncio.get_running_loop().time()
+        queue_deadline = started + QUEUE_WAIT_SECONDS
+        render_deadline: float | None = None
         poll_url = f"{self.api_root}/tasks/{task_id}"
         logger.info(
             "Image task submitted | model=%s, task_id=%s",
@@ -523,6 +547,29 @@ class DashScopeImageModel(BaseImageModel):
                 )
                 if status == "SUCCEEDED":
                     return response
+                if status in _TASK_QUEUED:
+                    # Waiting for a render slot is not rendering: the
+                    # queue budget, not the render deadline, applies.
+                    render_deadline = None
+                elif status == "RUNNING":
+                    # First RUNNING sight: the render clock starts now.
+                    if render_deadline is None:
+                        render_deadline = (
+                            asyncio.get_running_loop().time() + self.timeout
+                        )
+                else:
+                    # Unknown or missing task_status (e.g. a 200 with no
+                    # status field): an ambiguous signal must not start — or
+                    # shorten — the render clock, or a task still queued
+                    # could be cut down to the render budget by a single
+                    # malformed poll. Hold the prior timing; the outer
+                    # queue+render cap below still bounds the wait.
+                    logger.warning(
+                        "Image task poll returned unknown status %r; "
+                        "holding prior timing | task_id=%s",
+                        status,
+                        task_id,
+                    )
                 if status in _TASK_TERMINAL_FAILED:
                     message = ""
                     if isinstance(output, dict):
@@ -559,11 +606,55 @@ class DashScopeImageModel(BaseImageModel):
                 )
             elif response is not None:
                 response.raise_for_status()
+            # Queued tasks are bounded by the queue budget; once RUNNING
+            # the render deadline applies. The outer cap keeps a task
+            # that oscillates between the two states from waiting forever.
+            outer = started + QUEUE_WAIT_SECONDS + self.timeout
+            deadline = (
+                min(queue_deadline, outer)
+                if render_deadline is None
+                else min(render_deadline, outer)
+            )
             if asyncio.get_running_loop().time() >= deadline:
+                if render_deadline is None:
+                    # Queue budget exhausted before a render slot freed up.
+                    # The task was billed on acceptance and is still queued
+                    # server-side, so resubmitting would pay a second time
+                    # for the same output while the abandoned task keeps
+                    # holding one of the scarce render slots. Raise a
+                    # non-retryable error whose wording avoids every
+                    # transient marker, so neither the scheduler's dispatch
+                    # matcher nor the executor's retry-slot probe reopens it
+                    # into a paid resubmit; the user retries deliberately.
+                    raise ModelError(
+                        "Image generation queue wait budget of "
+                        f"{QUEUE_WAIT_SECONDS}s was exhausted (task "
+                        f"{task_id} still queued server-side); the accepted "
+                        "task is billed and will not be resubmitted "
+                        "automatically",
+                        model_name=self.model_name,
+                        retryable=False,
+                    )
+                # Render deadline: the task reached RUNNING but did not
+                # finish within self.timeout. It was billed on acceptance
+                # (its id is already in the durable ledger via
+                # note_provider_task) and is still rendering server-side, so
+                # an automatic resubmit would pay a second time for the same
+                # output — the same reasoning as the queue-budget branch
+                # above. Raise a non-retryable error whose wording dodges
+                # every transient marker (no "timed out"/"timeout") so
+                # neither the scheduler's dispatch matcher nor the
+                # executor's retry-slot probe reopens it into a paid
+                # resubmit, and name the task_id so the still-running render
+                # can be recovered by polling that id, not by regenerating.
                 raise ModelError(
-                    f"Image generation timed out after {self.timeout}s "
-                    f"(task {task_id} still running server-side)",
+                    f"Image generation exceeded the {self.timeout}s render "
+                    f"budget while task {task_id} is still running "
+                    "server-side; the accepted task is billed and will not "
+                    f"be resubmitted automatically. Poll task {task_id} for "
+                    "the result instead of regenerating.",
                     model_name=self.model_name,
+                    retryable=False,
                 )
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
