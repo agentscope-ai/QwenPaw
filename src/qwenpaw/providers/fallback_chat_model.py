@@ -89,23 +89,15 @@ class FallbackChatModel(ChatModelBase):
         if not models:
             raise ValueError("FallbackChatModel requires at least one model")
         primary = models[0]
-        self._active_model_var: ContextVar[ChatModelBase] = ContextVar(
+        self._active_model_var: ContextVar[ChatModelBase | None] = ContextVar(
             f"fallback_active_model_{id(self)}",
-            default=primary,
+            default=None,
         )
         self._default_model = getattr(primary, "model", "unknown")
         self._default_context_size = getattr(
             primary,
             "context_size",
             32_768,
-        )
-        super().__init__(
-            credential=getattr(primary, "credential", None),
-            model=getattr(primary, "model", "unknown"),
-            parameters=getattr(primary, "parameters", None)
-            or ChatModelBase.Parameters(),
-            stream=getattr(primary, "stream", True),
-            context_size=getattr(primary, "context_size", 32_768),
         )
         self._models = models
         self._fallback_on_any_error = fallback_on_any_error
@@ -114,7 +106,14 @@ class FallbackChatModel(ChatModelBase):
             self._key_for(model) for model in models
         )
         self._thinking_omit_ids: set[str] = set()
-        self._activate_model(primary)
+        super().__init__(
+            credential=getattr(primary, "credential", None),
+            model=getattr(primary, "model", "unknown"),
+            parameters=getattr(primary, "parameters", None)
+            or ChatModelBase.Parameters(),
+            stream=getattr(primary, "stream", True),
+            context_size=getattr(primary, "context_size", 32_768),
+        )
 
     def without_models(
         self,
@@ -141,8 +140,11 @@ class FallbackChatModel(ChatModelBase):
 
     @property
     def _active_model(self) -> ChatModelBase:
-        """Return the model active in the current request context."""
-        return self._active_model_var.get()
+        """Return the active request model, or the next planned start model."""
+        active = self._active_model_var.get()
+        if active is not None:
+            return active
+        return self._models[self._request_plan()[0]]
 
     @_active_model.setter
     def _active_model(self, model: ChatModelBase) -> None:
@@ -159,17 +161,16 @@ class FallbackChatModel(ChatModelBase):
 
     @property
     def formatter(self) -> Any:
-        """Expose the serving model's formatter to AgentScope.
+        """Expose the serving or next-start model's formatter to AgentScope.
 
         AgentScope reads media support and formats messages off the
         outermost model, which is this class once fallbacks are
         configured.  ``ChatModelBase`` defines no formatter of its own, so
         without this forwarding the attribute lookup raises.
         """
-        active = getattr(self, "_active_model_var", None)
-        if active is None:
-            raise AttributeError("formatter")
-        return active.get().formatter
+        if not hasattr(self, f"_models"):
+            raise AttributeError(f"formatter")
+        return self._active_model.formatter
 
     @formatter.setter
     def formatter(self, value: Any) -> None:
@@ -178,10 +179,11 @@ class FallbackChatModel(ChatModelBase):
 
     @property
     def model(self) -> str:
-        """Return the current request's actual model name."""
-        active = getattr(self, "_active_model_var", None)
-        if active is not None:
-            return str(getattr(active.get(), "model", self._default_model))
+        """Return the current request's or next planned start model name."""
+        if hasattr(self, f"_models"):
+            return str(
+                getattr(self._active_model, f"model", self._default_model),
+            )
         return self._default_model
 
     @model.setter
@@ -192,22 +194,21 @@ class FallbackChatModel(ChatModelBase):
     def context_size(self) -> int:
         """Return the window to budget for, never above the primary's.
 
-        The serving model's window during a request.  Between requests this
-        is the start model's window, and the primary's window caps it: the
-        primary starts the next request once its cooldown expires, and
-        compaction reads this value *before* the request begins
-        (``agents/context/scroll/manager.py`` uses it as the hard limit), so
-        a larger fallback window would hand the primary an oversized history
-        -- and a context overflow does not engage fallback, so that request
-        would fail instead of being compacted.  Under-budgeting while a
-        larger fallback serves costs context, which is the safe direction.
+        The serving model's window during a request, or the next planned
+        start model's window between requests, capped at the primary's
+        window.  Resolving the start model dynamically from
+        ``_request_plan()`` keeps pre-request compaction aligned with the
+        candidate that will actually serve (a smaller fallback while the
+        primary is cooling down, or the primary again once its cooldown
+        expires or is cleared).  Capping at the primary's window prevents
+        a larger fallback from handing an oversized history back to the
+        primary, since context overflow does not engage fallback.
         """
-        active = getattr(self, "_active_model_var", None)
-        if active is not None:
+        if hasattr(self, f"_models"):
             size = int(
                 getattr(
-                    active.get(),
-                    "context_size",
+                    self._active_model,
+                    f"context_size",
                     self._default_context_size,
                 ),
             )
@@ -318,27 +319,27 @@ class FallbackChatModel(ChatModelBase):
         return token, plan
 
     def _end_request(self, token: Token) -> None:
-        """Restore the start model the next request will use.
+        """Clear the per-request active model override.
 
-        Ends by enforcing the invariant directly: between requests the
-        context must expose the model the next request starts with, which
-        is the primary unless the primary is cooling down.  Compaction
-        sizes the context budget from it and capability learning reads
-        ``model_key``, so both must see the model that will actually
-        serve.  Token reset alone is not enough -- an abandoned stream
-        closed late resets out of order, and CPython then silently
-        restores the token's stale snapshot instead of raising.
+        Between requests ``_active_model_var`` must be ``None`` so
+        ``_active_model`` resolves dynamically from ``_request_plan()``.
+        Compaction sizes the context budget from it and capability
+        learning reads ``model_key``, so both see the candidate that will
+        actually serve -- including after cooldown expires, after a
+        provider update clears cooldown, or in another task context.
+        Token reset alone is not enough -- an abandoned stream closed late
+        resets out of order, and CPython then silently restores the
+        token's stale snapshot instead of raising.
         """
         try:
             self._active_model_var.reset(token)
         except ValueError:
             # The stream was consumed in a different context than the
-            # one that started the request; fall through and repair the
+            # one that started the request; fall through and clear the
             # consumer's context below.
             pass
-        start = self._models[self._request_plan()[0]]
-        if self._active_model_var.get() is not start:
-            self._active_model_var.set(start)
+        if self._active_model_var.get() is not None:
+            self._active_model_var.set(None)
 
     @property
     def model_key(self) -> str:

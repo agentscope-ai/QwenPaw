@@ -873,7 +873,108 @@ async def test_reported_window_never_rises_with_a_larger_fallback(
     # The cooldown has expired with no request in between, so the next
     # request starts from the primary and the budget already fits it.
     assert model._request_plan() == (0, 1)
+    assert model.model == "primary"
     assert model.context_size == 32_768
+
+
+def test_fresh_chain_reports_smaller_fallback_window_during_cooldown() -> None:
+    """A new chain built while primary is cooling exposes the fallback."""
+    primary = FakeModel(
+        f"primary",
+        HttpError(503),
+        context_size=128_000,
+        provider_id=f"p-main",
+    )
+    fallback = FakeModel(
+        f"fallback",
+        lambda: _stream(_response(f"ok")),
+        context_size=8_192,
+        provider_id=f"p-small",
+    )
+    model_cooldown.record_model_failure(
+        f"p-main:primary",
+        HttpError(503),
+        CooldownPolicy(),
+    )
+
+    model = FallbackChatModel([primary, fallback])
+
+    assert model.model == f"fallback"
+    assert model.model_key == f"fallback"
+    assert model.context_size == 8_192
+
+
+async def test_between_request_window_recovers_after_cooldown_expiry_and_clear(
+    cooldown_clock,
+) -> None:
+    """Between-request context_size tracks cooldown expiry without a call."""
+    primary = FakeModel(
+        f"primary",
+        HttpError(503),
+        context_size=128_000,
+        provider_id=f"p-main",
+    )
+    fallback = FakeModel(
+        f"fallback",
+        lambda: _stream(_response(f"ok")),
+        context_size=8_192,
+        provider_id=f"p-small",
+    )
+    model = FallbackChatModel([primary, fallback])
+
+    first = await model(messages=[], tools=[])
+    _ = [chunk async for chunk in first]
+    assert model.model == f"fallback"
+    assert model.context_size == 8_192
+
+    # Advancing past cooldown restores the 128K window immediately before the
+    # next request runs compaction.
+    cooldown_clock.value += 61.0
+    assert model.model == f"primary"
+    assert model.context_size == 128_000
+
+    # Re-cooling then clearing the provider's cooldowns restores it too.
+    model_cooldown.record_model_failure(
+        f"p-main:primary",
+        HttpError(503),
+        CooldownPolicy(),
+    )
+    assert model.context_size == 8_192
+    model_cooldown.clear_provider_cooldowns(f"p-main")
+    assert model.model == f"primary"
+    assert model.context_size == 128_000
+
+
+async def test_other_task_sees_smaller_fallback_window_while_cooling() -> None:
+    """Separate asyncio tasks must see the live cooldown-adjusted window."""
+    primary = FakeModel(
+        f"primary",
+        HttpError(503),
+        context_size=128_000,
+        provider_id=f"p-main",
+    )
+    fallback = FakeModel(
+        f"fallback",
+        lambda: _stream(_response(f"ok")),
+        context_size=8_192,
+        provider_id=f"p-small",
+    )
+    model = FallbackChatModel([primary, fallback])
+
+    async def run_first_request() -> None:
+        response = await model(messages=[], tools=[])
+        _ = [chunk async for chunk in response]
+
+    async def inspect_before_next_request() -> tuple[str, int]:
+        return model.model, model.context_size
+
+    await asyncio.create_task(run_first_request())
+    next_model, next_window = await asyncio.create_task(
+        inspect_before_next_request(),
+    )
+
+    assert next_model == f"fallback"
+    assert next_window == 8_192
 
 
 async def test_structured_output_skips_a_cooling_down_primary() -> None:
