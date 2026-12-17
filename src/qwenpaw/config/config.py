@@ -225,6 +225,7 @@ class ACPAgentConfig(BaseModel):
     command: str = ""
     args: list[str] = Field(default_factory=list)
     env: Dict[str, str] = Field(default_factory=dict)
+    model: str = ""
     trusted: bool = True
     tool_parse_mode: str = "call_title"
     stdio_buffer_limit_bytes: int = Field(

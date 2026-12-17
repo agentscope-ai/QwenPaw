@@ -954,6 +954,8 @@
     "commandRequired": "Please enter a command",
     "args": "Arguments",
     "argsHelp": "One argument per line",
+    "model": "Model",
+    "modelHelp": "Optional model ID to select for new sessions. Must be a model advertised by the runner; leave empty for the runner default.",
     "env": "Environment Variables",
     "envHelp": "Use KEY=VALUE format on each line",
     "envInvalidLine": "Invalid environment variable format: {{line}}",

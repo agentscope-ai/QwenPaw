@@ -185,6 +185,14 @@ export function ACPDrawer({
           <Input.TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
         </Form.Item>
 
+        <Form.Item
+          name="model"
+          label={t("acp.model")}
+          tooltip={t("acp.modelHelp")}
+        >
+          <Input placeholder="gemini-4-carbon-high" />
+        </Form.Item>
+
         <div className={styles.formTopActions}>
           <Button
             type="text"

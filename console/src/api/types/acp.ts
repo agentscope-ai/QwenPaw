@@ -7,6 +7,7 @@ export interface ACPAgentConfig {
   command: string;
   args: string[];
   env: Record<string, string>;
+  model?: string;
   trusted: boolean;
   tool_parse_mode: ACPToolParseMode;
   stdio_buffer_limit_bytes?: number;

@@ -673,3 +673,103 @@ def test_acp_initialize_failure_records_error(
         srv.force_tool_call = False
         _disable_delegate_tool(app_server)
         unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
+
+
+# ------------------------------------------------------------------ #
+# A6: start session with configured per-runner model
+# ------------------------------------------------------------------ #
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="stdio subprocess pipes unreliable on Windows",
+)
+def test_acp_start_applies_configured_model(app_server, mock_llm) -> None:
+    """Test purpose:
+    - Verify that configuring ``model`` on an ACP runner causes
+      ``delegate_external_agent(action="start")`` to select that model via
+      ``session/set_model`` before sending the prompt.
+
+    Test flow:
+    1. Configure mock runner advertising ``["mock-default", "mock-pro"]``
+       and set ``model="mock-pro"``.
+    2. Drive LLM tool_call: ``action="start"``.
+    3. Run agent cron → poll history → success.
+    4. Assert mock runner reply includes ``[model=mock-pro]``.
+    """
+    srv, mock_url = mock_llm
+    unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
+    register_mock_provider(app_server, mock_url)
+
+    resp = app_server.api_request(
+        "PUT",
+        scoped("default", f"/config/acp/{_MOCK_RUNNER_NAME}"),
+        json={
+            "enabled": True,
+            "command": sys.executable,
+            "args": [str(_MOCK_RUNNER_PATH)],
+            "env": {
+                "ACP_MOCK_AVAILABLE_MODELS": json.dumps(
+                    ["mock-default", "mock-pro"],
+                ),
+            },
+            "model": "mock-pro",
+            "trusted": False,
+            "tool_parse_mode": "call_title",
+        },
+        timeout=_HTTP_TIMEOUT,
+    )
+    assert resp.status_code == 200, app_server.logs_tail()
+    _enable_delegate_tool(app_server)
+
+    srv.force_tool_call = True
+    srv.tool_call_name = "delegate_external_agent"
+    srv.tool_call_arguments = json.dumps(
+        {
+            "action": "start",
+            "runner": _MOCK_RUNNER_NAME,
+            "message": "hello model",
+        },
+    )
+    clean_inbox(app_server.working_dir)
+
+    spec = _agent_spec("acp_start_model")
+    job_id = _create_job(app_server, spec)
+    log_baseline = len(app_server.logs)
+    try:
+        run_resp = app_server.api_request(
+            "POST",
+            f"/api/cron/jobs/{job_id}/run",
+            timeout=_HTTP_TIMEOUT,
+        )
+        assert run_resp.status_code == 200, app_server.logs_tail()
+        records = _wait_cron_executed(
+            app_server,
+            job_id,
+            time.time() + 120.0,
+        )
+        assert len(records) >= 1, app_server.logs_tail()
+        assert (
+            records[0]["status"] == "success"
+        ), f"start failed: {records[0]} | {app_server.logs_tail()}"
+        reply_line = _wait_for_log_marker(
+            app_server,
+            "[model=mock-pro]",
+            log_baseline,
+            time.time() + _REPLY_WAIT_SECS,
+        )
+        if reply_line is None:
+            scoped_new = "".join(app_server.logs[log_baseline:])
+            raise AssertionError(
+                "ACP runner model-tagged reply not surfaced within "
+                f"{_REPLY_WAIT_SECS:.0f}s:\n"
+                f"{scoped_new[-3000:]}",
+            )
+    finally:
+        _delete_job(app_server, job_id)
+        _configure_mock_runner(app_server)
+        srv.force_tool_call = False
+        _disable_delegate_tool(app_server)
+        unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
