@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import threading
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from qwenpaw.backup._ops import create as create_module
+from qwenpaw.backup._ops import create_helpers
 from qwenpaw.backup._ops.create import BackupCancelled
 from qwenpaw.backup._ops.create_helpers import add_agent_workspaces
+from qwenpaw.backup._utils.signing import digest, verify_signature
 from qwenpaw.backup.models import BackupMeta, BackupScope
 
 
@@ -22,12 +25,26 @@ def test_successful_create_atomically_publishes_archive(
         name="complete",
         scope=BackupScope(
             include_agents=False,
-            include_global_config=False,
+            include_global_config=True,
             include_secrets=False,
             include_skill_pool=False,
         ),
     )
     events: list[dict] = []
+    (tmp_path / "config.json").write_bytes(b"{}")
+    monkeypatch.setattr(create_helpers, "WORKING_DIR", tmp_path)
+    monkeypatch.setattr(create_helpers, "CONFIG_FILE", "config.json")
+    monkeypatch.setattr(digest, "get_signing_key", lambda: b"test-key")
+
+    writes = []
+    original_open = zipfile.ZipFile.open
+
+    def track_open(archive, member, mode="r", *args, **kwargs):
+        if mode == "w":
+            writes.append(getattr(member, "filename", member))
+        return original_open(archive, member, mode, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", track_open)
 
     monkeypatch.setattr(create_module, "BACKUP_DIR", tmp_path)
     monkeypatch.setattr(create_module, "zip_path", lambda _id: destination)
@@ -47,8 +64,13 @@ def test_successful_create_atomically_publishes_archive(
     assert result.id == meta.id
     assert destination.is_file()
     assert not destination.with_suffix(".tmp").exists()
+    assert writes.count("data/config.json") == 1
     with zipfile.ZipFile(destination) as archive:
-        assert "meta.json" in archive.namelist()
+        assert archive.read("data/config.json") == b"{}"
+        assert archive.namelist().count("meta.json") == 1
+        stored = BackupMeta.model_validate_json(archive.read("meta.json"))
+        assert stored == result
+        assert verify_signature(archive, stored)
     assert events[-1] == {"type": "saving", "percent": 90}
 
 
@@ -131,9 +153,11 @@ def test_cancelled_create_removes_temp_and_final_archive(
     assert not destination.with_suffix(".tmp").exists()
 
 
-def test_cancelled_during_signing_removes_temp_and_final_archive(
+@pytest.mark.parametrize("phase", ["signing", "publication"])
+def test_cancelled_during_finalization_removes_temp_and_final_archive(
     tmp_path,
     monkeypatch,
+    phase,
 ):
     destination = tmp_path / "backup.zip"
     stop_event = threading.Event()
@@ -155,16 +179,20 @@ def test_cancelled_during_signing_removes_temp_and_final_archive(
         lambda: SimpleNamespace(agents=SimpleNamespace(profiles={})),
     )
 
-    def cancel_during_signing(_src_zip, signed_meta, *, dest_zip):
-        dest_zip.write_bytes(b"published")
-        stop_event.set()
-        return signed_meta
+    def sign(_archive, _meta):
+        if phase == "signing":
+            stop_event.set()
+        return "test-signature"
 
-    monkeypatch.setattr(
-        create_module,
-        "replace_meta_with_local_signature",
-        cancel_during_signing,
-    )
+    replace = Path.replace
+
+    def publish(source, target):
+        assert phase == "publication"
+        replace(source, target)
+        stop_event.set()
+
+    monkeypatch.setattr(create_module, "compute_signature", sign)
+    monkeypatch.setattr(Path, "replace", publish)
 
     with pytest.raises(BackupCancelled):
         create_module.create_backup(meta, [], lambda _event: None, stop_event)
