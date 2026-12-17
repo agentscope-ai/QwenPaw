@@ -2701,6 +2701,48 @@ async def test_check_agent_task_rehydrates_spilled_artifact(monkeypatch):
     assert big_text in response.content[0].text
 
 
+async def test_check_agent_task_loads_spilled_artifact_off_loop(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        agent_management,
+        "get_agent_chat_task_status",
+        lambda *_args, **_kwargs: {
+            "task_id": "task-big",
+            "status": "finished",
+            "result": {"status": "completed", "session_id": "sid-1"},
+            "artifacts": [{"name": "result.json"}],
+        },
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "get_agent_chat_task_artifact",
+        lambda *_args, **_kwargs: json.dumps(
+            {
+                "status": "completed",
+                "session_id": "sid-1",
+                "output": [],
+            },
+        ),
+    )
+    real_to_thread = asyncio.to_thread
+    called: list = []
+
+    async def _record_to_thread(func, /, *args, **kwargs):
+        called.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(
+        agent_management.asyncio,
+        "to_thread",
+        _record_to_thread,
+    )
+
+    await agent_management.check_agent_task("task-big")
+
+    assert agent_management._load_task_artifact_result in called
+
+
 async def test_check_agent_task_keeps_inline_result_without_artifacts(
     monkeypatch,
 ):

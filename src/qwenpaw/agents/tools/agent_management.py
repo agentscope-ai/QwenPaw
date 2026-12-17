@@ -1155,7 +1155,11 @@ async def check_agent_task(
     # A large result is spilled to an artifact; fetch it so the tool still
     # returns the final text instead of only the inline status.
     if isinstance(result, dict) and result.get("status") == "finished":
-        spilled = _load_task_artifact_result(normalized_task_id, result)
+        spilled = await asyncio.to_thread(
+            _load_task_artifact_result,
+            normalized_task_id,
+            result,
+        )
         if spilled is not None:
             result = {**result, "result": spilled}
     # Background fork workers: commit on success, mark failed otherwise.
