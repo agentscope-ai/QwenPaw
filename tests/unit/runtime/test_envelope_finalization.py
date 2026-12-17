@@ -131,6 +131,10 @@ async def test_steer_boundary_preserves_old_text_and_starts_new_message():
         "change",
         "after",
     ]
+    assert terminal.final_answer is terminal.output[2]
+    # A serialized transcript cannot authorize external delivery on replay.
+    replay = type(terminal).model_validate_json(terminal.model_dump_json())
+    assert replay.final_answer is None
     assert terminal.output[0].id == old.id
     assert terminal.output[2].id != old.id
     assert terminal.output[0].metadata["after_user_message_id"] == "u1"

@@ -152,6 +152,23 @@ describe("messageQueueStore Web Locks send path", () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it("sends distinct host selections once in click order under the same lock", async () => {
+    installLocks((_name, _opts, callback) =>
+      (callback as (lock: object) => Promise<unknown>)({}),
+    );
+    const sent: string[] = [];
+    const click = (id: string) =>
+      trackQueueHandoff(
+        "chat",
+        async () => {
+          sent.push(id);
+        },
+        id,
+      );
+    await Promise.all([click("b"), click("c"), click("b"), click("d")]);
+    expect(sent).toEqual(["b", "c", "d"]);
+  });
+
   it("runs the callback and returns its value when the send lock is granted", async () => {
     const lock = { name: "granted" };
     installLocks((_name, _opts, callback) =>

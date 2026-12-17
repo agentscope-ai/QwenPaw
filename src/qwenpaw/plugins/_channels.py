@@ -220,6 +220,17 @@ def register(plugin, spec):
 
             return cls.from_config(process, SimpleNamespace(), on_reply_sent)
 
+        @property
+        def _accepting_inputs(self):
+            return self._receiving and self._enqueue is not None
+
+        @property
+        def accepts_private_replies(self):
+            return (
+                self._accepting_inputs
+                and not plugin._instance.activity.blocked
+            )
+
         def _guard(self):
             plugin._guard()
             if self._closed or getattr(Adapter, "_sdk_closed", False):
@@ -258,7 +269,7 @@ def register(plugin, spec):
 
         def _receive(self, message):
             self._guard()
-            if not self._receiving or self._enqueue is None:
+            if not self._accepting_inputs:
                 raise StaleContextError("Channel is not accepting messages")
             if (
                 not isinstance(message, ChannelMessage)
@@ -280,13 +291,15 @@ def register(plugin, spec):
                 request.channel_meta,
             ):
                 return
-            self._enqueue(
-                (
-                    _Incoming((request,))
-                    if message.session_scope != "default"
-                    else request
-                ),
+            payload = (
+                _Incoming((request,))
+                if message.session_scope != "default"
+                else request
             )
+            try:
+                self._enqueue(payload)
+            except (ValueError, OverflowError) as exc:
+                raise SDKError(f"Channel input rejected: {exc}") from exc
 
         # Keep the existing adapter callback signature.
         # pylint: disable-next=arguments-renamed
@@ -346,6 +359,10 @@ def register(plugin, spec):
             request.channel_meta = {
                 **deepcopy(message.metadata),
                 "is_group": message.is_group,
+                "_sdk_private_reply": (
+                    message.metadata.get("supports_private_reply") is True
+                    and message.actor_unknown is False
+                ),
                 "bot_mentioned": message.mentioned,
                 "sdk_reply_to": message.reply_to,
                 "_sdk_channel_instance": self._sdk_id,
@@ -386,8 +403,8 @@ def register(plugin, spec):
                 self._pending_message_ids[key] = previous + ids
             return ready
 
-        async def _access_control_gate(self, payload):
-            blocked = await super()._access_control_gate(payload)
+        async def deny_unauthorized_input(self, payload):
+            blocked = await super().deny_unauthorized_input(payload)
             if blocked:
                 await self._notify_run(payload, "end", "rejected")
             return blocked
@@ -619,7 +636,7 @@ def register(plugin, spec):
                 if batch:
                     allowed = []
                     for request in payload.requests:
-                        if not await self._access_control_gate(request):
+                        if not await self.deny_unauthorized_input(request):
                             allowed.append(request)
                 if not allowed:
                     return
@@ -658,7 +675,7 @@ def register(plugin, spec):
                     }
                 return await super()._consume_one_request(payload)
 
-        async def _stream_session_response(self, payload):
+        async def stream_one(self, payload):
             if not self._receiving:
                 return
             async with self._owned_call(), plugin._invocation(
@@ -667,7 +684,7 @@ def register(plugin, spec):
             ):
                 task = asyncio.current_task()
                 self._response_tasks.add(task)
-                stream = super()._stream_session_response(payload)
+                stream = super().stream_one(payload)
                 try:
                     async for event in stream:
                         yield event

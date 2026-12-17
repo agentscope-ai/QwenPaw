@@ -4532,6 +4532,8 @@
     "description": "I am a helpful assistant that can help you with your questions.",
     "prompt1": "Let's start a new journey!",
     "prompt2": "Can you tell me what skills you have?",
+    "privateReplyFailed": "Couldn’t send to the private chat.",
+    "privateReplyUnknown": "Delivery unconfirmed. Check the private chat.",
     "inputPlaceholder": "\"↑↓\" for message navigation · \"/\" for quick commands",
     "composer": {
       "tools": "Chat tools",

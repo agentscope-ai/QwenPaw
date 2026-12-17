@@ -14,6 +14,7 @@ import logging
 import re
 import time
 from abc import ABC
+from collections import OrderedDict
 from contextlib import (
     AsyncExitStack,
     aclosing,
@@ -56,8 +57,18 @@ from qwenpaw.schemas import (
 from .renderer import ChannelDisplayConfig, MessageRenderer, RenderStyle
 from .schema import ChannelType
 from .access_control import get_access_control_store
+from .private_reply import PrivateReply, PrivateReplyTarget
+from .input_capacity import (
+    MAX_INPUT_BYTES,
+    MAX_WAITING,
+    ingress_time,
+    input_size,
+)
+from ...channel_protocol.outbound_budget import await_send, send_budget
 from .command_registry import (
     SESSION_COMMAND_INTENTS,
+    queue_control,
+    queue_feedback,
     session_command,
     session_command_error,
     session_command_request,
@@ -66,7 +77,7 @@ from ...config.utils import load_config
 from ...exceptions import ReplyDeliveryError
 from ..sessions.events import DEFAULT_SUBSCRIBER_QUEUE_MAX
 from ..sessions.runtime import AgentRun, current_run
-from ...utils.io_utils import run_async_to_completion
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...runtime.session_input import InputReceipt, SessionInput, reply_scope
 
 # Optional callback to enqueue payload (set by manager)
@@ -242,6 +253,10 @@ class BaseChannel(ABC):
         from uuid import uuid4
 
         self._session_generation = uuid4().hex
+        self.private_replies: OrderedDict[
+            str,
+            PrivateReplyTarget,
+        ] = OrderedDict()
         self._workspace = None
         cfg = load_config()
         internal_tools = frozenset(
@@ -258,6 +273,7 @@ class BaseChannel(ABC):
         # Debounce: content from messages that had no text; merged when text
         # arrives. Key = session_id.
         self._pending_content_by_session: Dict[str, List[Any]] = {}
+        self._upload_sizes: dict[str, list[int]] = {}
         # Time debounce: merge native payloads within _debounce_seconds.
         # Set > 0 in subclass (e.g. 0.3). Key = get_debounce_key(payload).
         self._debounce_seconds: float = 0.0
@@ -582,7 +598,7 @@ class BaseChannel(ABC):
         """True if access control is active for any chat type."""
         return self.access_control_dm or self.access_control_group
 
-    async def _access_control_gate(self, payload: Any) -> bool:
+    async def deny_unauthorized_input(self, payload: Any) -> bool:
         """Return True after handling a denial, including any native reply cleanup."""
         sender_id = self._acl_identity(payload)
         if isinstance(payload, dict):
@@ -613,8 +629,6 @@ class BaseChannel(ABC):
             return False
         if not is_group and not self.access_control_dm:
             return False
-
-        from ...utils.io_utils import run_sync_io
 
         workspace = self._workspace
         identity = self._identity() if hasattr(self, "_identity") else None
@@ -825,6 +839,7 @@ class BaseChannel(ABC):
         payload: Any,
     ) -> InputReceipt:
         """Hand off admitted input while the run owns native reply delivery."""
+        received_at = ingress_time() or time.monotonic_ns()
         account, generation = self.session_source()
         session_id = getattr(request, "session_id", "") or ""
         user_id = getattr(request, "user_id", "") or ""
@@ -835,8 +850,20 @@ class BaseChannel(ABC):
         command = session_command(query) if native else None
         error = None
         stop_session = None
-        intent = "interrupt" if native else "auto"
-        if command:
+        intent = "follow_up" if native else "auto"
+        control = queue_control(command)
+        media = command and any(
+            part.type != "text"
+            for message in request.input
+            for part in message.content
+        )
+        if control and control[0] == "list" and media:
+            control = None
+        if control:
+            intent = "stop" if control[0] == "stop_all" else "follow_up"
+            if control[0] == "invalid" or media:
+                error = "invalid_queue_command"
+        elif command:
             intent = SESSION_COMMAND_INTENTS[command[0]]
             request, stop_session, error = session_command_request(
                 request,
@@ -868,7 +895,8 @@ class BaseChannel(ABC):
                 chat_id = target_chat_id
         target = (
             self._workspace.sessions.active_run(chat_id)
-            if not error and intent in ("steer", "stop")
+            if not error
+            and (control or intent in ("steer", "stop", "interrupt"))
             else None
         )
 
@@ -880,7 +908,7 @@ class BaseChannel(ABC):
         # latest activity (issue #6131). get_or_create_chat returns an
         # existing chat unchanged, so without this the timestamp stays stale.
         try:
-            if intent != "stop":
+            if not control and intent != "stop":
                 await chat_manager.touch_chat(chat_id)
         except Exception as exc:  # pylint: disable=broad-except
             logger.debug(
@@ -894,17 +922,37 @@ class BaseChannel(ABC):
             (account, generation),
             payload,
         )
+        target_id = target.target_at(received_at) if target else None
+        if intent == "interrupt":
+            # An input received while idle cannot interrupt a later execution.
+            envelope.submitted_during_run_id = target_id
+            if target_id is None:
+                intent = "follow_up"
+        elif target_id:
+            envelope.expected_run_id = target_id
         envelope.intent = intent
-        if target is not None:
-            envelope.expected_run_id = target.run_id
-        from ..sessions.delivery import deliver
+        from ..sessions.delivery import control_channel_queue, deliver
 
-        if not error and intent in ("steer", "stop") and target is None:
+        if (
+            not error
+            and not control
+            and intent in ("steer", "stop")
+            and not target_id
+        ):
             error = "no_active_run"
+        items = ()
         if error:
             receipt = self._workspace.sessions.reject_targeted_input(
                 envelope,
                 error,
+            )
+        elif control:
+            receipt, items = await control_channel_queue(
+                self._workspace,
+                self,
+                envelope,
+                request,
+                control,
             )
         else:
             receipt = await deliver(
@@ -919,9 +967,28 @@ class BaseChannel(ABC):
             # The ACL gate owns its denial. A replaced adapter cannot reply.
             return receipt
         duplicate = receipt.input_id != envelope.input_id
+        if (
+            native
+            and not duplicate
+            and not control
+            and intent != "stop"
+            and receipt.disposition != "rejected"
+        ):
+            self._observe_private_reply(envelope)
+        if (
+            not duplicate
+            and receipt.opened_queue
+            and receipt.status == "pending"
+        ):
+            number = receipt.queue_number
+            await self._send_queue_feedback(
+                request,
+                f"Queued #{number}. Waiting: 1. /queue to view · /sendnow #{number} · /cancel #{number}",
+            )
         if not duplicate and receipt.disposition not in (
             "rejected",
             "stopped",
+            "recorded",
         ):
             return receipt
         outcome = "cancelled"
@@ -934,6 +1001,16 @@ class BaseChannel(ABC):
                     receipt.reason,
                     command,
                 )
+            elif control:
+                feedback = queue_feedback(
+                    control[0],
+                    receipt,
+                    items,
+                    envelope.route.is_private,
+                )
+                del items
+                await self._send_queue_feedback(request, feedback)
+                outcome = "completed"
             else:
                 text = "Task Stopped"
                 if self._workspace.sessions.active_run(chat_id):
@@ -954,6 +1031,106 @@ class BaseChannel(ABC):
                     self._workspace.sessions.active_payloads(chat_id),
                 )
         return receipt
+
+    def _observe_private_reply(self, envelope):
+        key = envelope.session_id
+        target = PrivateReplyTarget.from_input(envelope)
+        if target is None:
+            self.private_replies.pop(key, None)
+            return
+        if self.private_replies.get(key) != target:
+            self.private_replies[key] = target
+        self.private_replies.move_to_end(key)
+        # Match the native event deduplication window, per live adapter.
+        if len(self.private_replies) > 4096:
+            self.private_replies.popitem(last=False)
+
+    @property
+    def accepts_private_replies(self) -> bool:
+        """Only a live driver with a verifiable private destination opts in."""
+        return False
+
+    async def private_reply_target(
+        self,
+        chat_id: str,
+    ) -> PrivateReplyTarget | None:
+        """Resolve and revalidate a binding against this adapter's own ACL."""
+        target = self.private_replies.get(chat_id)
+        if target is None or not self.accepts_private_replies:
+            return None
+        if self.access_control_dm:
+
+            def allowed():
+                return self._get_acl_store().is_whitelisted(
+                    self.channel,
+                    target.actor,
+                )
+
+            if not await run_sync_io(allowed):
+                return None
+        if (
+            await self._workspace.channel_manager.get_channel(self.channel)
+            is self
+            and self.accepts_private_replies
+            and self.private_replies.get(chat_id) is target
+            and self.session_source() == target.source
+        ):
+            return target
+        return None
+
+    async def send_private_reply(self, reply: PrivateReply, message, text):
+        """Use the native sender's budget and validity guard for this answer."""
+        owner = ReplyText.for_event(message)
+        if owner is None or owner.superseded:
+            return "skipped"
+        token = native_reply_text.set(owner)
+        try:
+            with send_budget(self._STREAM_FLUSH_TIMEOUT_S):
+                if reply.question:
+                    text = await await_send(
+                        run_sync_io(reply.render, text, self._language),
+                    )
+                chat = await await_send(
+                    self._workspace.chat_manager.get_chat(reply.chat_id),
+                )
+                target = reply.target
+                if target is None or not target.matches(chat):
+                    return "failed"
+                if (
+                    await await_send(self.private_reply_target(reply.chat_id))
+                    is not target
+                    or owner.superseded
+                ):
+                    return "failed"
+                return await await_send(target.send_text(self, text))
+        except Exception as exc:
+            logger.warning(
+                "Private answer delivery failed (%s)",
+                type(exc).__name__,
+            )
+            return (
+                "failed"
+                if getattr(exc, "side_effect_possible", None) is False
+                else "unknown"
+            )
+        finally:
+            native_reply_text.reset(token)
+
+    async def _send_queue_feedback(self, request, text):
+        """Admission is final even if its short acknowledgement cannot be sent."""
+        try:
+            # A failed acknowledgement must not poison the eventual answer.
+            meta = dict(getattr(request, "channel_meta", None) or {})
+            with send_budget(self._STREAM_FLUSH_TIMEOUT_S):
+                await await_send(
+                    self.send_content_parts(
+                        self.get_to_handle_from_request(request),
+                        [TextContent(text=text)],
+                        meta,
+                    ),
+                )
+        except Exception:
+            logger.warning("Channel queue feedback failed", exc_info=True)
 
     async def report_session_input_failure(
         self,
@@ -1726,7 +1903,7 @@ class BaseChannel(ABC):
             finally:
                 incoming.close()
 
-    async def _stream_session_response(
+    async def stream_one(
         self,
         payload: Any,
     ) -> AsyncGenerator[str, None]:
@@ -1876,8 +2053,7 @@ class BaseChannel(ABC):
 
         except Exception as e:
             logger.error(
-                f"{self.channel} _stream_session_response failed: "
-                f"{type(e).__name__}",
+                f"{self.channel} stream_one failed: " f"{type(e).__name__}",
             )
             self._clear_session_turn_usage(session_id)
             if not flush_cleanup_attempted:
@@ -2361,7 +2537,16 @@ class BaseChannel(ABC):
         query = self._extract_query_from_payload(payload)
         command = session_command(query) if self.channel != "console" else None
         if command:
-            return "stop" if command[0] == "stop" else "session"
+            if command == ("queue", "") and any(
+                (p.get("type") if isinstance(p, dict) else p.type) != "text"
+                for p in self._input_parts(payload)
+            ):
+                return "session"
+            return (
+                "stop"
+                if command[0] == "stop" or queue_control(command)
+                else "session"
+            )
         if self._command_registry.is_control_command(query):
             return "control"
         return "session"
@@ -2380,16 +2565,46 @@ class BaseChannel(ABC):
             f"has_workspace={self._workspace is not None}",
         )
 
-        if await self._access_control_gate(payload):
+        if await self.deny_unauthorized_input(payload):
             return None
 
         route = self._input_route(payload)
         # An upload belongs to the next content-bearing input, including
         # commands such as /queue. Control operations have no message body.
-        if route in ("session", "direct") and not self._debounce_payload(
-            payload,
-        ):
-            return None
+        if route in ("session", "direct"):
+            if self._no_text_debounce and self.channel != "console":
+                key = self._message_debounce_key(payload)
+                if self._waits_for_caption(payload):
+                    # Buffered uploads survive the ingress batch. Bound the live
+                    # adapter, including metadata held by the SDK for a caption.
+                    size = input_size(payload)
+                    buffered = sum(
+                        sum(sizes) for sizes in self._upload_sizes.values()
+                    )
+                    if (
+                        len(self._upload_sizes.get(key, ())) >= MAX_WAITING
+                        or buffered + size > MAX_INPUT_BYTES
+                    ):
+                        request = self._payload_to_request(payload)
+                        try:
+                            await self.report_session_input_failure(
+                                request,
+                                "upload_full",
+                            )
+                        finally:
+                            if callable(
+                                getattr(self, "discard_session_input", None),
+                            ):
+                                await self.discard_session_input(
+                                    request,
+                                    "cancelled",
+                                )
+                        return None
+                    self._upload_sizes.setdefault(key, []).append(size)
+                elif self._input_parts(payload):
+                    self._upload_sizes.pop(key, None)
+            if not self._debounce_payload(payload):
+                return None
 
         request = self._payload_to_request(payload)
         if route in ("session", "stop"):

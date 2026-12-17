@@ -215,7 +215,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         self._start_attempted = False
         self._manager = None  # Reference to MultiAgentManager
         self._sessions = SessionRegistry()
-        self._app_services: Any = None
+        self.app_services: Any = None
         self._backend_runtime = None
 
         # Register all services
@@ -464,9 +464,9 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
     def set_app_services(self, app_services: Any) -> None:
         """Inject the cross-workspace AppServiceManager reference."""
-        self._app_services = app_services
+        self.app_services = app_services
 
-    async def _wait_execution_ready(self) -> None:
+    async def wait_execution_ready(self) -> None:
         manager = getattr(self, "_manager", None)
         available = getattr(manager, "assert_agent_available", None)
         if available is not None:
@@ -483,7 +483,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
 
         Drop-in replacement for the old ``Runner.stream_query()``.
         """
-        await self._wait_execution_ready()
+        await self.wait_execution_ready()
 
         request = Runtime.normalize_request(request)
         if (
@@ -495,9 +495,9 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 self,
                 request,
                 self._stream_as_writer,
-                self._wait_execution_ready,
+                self.wait_execution_ready,
                 foreground_tool_cancellation(
-                    getattr(self, "_app_services", None),
+                    getattr(self, "app_services", None),
                     self,
                     request.session_id,
                 ),
@@ -596,7 +596,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 cwd=self.workspace_dir,
             )
         else:
-            rt = Runtime(workspace=self, app_services=self._app_services)
+            rt = Runtime(workspace=self, app_services=self.app_services)
             stream = rt.run(request)
         # ACP uses the empty channel to keep its existing storage partition.
         request_channel = str(getattr(request, "channel", "") or "")

@@ -277,7 +277,7 @@ async def test_heartbeat_trace_excludes_the_user_run_it_waits_for(
     class HeartbeatWorkspace(SimpleNamespace):
         stream_query = Workspace.stream_query
         _stream_as_writer = Workspace._stream_as_writer
-        _wait_execution_ready = Workspace._wait_execution_ready
+        wait_execution_ready = Workspace.wait_execution_ready
 
         async def _stream_query(self, request):
             heartbeat_runs.append(request._run_id)

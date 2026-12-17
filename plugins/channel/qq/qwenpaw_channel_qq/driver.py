@@ -210,6 +210,7 @@ class QQDriver(SharedResponseDriver):
             metadata={
                 **meta,
                 "session_id": session,
+                "supports_private_reply": kind in {"dm", "c2c"},
                 "root_session_id": route["root_session_id"],
                 "user_id": value["user_id"],
                 "debounce_key": (

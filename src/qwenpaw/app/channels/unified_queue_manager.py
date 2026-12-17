@@ -25,6 +25,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Coroutine, Dict, Tuple
 
+from .input_capacity import IngressItem
+
 logger = logging.getLogger(__name__)
 
 # Type alias for queue key
@@ -72,8 +74,9 @@ class _AdmissionQueue(asyncio.Queue):
         self._batch_size -= count
         self.changed.set()
 
-    def retain(self, count):
-        """Keep raw ingress slots while a session owns a waiting batch."""
+    def transfer_batch(self, count):
+        """Transfer the provisional slots to a group until it leaves the backlog."""
+        self.release_batch(count)
         self._handed_off += count
 
         def release():
@@ -432,13 +435,7 @@ class UnifiedQueueManager:
         async with self._lock:
             state = self._queues.get(queue_key)
             if state:
-                while not state.queue.empty():
-                    try:
-                        state.queue.get_nowait()
-                        state.queue.task_done()
-                        cleared_count += 1
-                    except asyncio.QueueEmpty:
-                        break
+                cleared_count = self._drain_pending_queue_items(state.queue)
 
         if cleared_count > 0:
             logger.info(
@@ -463,7 +460,9 @@ class UnifiedQueueManager:
         cleared = 0
         while not queue.empty():
             try:
-                queue.get_nowait()
+                item = queue.get_nowait()
+                if isinstance(item, IngressItem):
+                    item.charge.release()
                 queue.task_done()
                 cleared += 1
             except asyncio.QueueEmpty:
@@ -597,11 +596,7 @@ class UnifiedQueueManager:
             for key, state in list(self._queues.items()):
                 if not state.consumer_task.done():
                     continue
-                cancelled_count = 0
-                while not state.queue.empty():
-                    state.queue.get_nowait()
-                    state.queue.task_done()
-                    cancelled_count += 1
+                cancelled_count = self._drain_pending_queue_items(state.queue)
                 if cancelled_count:
                     logger.info(
                         "Cancelled %s queued messages during shutdown: %s",

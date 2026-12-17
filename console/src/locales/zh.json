@@ -4357,6 +4357,8 @@
     "description": "我是一个智能助手，可以帮助你解答问题。",
     "prompt1": "让我们开启一段新的旅程吧！",
     "prompt2": "能告诉我你有哪些技能吗？",
+    "privateReplyFailed": "未能发送到原私聊。",
+    "privateReplyUnknown": "送达状态未知，请先查看原私聊。",
     "inputPlaceholder": "\"↑↓\" 浏览消息 · \"/\" 快捷指令",
     "composer": {
       "tools": "聊天工具",

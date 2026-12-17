@@ -113,9 +113,10 @@ class WeComDriver(SharedResponseDriver):
             if encoded
             else str(handle)
         )
-        chatid = str(
-            meta.get("wecom_chatid") or parse_chatid_from_handle(session),
-        )
+        chatid = meta.get("wecom_chatid")
+        if not chatid and encoded and meta.get("is_group") is False:
+            chatid = meta.get("conversation_id")
+        chatid = str(chatid or parse_chatid_from_handle(session))
         if not chatid or chatid == "unknown":
             logger.warning(f"WeCom outbound destination unavailable")
             raise WeComDeliveryError("OUTBOUND_TARGET_UNKNOWN")

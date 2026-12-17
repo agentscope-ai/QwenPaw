@@ -833,6 +833,7 @@ class ChatStatusResponse(BaseModel):
 
     status: Literal["idle", "running"]
     run_id: str | None = None
+    private_reply_id: str | None = None
 
 
 class ChatForkRequest(BaseModel):
@@ -2146,18 +2147,34 @@ async def set_chat_model(
 # ----- Existing CRUD endpoints -----
 
 
-@router.get("/{chat_id}/status", response_model=ChatStatusResponse)
+@router.get(
+    "/{chat_id}/status",
+    response_model=ChatStatusResponse,
+    response_model_exclude_unset=True,
+)
 async def get_chat_status(
     chat_id: str,
     workspace=Depends(get_workspace),
+    request: Request = None,
+    reply_channel: str | None = None,
 ) -> ChatStatusResponse:
-    """Return agent-scoped run status without reading chat persistence."""
-    run = workspace.sessions.active_run(chat_id)
-    return (
-        ChatStatusResponse(status="running", run_id=run.run_id)
-        if run
-        else ChatStatusResponse(status="idle")
+    """Read live status and an optional private reply destination."""
+    from ..channels.private_reply import resolve_private_reply
+
+    route = await resolve_private_reply(
+        workspace,
+        reply_channel,
+        chat_id,
+        request,
     )
+    run = workspace.sessions.active_run(chat_id)
+    status = ChatStatusResponse(
+        status="running" if run else "idle",
+        run_id=run.run_id if run else None,
+    )
+    if route:
+        status.private_reply_id = route.id
+    return status
 
 
 @router.get("/{chat_id}/messages", response_model=ChatMessagePage)

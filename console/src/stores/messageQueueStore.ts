@@ -64,6 +64,7 @@ export interface QueueItem extends QueueRichContent {
   backendSessionId?: string;
   userId?: string;
   channel?: string;
+  privateReplyId?: string;
   requestContext?: Record<string, unknown>;
   bizParams?: Record<string, unknown>;
   status: QueueItemStatus;
@@ -96,6 +97,7 @@ export interface QueueItemInput extends QueueRichContent {
   backendSessionId?: string;
   userId?: string;
   channel?: string;
+  privateReplyId?: string;
   requestContext?: Record<string, unknown>;
   bizParams?: Record<string, unknown>;
 }
@@ -449,31 +451,74 @@ export async function withQueueControlLock<T>(
   );
 }
 
-/** Hold the row buttons through acceptance. Peers only wait for release. */
+type SendSelection = () => Promise<void>;
+export type QueueHandoff =
+  | { kind: "exclusive" }
+  | {
+      kind: "selecting";
+      selected: ReadonlySet<string>;
+      enqueue: (send: SendSelection) => void;
+    };
+
+/** Serialize this tab's host selections under one dispatch lock.
+ * A peer or a browser-only submission holds the lock exclusively. */
 export async function trackQueueHandoff(
   key: string,
-  send?: () => Promise<void>,
+  send?: SendSelection,
+  hostItemId?: string,
 ) {
   const store = useMessageQueueStore;
-  if (store.getState().handoffs.has(key)) return;
-  store.setState(({ handoffs }) => ({ handoffs: new Set(handoffs).add(key) }));
+  const current = store.getState().handoffs.get(key);
+  const publish = (batch: QueueHandoff) =>
+    store.setState(({ handoffs }) => ({
+      handoffs: new Map(handoffs).set(key, batch),
+    }));
+  const exclusive = { kind: "exclusive" } as const;
+  if (current) {
+    if (
+      current.kind === "selecting" &&
+      send &&
+      hostItemId &&
+      !current.selected.has(hostItemId)
+    ) {
+      current.enqueue(send);
+      publish({
+        ...current,
+        selected: new Set(current.selected).add(hostItemId),
+      });
+    }
+    return;
+  }
+  const requests = send ? [send] : [];
+  publish(
+    send && hostItemId
+      ? {
+          kind: "selecting",
+          selected: new Set([hostItemId]),
+          enqueue: (next) => requests.push(next),
+        }
+      : exclusive,
+  );
   const lockKey = `handoff:${key}`;
   try {
     if (send) {
       // The automatic sender may hold the dispatch lock waiting for idle.
       const sent = await withSendLock(lockKey, async () => {
         broadcast({ type: "handoff", sessionId: key });
-        await send();
+        // Array iteration includes selections appended during an awaited send.
+        for (const dispatch of requests) await dispatch();
+        publish(exclusive);
         return true;
       });
       if (sent) return;
     }
+    publish(exclusive);
     // A peer owns this handoff. Reflect its lifetime, including tab closure.
     // Waiting for this lock only re-enables the buttons.
     await withSendLock(lockKey, () => {}, { ifAvailable: false });
   } finally {
     store.setState(({ handoffs }) => {
-      const remaining = new Set(handoffs);
+      const remaining = new Map(handoffs);
       remaining.delete(key);
       return { handoffs: remaining };
     });
@@ -598,7 +643,7 @@ export async function holdOwnershipLock(
 // ---------------------------------------------------------------------------
 
 interface MessageQueueStore {
-  handoffs: ReadonlySet<string>;
+  handoffs: ReadonlyMap<string, QueueHandoff>;
   /** All session queues: sessionId -> items */
   queues: Record<string, QueueItem[]>;
   /** Per-session run state: sessionId -> QueueRunState (replaces global runState) */
@@ -682,7 +727,7 @@ interface MessageQueueStore {
 export const MAX_QUEUE_SIZE = 50;
 
 export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
-  handoffs: new Set(),
+  handoffs: new Map(),
   queues: {},
   runStates: {},
   lastMigratedTo: null,
@@ -740,6 +785,7 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
       backendSessionId,
       userId: input.userId,
       channel: input.channel,
+      privateReplyId: input.privateReplyId,
       requestContext: input.requestContext
         ? structuredClone(input.requestContext)
         : undefined,

@@ -345,6 +345,13 @@ describe("background queue transport handoff", () => {
 
   it("sends a saved queue when the browser opens on a different chat", async () => {
     const store = useMessageQueueStore.getState();
+    store.enqueue(key, {
+      text: "private follow-up",
+      agentId: "agent-a",
+      channel: "telegram",
+      backendSessionId: "runtime-a",
+      privateReplyId: "captured-route",
+    });
     store.enqueue("another-chat", { text: "foreground" });
     store.enqueue("paused-chat", { text: "paused" });
     store.pauseQueue("paused-chat");
@@ -354,17 +361,28 @@ describe("background queue transport handoff", () => {
 
     startAllBackgroundQueues("another-chat");
 
-    await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledTimes(3));
+    const requests = fetchFixture.mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)),
+    );
     expect(
-      fetchFixture.mock.calls.map(([, init]) => {
-        const { expected_chat_id, session_id, input } = JSON.parse(
-          String(init?.body),
-        );
-        return [expected_chat_id, session_id, input[0].content[0].text];
-      }),
+      requests.map((body) => [
+        body.expected_chat_id,
+        body.session_id,
+        body.input[0].content[0].text,
+        body.private_reply_id,
+        body.private_reply_question,
+      ]),
     ).toEqual([
-      [key, "runtime-a", "first"],
-      [key, "runtime-a", "second"],
+      [key, "runtime-a", "first", undefined, undefined],
+      [key, "runtime-a", "second", undefined, undefined],
+      [
+        key,
+        "runtime-a",
+        "private follow-up",
+        "captured-route",
+        "private follow-up",
+      ],
     ]);
     await expectReleased();
     expect(useMessageQueueStore.getState().getQueue(key)).toEqual([]);

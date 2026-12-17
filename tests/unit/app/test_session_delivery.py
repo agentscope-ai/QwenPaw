@@ -134,7 +134,7 @@ async def test_stopping_policy_work_joins_its_foreground_tools(
         await release.wait()
 
     workspace.stream_query = stream
-    workspace._app_services = SimpleNamespace(
+    workspace.app_services = SimpleNamespace(
         tool_coordinator=SimpleNamespace(cancel_running_for_session=cancel),
     )
     workspace.sessions.notice_policy = lambda *_: StartWork(
@@ -411,7 +411,7 @@ async def test_native_input_stays_with_its_authorized_channel(
     proxy.channel = "im"
     generation = 1
     proxy._identity = lambda: IdentityParams("im", "instance", generation)
-    proxy._stream_session_response = stream
+    proxy.stream_one = stream
     proxy._text_merge = {}
     proxy.channel_process = SimpleNamespace(call=AsyncMock())
     workspace.channel_manager.get_channel.return_value = proxy
@@ -453,7 +453,7 @@ async def test_native_input_stays_with_its_authorized_channel(
                 nonlocal generation
                 generation += 1
 
-            workspace._wait_execution_ready = restart
+            workspace.wait_execution_ready = restart
         queued = await submit("bob")
         if change == "revoke_queued":
             assert queued.disposition == "followup_queued"
@@ -589,6 +589,49 @@ async def test_workspace_shutdown_joins_cleanup_after_early_cancellation():
         release.set()
         await asyncio.wait_for(shutdown, 1)
         assert await workspace.sessions.wait_all_done(1)
+
+
+async def test_closing_chat_releases_sibling_routes_after_cancelled_cleanup(
+    monkeypatch,
+):
+    from qwenpaw.app.channels import input_capacity
+    from qwenpaw.app.channels.unified_queue_manager import _AdmissionQueue
+
+    sessions = SessionRegistry()
+    budget = input_capacity.InputBudget(3, 1024)
+    monkeypatch.setattr(input_capacity, "admitted", budget)
+    released = []
+
+    async def stream(_):
+        await asyncio.Future()
+        yield DONE
+
+    async def discard(_, receipt):
+        released.append(receipt.input_id)
+        if len(released) == 1:
+            raise asyncio.CancelledError
+
+    inputs = [user_input("one", text) for text in "ABC"]
+    inputs[1].intent = "interrupt"
+    inputs[2].intent = "follow_up"
+    queue = _AdmissionQueue(2)
+    for envelope in inputs:
+        queue.hold_batch(1)
+        with input_capacity.receiving_batch(None, queue.transfer_batch(1)):
+            await sessions.admit(
+                RunRequest(
+                    None,
+                    stream,
+                    envelope=envelope,
+                    discard=discard,
+                    reserve_input=input_capacity.reserve_channel_input,
+                ),
+            )
+    occupied = queue.backlog, budget.count
+    async with sessions.close_chats(["one"]):
+        assert occupied == (2, 3)
+        assert released == [entry.input_id for entry in inputs]
+        assert budget.count == budget.used == queue.backlog == 0
 
 
 async def test_admitted_followup_runs_after_previous_response_fails():

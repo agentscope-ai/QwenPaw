@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   type QueueAttachment,
+  type QueueHandoff,
   hasQueueItemContent,
   isComposerTextDraft,
   queueAttachments,
@@ -23,7 +24,7 @@ export type { QueueItem };
 
 interface MessageQueuePanelProps {
   items: QueueItem[];
-  handoffPending: boolean;
+  handoff?: QueueHandoff;
   withdrawingIds?: ReadonlySet<string>;
   editingId?: string;
   onFinishEdit: () => void;
@@ -80,7 +81,7 @@ function DraftFilePicker({
 
 export default function MessageQueuePanel({
   items,
-  handoffPending,
+  handoff,
   withdrawingIds,
   editingId,
   onFinishEdit,
@@ -157,7 +158,9 @@ export default function MessageQueuePanel({
             ? "var(--app-accent-text)"
             : "var(--app-success-text)";
         const isHovered = hoveredId === item.id;
-        const withdrawing = withdrawingIds?.has(item.id);
+        const selected =
+          handoff?.kind === "selecting" && handoff.selected.has(item.id);
+        const busy = withdrawingIds?.has(item.id) || selected;
         const isDraft = item.status === "draft";
         const isEditing = isDraft && editingId === item.id;
         const draggable =
@@ -392,7 +395,7 @@ export default function MessageQueuePanel({
                             aria-label={`${t("common.delete")} ${
                               att.name || att.url
                             }`}
-                            disabled={withdrawing}
+                            disabled={busy}
                             bordered={false}
                             size="small"
                             iconSize={11}
@@ -422,7 +425,7 @@ export default function MessageQueuePanel({
                 <>
                   {isDraft && onUploadDraftFiles && (
                     <DraftFilePicker
-                      disabled={uploading || Boolean(withdrawing)}
+                      disabled={uploading || Boolean(busy)}
                       onFiles={(files) => onUploadDraftFiles(item.id, files)}
                     />
                   )}
@@ -437,8 +440,10 @@ export default function MessageQueuePanel({
                         disabled={
                           uploading ||
                           emptyDraft ||
-                          withdrawing ||
-                          (!isDraft && handoffPending)
+                          busy ||
+                          (!isDraft &&
+                            handoff !== undefined &&
+                            (!item.hostInput || handoff.kind === "exclusive"))
                         }
                         bordered={false}
                         size="small"
@@ -452,7 +457,7 @@ export default function MessageQueuePanel({
                     <Tooltip title={editLabel}>
                       <IconButton
                         aria-label={editLabel}
-                        disabled={withdrawing}
+                        disabled={busy}
                         bordered={false}
                         size="small"
                         iconSize={13}
@@ -464,7 +469,7 @@ export default function MessageQueuePanel({
                   <Tooltip title={t("chat.queue.delete")}>
                     <IconButton
                       aria-label={t("chat.queue.delete")}
-                      disabled={withdrawing}
+                      disabled={busy}
                       bordered={false}
                       size="small"
                       iconSize={13}

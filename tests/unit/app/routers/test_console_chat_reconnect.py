@@ -80,7 +80,7 @@ def console_workspace(workspace_mock):
     # Real tracker with no active run: attach() returns None.
     workspace_mock.transcript_store = None
     workspace_mock.sessions = SessionRegistry()
-    workspace_mock._wait_execution_ready = AsyncMock()
+    workspace_mock.wait_execution_ready = AsyncMock()
     return workspace_mock
 
 
@@ -478,7 +478,7 @@ async def test_parent_stop_during_foreground_child_admission(
     workspace.agent_id = "default"
     coordinator = ToolCoordinator()
     app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
-    workspace._app_services = app.state.app_services
+    workspace.app_services = app.state.app_services
     receiving, release = asyncio.Event(), asyncio.Event()
     server_tasks, children = [], []
     receive = console.receive_channel

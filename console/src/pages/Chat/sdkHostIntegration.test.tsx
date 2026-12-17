@@ -515,7 +515,7 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
       const state = {
         queues: {},
         runStates: {},
-        handoffs: new Set<string>(),
+        handoffs: new Map(),
         getQueue: vi.fn(() => []),
         getDispatchQueue: vi.fn(() => []),
         getRunState: vi.fn(() => "idle"),
@@ -537,7 +537,7 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
       getState: vi.fn(() => ({
         queues: {},
         runStates: {},
-        handoffs: new Set<string>(),
+        handoffs: new Map(),
         getQueue: vi.fn(() => []),
         getDispatchQueue: vi.fn(() => []),
         getRunState: vi.fn(() => "idle"),

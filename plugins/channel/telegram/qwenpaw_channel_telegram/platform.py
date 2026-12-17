@@ -801,9 +801,10 @@ class TelegramPlatform:
             ("clear", "Clear conversation history"),
             ("history", "Show conversation history"),
             ("model", "Show or switch AI model"),
-            ("interrupt", "Stop the current task and start a new message"),
+            ("sendnow", "Send a new message or queued #number now"),
+            ("cancel", "Remove a queued #number or all waiting messages"),
             ("steer", "Add instructions to the current task"),
-            ("queue", "Send a message after the current task finishes"),
+            ("queue", "List waiting messages or queue a new message"),
             ("stop", "Stop the current task"),
         ]
         try:

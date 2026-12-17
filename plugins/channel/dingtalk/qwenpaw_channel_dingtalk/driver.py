@@ -395,11 +395,15 @@ class DingTalkDriver(SharedResponseDriver):
     async def _target(self, handle, meta):
         platform = self._require_connected()
         neutral = decode_reply_target(str(handle))
+        conversation = meta.get("conversation_id")
         if neutral is not None:
+            # A proactive private reply carries the full conversation. The
+            # short session identifies a candidate webhook, never its owner.
+            session = neutral["session_id"]
             handle = (
                 "dingtalk:sw:"
                 + (neutral["user_id"] + "_" if neutral["user_id"] else "")
-                + neutral["session_id"]
+                + session
             )
         route = platform._route_from_handle(handle)
         entry = (
@@ -408,6 +412,12 @@ class DingTalkDriver(SharedResponseDriver):
             )
             or {}
         )
+        if (
+            conversation
+            and entry
+            and entry.get("conversation_id") != conversation
+        ):
+            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
         target = {**entry, **meta}
         target["session_webhook"] = (
             meta.get("session_webhook")

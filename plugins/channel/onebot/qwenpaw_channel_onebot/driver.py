@@ -319,6 +319,8 @@ class OneBotDriver(SharedResponseDriver):
             "user_name": str(
                 sender.get("card") or sender.get("nickname") or user,
             ),
+            "supports_private_reply": value.get("message_type") == "private"
+            and not group,
             "group_id": group if is_group else "",
             "is_group": is_group,
             "bot_mentioned": mentioned,

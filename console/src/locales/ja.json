@@ -3550,6 +3550,8 @@
     "description": "私はあなたの質問をサポートするAIアシスタントです。",
     "prompt1": "新しい旅を始めましょう！",
     "prompt2": "あなたのスキルを教えてください。",
+    "privateReplyFailed": "個人チャットに送信できませんでした。",
+    "privateReplyUnknown": "送信を確認できません。個人チャットをご確認ください。",
     "inputPlaceholder": "\"↑↓\"でメッセージ移動 · \"/\"でクイックコマンド",
     "composer": {
       "attach": "ファイルを添付",

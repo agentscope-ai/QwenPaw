@@ -1358,6 +1358,8 @@
     "description": "Saya asisten yang dapat membantu menjawab pertanyaan Anda.",
     "prompt1": "Mari mulai perjalanan baru!",
     "prompt2": "Bisa jelaskan skill apa saja yang Anda miliki?",
+    "privateReplyFailed": "Gagal mengirim ke obrolan pribadi.",
+    "privateReplyUnknown": "Pengiriman belum dikonfirmasi. Periksa obrolan pribadi.",
     "inputPlaceholder": "\"↑↓\" untuk navigasi pesan · \"/\" untuk perintah cepat",
     "composer": {
       "attach": "Lampirkan file",

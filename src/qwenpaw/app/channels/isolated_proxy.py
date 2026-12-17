@@ -234,6 +234,10 @@ class IsolatedChannelProxy(BaseChannel):
         if not self._endpoint_ingress_open and service is not None:
             service.pause()
 
+    @property
+    def accepts_private_replies(self):
+        return self.enabled and self._ingress_open
+
     def session_source(self):
         identity = self._identity()
         return identity.instance_id, str(identity.generation)
@@ -242,6 +246,12 @@ class IsolatedChannelProxy(BaseChannel):
         payload = normalize_inbound_event(event)
         message_id = event.metadata.get("message_id")
         payload["meta"].update(
+            _sdk_private_reply=(
+                event.metadata.get("supports_private_reply") is True
+                and event.event_kind == "message"
+                and event.conversation["type"] == "dm"
+                and bool(event.conversation["id"])
+            ),
             _sdk_event_ids=[event.event_id],
             _sdk_message_ids=[
                 message_id
@@ -636,6 +646,11 @@ class IsolatedChannelProxy(BaseChannel):
     async def _stop(self):
         async with self._lifecycle_lock:
             await self._stop_stream_flushes()
+            self._pending_content_by_session.clear()
+            self._upload_sizes.clear()
+            self._buffered_handles.clear()
+            self._buffered_ids.clear()
+            self.private_replies.clear()
             # Cancel owned requests before retiring their process generation.
             for state in self._text_merge.values():
                 if state.timer is not None:
@@ -842,7 +857,10 @@ class IsolatedChannelProxy(BaseChannel):
                 # admission. Consumption still rechecks changing ACL policy.
                 # The same IPC batch retry must not repeat the denial effect;
                 # a fresh platform push is a fresh admission decision.
-                blocked = await BaseChannel._access_control_gate(self, payload)
+                blocked = await BaseChannel.deny_unauthorized_input(
+                    self,
+                    payload,
+                )
                 try:
                     self._check_identity(event)
                 except ValueError:
@@ -2426,9 +2444,9 @@ class IsolatedChannelProxy(BaseChannel):
         flush_text()
         return outgoing
 
-    async def _access_control_gate(self, payload):
+    async def deny_unauthorized_input(self, payload):
         identity = self._identity()
-        blocked = await super()._access_control_gate(payload)
+        blocked = await super().deny_unauthorized_input(payload)
         if blocked and self._identity() == identity:
             meta = (
                 payload.get("meta", {})
@@ -3394,14 +3412,14 @@ class IsolatedChannelProxy(BaseChannel):
             ):
                 await super()._run_process_loop(request, to_handle, send_meta)
 
-    async def _stream_session_response(self, payload):
+    async def stream_one(self, payload):
         meta = (
             dict(payload.get("meta") or {})
             if isinstance(payload, dict)
             else dict(getattr(payload, "channel_meta", None) or {})
         )
         async with self._response_scope(meta, isolate_delivery_errors=True):
-            iterator = super()._stream_session_response(payload)
+            iterator = super().stream_one(payload)
             try:
                 async for item in iterator:
                     yield item

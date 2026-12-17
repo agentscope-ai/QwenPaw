@@ -905,7 +905,7 @@ def tracked_proxy(route_proxy, tmp_path):
 
 
 @pytest.mark.parametrize("has_discard", [True, False])
-async def test_interrupt_releases_replaced_route_and_reports_cleanup_failure(
+async def test_failed_tool_cleanup_releases_each_send_now_route_once(
     tracked_proxy,
     monkeypatch,
     has_discard,
@@ -922,7 +922,7 @@ async def test_interrupt_releases_replaced_route_and_reports_cleanup_failure(
         await finish_cancel.wait()
         raise RuntimeError("Foreground resource still running")
 
-    workspace._app_services = SimpleNamespace(
+    workspace.app_services = SimpleNamespace(
         tool_coordinator=SimpleNamespace(cancel_running_for_session=cancel),
     )
     executed = []
@@ -955,28 +955,35 @@ async def test_interrupt_releases_replaced_route_and_reports_cleanup_failure(
         monkeypatch.setattr(channel, "discard_session_input", None)
     monkeypatch.setattr(channel, "send_content_parts", send)
     monkeypatch.setattr(channel.channel_process, "call", rpc)
-    monkeypatch.setattr(channel, "_stream_session_response", stream)
+    monkeypatch.setattr(channel, "stream_one", stream)
     try:
         await receive("A")
         await asyncio.wait_for(entered.wait(), 2)
-        b = await receive("B")
+        b = await receive("/sendnow B")
         await asyncio.wait_for(cancel_started.wait(), 2)
-        c = await receive("C")
+        c = await receive("/sendnow C")
     finally:
         finish_cancel.set()
         assert await workspace.sessions.wait_all_done(2)
     assert executed == ["A"]
-    assert (b.status, b.reason) == ("cancelled", "superseded")
-    assert c.status == "failed" and c.reason == "previous_stop_failed"
+    for receipt in (b, c):
+        assert (receipt.status, receipt.reason) == (
+            "failed",
+            "previous_stop_failed",
+        )
     assert [
         call.args[1]["response_handle"]
         for call in rpc.await_args_list
         if call.args[0] == "channel.response.finish"
-    ] == (["B", "C"] if has_discard else [])
-    send.assert_awaited_once()
-    target, parts, metadata = send.await_args.args
-    assert target == metadata["response_handle"] == "C"
-    assert "could not stop" in parts[0].text
+    ] == (["/sendnow B", "/sendnow C"] if has_discard else [])
+    assert [call.args[0] for call in send.await_args_list] == [
+        "/sendnow B",
+        "/sendnow C",
+    ]
+    for call in send.await_args_list:
+        target, parts, metadata = call.args
+        assert target == metadata["response_handle"]
+        assert "could not stop" in parts[0].text
 
 
 async def test_revoked_interrupt_is_denied_once_and_leaves_the_run_alive(
@@ -1012,14 +1019,14 @@ async def test_revoked_interrupt_is_denied_once_and_leaves_the_run_alive(
         decision = "blocked"
 
     send, rpc = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(channel, "_stream_session_response", stream)
+    monkeypatch.setattr(channel, "stream_one", stream)
     monkeypatch.setattr(channel, "send_content_parts", send)
     monkeypatch.setattr(channel.channel_process, "call", rpc)
     try:
         first = await channel.consume_one(message("active"))
         await asyncio.wait_for(entered.wait(), 2)
         monkeypatch.setattr(workspace.chat_manager, "touch_chat", revoke)
-        refused = await channel.consume_one(message("/interrupt new"))
+        refused = await channel.consume_one(message("/sendnow new"))
         assert refused.reason == "access_denied"
         active = workspace.sessions.active_run(first.session_id)
         assert active.run_id == first.run_id and not active.stopping
@@ -1027,12 +1034,12 @@ async def test_revoked_interrupt_is_denied_once_and_leaves_the_run_alive(
         finish.set()
         assert await workspace.sessions.wait_all_done(2)
     send.assert_awaited_once()
-    assert send.await_args.args[2]["response_handle"] == "/interrupt new"
+    assert send.await_args.args[2]["response_handle"] == "/sendnow new"
     assert [
         call.args[1]["response_handle"]
         for call in rpc.await_args_list
         if call.args[0] == "channel.response.finish"
-    ] == ["/interrupt new"]
+    ] == ["/sendnow new"]
 
 
 async def test_native_batch_retries_preserve_fresh_content_and_reply_routes(
@@ -1056,7 +1063,7 @@ async def test_native_batch_retries_preserve_fresh_content_and_reply_routes(
         await release.wait()
         yield 'data: {"object":"response","status":"completed"}\n\n'
 
-    monkeypatch.setattr(channel, "_stream_session_response", stream)
+    monkeypatch.setattr(channel, "stream_one", stream)
     errors = AsyncMock()
     monkeypatch.setattr(channel, "_on_consume_error", errors)
     rpc = AsyncMock()

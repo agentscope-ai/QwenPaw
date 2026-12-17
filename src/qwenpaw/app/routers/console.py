@@ -13,6 +13,7 @@ import time
 import uuid
 from contextlib import aclosing
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Literal, Optional, Union
 
@@ -31,6 +32,7 @@ from qwenpaw.constant import _normalize_resolved_path
 from qwenpaw.schemas import (
     AgentRequest,
     Message,
+    TextContent,
     _coerce_content_item,
 )
 from qwenpaw.tool_calls import CancelReason
@@ -59,6 +61,7 @@ from ..sessions.delivery import (
 )
 from ..sessions.runtime import foreground_tool_cancellation
 from ..agent_context import get_agent_for_request
+from ..channels.private_reply import PrivateReply, resolve_private_reply
 from ..approvals.display import approval_display_fields
 from ..chats.models import ChatUpdate
 from ..chats.resolver import is_app_owned_chat
@@ -525,11 +528,12 @@ async def post_console_chat(
         native_payload["content_parts"],
     )
     manager = workspace.chat_manager
-    expected_chat_id = (
-        request_data.get("expected_chat_id")
+    options = (
+        request_data
         if isinstance(request_data, dict)
-        else getattr(request_data, "expected_chat_id", None)
+        else request_data.model_extra or {}
     )
+    expected_chat_id = options.get("expected_chat_id")
     sender, channel = native_payload["sender_id"], native_payload["channel_id"]
     if expected_chat_id:
         chat = await manager.get_chat(expected_chat_id)
@@ -623,11 +627,37 @@ async def post_console_chat(
             # A browser may retry an unconfirmed submission on either endpoint.
             envelope.input_id = message_id
             envelope.correlation_id = message_id
+        stream = None
+        reply_id = options.get("private_reply_id")
+        if reply_id and expected_chat_id and delegation is None:
+            route = await resolve_private_reply(
+                workspace,
+                chat.channel,
+                chat.id,
+                request,
+            )
+            # Quote only the composer text still present after input transforms.
+            question = options.get("private_reply_question")
+            if not isinstance(question, str) or not any(
+                isinstance(part, TextContent) and question in part.text
+                for part in native_payload["content_parts"]
+            ):
+                question = None
+            stream = partial(
+                console_channel.stream_one,
+                private_reply=PrivateReply(
+                    target=route if route and route.id == reply_id else None,
+                    chat_id=chat.id,
+                    received_at=envelope.received_at,
+                    question=question,
+                ),
+            )
         receipt, queue = await receive_channel(
             workspace,
             console_channel,
             envelope,
             agent_request,
+            stream=stream,
             start_only=True,
             subscribe=True,
         )
@@ -756,10 +786,13 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
         input=body.input,
         request_context=request_context,
     )
-    envelope = SessionInput.from_request(chat.id, agent_request)
+    envelope = SessionInput.from_request(
+        chat.id,
+        agent_request,
+        submission_digest=digest,
+    )
     envelope.intent = body.intent
     envelope.input_id = body.input_id
-    envelope._submission_digest = digest
     envelope.expected_run_id = body.expected_run_id
     if not body.expected_run_id:
         envelope.submitted_during_run_id = body.submitted_during_run_id

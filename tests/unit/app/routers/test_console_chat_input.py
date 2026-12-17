@@ -1062,6 +1062,57 @@ async def test_send_now_reserves_the_selected_waiting_input(
         assert executed == ["price", "delivery", "warranty"]
 
 
+async def test_second_send_now_joins_the_selected_run(
+    tmp_path,
+    monkeypatch,
+    reasoning_boundary,
+):
+    entered, finish = asyncio.Event(), asyncio.Event()
+    started = []
+
+    async def stream(request):
+        started.append(request.input[0].content[0].text)
+        entered.set()
+        await finish.wait()
+        yield DONE
+
+    async with console_chat(tmp_path, monkeypatch, stream) as (
+        client,
+        workspace,
+        chat,
+    ):
+        original = await submit(client, chat.id, "stock", "a")
+        await entered.wait()
+        entered.clear()
+        for key, text in [("b", "dinner"), ("c", "vegetarian")]:
+            await submit(client, chat.id, text, key, intent="follow_up")
+
+        async def select(key):
+            response = await client.post(
+                f"/console/chat/input/{chat.id}/{key}/resume",
+                params={
+                    "scope": "input",
+                    "expected_run_id": original["run_id"],
+                },
+            )
+            response.raise_for_status()
+            return response.json()
+
+        first = await select("b")
+        await entered.wait()
+        second = await select("c")
+        assert first["run_id"] == second["run_id"]
+        assert second["disposition"] == "steer_accepted"
+        run = workspace.sessions.active_run(chat.id)
+        reading = await reasoning_boundary(run)
+        messages = [message async for message in reading]
+        assert [m.content[0].text for m in messages] == ["vegetarian"]
+        assert (await select("c"))["status"] == "applied"
+        finish.set()
+        assert await workspace.sessions.wait_all_done(2)
+        assert started == ["stock", "dinner"]
+
+
 async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
     tmp_path,
     monkeypatch,

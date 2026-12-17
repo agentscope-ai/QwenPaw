@@ -216,6 +216,12 @@ class FeishuDriver(SharedResponseDriver):
                 meta["feishu_receive_id"],
             ]
         if neutral is not None:
+            if (
+                meta.get("is_group") is False
+                and meta.get("conversation_id")
+                and neutral["user_id"]
+            ):
+                return ["open_id", neutral["user_id"]]
             session = neutral["session_id"]
             if session:
                 return self._receive_ids.get(session)
@@ -353,6 +359,8 @@ class FeishuDriver(SharedResponseDriver):
         group = value.get("chat_type") == "group"
         thread = str(value.get("thread_id") or "")
         meta = {
+            "supports_private_reply": value.get("chat_type") == "p2p"
+            and bool(chat),
             "feishu_message_id": message_id,
             "feishu_chat_id": chat,
             "feishu_chat_type": "group" if group else "p2p",

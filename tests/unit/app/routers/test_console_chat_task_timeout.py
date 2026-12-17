@@ -131,7 +131,7 @@ def console_workspace(workspace_mock, monkeypatch):
     workspace_mock.chat_manager.get_chat = AsyncMock(return_value=chat)
     workspace_mock.chat_manager.mark_chat_finished = AsyncMock()
     workspace_mock.sessions = SessionRegistry()
-    workspace_mock._wait_execution_ready = AsyncMock()
+    workspace_mock.wait_execution_ready = AsyncMock()
     workspace_mock.agent_id = "default"
     workspace_mock.workspace_dir = "/tmp/qwenpaw-test-workspace"
 

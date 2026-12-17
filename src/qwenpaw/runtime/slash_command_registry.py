@@ -26,7 +26,8 @@ CommandHandler = Callable[["HookContext", str], Awaitable["Msg | None"]]
 FallbackHandler = Callable[[str, "HookContext"], Awaitable["Msg | None"]]
 
 SESSION_COMMAND_INTENTS = {
-    "interrupt": "interrupt",
+    "sendnow": "interrupt",
+    "cancel": "cancel",
     "steer": "steer",
     "queue": "follow_up",
     "stop": "stop",
