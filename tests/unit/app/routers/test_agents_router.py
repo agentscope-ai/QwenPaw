@@ -27,6 +27,7 @@ from qwenpaw.agents.memory.action_provider import MemoryActionProvider
 from qwenpaw.agents.memory.reme_embedding import (
     EmbeddingReindexUnavailableError,
 )
+from qwenpaw.agents.memory.reme_tags import TagIndexUnavailableError
 from qwenpaw.app.agent_startup import AgentStartupStatus
 from qwenpaw.app.routers.agents import (
     CopyAgentRequest,
@@ -597,42 +598,45 @@ def test_create_agent_rejects_unavailable_backend(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("scope", ["embedding", "tag", "all"])
 def test_rebuild_memory_index_runs_reme_job(
     client,
-    fake_config,
-    manager_mock,
+    memory_tag_backend,
+    scope,
 ):
-    agent_config = AgentProfileConfig(id="bot", name="Bot")
-    reindex_response = MagicMock(success=True, answer="done")
-    memory_manager = MagicMock(spec=MemoryActionProvider)
-    memory_manager.run_action = AsyncMock(return_value=reindex_response)
-    manager_mock.get_agent = AsyncMock(
-        return_value=MagicMock(memory_manager=memory_manager),
+    """Scoped rebuilds keep the completed response and forward the scope."""
+    memory_tag_backend.run_action.return_value = MagicMock(
+        success=True,
+        answer="done",
     )
 
-    with (
-        patch(
-            "qwenpaw.app.routers.agents.load_config",
-            return_value=fake_config,
-        ),
-        patch(
-            "qwenpaw.app.routers.agents.load_agent_config",
-            return_value=agent_config,
-        ),
-    ):
-        response = client.post(
-            "/api/agents/bot/memory/reindex?scope=embedding",
-        )
+    response = client.post(
+        f"/api/agents/bot/memory/reindex?scope={scope}",
+    )
 
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "completed",
-        "scope": "embedding",
-    }
-    memory_manager.run_action.assert_awaited_once_with(
+    assert response.json() == {"status": "completed", "scope": scope}
+    memory_tag_backend.run_action.assert_awaited_once_with(
         "reindex",
-        scope="embedding",
+        scope=scope,
     )
+
+
+def test_rebuild_memory_index_reports_a_raising_tag_rebuild(
+    client,
+    memory_tag_backend,
+):
+    """ReMe 0.4.2.0 raises when the optional tag index rebuild fails."""
+    memory_tag_backend.run_action.side_effect = RuntimeError(
+        "tag index reindex failed",
+    )
+
+    response = client.post(
+        "/api/agents/bot/memory/reindex?scope=tag",
+    )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Memory tag index rebuild failed"
 
 
 def test_rebuild_memory_index_rejects_concurrent_run(
@@ -1141,6 +1145,41 @@ def test_tag_browser_returns_unavailable_instead_of_empty(
 ):
     memory_tag_backend.run_action.return_value = result
     assert client.get("/api/agents/bot/memory/tags").status_code == 503
+
+
+@pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])
+def test_tag_browser_explains_an_unhealthy_index(
+    client,
+    memory_tag_backend,
+    endpoint,
+):
+    """An unhealthy optional index must say so, and offer the rebuild path."""
+    memory_tag_backend.run_action.side_effect = TagIndexUnavailableError(
+        "Memory tag index is unavailable",
+    )
+
+    response = client.get(f"/api/agents/bot/memory/{endpoint}")
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["code"] == "tag_index_unavailable"
+    assert detail["message"] == "Memory tag index is unavailable"
+    assert detail["rebuild"] == {"scopes": ["tag"]}
+
+
+@pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])
+def test_tag_browser_keeps_the_flat_message_for_other_runtime_errors(
+    client,
+    memory_tag_backend,
+    endpoint,
+):
+    """Non tag-index failures keep the previous flat detail payload."""
+    memory_tag_backend.run_action.side_effect = RuntimeError("boom")
+
+    response = client.get(f"/api/agents/bot/memory/{endpoint}")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Memory tag index is unavailable"
 
 
 @pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])

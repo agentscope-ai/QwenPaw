@@ -30,7 +30,7 @@ from ..cdp_tree import (
     dom_attrs_by_backend as _dom_attrs_by_backend,
 )  # noqa: F401
 from ..cdp_tree import merge_ax_dom as _merge_ax_dom
-from ..cdp_verbs import persist_screenshot_async
+from ..cdp_verbs import persist_screenshot_async, wait_timeout_ms
 
 _LIVE: list["PlaywrightControlLink"] = []
 logger = logging.getLogger(__name__)
@@ -702,7 +702,7 @@ class PlaywrightControlLink:
             self._page(owner, params.get("page_id")),
             _rebuild_spec(params["spec"]),
         )
-        wait_ms = float(params.get("timeout") or 30_000.0)
+        wait_ms = wait_timeout_ms(params)
         await locator.wait_for(
             state=str(params.get("state", "visible")),
             timeout=wait_ms,
@@ -856,7 +856,7 @@ class PlaywrightControlLink:
         owner = require_owner(params)
         page = self._page(owner, params.get("page_id"))
         state = str(params.get("state", "load"))
-        wait_ms = float(params.get("timeout") or 30_000.0)
+        wait_ms = wait_timeout_ms(params)
         await page.wait_for_load_state(state, timeout=wait_ms)
         self._touch(owner)
         return {"state": state, "url": page.url}

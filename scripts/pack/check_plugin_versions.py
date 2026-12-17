@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify immutable plugin release artifacts."""
+"""Verify plugin versions against built and published artifacts."""
 
 from __future__ import annotations
 
@@ -18,7 +18,11 @@ import zipfile
 
 from packaging.version import Version
 
-from generate_plugin_metadata import KIND_DIRS, content_digest, _format_size
+from generate_plugin_metadata import (
+    KIND_DIRS,
+    _format_size,
+    content_digest,
+)
 
 
 def _packing(root):
@@ -67,6 +71,58 @@ def _archive_identity(payload, kind):
         return record
 
 
+def _plugin_archives(root):
+    for path in sorted(root.rglob("*.zip")):
+        kind = path.parent.parent.name
+        if kind in KIND_DIRS:
+            yield path, kind
+
+
+def _archive_versions(root):
+    plugins = {}
+    for path, kind in _plugin_archives(root):
+        try:
+            record = _archive_identity(path.read_bytes(), kind)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            zipfile.BadZipFile,
+        ) as exc:
+            raise ValueError(f"Invalid plugin archive {path}: {exc}") from exc
+        key = (kind, record["plugin_id"])
+        if key in plugins:
+            raise ValueError(
+                f"Duplicate plugin archive for {'/'.join(key)} in {root}"
+            )
+        plugins[key] = (Version(record["version"]), record["content_sha256"])
+    if not plugins:
+        raise ValueError(f"No plugin ZIPs found in {root}")
+    return plugins
+
+
+def compare_release_archives(base_root: Path, candidate_root: Path) -> None:
+    """Check built plugin ZIPs without contacting OSS."""
+    baseline = _archive_versions(base_root)
+    candidate = _archive_versions(candidate_root)
+    conflicts = []
+    for kind, plugin_id in sorted(baseline.keys() & candidate.keys()):
+        old_version, old_digest = baseline[kind, plugin_id]
+        new_version, new_digest = candidate[kind, plugin_id]
+        if new_version < old_version:
+            reason = "version decreased"
+        elif new_version == old_version and new_digest != old_digest:
+            reason = "content changed without a bump"
+        else:
+            continue
+        conflicts.append(
+            f"{kind}/{plugin_id} ({old_version} -> {new_version}): {reason}"
+        )
+    if conflicts:
+        raise ValueError("\n".join(conflicts))
+
+
 def _mcp_wheel_payload(wheel):
     """Use the same identity for the market ZIP and the inert wheel resource."""
     prefix = "qwenpaw/plugins/bundled/optional/mcp/"
@@ -97,10 +153,8 @@ def _release_candidates(root, project_root):
         candidates.append((_archive_identity(payload, kind), payload, path))
 
     if root.is_dir():
-        for path in sorted(root.rglob("*.zip")):
-            kind = path.parent.parent.name
-            if kind in KIND_DIRS:
-                add(path.read_bytes(), kind, path)
+        for path, kind in _plugin_archives(root):
+            add(path.read_bytes(), kind, path)
         for path in sorted(root.rglob("*.whl")):
             with zipfile.ZipFile(path) as wheel:
                 mcp = _mcp_wheel_payload(wheel)
@@ -230,7 +284,10 @@ def check_release(
         payload = json.dumps(
             record, sort_keys=True, separators=(",", ":")
         ).encode()
-        actual = store.create(key, payload)
+        try:
+            actual = store.create(key, payload)
+        except Exception as exc:
+            raise RuntimeError(f"Could not reserve {key}: {exc}") from exc
         if json.loads(actual) != record:
             raise ValueError(
                 f"{record['plugin_id']}: concurrent version content conflict"
@@ -331,31 +388,56 @@ class OSSStore:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    compare = commands.add_parser("compare-release-archives")
+    compare.add_argument("--base-root", type=Path, required=True)
+    compare.add_argument("--candidate-root", type=Path, required=True)
     release = commands.add_parser("release")
     release.add_argument("--artifacts-root", type=Path, required=True)
     release.add_argument("--project-root", type=Path)
     release.add_argument(
         "--identity-prefix", default="metadata/plugins/release-identities"
     )
-    release.add_argument(
-        "--bucket", default=os.environ.get("OSS_BUCKET", "qwenpaw-download")
-    )
-    release.add_argument("--publish", action="store_true")
+    release.add_argument("--bucket")
+    mode = release.add_mutually_exclusive_group()
+    mode.add_argument("--publish", action="store_true")
+    mode.add_argument("--check-only", action="store_true")
     release.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.command == "compare-release-archives":
+        try:
+            compare_release_archives(args.base_root, args.candidate_root)
+        except (OSError, ValueError) as exc:
+            print(f"::error::{exc}", file=sys.stderr)
+            return 1
+        return 0
+    bucket = args.bucket
+    if bucket is None:
+        bucket = os.environ.get("OSS_BUCKET", "qwenpaw-download")
+    access_key_id = os.environ.get("OSS_ACCESS_KEY_ID")
+    offline = args.dry_run and not access_key_id
+    if args.check_only:
+        access_key_secret = os.environ.get("OSS_ACCESS_KEY_SECRET")
+        offline = offline and not access_key_secret
+        if not offline and not (
+            access_key_id
+            and access_key_secret
+            and os.environ.get("OSS_ENDPOINT")
+        ):
+            release.error("OSS credentials are required for preflight")
+        if offline:
+            print(
+                "Read-only plugin preflight (offline; OSS history not checked)"
+            )
+        else:
+            print("Read-only plugin preflight against OSS")
     try:
-        store = (
-            None
-            if args.dry_run and not os.environ.get("OSS_ACCESS_KEY_ID")
-            else lambda: OSSStore(args.bucket)
-        )
         check_release(
             args.artifacts_root,
-            store,
+            None if offline else lambda: OSSStore(bucket),
             project_root=args.project_root,
             identity_prefix=args.identity_prefix,
             publish=args.publish,
-            dry_run=args.dry_run,
+            dry_run=args.dry_run or args.check_only,
             baseline=json.loads(
                 Path(__file__)
                 .with_name("channel_release_baseline.json")

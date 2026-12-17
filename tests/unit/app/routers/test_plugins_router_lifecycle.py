@@ -1633,6 +1633,49 @@ class TestResidualBranches:
 
 
 class TestPublicPluginAndFileContracts:
+    def test_disk_pawapp_is_pending_only_during_startup(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        from qwenpaw.plugins.settings import record_plugin_uninstall
+
+        monkeypatch.setattr(
+            "qwenpaw.config.utils.get_plugins_dir",
+            lambda: tmp_path,
+        )
+        source = tmp_path / "creator"
+        source.mkdir()
+        (source / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "id": "creator",
+                    "name": "Creator",
+                    "version": "1.0.0",
+                    "type": "app",
+                    "entry": {"frontend": "ui/index.js"},
+                    "meta": {"pawapp": {"entry_page": "/apps/creator"}},
+                },
+            ),
+            encoding="utf-8",
+        )
+        client = _client(_loader_stub([]))
+        client.app.state.pawapp_scan_pending = True
+        url = "/api/frontend_plugin?pawapp_id=creator"
+
+        assert client.get("/api/pawapps").json()["apps"][0]["id"] == "creator"
+        assert client.get("/api/frontend_plugin").json() == []
+        pending = client.get(url)
+        assert pending.status_code == 503
+        assert pending.json()["detail"]["code"] == "PAWAPP_DISCOVERING"
+
+        client.app.state.pawapp_scan_pending = False
+        assert client.get(url).json() == []
+
+        client.app.state.pawapp_scan_pending = True
+        record_plugin_uninstall("creator", plugins_dir=tmp_path)
+        assert client.get(url).json() == []
+
     @pytest.mark.parametrize("records", [False, True])
     def test_frontend_list_contract(self, records):
         loader = _loader_stub([], record=_record() if records else None)

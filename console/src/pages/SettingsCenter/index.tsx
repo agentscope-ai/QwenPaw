@@ -60,6 +60,7 @@ import {
 } from "@/layouts/registry/capabilities";
 import { useAgentStore } from "@/stores/agentStore";
 import { supportsPortabilityImport } from "@/utils/agentBackend";
+import { openExternalLink } from "@/utils/openExternalLink";
 import GeneralSettings from "./GeneralSettings";
 import SettingsAgentSelector from "./SettingsAgentSelector";
 import styles from "./index.module.less";
@@ -757,7 +758,7 @@ export default function SettingsCenter({
       return `${pathname}?${params}`;
     };
     if (destination.href) {
-      window.open(destination.href, "_blank", "noopener,noreferrer");
+      openExternalLink(destination.href);
       return;
     }
     if (destination.legacyPath) {

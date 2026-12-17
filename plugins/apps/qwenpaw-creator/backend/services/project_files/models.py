@@ -155,6 +155,25 @@ class SubtitleAnimation(StrictModel):
     loop: bool | None = None
 
 
+class PersonRecord(StrictModel):
+    """One identity extracted from the project's source MV."""
+
+    person_id: str
+    description: str = ""
+    version_id: str
+    frame_ts: float = 0.0
+
+
+class ReplicaTargetSelection(StrictModel):
+    """Maps one extracted person to a subject reference image ordinal."""
+
+    person_version_id: str
+    # 0-based position in the subject upload order (display 主体图N = index+1).
+    # The UI panel and instruction composer both assume 0-based; writers via
+    # patch_project must NOT count from 1.
+    subject_index: int = 0
+
+
 class ProjectSettings(StrictModel):
     production_stage: Literal["script", "media"] = "media"
     script_approval_fingerprint: Sha256 | None = None
@@ -184,6 +203,32 @@ class ProjectSettings(StrictModel):
     # pick stamps something else.
     subtitle_animation: SubtitleAnimation | None = None
     execution_preauthorization: ExecutionPreauthorization | None = None
+    # Set when the project was launched from a replica template: the replica
+    # pipeline owns production exclusively and the Agent coordinator skips it.
+    replica_template_id: str | None = None
+    # Template-free replica: the recipe is synthesized from the project's
+    # uploaded media and selections instead of a saved template.
+    replica_adhoc: bool = False
+    # The style/template picked at launch, echoed by recreate-params so a
+    # re-creation starts from the same style instead of the default.
+    video_template_id: str | None = None
+    # Person list extracted from the source MV (AssetsPage picker authority).
+    persons: list[PersonRecord] = Field(default_factory=list)
+    # Multi-person targeted replacement: person crop -> subject ordinal.
+    replica_targets: list[ReplicaTargetSelection] = Field(default_factory=list)
+    # Scene image version replacing the MV background; None keeps original.
+    replica_background: str | None = None
+    # Images explicitly used as scene/background candidates. Character and
+    # subject uploads never enter the background picker through this list.
+    replica_scene_versions: list[str] = Field(default_factory=list)
+    # Last instruction actually sent to the edit model (save-as-template seed).
+    replica_last_prompt: str = ""
+    # Last replica failure surfaced to chat/Agent (type + message, truncated).
+    replica_last_error: str = ""
+    # LLM judgement: does the project prompt already carry an image-to-image
+    # mapping? None = not classified yet; frontend tray reads this flag
+    # instead of running its own regex.
+    replica_self_mapped: bool | None = None
 
 
 class CreativeStrategy(StrictModel):

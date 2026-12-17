@@ -25,6 +25,7 @@ class ApprovalScope(str, Enum):
     decision is ``APPROVED``.
     """
 
+    ONCE = "once"  # allow this call without recording a rule
     EXACT = "exact"  # record the literal target only
     SIMILAR = "similar"  # record the generalized pattern
 

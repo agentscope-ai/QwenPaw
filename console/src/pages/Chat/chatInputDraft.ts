@@ -24,7 +24,13 @@
  * - #8272: sending clears only the current conversation's draft.
  */
 
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useLoopStore } from "../../stores/loopStore";
 import { setTextareaValue } from "./utils";
 
@@ -106,9 +112,23 @@ export function getPendingComposerId(agentId?: string): string {
   return id;
 }
 
-/** Start a different pre-creation composer. The previous slot is left intact. */
-export function rotatePendingComposer(agentId?: string): string {
+/** Start a different pre-creation composer, optionally with an imported draft. */
+export function rotatePendingComposer(
+  agentId?: string,
+  initialText?: string,
+): string {
   const id = createPendingComposerId();
+  if (initialText) {
+    const cursor = initialText.length;
+    localStorage.setItem(
+      getPendingDraftStorageKey(agentId, id),
+      JSON.stringify({
+        value: initialText,
+        selectionStart: cursor,
+        selectionEnd: cursor,
+      }),
+    );
+  }
   sessionStorage.setItem(pendingComposerStorageKey(agentId), id);
   window.dispatchEvent(
     new CustomEvent(PENDING_COMPOSER_ROTATED_EVENT, {
@@ -116,6 +136,10 @@ export function rotatePendingComposer(agentId?: string): string {
     }),
   );
   return id;
+}
+
+function getPendingDraftStorageKey(agentId: string | undefined, id: string) {
+  return `${getLegacyDraftStorageKey(agentId)}_pending_${id}`;
 }
 
 /**
@@ -132,11 +156,10 @@ export function getDraftStorageKey(
   agentId?: string,
   sessionId?: string,
 ): string {
-  const base = getLegacyDraftStorageKey(agentId);
   if (isBlankDraftSession(sessionId)) {
-    return `${base}_pending_${getPendingComposerId(agentId)}`;
+    return getPendingDraftStorageKey(agentId, getPendingComposerId(agentId));
   }
-  return `${base}_${sessionId}`;
+  return `${getLegacyDraftStorageKey(agentId)}_${sessionId}`;
 }
 
 /**
@@ -210,6 +233,65 @@ export function useChatInputDraft(
   const blank = isBlankDraftSession(sessionId);
   const [, bumpPendingComposer] = useState(0);
   const storageKey = getDraftStorageKey(agentId, sessionId);
+  const submitScope = useRef<{
+    storageKey: string;
+    visit: number;
+    handoffKey?: string;
+    lastSaved?: string | null;
+  }>({ storageKey, visit: 0 });
+  useLayoutEffect(() => {
+    const previous = submitScope.current;
+    if (previous.storageKey === storageKey) return;
+    submitScope.current = {
+      storageKey,
+      // Allocating a session for the current draft is not a new visit.
+      visit: previous.visit + (previous.handoffKey === storageKey ? 0 : 1),
+      lastSaved: previous.handoffKey === storageKey ? previous.lastSaved : null,
+    };
+  }, [storageKey]);
+  const getSubmitScope = useCallback(() => submitScope.current.visit, []);
+  const onDraftChange = useCallback(
+    (
+      value: string,
+      selectionStart = value.length,
+      selectionEnd = selectionStart,
+    ) => {
+      if (!active) return;
+      const scope = submitScope.current;
+      const key = scope.handoffKey ?? scope.storageKey;
+      const serialized = serializeDraft({
+        value,
+        selectionStart,
+        selectionEnd,
+      });
+      scope.lastSaved = serialized;
+      if (serialized) localStorage.setItem(key, serialized);
+      else localStorage.removeItem(key);
+    },
+    [active],
+  );
+  const onDraftConsumed = useCallback((originalContent: string) => {
+    // Only remove this composer's last write. Another tab may have saved
+    // a newer draft, and a first send may already have acquired a real id.
+    const scope = submitScope.current;
+    const key = scope.handoffKey ?? scope.storageKey;
+    const saved = scope.lastSaved;
+    if (
+      saved &&
+      parseDraft(saved)?.value === originalContent &&
+      localStorage.getItem(key) === saved
+    ) {
+      localStorage.removeItem(key);
+      scope.lastSaved = null;
+    }
+  }, []);
+  const handoverComposerDraft = useCallback(
+    (agentId: string, sessionId: string) => {
+      handoverDraftToSession(agentId, sessionId);
+      submitScope.current.handoffKey = getDraftStorageKey(agentId, sessionId);
+    },
+    [],
+  );
 
   useEffect(() => {
     const onRotated = (event: Event) => {
@@ -239,29 +321,17 @@ export function useChatInputDraft(
       return sender?.querySelector("textarea") as HTMLTextAreaElement | null;
     };
 
-    const saveDraft = (textarea: HTMLTextAreaElement) => {
-      const draft: DraftState = {
-        value: textarea.value,
-        selectionStart: textarea.selectionStart,
-        selectionEnd: textarea.selectionEnd,
-      };
-      const serialized = serializeDraft(draft);
-      if (serialized) {
-        localStorage.setItem(storageKey, serialized);
-      } else {
-        localStorage.removeItem(storageKey);
-      }
-    };
-
     const handleInput = (e: Event) => {
       const target = e.target as HTMLElement;
       if (target?.tagName !== "TEXTAREA") return;
       if (!target?.closest('[class*="sender"]')) return;
 
-      saveDraft(target as HTMLTextAreaElement);
+      const { value, selectionStart, selectionEnd } =
+        target as HTMLTextAreaElement;
+      onDraftChange(value, selectionStart, selectionEnd);
 
       // Minimal loop mode detection: sync indicator with availableModes
-      const val = (target as HTMLTextAreaElement).value.trimStart();
+      const val = value.trimStart();
       const modes = useLoopStore.getState().availableModes;
       const match = modes.find((m) => {
         if (!m.slash_command) return false;
@@ -306,7 +376,13 @@ export function useChatInputDraft(
         clearInterval(restoreInterval);
         // A node that mounts later starts empty. Fill it from this session
         // only; do not wipe text the user already typed into it.
-        if (textarea !== existingTextarea && !textarea.value && storedDraft) {
+        if (
+          textarea !== existingTextarea &&
+          !textarea.value &&
+          storedDraft &&
+          parseDraft(localStorage.getItem(storageKey))?.value ===
+            storedDraft.value
+        ) {
           applyStoredDraft(textarea);
         }
       } else if (restoreAttempts >= maxRestoreAttempts) {
@@ -321,5 +397,12 @@ export function useChatInputDraft(
       // Input events already saved the draft. Cleanup must not overwrite it
       // with a cleared/remounted composer (including another browser tab).
     };
-  }, [active, agentId, storageKey]);
+  }, [active, agentId, storageKey, onDraftChange]);
+
+  return {
+    getSubmitScope,
+    handoverComposerDraft,
+    onDraftChange,
+    onDraftConsumed,
+  };
 }

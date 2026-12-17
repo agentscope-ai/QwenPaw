@@ -46,7 +46,7 @@ class Driver(ChannelDriver):
         ch.logger.info(
             "SDK channel storage ready", fields={"workspace": ch.workspace_id}
         )
-        self.record("media", url=media.url)
+        self.record("media", url=media.url, preview=media.preview_url)
         stop = threading.Event()
 
         def wait():
@@ -82,7 +82,9 @@ class Driver(ChannelDriver):
 
 
 @pytest.mark.asyncio
-async def test_sdk_driver_in_actual_worker_process(tmp_path):
+async def test_sdk_driver_in_actual_worker_process(tmp_path, monkeypatch):
+    monkeypatch.setattr("qwenpaw.app.base_path._server_base_path", "/app")
+    monkeypatch.setenv("QWENPAW_BASE_PATH", "/next")
     code = tmp_path / "code"
     code.mkdir()
     (code / "driver.py").write_text(SOURCE)
@@ -185,6 +187,9 @@ async def test_sdk_driver_in_actual_worker_process(tmp_path):
         == "workspace-one"
     )
     assert (tmp_path / "media/sample.txt").read_bytes() == b"sample"
+    media = next(row for row in rows if row["kind"] == "media")
+    assert media["preview"].startswith("/app/api/files/preview/")
+    assert media["preview"].endswith("/media/sample.txt")
     assert json.loads((tmp_path / "storage/stopped.json").read_text()) == {
         "saved": True,
     }

@@ -56,6 +56,107 @@ def _finish(catalog: TranscriptCatalog, session_id: str) -> None:
     )
 
 
+@pytest.mark.parametrize("interruption", ["none", "sidecar", "journal"])
+def test_reset_migration_waits_for_readers_and_retries(
+    tmp_path,
+    monkeypatch,
+    interruption,
+):
+    """Drain old readers, preserve identity, and resume partial removal."""
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="session", user_id="user", channel="console")
+    catalog.record_legacy_migration(**identity)
+    row = catalog._catalog_row(**identity)
+    path = catalog._store_path(row["storage_id"])
+    original = Path.unlink
+    failed = False
+
+    def interrupted_unlink(target, *args, **kwargs):
+        nonlocal failed
+        suffix = "-wal" if interruption == "sidecar" else "-journal"
+        if (
+            interruption != "none"
+            and not failed
+            and str(target).endswith(
+                suffix,
+            )
+        ):
+            failed = True
+            raise OSError("injected removal interruption")
+        return original(target, *args, **kwargs)
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def reader():
+        with catalog._lease(**identity, create=False):
+            entered.set()
+            assert release.wait(5)
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            read = pool.submit(reader)
+            assert entered.wait(5)
+            monkeypatch.setattr(Path, "unlink", interrupted_unlink)
+            reset = pool.submit(catalog.reset_incomplete_migration, **identity)
+            release.set()
+            read.result(timeout=5)
+            if interruption == "none":
+                assert reset.result(timeout=5)
+            else:
+                with pytest.raises(OSError, match="injected"):
+                    reset.result(timeout=5)
+                assert not path.exists()
+                assert catalog.reset_incomplete_migration(**identity)
+        assert (
+            catalog._catalog_row(**identity)["storage_id"] == row["storage_id"]
+        )
+        assert catalog.has_incomplete_legacy_migration(**identity)
+    finally:
+        release.set()
+        catalog.close()
+
+
+def test_missing_migration_database_is_detected_without_recreation(tmp_path):
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="session", user_id="user", channel="console")
+    catalog.record_legacy_migration(**identity)
+    path = catalog._store_path(catalog._catalog_row(**identity)["storage_id"])
+    path.unlink()
+    try:
+        assert catalog.has_incomplete_legacy_migration(**identity)
+        assert not path.exists()
+    finally:
+        catalog.close()
+
+
+def test_reset_unregistered_import_uses_chat_storage_identity(tmp_path):
+    chat = ChatSpec(
+        id="chat",
+        session_id="session",
+        user_id="user",
+        channel="console",
+    )
+    (tmp_path / "chats.json").write_text(
+        json.dumps(
+            {
+                "chats": [chat.model_dump(mode="json")],
+            },
+        ),
+    )
+    identity = dict(session_id="session", user_id="user", channel="console")
+    catalog = TranscriptCatalog(tmp_path)
+    try:
+        catalog.record_legacy_migration(**identity)
+        with catalog._conn:
+            catalog._conn.execute("DELETE FROM transcript_files")
+        assert catalog.reset_incomplete_migration(**identity)
+        assert catalog._catalog_row(**identity)["storage_id"] == "chat"
+        assert catalog.has_incomplete_legacy_migration(**identity)
+    finally:
+        catalog.close()
+
+
 @pytest.mark.parametrize("invalid_database", ["schema", "corrupt"])
 def test_catalog_initialization_failure_closes_connection(
     tmp_path: Path,
@@ -417,6 +518,61 @@ def test_reopen_cancels_orphaned_running_turn(tmp_path: Path) -> None:
         "canceled"
     )
     reopened.close()
+
+
+def test_reopen_closes_store_when_orphan_recovery_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identity = dict(
+        session_id="session-a",
+        user_id="user-1",
+        channel="console",
+    )
+    with closing(TranscriptCatalog(tmp_path)) as catalog:
+        _start(catalog, "session-a")
+        _upsert(catalog, "session-a")
+        storage_id = catalog.storage_id_for(**identity)
+    database = tmp_path / "transcripts" / f"{storage_id}.db"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "CREATE TRIGGER block_orphan_recovery "
+            "BEFORE UPDATE OF status ON transcript_turns "
+            "BEGIN SELECT RAISE(ABORT, 'recovery write failed'); END",
+        )
+
+    opened: list[TranscriptStore] = []
+    original_init = TranscriptStore.__init__
+
+    def capture_init(store, *args, **kwargs):
+        original_init(store, *args, **kwargs)
+        opened.append(store)
+
+    monkeypatch.setattr(TranscriptStore, "__init__", capture_init)
+    try:
+        with closing(TranscriptCatalog(tmp_path)) as reopened:
+            with pytest.raises(
+                sqlite3.IntegrityError,
+                match="recovery write failed",
+            ):
+                reopened.get_page(**identity)
+            assert len(opened) == 1
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                opened[0].recover_running_turns()
+
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("DROP TRIGGER block_orphan_recovery")
+            page = reopened.get_page(**identity)
+            assert page is not None
+            assert [message.id for message in page.messages] == [
+                "message-session-a",
+            ]
+            metadata = page.messages[0].metadata
+            assert metadata is not None
+            assert metadata["qwenpaw_turn_state"]["status"] == "canceled"
+    finally:
+        for store in opened:
+            store.close()
 
 
 def test_read_only_catalog_does_not_recover_running_turn(
@@ -1166,5 +1322,163 @@ def test_native_migration_partial_matches_remain_rebuildable(tmp_path):
         store.rebuild_projections()
         store.close()
         assert catalog.read_provider_state(**identity) == state
+    finally:
+        catalog.close()
+
+
+def test_reset_skips_active_native_session(tmp_path):
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="session", user_id="user-1", channel="console")
+    _start(catalog, "session")
+    try:
+        assert not catalog.reset_incomplete_migration(**identity)
+        _upsert(catalog, "session")
+        _finish(catalog, "session")
+        assert len(catalog.get_page(**identity).messages) == 1
+    finally:
+        catalog.close()
+
+
+def test_failed_migration_marker_does_not_publish_session_identity(
+    tmp_path,
+    monkeypatch,
+):
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="session", user_id="user", channel="")
+    original = TranscriptStore._append_fact
+
+    def fail_marker(self, **kwargs):
+        if kwargs["event_type"] == "migration.started":
+            raise RuntimeError("marker failure")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(TranscriptStore, "_append_fact", fail_marker)
+    try:
+        with pytest.raises(RuntimeError, match="marker failure"):
+            catalog.record_legacy_migration(**identity)
+        assert not catalog.has_session(**identity)
+    finally:
+        catalog.close()
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("deletion_first", [False, True])
+def test_reset_and_deletion_share_ownership(
+    tmp_path,
+    monkeypatch,
+    rollback,
+    deletion_first,
+):
+    """Deleting after a reader drains cannot overtake a pending reset."""
+    catalog = TranscriptCatalog(tmp_path)
+    identity = dict(session_id="session", user_id="", channel="")
+    catalog.record_legacy_migration(**identity)
+    storage = catalog.storage_id_for(**identity)
+    path = catalog._store_path(storage)
+    lease = catalog._lease(create=False, **identity)
+    lease.__enter__()
+    waiting = threading.Event()
+    deleting = threading.Event()
+    original_wait = catalog._condition.wait
+
+    def wait(*args, **kwargs):
+        if catalog._migration_resets:
+            waiting.set()
+        else:
+            deleting.set()
+        return original_wait(*args, **kwargs)
+
+    monkeypatch.setattr(catalog._condition, "wait", wait)
+    try:
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            pending_delete = None
+            if deletion_first:
+                pending_delete = pool.submit(
+                    catalog.stage_session_deletion,
+                    **identity,
+                )
+                assert deleting.wait(5)
+            reset = pool.submit(catalog.reset_incomplete_migration, **identity)
+            try:
+                assert waiting.wait(5)
+            finally:
+                # Deletion gets the lock before reset resumes from its wait.
+                with catalog._condition:
+                    lease.__exit__(None, None, None)
+                    if not deletion_first:
+                        deletion = catalog.stage_session_deletion(**identity)
+            assert reset.result(timeout=5)
+            if pending_delete is not None:
+                deletion = pending_delete.result(timeout=5)
+        assert deletion is not None
+        if rollback:
+            catalog.restore_staged_session_deletion(deletion)
+            assert catalog.has_incomplete_legacy_migration(**identity)
+        else:
+            catalog.commit_staged_session_deletion(deletion)
+            assert not path.exists()
+        assert not list(path.parent.glob(".deleting-*"))
+    finally:
+        catalog.close()
+    reopened = TranscriptCatalog(tmp_path)
+    try:
+        if rollback:
+            assert reopened.storage_id_for(**identity) == storage
+        else:
+            with pytest.raises(KeyError):
+                reopened.storage_id_for(**identity)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("channel", ["console", ""])
+@pytest.mark.parametrize(
+    ("row_present", "alias"),
+    [(False, False), (False, True), (True, False), (True, True)],
+)
+def test_reset_preserves_raw_anonymous_identity(
+    tmp_path,
+    channel,
+    row_present,
+    alias,
+):
+    identity = dict(session_id="anonymous", user_id="", channel=channel)
+    catalog = TranscriptCatalog(tmp_path)
+    catalog.record_legacy_migration(**identity)
+    storage = catalog.storage_id_for(**identity)
+    chat = ChatSpec(id="chat", storage_id=storage, **identity)
+    (tmp_path / "chats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "chats": [chat.model_dump(mode="json")],
+            },
+        ),
+    )
+    try:
+        if not row_present:
+            with catalog._conn:
+                catalog._conn.execute(
+                    "DELETE FROM transcript_files WHERE storage_id = ?",
+                    (storage,),
+                )
+        # An existing raw row wins over an equivalent normalized caller.
+        caller = dict(identity)
+        if alias:
+            caller["user_id"] = identity["session_id"]
+        assert catalog.reset_incomplete_migration(**caller)
+        row = catalog._conn.execute(
+            "SELECT session_id, user_id, channel FROM transcript_files "
+            "WHERE storage_id = ?",
+            (storage,),
+        ).fetchone()
+        assert tuple(row) == ("anonymous", "", channel)
+        path = tmp_path / "transcripts" / (storage + ".db")
+        with closing(sqlite3.connect(path)) as connection:
+            row = connection.execute(
+                "SELECT session_id, user_id, channel "
+                "FROM transcript_sessions",
+            ).fetchone()
+        assert row == ("anonymous", "", channel)
     finally:
         catalog.close()

@@ -1,27 +1,36 @@
-/** Copy text to clipboard with fallback for non-secure contexts. */
+/** Copy text to the clipboard, falling back to a DOM selection. */
 export async function copyText(text: string): Promise<void> {
-  if (navigator.clipboard && window.isSecureContext) {
-    await navigator.clipboard.writeText(text);
-    return;
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // A browser may expose the API but deny the write.
+    }
   }
 
+  const previousFocus = document.activeElement;
   const textarea = document.createElement("textarea");
   textarea.value = text;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "absolute";
-  textarea.style.left = "-9999px";
+  textarea.readOnly = true;
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.opacity = "0";
   document.body.appendChild(textarea);
 
-  let copied = false;
   try {
-    textarea.focus();
+    textarea.focus({ preventScroll: true });
     textarea.select();
-    copied = document.execCommand("copy");
+    textarea.setSelectionRange(0, textarea.value.length);
+    if (!document.execCommand?.("copy")) {
+      throw new Error("Failed to copy text");
+    }
   } finally {
-    document.body.removeChild(textarea);
-  }
-
-  if (!copied) {
-    throw new Error("Failed to copy text");
+    const shouldRestoreFocus = document.activeElement === textarea;
+    textarea.remove();
+    if (shouldRestoreFocus && previousFocus instanceof HTMLElement) {
+      previousFocus.focus({ preventScroll: true });
+    }
   }
 }

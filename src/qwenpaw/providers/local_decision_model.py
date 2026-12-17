@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from typing import ClassVar
 
 from agentscope.classifier import ClassifierModelBase, ChoiceAnswer
 from agentscope.credential import TypeSafeCredential
@@ -72,6 +73,8 @@ class LocalDecisionModel(TypeSafeDecisionModel):
 class LocalDecisionProviderMixin:
     """Add native decision calls to QwenPaw's managed llama.cpp provider."""
 
+    decision_model_protocol: ClassVar[str | None] = "systemone"
+
     @staticmethod
     def _create_decision_model(**kwargs):
         return LocalDecisionModel(**kwargs)
@@ -85,12 +88,16 @@ class LocalDecisionProviderMixin:
         except AppBaseException as exc:
             raise TypeSafeEvaluationError(
                 "Local decision model is not configured",
+                category="not_configured",
             ) from exc
         base_url = self.base_url.strip().rstrip("/")
         if base_url.endswith("/v1"):
             base_url = base_url[:-3]
         if not base_url:
-            raise TypeSafeEvaluationError("Local runtime is not running")
+            raise TypeSafeEvaluationError(
+                "Local runtime is not running",
+                category="provider_unavailable",
+            )
         return self._create_decision_model(
             credential=TypeSafeCredential(
                 api_key=self.api_key.strip() or "local",
@@ -138,9 +145,18 @@ class LocalDecisionProviderMixin:
         except (TypeSafeError, ValueError) as exc:
             from .typesafe_provider import TypeSafeEvaluationError
 
+            status = getattr(exc, "status", None)
+            status_code = status if isinstance(status, int) else None
             raise TypeSafeEvaluationError(
                 "Local decision request failed",
-                status_code=getattr(exc, "status", None),
+                status_code=status_code,
+                category=(
+                    "invalid_response"
+                    if isinstance(exc, ValueError)
+                    else TypeSafeEvaluationError.category_for_status(
+                        status_code,
+                    )
+                ),
             ) from exc
         finally:
             await run_async_to_completion(classifier.client.aclose())

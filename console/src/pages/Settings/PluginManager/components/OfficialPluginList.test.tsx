@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
+import { useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   OfficialPluginCatalogEntry,
   PluginInfo,
 } from "@/api/modules/plugin";
+import { renderWithProviders as render } from "@/test/common_setup";
 import { OfficialPluginList } from "./OfficialPluginList";
 
 const hoisted = vi.hoisted(() => ({
@@ -72,6 +74,58 @@ describe("OfficialPluginList", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("opens with the linked category selected and clears it from the URL when choosing All", () => {
+    hoisted.plugins.push(
+      makeEntry("1.0.0", {
+        id: "codex-1.0.0",
+        plugin_id: "qwenpaw-harness-codex",
+        name: "Codex Harness",
+        kind: "harness",
+      }),
+      makeEntry("1.0.0"),
+    );
+    function LocationProbe() {
+      return (
+        <output data-testid="search-params">{useLocation().search}</output>
+      );
+    }
+    render(
+      <>
+        <OfficialPluginList onInstalled={vi.fn()} />
+        <LocationProbe />
+      </>,
+      {
+        initialEntries: ["/market?tab=plugins&view=official&category=harness"],
+      },
+    );
+
+    expect(
+      screen.getByRole("article", { name: "Codex Harness" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("article", { name: "Creator" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "pluginManager.kindHarness" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "pluginManager.marketAll" }),
+    );
+
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.getByTestId("search-params").textContent).toBe(
+      "?tab=plugins&view=official",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "pluginManager.kindTool" }),
+    );
+
+    expect(screen.queryByRole("article", { name: "Codex Harness" })).toBeNull();
+    expect(screen.getByTestId("search-params").textContent).toBe(
+      "?tab=plugins&view=official&category=tool",
+    );
   });
 
   it("filters Harness plugins by the linked plugin ID and keeps search editable", () => {

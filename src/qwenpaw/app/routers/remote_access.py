@@ -9,15 +9,17 @@ from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from ...constant import EnvVarLoader, SECRET_DIR
 from ...remote_access.platform_client import RelayPlatformError
+from ...remote_access.run_state import RelayRuns
 from ...remote_access.runtime import PlatformRuntimeConnection
 from ...tauri.env import DESKTOP_APP_ENV, DESKTOP_CORS_ORIGINS
-from ...utils.http import is_loopback_host
+from ...utils.http import is_loopback_host, probe_host_for_bind_host
 from ..auth import platform_runtime_headers, runtime_token_matches
+from ..base_path import get_runtime_base_path
 
 router = APIRouter(prefix="/remote-access/platform", tags=["Platform"])
 callback_router = APIRouter()
@@ -39,6 +41,25 @@ class ApprovalBody(BaseModel):
     verification_code: str = Field(pattern=r"^\d{6}$")
 
 
+def create_local_platform_connection(
+    host: str,
+    port: int,
+    runs: RelayRuns,
+) -> PlatformRuntimeConnection:
+    """Connect Relay to this server's listener and active mount."""
+    base_url = httpx.URL(
+        scheme="http",
+        host=probe_host_for_bind_host(host),
+        port=port,
+        path=get_runtime_base_path(),
+    )
+    return PlatformRuntimeConnection(
+        SECRET_DIR,
+        lambda: (str(base_url), platform_runtime_headers()),
+        runs=runs,
+    )
+
+
 async def _service(request: Request) -> PlatformRuntimeConnection:
     scoped = getattr(request.state, "platform_connection", None)
     if scoped is not None:
@@ -49,12 +70,10 @@ async def _service(request: Request) -> PlatformRuntimeConnection:
         if not server:
             raise HTTPException(status_code=503, detail="No Runtime endpoint")
         host, port = server
-        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-        base_url = str(httpx.URL(scheme="http", host=host, port=port))
-        service = PlatformRuntimeConnection(
-            SECRET_DIR,
-            lambda: (base_url, platform_runtime_headers()),
-            runs=request.app.state.relay_runs,
+        service = create_local_platform_connection(
+            host,
+            port,
+            request.app.state.relay_runs,
         )
         request.app.state.platform_connection = service
         await service.start()
@@ -110,13 +129,23 @@ async def status(request: Request) -> dict:
     return {
         **asdict(await service.account.status()),
         "transport_status": service.supervisor.status,
+        "transport_error": service.supervisor.transport_error,
     }
+
+
+@router.post("/reconnect", status_code=204)
+async def reconnect(request: Request) -> Response:
+    """Retry a waiting Relay connection with its existing binding."""
+    _same_origin(request)
+    (await _service(request)).supervisor.retry_now()
+    return Response(status_code=204)
 
 
 @router.post("/login")
 async def login(body: LoginBody, request: Request) -> dict:
     """Sign in without creating another standalone local account."""
     _same_origin(request)
+    mount = request.scope.get("root_path", "").rstrip("/")
     try:
         result = await (await _service(request)).account.start(
             platform_url=EnvVarLoader.get_str(
@@ -124,7 +153,8 @@ async def login(body: LoginBody, request: Request) -> dict:
                 "https://platform.agentscope.io",
             ),
             name=body.name.strip(),
-            callback_origin=str(request.base_url),
+            callback_origin=str(request.base_url).removesuffix(f"{mount}/"),
+            callback_base_path=mount,
         )
         prepare = getattr(request.state, "prepare_platform_login", None)
         if prepare is not None:
