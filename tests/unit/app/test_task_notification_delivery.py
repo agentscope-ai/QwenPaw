@@ -56,25 +56,30 @@ class _FakeTracker:
         is_new_run: bool = True,
         attach_error: Exception | None = None,
         stream_block: asyncio.Event | None = None,
+        queue_preempted: bool = False,
     ):
         self.status = status
         self.is_new_run = is_new_run
         self.attach_error = attach_error
         self.stream_block = stream_block
+        self.queue_preempted = queue_preempted
         self.attach_started = asyncio.Event()
         self.attached: tuple | None = None
+        self.attach_kwargs: dict[str, Any] = {}
         self.detached = False
         self.stopped = False
 
     async def get_status(self, _run_key: str) -> str:
         return self.status
 
-    async def attach_or_start(self, *args, **_kwargs):
+    async def attach_or_start(self, *args, **kwargs):
         self.attached = args
+        self.attach_kwargs = kwargs
         self.attach_started.set()
         if self.attach_error is not None:
             raise self.attach_error
-        return SimpleNamespace(), self.is_new_run
+        queue = SimpleNamespace(preempted=self.queue_preempted)
+        return queue, self.is_new_run
 
     async def detach_subscriber(self, _run_key: str, _queue) -> None:
         self.detached = True
@@ -307,6 +312,7 @@ async def test_delivery_wakes_idle_caller_once(pushed, claimed):
     assert delivered == 1
     assert claimed["task-a"]["notified_at"] is not None
     assert tracker.attached is not None
+    assert tracker.attach_kwargs["preemptible"] is True
     assert pushed == [("session-1", "doc_003 完成，12 条发现")]
     _assert_no_in_flight()
 
@@ -408,6 +414,143 @@ async def test_workspace_without_channel_manager_is_skipped(claimed):
 
     assert delivered == 0
     assert claimed["task-a"]["notified_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_preempted_wake_releases_claim_without_pushing(
+    claimed,
+    pushed,
+    monkeypatch,
+):
+    claimed["task-a"] = _record("task-a")
+    tracker = _FakeTracker(queue_preempted=True)
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
+    )
+
+    async def _unexpected_read(*_args, **_kwargs):
+        raise AssertionError("preempted wake must not read assistant text")
+
+    monkeypatch.setattr(delivery, "_last_assistant_text", _unexpected_read)
+
+    delivered = await delivery.deliver_for_caller(
+        manager,
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+
+    assert delivered == 0
+    assert claimed["task-a"]["notified_at"] is None
+    assert pushed == []
+    assert tracker.attach_kwargs["preemptible"] is True
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_preempted_claim_is_delivered_on_a_later_sweep(
+    claimed,
+    pushed,
+):
+    claimed["task-a"] = _record("task-a")
+    tracker = _FakeTracker(queue_preempted=True)
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
+    )
+
+    first = await delivery.deliver_for_caller(
+        manager,
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+    assert first == 0
+    assert claimed["task-a"]["notified_at"] is None
+
+    tracker.queue_preempted = False
+    second = await delivery.deliver_for_caller(
+        manager,
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+
+    assert second == 1
+    assert claimed["task-a"]["notified_at"] is not None
+    assert pushed == [("session-1", "doc_003 完成，12 条发现")]
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_preempted_timeout_does_not_stop_replacement_run(
+    claimed,
+    pushed,
+    monkeypatch,
+):
+    claimed["task-a"] = _record("task-a")
+    monkeypatch.setattr(delivery, "WAKE_TIMEOUT_SECONDS", 0.01)
+    block = asyncio.Event()
+    tracker = _FakeTracker(
+        stream_block=block,
+        queue_preempted=True,
+    )
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
+    )
+
+    delivered = await delivery.deliver_for_caller(
+        manager,
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+
+    assert delivered == 0
+    assert tracker.stopped is False
+    assert claimed["task-a"]["notified_at"] is None
+    assert pushed == []
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_preempted_cancelled_wake_does_not_stop_replacement_run(
+    claimed,
+    pushed,
+):
+    claimed["task-a"] = _record("task-a")
+    block = asyncio.Event()
+    tracker = _FakeTracker(
+        stream_block=block,
+        queue_preempted=True,
+    )
+    manager = _FakeManager(
+        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
+    )
+
+    task = asyncio.create_task(
+        delivery.deliver_for_caller(
+            manager,
+            caller_agent_id="agent-1",
+            caller_session_id="session-1",
+            caller_user_id="user-1",
+            caller_channel="console",
+        ),
+    )
+    await asyncio.wait_for(tracker.attach_started.wait(), timeout=1.0)
+    await asyncio.sleep(0)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert tracker.stopped is False
+    assert claimed["task-a"]["notified_at"] is None
+    assert pushed == []
+    _assert_no_in_flight()
 
 
 @pytest.mark.asyncio

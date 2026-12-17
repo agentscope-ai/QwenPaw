@@ -919,6 +919,7 @@ async def post_console_chat(
                 can_start=lambda: workspace.chat_manager.can_start_run(
                     chat.id,
                 ),
+                preempt_notification=True,
             )
         except RunUnavailableError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -1664,6 +1665,7 @@ async def post_console_chat_task(
             can_start=lambda: workspace.chat_manager.can_start_run(
                 chat.id,
             ),
+            preempt_notification=True,
         )
     except RunUnavailableError as exc:
         raise HTTPException(409, str(exc)) from exc

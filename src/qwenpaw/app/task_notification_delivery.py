@@ -365,6 +365,7 @@ async def _deliver_caller(
             owner=workspace,
             on_finished=workspace.chat_manager.mark_chat_finished,
             channel_id=channel_name,
+            preemptible=True,
         )
     except BaseException:
         # The turn never started; let a later sweep retry these records.
@@ -390,12 +391,21 @@ async def _deliver_caller(
 
         await asyncio.wait_for(_consume(), timeout=WAKE_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
-        logger.warning(
-            "task_notification: wake turn timed out for session %s",
-            caller_session_id,
-        )
-        await tracker.request_stop(chat.id, reason="task_notification_timeout")
+        if not getattr(queue, "preempted", False):
+            logger.warning(
+                "task_notification: wake turn timed out for session %s",
+                caller_session_id,
+            )
+            await tracker.request_stop(
+                chat.id,
+                reason="task_notification_timeout",
+            )
     except asyncio.CancelledError:
+        if getattr(queue, "preempted", False):
+            # The old wake run was already stopped by preemption. Avoid
+            # stopping whichever new user run now owns this chat key.
+            await _release_claims(claimed)
+            raise
         try:
             await tracker.request_stop(
                 chat.id,
@@ -414,6 +424,13 @@ async def _deliver_caller(
             caller_session_id,
             exc_info=True,
         )
+
+    if getattr(queue, "preempted", False):
+        # A user request superseded this server-initiated wake turn. Do not
+        # push a possibly stale or partial reply; release the claim so a
+        # later sweep can deliver the notification after the user's turn.
+        await _release_claims(claimed)
+        return 0
 
     text = await _last_assistant_text(
         workspace,
