@@ -6,7 +6,7 @@
  */
 
 import React, { useCallback, useEffect, useId, useState } from "react";
-import { LegacyToolRenderers } from "./ToolDetailContext";
+import { ToolFilePreviewContext } from "./ToolDetailContext";
 import { Audio, Video } from "@agentscope-ai/design";
 import { Image, ConfigProvider, Tooltip } from "antd";
 import type { Locale } from "antd/es/locale";
@@ -47,7 +47,7 @@ const MediaPreview: React.FC<MediaPreviewProps> = (props) => (
 
 const PreviewSource: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
   const { t } = useTranslation();
-  const legacy = React.useContext(LegacyToolRenderers);
+  const openConversationFile = React.useContext(ToolFilePreviewContext);
   const [error, setError] = useState<string | null>(null);
   const [errorExpanded, setErrorExpanded] = useState(false);
   const errorDetailsId = useId();
@@ -165,6 +165,17 @@ const PreviewSource: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
     event.preventDefault();
     event.stopPropagation();
     const trigger = event.currentTarget;
+    if (openConversationFile) {
+      openConversationFile(
+        {
+          name: media.name,
+          path: filePathFromPreviewUrl(media.url) || media.name,
+          url: media.url,
+        },
+        trigger,
+      );
+      return;
+    }
     if (onFileOpen) {
       onFileOpen(trigger);
       return;
@@ -209,21 +220,12 @@ const PreviewSource: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
           </div>
         </AudioDownload>
       )}
-      {media.type === "file" &&
-        (legacy ? (
-          <div className={styles.bubbleFile} onClickCapture={openFile}>
-            {legacy.file(media.name, media.url)}
-          </div>
-        ) : (
-          <button
-            type="button"
-            className={styles.previewFile}
-            onClick={openFile}
-          >
-            <FileText size={18} aria-hidden="true" />
-            <span>{media.name || t("files.preview")}</span>
-          </button>
-        ))}
+      {media.type === "file" && (
+        <button type="button" className={styles.previewFile} onClick={openFile}>
+          <FileText size={18} aria-hidden="true" />
+          <span>{media.name || t("files.preview")}</span>
+        </button>
+      )}
     </div>
   );
 };

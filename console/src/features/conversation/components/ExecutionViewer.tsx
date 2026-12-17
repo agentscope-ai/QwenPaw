@@ -54,7 +54,11 @@ export interface ExecutionViewerProps<
   R extends ExecutionRecord = HistoryRecord,
 > {
   records: readonly R[];
-  renderTool?(entry: ExecutionEntry<R>, fallback: ReactNode): ReactNode;
+  renderTool?(
+    entry: ExecutionEntry<R>,
+    fallback: ReactNode,
+    openFile?: OpenConversationFile,
+  ): ReactNode;
   renderContent?(record: R, fallback: ReactNode): ReactNode;
   /** Optional presentation supplied by the main chat; read-only consumers omit it. */
   renderText?: (record: R, text: string, index: number) => ReactNode;
@@ -440,7 +444,8 @@ function ToolTrace<R extends ExecutionRecord>({
         status={status}
         timing={timing}
       />
-      {expanded && (renderTool ? renderTool(entry, fallback) : fallback)}
+      {expanded &&
+        (renderTool ? renderTool(entry, fallback, onOpenFile) : fallback)}
     </details>
   );
 }

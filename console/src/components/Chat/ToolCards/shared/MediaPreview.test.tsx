@@ -53,6 +53,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 import MediaPreview from "./MediaPreview";
+import { LegacyToolRenderers } from "./ToolDetailContext";
 
 const fetchMock = vi.fn();
 
@@ -376,6 +377,26 @@ describe("MediaPreview error state", () => {
     expect(
       screen.queryByText("preview.error.NOT_FOUND"),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps a native keyboard trigger in the legacy chat", async () => {
+    mockFetchByUrl({});
+    const open = vi.fn();
+    const user = userEvent.setup();
+    const legacy = { markdown: () => null };
+    render(
+      <LegacyToolRenderers.Provider value={legacy}>
+        <MediaPreview
+          media={{ name: "focus.txt", url: "/focus.txt", type: "file" }}
+          onFileOpen={open}
+        />
+      </LegacyToolRenderers.Provider>,
+    );
+    await user.tab();
+    const trigger = screen.getByRole("button", { name: "focus.txt" });
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(open).toHaveBeenCalledWith(trigger);
   });
 
   it("opens a file card in Preview without downloading it", async () => {

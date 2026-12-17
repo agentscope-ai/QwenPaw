@@ -40,6 +40,7 @@ import { ConversationWelcome } from "./ConversationWelcome";
 import type { WelcomeRenderProps } from "../../../../plugins/registry/types";
 import { ToolCallControlContext } from "../../../../components/Chat/ToolCards/shared/ToolCallControlContext";
 import { adaptCardForV1 } from "../../../../components/Chat/ToolCards/adapters/v1Adapter";
+import SendFileCard from "../../../../components/Chat/ToolCards/cards/SendFileCard";
 import { createConversationRuntime } from "../../runtime/conversation";
 import { useToolCallSessionId } from "../../../../components/Chat/ToolCards/shared/ToolCallSessionContext";
 import { useToolCallControl } from "../../../../hooks/useToolCallControl";
@@ -1543,6 +1544,77 @@ it("consumes grouped user content cards without changing assistant or read-only 
   expect(
     screen.queryByRole("button", { name: "plugin file preview" }),
   ).not.toBeInTheDocument();
+});
+
+it("opens a tool file in its own conversation with the original trigger", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+  const scope = { agentId: "A", chatId: "canonical" };
+  const call = { name: "lookup", call_id: "c" };
+  const records = readHistoryRecords(
+    scope,
+    [
+      {
+        role: "assistant",
+        type: "function_call",
+        status: "completed",
+        content: [
+          {
+            type: "data",
+            data: { ...call, arguments: { file_path: "/focus.txt" } },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        type: "function_call_output",
+        status: "completed",
+        content: [
+          { type: "data", data: { ...call, state: "success", output: "ok" } },
+        ],
+      },
+    ],
+    "history",
+  );
+  registerLegacyTool(adaptCardForV1(SendFileCard));
+  const runtime = createConversationRuntime({
+    ...scope,
+    runtimeSessionId: "runtime",
+    userId: "user",
+    channel: "console",
+  });
+  const owner = createToolCardOwner(
+    runtime.toolControl,
+    runtime.backgroundTasks,
+  );
+  const open = vi.fn();
+  const view = render(
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationTimeline records={records} onOpenFile={open} />
+    </ToolCallControlContext.Provider>,
+    { wrapper: PluginProvider },
+  );
+  try {
+    const details = view.container.querySelector("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    const trigger = await screen.findByRole("button", { name: "focus.txt" });
+    fireEvent.click(trigger);
+    expect(open).toHaveBeenCalledWith(
+      scope,
+      {
+        name: "focus.txt",
+        path: "/focus.txt",
+        url: expect.stringContaining("focus.txt"),
+      },
+      trigger,
+    );
+  } finally {
+    view.unmount();
+    runtime.dispose();
+  }
 });
 
 it.each([

@@ -8,7 +8,7 @@
 
 - [x] 对照 [DefaultBlock](../../src/components/Chat/ToolCards/shared/DefaultBlock.tsx) 和 [MediaPreview](../../src/components/Chat/ToolCards/shared/MediaPreview.tsx) 及同目录测试。复制请求改用作用域失效，定向 ESLint 已无 `copyRequest.current` 清理警告。
 - [x] 测连续复制乱序、待处理复制时卸载、流式替换内容、媒体 404 迟到、同 URL 不同媒体类型和同 URL 失败重试。模拟用例验证新内容不误报已复制、卸载后没有复制反馈计时器，键盘预览已有覆盖。
-- [ ] 在真实工具文件预览中验证关闭后焦点返回触发控件，并记录变更前后同场景截图。当前浏览器只找到可展开的文本工具输出。
+- [x] §629 真实 send_file_to_user 文件卡在两版均通过 TXT 预览和焦点返回验收。同场景前后截图保存在本机，路径见台账。
 - [x] 已运行定向测试、ESLint、Prettier、应用类型检查和扩大联合回归。实际页面已展开并收起工具详情，但未保存前后截图证据。
 
 以下命令从仓库根目录进入 console，要求已有匹配 lockfile 的依赖。使用现有本地前端和后端，交接环境为 5176 / 8004，其他工作区以其配置为准。命令仅供恢复后使用。

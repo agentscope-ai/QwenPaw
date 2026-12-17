@@ -6855,3 +6855,10 @@ Chrome 880px 浅色和 320px 暗色，合成文件卡片和损坏的视频，art
 - [ ] 临时将 `prefers-color-scheme` 设为 dark 后，应用页面仍呈浅色。没有改 QwenPaw 的主题偏好或配置。此次只说明媒体特性模拟不能代表应用深色主题验收，真实暗色页面仍待检查。模拟已恢复为 No emulation。
 - [ ] DevTools Console 记录 `/api/chats/resolve?chat_id=3d8307ba-a7e3-4e31-9085-ce13a9c91152&current_agent_id=BUANty` 返回 404，并显示 `ApprovalLevelToggle`、`ConversationSettings`、`ConversationComposer2` 错误组件栈。页面历史正文仍可读，原因及对审批等级控件的影响未查明。未重试请求、刷新会话或修改业务配置。
 - [x] 已切回进入本轮前的“查询红手印公司信息”会话。未发送消息、触发工具或更改网络条件规则。截图未落盘，完整视觉矩阵仍未通过，FC31 继续暂停。
+
+## 629. 工具文件预览复验（2026-12-17）
+
+- [x] 基于 43a57ffad 工作树，Chrome 1300×980，前端 5173、后端 8001。默认智能体真实对话「工具预览验收」，展开执行过程及 send_file_to_user。修复前新版发出事件但没有抽屉，原版关闭后焦点落在 body。
+- [x] 新版复用执行步骤所属会话的预览回调，两版共用原生按钮。TXT 在两版均显示 Focus test 43a57ffad。Enter 打开后按 Escape、鼠标打开后点击关闭，两条路径均核对 document.activeElement 等于原按钮。新版 PDF 抽屉和 ZIP 不支持预览时的下载入口也验证了关闭后焦点。未验 PDF 页内交互或 ZIP 下载。
+- [x] 本机截图目录为 `~/.codex/visualizations/2026/12/17/01a281cf-2697-7e13-aa6e-415bbdd84320/preview/`，修复前见 new-0.png、legacy-open.png、legacy-escape.png、legacy-close.png，修复后见 final-*.png。热更新时曾只显示 JSON，刷新后恢复。自动滚动中一次 ZIP 点击落在外层，滚动稳定后复验通过。
+- [x] console 下运行 `vitest run ConversationChrome.test.tsx MediaPreview.test.tsx LegacyConversationPage.test.tsx SendFileCard.test.tsx ConversationRoute.test.tsx FilesDrawer.test.tsx ExecutionViewer.test.tsx`，8 文件 306 项通过。变更的 TS/TSX 定向 ESLint、Prettier 和 `tsc -p tsconfig.app.json --noEmit` 通过。仅关闭 §623 工具文件焦点检查项。

@@ -5,6 +5,7 @@ import { conversationMessageTime } from "../domain/messageTime";
 import { ConversationRequestCards } from "./plugins/ConversationRequestCards";
 import type { WelcomeRenderProps } from "../../../plugins/registry/types";
 import { ConversationToolRenderer } from "./plugins/ConversationToolRenderer";
+import { ToolFilePreviewContext } from "../../../components/Chat/ToolCards/shared/ToolDetailContext";
 import { Button } from "antd";
 import { SelectableAnswer } from "./SelectableAnswer";
 import { MessageContent } from "./MessageContent";
@@ -698,13 +699,17 @@ const TimelineRow = memo(function TimelineRow({
                 )
               : undefined
           }
-          renderTool={(entry, fallback) => (
-            <ConversationToolRenderer
-              entry={entry}
-              fallback={fallback}
-              historyHasNewer={historyHasNewer}
-              turnEnded={entry.records.some((record) => ended.has(record.key))}
-            />
+          renderTool={(entry, fallback, openFile) => (
+            <ToolFilePreviewContext.Provider value={openFile}>
+              <ConversationToolRenderer
+                entry={entry}
+                fallback={fallback}
+                historyHasNewer={historyHasNewer}
+                turnEnded={entry.records.some((record) =>
+                  ended.has(record.key),
+                )}
+              />
+            </ToolFilePreviewContext.Provider>
           )}
           turnOutcomes={turnOutcomes}
           renderText={(record, text, index) =>
