@@ -611,9 +611,18 @@ class OpenVikingMemoryManager(BaseMemoryManager):
         query: str,
         max_results: int,
         max_context_bytes: int,
-        estimate_divisor: float,
+        estimate_divisor: float = 4.0,
     ) -> int:
-        """Reserve bytes for the host's HintBlock recall wrapper."""
+        """Use the host budget helper, with a fallback for older hosts."""
+        shared_budget = getattr(super(), "_auto_search_result_budget", None)
+        if shared_budget is not None:
+            return shared_budget(
+                query=query,
+                max_results=max_results,
+                max_context_bytes=max_context_bytes,
+                estimate_divisor=estimate_divisor,
+            )
+        # Hosts with HintBlock recall may predate the shared budget helper.
         message = self._build_auto_memory_search_msg(
             query=query,
             max_results=max_results,

@@ -19,7 +19,7 @@ from plugins.memory.powercontext.backend.manager import (
 from plugins.memory.powercontext.backend.prompts import (
     POWERCONTEXT_UNTRUSTED_HISTORY_NOTICE,
 )
-from qwenpaw.memory import MemoryBackendContext
+from qwenpaw.memory import BaseMemoryManager, MemoryBackendContext
 from qwenpaw.governance import PolicyGuardedTool
 from qwenpaw.governance.policy import GovernanceAction, GovernancePolicy
 from qwenpaw.governance.tool_registry import DEFAULT_REGISTRY
@@ -189,7 +189,63 @@ async def test_installation_identity_io_runs_off_event_loop(
     await manager.close()
 
 
+@pytest.fixture(params=[False, True], ids=["installed-host", "without-helper"])
+def budget_host(request, monkeypatch):
+    """Exercise recall with and without the optional host budget helper."""
+    if request.param:
+        monkeypatch.delattr(
+            BaseMemoryManager,
+            "_auto_search_result_budget",
+            raising=False,
+        )
+
+
+def test_auto_search_budget_delegates_to_host(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    shared_budget = Mock(return_value=123)
+    monkeypatch.setattr(
+        BaseMemoryManager,
+        "_auto_search_result_budget",
+        shared_budget,
+        raising=False,
+    )
+
+    assert (
+        manager._auto_search_result_budget(
+            query="设备🧭",
+            max_results=2,
+            max_context_bytes=1024,
+            estimate_divisor=2.0,
+        )
+        == 123
+    )
+    shared_budget.assert_called_once_with(
+        query="设备🧭",
+        max_results=2,
+        max_context_bytes=1024,
+        estimate_divisor=2.0,
+    )
+
+
+def test_auto_search_budget_does_not_hide_host_errors(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(
+        BaseMemoryManager,
+        "_auto_search_result_budget",
+        Mock(side_effect=RuntimeError("host budget failed")),
+        raising=False,
+    )
+
+    with pytest.raises(RuntimeError, match="host budget failed"):
+        manager._auto_search_result_budget(
+            query="hi",
+            max_results=3,
+            max_context_bytes=1024,
+        )
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("budget_host")
 async def test_auto_search_injects_powercontext_result(tmp_path):
     manager = _manager(tmp_path, "agent-1")
     manager._client = object()
@@ -214,14 +270,18 @@ async def test_auto_search_injects_powercontext_result(tmp_path):
     result = await manager.auto_memory_search([user("what did we decide?")])
     assert result["query"] == "what did we decide?"
     assert "keep A" in result["text"]
+    wrapper = manager._build_auto_memory_search_msg(
+        query="what did we decide?",
+        max_results=2,
+        text="",
+    )
+    wrapper_bytes = sum(
+        len(block.hint.encode("utf-8")) for block in wrapper.content
+    )
     manager._search_memories.assert_awaited_once_with(
         "what did we decide?",
         2,
-        max_context_bytes=manager._auto_search_result_budget(
-            query="what did we decide?",
-            max_results=2,
-            max_context_bytes=12000,
-        ),
+        max_context_bytes=12000 - wrapper_bytes,
     )
 
 
@@ -539,7 +599,7 @@ async def test_runtime_builder_registers_powercontext_search_as_network(
     manager._client = object()
 
     toolkit = await AgentBuilder().build_toolkit(
-        SimpleNamespace(),
+        SimpleNamespace(coding_mode=SimpleNamespace(enabled=False)),
         memory_tools=manager.list_memory_tools(),
     )
     search_tool = next(
@@ -613,6 +673,7 @@ async def test_memory_search_keeps_powercontext_citation(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("budget_host")
 async def test_auto_search_bounds_total_multibyte_context(tmp_path):
     manager = _manager(tmp_path, "agent-1")
     manager._config = PowerContextMemoryConfig(

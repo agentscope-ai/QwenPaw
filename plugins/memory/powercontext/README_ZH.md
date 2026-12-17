@@ -107,6 +107,9 @@ qwenpaw plugin list
 - QwenPaw 支持 memory backend 插件。
 - `requirements.txt` 中的 Python 包；QwenPaw 插件安装器会自动安装。
 
+自动召回优先使用宿主提供的共享预算函数；宿主没有该函数时，保留原有计算
+方式。这次重构不提高最低宿主版本要求。
+
 ## 开发
 
 后端代码位于 `backend/`，Console 扩展位于 `frontend/`。修改前端后，重新构建并安装插件：
