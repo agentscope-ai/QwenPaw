@@ -74,6 +74,7 @@ from ..providers.capping_formatter import (
     inline_media_size as _inline_media_size,
     media_dedup_key as _anthropic_media_dedup_key,
 )
+from ..providers.model_cooldown import CooldownPolicy
 from ..providers.typesafe_provider import (
     TypeSafeEvaluationError,
     resolve_decision_model,
@@ -2752,6 +2753,9 @@ class _AgentModelSettings:
     fallback_slots: list[Any] = field(default_factory=list)
     fallback_enabled: bool = False
     fallback_free_only: bool = False
+    fallback_cooldown: CooldownPolicy = field(
+        default_factory=CooldownPolicy,
+    )
     thinking_level: Any = "inherit"
     thinking_budget: int | None = None
     compact_threshold: Optional[float] = None
@@ -2797,6 +2801,30 @@ def _load_agent_model_settings(
             settings.fallback_free_only = (
                 fallback_policy.target_scope == "free_only"
             )
+            # Read the cooldown fields defensively on purpose.  The whole
+            # block sits inside ``except Exception: pass``, so a rename
+            # that raises AttributeError here would not fail loudly -- it
+            # would silently drop every setting assigned after this point
+            # (retry config, rate limits, compact threshold).  Tolerating a
+            # config object without the fields keeps the blast radius to
+            # the cooldown defaults.
+            settings.fallback_cooldown = CooldownPolicy(
+                enabled=getattr(
+                    fallback_policy,
+                    f"cooldown_enabled",
+                    True,
+                ),
+                base_seconds=getattr(
+                    fallback_policy,
+                    f"cooldown_base_seconds",
+                    60.0,
+                ),
+                max_seconds=getattr(
+                    fallback_policy,
+                    f"cooldown_max_seconds",
+                    3600.0,
+                ),
+            )
         running = agent_config.running
         settings.retry_config = RetryConfig(
             enabled=running.llm_retry_enabled,
@@ -2826,6 +2854,7 @@ def _apply_model_fallbacks(
     fallback_slots: list[Any],
     fallback_enabled: bool,
     fallback_free_only: bool,
+    fallback_cooldown: CooldownPolicy | None = None,
     thinking_level: str,
     thinking_budget: int | None = None,
     compact_threshold: Optional[float],
@@ -2925,7 +2954,10 @@ def _apply_model_fallbacks(
         seen_slots.add(fallback_key)
 
     if len(fallback_models) > 1:
-        return FallbackChatModel(fallback_models)
+        return FallbackChatModel(
+            fallback_models,
+            cooldown=fallback_cooldown,
+        )
     return wrapped_model
 
 
@@ -3218,6 +3250,7 @@ def create_model_and_formatter(
         fallback_slots=settings.fallback_slots,
         fallback_enabled=settings.fallback_enabled,
         fallback_free_only=settings.fallback_free_only,
+        fallback_cooldown=settings.fallback_cooldown,
         thinking_level=settings.thinking_level,
         thinking_budget=settings.thinking_budget,
         compact_threshold=settings.compact_threshold,
