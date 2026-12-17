@@ -41,6 +41,7 @@ class Plugin:
                     session_resume=True,
                     session_handoff=True,
                     verified_resume=True,
+                    handoff_transport="document",
                     attachment_paths=True,
                     qwenpaw_mcp_projection=True,
                     mcp_tool_allowlist=True,

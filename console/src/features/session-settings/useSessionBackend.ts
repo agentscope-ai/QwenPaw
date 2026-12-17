@@ -9,6 +9,7 @@ import {
   defaultBackendView,
   loadBackend,
   pendingBackend,
+  previewBackend,
   saveBackend,
   type SessionBackendUpdate,
   type SessionBackendView,
@@ -126,37 +127,42 @@ export function useSessionBackend(
       window.removeEventListener("focus", refresh);
     };
   }, [agent, session, chat, identity, message, shouldRead]);
-  const update = useCallback(
-    async (change: SessionBackendUpdate) => {
+  const withSelection = useCallback(
+    async <T>(operation: () => Promise<T>) => {
       if (!ready || activeWrite.current === identity) return;
       activeWrite.current = identity;
       setWriting(identity);
-      version.current += 1;
+      const revision = ++version.current;
       try {
-        const next = await saveBackend(agent, session, chat, view, change);
-        if (owner.current === identity)
-          setLoaded({ key: identity, view: next });
+        const result = await operation();
+        if (owner.current === identity && version.current === revision)
+          return result;
       } catch (error) {
-        if (owner.current === identity) {
+        if (owner.current === identity && version.current === revision) {
           reportError(error);
           if (error instanceof ApiError && error.status === 409)
-            await refreshAfterConflict(version.current);
+            await refreshAfterConflict(revision);
         }
       } finally {
         if (activeWrite.current === identity) activeWrite.current = "";
         if (owner.current === identity) setWriting("");
       }
     },
-    [
-      agent,
-      session,
-      chat,
-      identity,
-      reportError,
-      refreshAfterConflict,
-      ready,
-      view,
-    ],
+    [identity, reportError, refreshAfterConflict, ready],
+  );
+  const update = useCallback(
+    async (change: SessionBackendUpdate) => {
+      const next = await withSelection(() =>
+        saveBackend(agent, session, chat, view, change),
+      );
+      if (next) setLoaded({ key: identity, view: next });
+    },
+    [withSelection, identity, agent, session, chat, view],
+  );
+  const preview = useCallback(
+    (source: string, target: string) =>
+      withSelection(() => previewBackend(agent, chat, view, source, target)),
+    [withSelection, agent, chat, view],
   );
   const refreshSelection = useCallback(
     () => refreshAfterConflict(version.current),
@@ -165,6 +171,7 @@ export function useSessionBackend(
   return {
     view,
     update,
+    preview,
     ready,
     refreshSelection,
     busy: writing === identity,

@@ -621,16 +621,16 @@ def test_quota_warning_requires_output_but_keeps_delivery_guard(catalog, output)
     assert catalog.latest_delivery_notice(**CHAT) == expected
     assert catalog.delivery_status(**CHAT, turn_id="limited") == "unknown"
     state = catalog.harness_resume_state(**CHAT, harness="qwenpaw")
-    assert state["needs_handoff"] is bool(output)
+    assert state.needs_handoff is bool(output)
     delta = catalog.public_handoff(
         **CHAT,
         budget=4096,
-        after_turn=state["covered"],
+        after_turn=state.covered,
         foreign_only=True,
         native_messages=True,
     )
     assert bool(delta) is bool(output)
-    assert catalog.harness_resume_state(**CHAT, harness="codex")["needs_handoff"]
+    assert catalog.harness_resume_state(**CHAT, harness="codex").needs_handoff
     packet = catalog.public_handoff(**CHAT, budget=4096)
     assert "Six people" in packet
     for history in (str(delta), packet):
@@ -716,8 +716,8 @@ def test_wording_no_longer_records_requirements_or_task_modes(catalog, tmp_path)
     write(catalog, "one", "codex", [said("u1", text), said("a1", "好的。", "assistant")])
     write(catalog, "two", "codex", [said("u2", "继续")])
     state = catalog.harness_resume_state(**CHAT, harness="codex")
-    assert not {"task_read_only", "selected_plan_ref", "plan_request_with_upload"} & set(state)
-    assert state["needs_handoff"] is False
+    assert not {"task_read_only", "selected_plan_ref", "plan_request_with_upload"} & vars(state).keys()
+    assert state.needs_handoff is False
     with sqlite3.connect(next((tmp_path / "transcripts").glob("*.db"))) as db:
         kinds = {row[0] for row in db.execute("SELECT DISTINCT event_type FROM event_log")}
     assert not any(kind.startswith("continuity") for kind in kinds)
@@ -785,12 +785,15 @@ def test_budget_follows_the_reader_window():
 
 
 def test_built_in_agent_is_handed_only_the_turns_it_missed(catalog):
+    from qwenpaw.runtime.backends.handoff import build_handoff
+
     def gap():
-        covered = catalog.harness_resume_state(**CHAT, harness="qwenpaw")["covered"]
-        return covered, catalog.public_handoff(
-            **CHAT, budget=16 * 1024, after_turn=covered, foreign_only=True,
-            native_messages=True, recall_tool="recall_history",
+        resume = catalog.harness_resume_state(**CHAT, harness="qwenpaw")
+        handoff = build_handoff(
+            catalog, CHAT, after_turn=resume.handoff_after, transport="native",
+            budget=16 * 1024, foreign_only=True, recall_tool="recall_history",
         )
+        return resume.covered, list(handoff.messages)
 
     write(catalog, "t1", "qwenpaw", [said("u1", "Q1-own"), said("a1", "A1-own", "assistant")])
     write(catalog, "t2", "claude-agent", [said("u2", "Q2-missed"), said("a2", "A2-missed", "assistant")])

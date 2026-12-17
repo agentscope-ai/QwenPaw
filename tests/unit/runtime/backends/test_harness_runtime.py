@@ -336,10 +336,11 @@ async def test_legacy_codex_recovery_requires_a_plugin_update(tmp_path):
         workspace=SimpleNamespace(transcript_store=Mock()),
         registry=SimpleNamespace(describe=lambda _: old_plugin),
     )
-    old_chat = {
-        "binding": {"external_session_id": "thread"},
-        "has_history": True,
-    }
+    from qwenpaw.app.chats.harness_session import HarnessResumeState
+
+    old_chat = HarnessResumeState(
+        binding={"external_session_id": "thread"}, has_history=True,
+    )
     with pytest.raises(HarnessResumeError) as blocked:
         await runtime.resume_binding(
             "codex", {}, state=old_chat, verify_live=True
@@ -347,10 +348,9 @@ async def test_legacy_codex_recovery_requires_a_plugin_update(tmp_path):
     assert blocked.value.detail()["action"] == "update_plugin"
     assert blocked.value.replacement is None
 
-    empty_chat = {
-        "binding": {"external_session_id": None},
-        "has_history": False,
-    }
+    empty_chat = HarnessResumeState(
+        binding={"external_session_id": None}, has_history=False,
+    )
     assert await runtime.resume_binding("codex", {}, state=empty_chat) is None
 
 

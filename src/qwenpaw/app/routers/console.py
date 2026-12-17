@@ -618,11 +618,20 @@ async def post_console_chat(
             chat = await save_session_backend(
                 workspace, chat, choice, if_unset=True
             )
+        # Console previews a normal send before releasing the draft. Recheck
+        # selection, permissions and the persisted binding here. prepare_turn
+        # always verifies the actual account and branch before dispatch. Other
+        # callers, commands and regeneration may skip that normal resume path.
+        expected = request_context.get("expected_session_backend")
         admission = await check_harness_admission(
             workspace,
             chat,
-            expected=request_context.get("expected_session_backend"),
+            expected=expected,
             expected_approval=request_context.get("expected_approval"),
+            verify_live=(
+                not expected or not first_text or first_text.lstrip().startswith("/")
+                or bool(request_context.get(REGENERATE_FROM))
+            ),
         )
         if admission["issue"]:
             raise HTTPException(409, detail=admission["issue"])

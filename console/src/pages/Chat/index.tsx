@@ -28,7 +28,6 @@ import { SessionBackendChoices } from "./components/SessionBackendChoices";
 import { useSessionBackend } from "@/features/session-settings/useSessionBackend";
 import {
   approvalText,
-  needsApprovalConfirmation,
   displayedApproval,
   type HarnessPreferences,
 } from "@/features/session-settings/sessionBackend";
@@ -1457,6 +1456,7 @@ export default function ChatPage() {
   const {
     view: backendView,
     update: updateBackend,
+    preview: previewBackend,
     busy: backendWriting,
     ready: backendReady,
     refreshSelection,
@@ -5343,7 +5343,7 @@ export default function ChatPage() {
         );
   }
   const selectBackend = useCallback(
-    (backend: string | null) => {
+    async (backend: string | null) => {
       const target = backend ?? agentDefault;
       if (target === selectedAgentBackend) {
         if (backend === null && backendView.backend_id)
@@ -5352,16 +5352,22 @@ export default function ChatPage() {
       }
       const row = backendCatalog.find((item) => item.id === target);
       const presets = (row?.capabilities.approval_presets as HarnessApprovalPreset[] | undefined) ?? [];
-      const defaults = selectedAgentInfo?.backend_approval_defaults?.[target];
-      const preview = displayedApproval(
-        { ...backendView, effective_approval: undefined },
-        target, presets, defaults,
-      );
-      const reset = preview === "unavailable";
-      const next = reset
-        ? displayedApproval({ backend_id: null, settings: {} }, target, presets, defaults)
-        : preview;
-      const preset = presets.find((item) => item.id === next);
+      const visit = queueVisitRef.current;
+      const plan = await previewBackend(selectedAgentBackend, target);
+      if (!plan || visit !== queueVisitRef.current) return;
+      const { expected_switch: expected, reset } = plan;
+      if (
+        !expected ||
+        expected.source !== selectedAgentBackend ||
+        expected.source_approval !== (effectiveApproval ?? null) ||
+        expected.chat_mode !== (backendView.approval_mode ?? null) ||
+        expected.target !== target
+      ) {
+        message.warning(t("harnessSettings.permissionChanged"));
+        void refreshSelection();
+        return;
+      }
+      const preset = presets.find((item) => item.id === expected.target_approval);
       const native = savedApprovalLevel(queueKey) ?? runningConfigApprovalLevel;
       const level = native === "JEV" && decisionModelConfigured === false ? "STRICT" : native;
       const nativeLabel = t(`agentConfig.toolExecutionLevel.${level.toLowerCase()}`, level);
@@ -5370,7 +5376,6 @@ export default function ChatPage() {
         activePreset ? approvalText(t, activePreset).name : custom;
       const after = target === "qwenpaw"
         ? nativeLabel : preset ? approvalText(t, preset).name : custom;
-      const visit = queueVisitRef.current;
       const apply = () => {
         if (visit !== queueVisitRef.current) return;
         if ((savedApprovalLevel(queueKey) ?? runningConfigApprovalLevel) !== native) {
@@ -5380,17 +5385,10 @@ export default function ChatPage() {
         return updateBackend({
           backend_id: backend,
           ...(reset && { settings: { approval_preset: null } }),
-          expected_switch: {
-            source: selectedAgentBackend,
-            source_approval: effectiveApproval ?? null,
-            chat_mode: backendView.approval_mode ?? null,
-            target,
-            target_approval: next ?? null,
-          },
+          expected_switch: expected,
         });
       };
-      const narrowingToNative = target === "qwenpaw" && activePreset?.mode === "full-access";
-      if (!reset && (narrowingToNative || !needsApprovalConfirmation(activePreset?.mode, preset?.mode))) {
+      if (!plan.requires_confirmation) {
         void apply();
         return;
       }
@@ -5414,7 +5412,7 @@ export default function ChatPage() {
       });
     },
     [agentDefault, selectedAgentBackend, backendView, updateBackend, backendCatalog,
-     selectedAgentInfo, queueKey, runningConfigApprovalLevel, decisionModelConfigured,
+     previewBackend, refreshSelection, queueKey, runningConfigApprovalLevel, decisionModelConfigured,
      t, usesQwenPawBackend, activePreset, effectiveApproval, backendRow, message],
   );
   useEffect(() => {

@@ -18,6 +18,7 @@ from ...utils.sqlite_uri import sqlite_uri
 from .repo.json_repo import JsonChatRepository
 from .models import ChatSpec, session_storage_identity
 from .legacy_status import migration_status, validate_source_binding
+from .harness_session import HarnessResumeState
 from .transcript import (
     RuntimeSnapshot,
     TranscriptCursor,
@@ -685,16 +686,11 @@ class TranscriptCatalog:
                 session_id=identity["session_id"],
             )
 
-    def harness_resume_state(self, *, harness: str, **identity: Any) -> dict:
+    def harness_resume_state(self, *, harness: str, **identity: Any) -> HarnessResumeState:
         """Look up a Harness thread only inside the caller's conversation."""
         with self._lease(create=False, **identity) as handle:
             if handle is None:
-                return {
-                    "binding": None,
-                    "receipt": None,
-                    "diverged": False,
-                    "has_history": False,
-                }
+                return HarnessResumeState()
             return handle.store.harness_resume_state(
                 session_id=identity["session_id"],
                 harness=harness,

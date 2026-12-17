@@ -86,15 +86,9 @@ def resolve_approval(
     return Approval("custom:" + digest.hexdigest(), effective)
 
 
-def chat_approval(
-    config,
-    backend: str,
-    chat,
-    capabilities,
-    expected: str | None = None,
+def _effective_approval(
+    config, backend, capabilities, runtime, expected=None
 ) -> Approval | None:
-    """An expectation can stop a dispatch, never grant or restore permissions."""
-    runtime = (chat.meta or {}).get("runtime_context") or {}
     if backend == "qwenpaw":
         if runtime.get("harness_approval") not in (None, "full-access"):
             return Approval("unavailable", {})
@@ -113,3 +107,49 @@ def chat_approval(
     ):
         raise ApprovalChanged(result.key if result else None)
     return result
+
+
+def chat_approval(
+    config,
+    backend: str,
+    chat,
+    capabilities,
+    expected: str | None = None,
+) -> Approval | None:
+    """An expectation can stop a dispatch, never grant or restore permissions."""
+    runtime = (chat.meta or {}).get("runtime_context") or {}
+    return _effective_approval(config, backend, capabilities, runtime, expected)
+
+
+def preview_switch(config, capabilities_for, runtime, source, target):
+    """Resolve both sides without starting a CLI or modifying a chat."""
+    def resolve(backend, settings):
+        caps = capabilities_for(backend) if backend != "qwenpaw" else None
+        return _effective_approval(config, backend, caps, settings)
+
+    before = resolve(source, runtime)
+    after = resolve(target, runtime)
+    reset = bool(after and after.key == "unavailable")
+    if reset:
+        after = resolve(target, {})
+
+    # Native approval and plugin modes are incomparable, except that
+    # returning from full access cannot expand the available permissions.
+    previous = before.preset.mode if before and before.preset else None
+    following = after.preset.mode if after and after.preset else None
+    portable = previous is not None and (
+        previous == following
+        or following in _NARROWER.get(previous, ())
+        or (target == "qwenpaw" and previous == "full-access")
+    )
+    return {
+        "expected_switch": {
+            "source": source,
+            "source_approval": before.key if before else None,
+            "chat_mode": runtime.get("harness_approval"),
+            "target": target,
+            "target_approval": after.key if after else None,
+        },
+        "reset": reset,
+        "requires_confirmation": reset or not portable,
+    }

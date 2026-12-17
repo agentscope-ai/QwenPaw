@@ -99,6 +99,7 @@ class Runtime:
         ctx = self._build_context(request)
         if self.project_harness_history:
             from ..app.chats import harness_history
+            from .backends.handoff import build_handoff
 
             identity = dict(
                 session_id=request.session_id,
@@ -106,38 +107,28 @@ class Runtime:
                 channel=request.channel,
             )
 
-            def window():
+            def incoming_history():
+                store = self.workspace.transcript_store
+                resume = store.harness_resume_state(harness="qwenpaw", **identity)
+                if resume.handoff_after is None:
+                    return []
                 from ..config.config import (
                     get_model_max_input_length,
                     load_agent_config,
                 )
 
                 try:
-                    return get_model_max_input_length(
-                        load_agent_config(ctx.agent_id)
-                    )
+                    window = get_model_max_input_length(load_agent_config(ctx.agent_id))
                 except Exception:  # pylint: disable=broad-except
-                    return None
+                    window = None
+                handoff = build_handoff(
+                    store, identity, after_turn=resume.handoff_after,
+                    transport="native", budget=harness_history.budget_for_window(window),
+                    foreign_only=True, recall_tool="recall_history",
+                )
+                return list(handoff.messages)
 
-            budget = harness_history.budget_for_window(
-                await asyncio.to_thread(window)
-            )
-            store = self.workspace.transcript_store
-            # Like an external Harness, the built-in agent is handed the turns
-            # it has not seen once. They are written into its own history
-            # ahead of this turn's input and saved with it; its covered turn
-            # is the last one it completed, so the next turn finds no gap.
-            resume = await asyncio.to_thread(
-                store.harness_resume_state, harness="qwenpaw", **identity
-            )
-            ctx.extras["harness_handoff"] = await asyncio.to_thread(
-                store.public_handoff,
-                **identity,
-                budget=budget,
-                after_turn=resume.get("covered") or 0,
-                foreign_only=True,
-                native_messages=True,
-            )
+            ctx.extras["harness_handoff"] = await asyncio.to_thread(incoming_history)
         hooks = self.workspace.plugins.hook_registry
 
         envelope = Envelope(session_id=ctx.session_id)

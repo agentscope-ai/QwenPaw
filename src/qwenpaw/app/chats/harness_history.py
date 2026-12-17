@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...agents.context.scroll.continuation_summary import redact_secrets
 from ...agents.context.scroll.serialize import strip_headline
-from .transcript import QUOTA_WITHOUT_OUTPUT_SQL
+from .harness_session import QUOTA_WITHOUT_OUTPUT_SQL
 
 
 HISTORY_REFERENCE_UNAVAILABLE = (
@@ -272,6 +272,18 @@ _DELIVERABLE = (
 )
 
 
+def _handoff_sources(foreign_only=False):
+    """All transports use the same active branch and public record boundary."""
+    foreign_turns = (
+        "AND EXISTS (SELECT 1 FROM event_log h WHERE h.turn_id=t.turn_id "
+        "AND ((h.event_type='turn.started' AND json_extract(h.payload_json,'$.harness')!='qwenpaw') "
+        "OR (h.event_type='provider.turn_boundary' AND json_extract(h.payload_json,'$.provider')!='qwenpaw'))) "
+        if foreign_only
+        else ""
+    )
+    return _VISIBLE + foreign_turns + _OWN_READS
+
+
 @dataclass(frozen=True)
 class HandoffDocument:
     text: str
@@ -289,7 +301,7 @@ def handoff_document(db, session_id, after_turn, budget, store_path):
     """
     rows = db.execute(
         "SELECT t.turn_seq,t.status,m.role,b.kind,b.payload_json "
-        + _VISIBLE
+        + _handoff_sources()
         + _DELIVERABLE
         + "AND b.kind!='data' ORDER BY t.turn_seq,m.ordinal,b.ordinal",
         (session_id, after_turn),
@@ -541,14 +553,7 @@ def public_handoff(
     ``note_as_message`` puts that note in a user message of its own, for a
     runtime that stores them as thread items.
     """
-    foreign_turns = (
-        "AND EXISTS (SELECT 1 FROM event_log h WHERE h.turn_id=t.turn_id "
-        "AND ((h.event_type='turn.started' AND json_extract(h.payload_json,'$.harness')!='qwenpaw') "
-        "OR (h.event_type='provider.turn_boundary' AND json_extract(h.payload_json,'$.provider')!='qwenpaw'))) "
-        if foreign_only
-        else ""
-    )
-    sources = _VISIBLE + foreign_turns + _OWN_READS
+    sources = _handoff_sources(foreign_only)
     visible = sources + _DELIVERABLE
     args = (session_id, after_turn)
     total, first, last = db.execute(

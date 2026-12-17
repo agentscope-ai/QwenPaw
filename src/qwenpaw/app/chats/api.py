@@ -21,7 +21,7 @@ from fastapi import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...plugins.harnesses import HarnessEvent
-from ...runtime.backends.approval import ApprovalChanged, chat_approval
+from ...runtime.backends.approval import ApprovalChanged, chat_approval, preview_switch
 from ...plugins.registry import PluginRegistry
 from ..task_tracker import RunUnavailableError
 from .session import DatabaseSession, LegacyConversationSnapshot
@@ -2147,6 +2147,41 @@ class HarnessSwitchExpectation(BaseModel):
     target_approval: str | None
 
 
+class HarnessSwitchPreview(BaseModel):
+    """Unsaved chats have only the local draft. Never use it to authorize a write."""
+
+    chat_id: str | None = None
+    source: str = Field(min_length=1, max_length=128)
+    target: str = Field(min_length=1, max_length=128)
+    chat_mode: str | None = None
+    draft_presets: dict[str, str] = Field(default_factory=dict)
+
+
+@router.post("/harness/preview")
+async def preview_chat_harness(
+    body: HarnessSwitchPreview, workspace=Depends(get_workspace)
+):
+    if body.chat_id is not None:
+        chat = await workspace.chat_manager.get_chat(body.chat_id)
+        if chat is None or _is_app_owned_chat(chat):
+            raise HTTPException(404, "Chat not found")
+        source = await workspace.chat_harness(workspace.config, chat)
+        runtime = (chat.meta or {}).get("runtime_context") or {}
+    else:
+        source = body.source
+        runtime = {
+            "harness_approval": body.chat_mode,
+            "harness_settings": {
+                name: {"approval_preset": preset}
+                for name, preset in body.draft_presets.items()
+            },
+        }
+    return preview_switch(
+        workspace.config, workspace.backend_runtime.approval_capabilities,
+        runtime, source, body.target,
+    )
+
+
 class SessionBackendUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     backend_id: str | None = Field(min_length=1, max_length=128)
@@ -2318,22 +2353,17 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
                 except SDKError as exc:
                     raise HTTPException(409, str(exc)) from exc
         if choice.expected_switch is not None:
-            expected = choice.expected_switch
             source = await workspace.chat_harness(workspace.config, current)
-            before = _effective_approval(workspace, current, source)
-            # Reset and switch are committed together. Recheck the actual
-            # target default if confirmation would clear a chat restriction.
-            candidate = current
-            if approval_mode is None:
-                candidate = current.model_copy(update={"meta": {}})
-            after = _effective_approval(workspace, candidate, effective)
+            # Recompute under the idle guard. A preview never grants a write
+            # or lets another tab silently replace the confirmed policy.
+            plan = preview_switch(
+                workspace.config, workspace.backend_runtime.approval_capabilities,
+                runtime, source, effective,
+            )
             if (
-                source != expected.source
-                or (before.key if before else None) != expected.source_approval
-                or runtime.get("harness_approval") != expected.chat_mode
-                or effective != expected.target
-                or (after.key if after else None) != expected.target_approval
-                or (after and after.key == "unavailable")
+                choice.expected_switch.model_dump() != plan["expected_switch"]
+                or (approval_mode is None) != plan["reset"]
+                or (approval_mode is not ... and approval_mode is not None)
             ):
                 raise HTTPException(
                     409,
@@ -2380,7 +2410,7 @@ async def _chat_harness_view(workspace, chat):
         state = await asyncio.to_thread(
             store.harness_resume_state, harness=backend, **identity
         )
-        needs_handoff = bool(state.get("needs_handoff"))
+        needs_handoff = state.needs_handoff
     approval = _effective_approval(workspace, chat, backend)
     return {
         "backend_id": runtime.get("backend"),
@@ -2479,9 +2509,9 @@ async def check_harness_selection(
 
 
 async def check_harness_admission(
-    workspace, chat, *, expected=None, expected_approval=None,
+    workspace, chat, *, expected=None, expected_approval=None, verify_live=True,
 ):
-    """Report a blocked resume before the client releases its draft."""
+    """Check local ownership on every request and probe the CLI at preflight."""
     from ...plugins.errors import SDKError
     from ...runtime.backends.execution import HarnessResumeError
 
@@ -2499,7 +2529,7 @@ async def check_harness_admission(
                     "channel": chat.channel,
                 },
                 cwd=cwd,
-                verify_live=True,
+                verify_live=verify_live,
                 allow_legacy=True,
             )
         except HarnessResumeError as exc:
@@ -2584,7 +2614,7 @@ async def authorize_harness_replacement(
             if admission["harness"] != payload.harness:
                 raise HTTPException(409, "The chat Harness changed.")
             if not admission["issue"]:
-                pending = state.get("replacement") or {}
+                pending = state.replacement or {}
                 if (
                     pending.get("revision") == payload.revision
                     and pending.get("cwd") == payload.project

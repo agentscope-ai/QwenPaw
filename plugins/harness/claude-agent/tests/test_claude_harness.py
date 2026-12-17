@@ -231,8 +231,9 @@ async def test_new_turn_uses_current_catalog_and_scoped_credentials():
     ],
 )
 async def test_final_result_must_confirm_current_input(
-    subtype, receipt, completed
+    subtype, receipt, completed, monkeypatch
 ):
+    monkeypatch.setattr(adapter, "uuid4", lambda: "mine")
     class Session:
         async def query(self, messages):
             sent = [frame async for frame in messages]
@@ -256,7 +257,7 @@ async def test_final_result_must_confirm_current_input(
     backend = adapter.ClaudeAgentBackend()
     prepared = adapter.HarnessPreparedTurn("owner", "bound-thread", Session())
     stream = backend.run_turn(
-        None, adapter.HarnessRunRequest("Review", (), "mine", prepared=prepared)
+        None, adapter.HarnessRunRequest("Review", prepared=prepared)
     )
     events = []
     if completed:
@@ -286,8 +287,9 @@ async def test_final_result_must_confirm_current_input(
     ],
 )
 async def test_only_confirmed_provider_failure_carries_diagnostics(
-    assistant_error, receipt, terminal_error, recovered, expected
+    assistant_error, receipt, terminal_error, recovered, expected, monkeypatch
 ):
+    monkeypatch.setattr(adapter, "uuid4", lambda: "mine")
     notice = (
         "API Error: Model safeguards flagged this message.\n"
         "Details: `[reasoning_extraction]`\nRequest ID: req_0123456789"
@@ -331,7 +333,7 @@ async def test_only_confirmed_provider_failure_carries_diagnostics(
 
     stream = adapter.ClaudeAgentBackend().run_turn(
         None,
-        adapter.HarnessRunRequest("Review", (), "mine",
+        adapter.HarnessRunRequest("Review",
             prepared=adapter.HarnessPreparedTurn("owner", "thread", Session())),
     )
     events = [e async for e in stream]
@@ -496,6 +498,7 @@ async def test_compaction_checks_the_actual_terminal_reply(
     class Session:
         async def query(self, messages):
             [sent] = [frame async for frame in messages]
+            self.receipt = sent["uuid"]
             history, current = sent["message"]["content"]
             assert (
                 history["type"] == "document"
@@ -505,7 +508,7 @@ async def test_compaction_checks_the_actual_terminal_reply(
 
         async def receive_response(self):
             yield sdk.SystemMessage("init", {"session_id": "thread"})
-            yield sdk.UserMessage(content="continue", uuid="input")
+            yield sdk.UserMessage(content="continue", uuid=self.receipt)
             yield sdk.SystemMessage(
                 "compact_boundary", {"session_id": "thread"}
             )
@@ -515,7 +518,7 @@ async def test_compaction_checks_the_actual_terminal_reply(
             yield sdk.ResultMessage(
                 subtype="success",
                 session_id="thread",
-                user_message_uuid="input",
+                user_message_uuid=self.receipt,
                 duration_ms=1,
                 duration_api_ms=1,
                 is_error=False,
@@ -526,7 +529,6 @@ async def test_compaction_checks_the_actual_terminal_reply(
     backend = adapter.ClaudeAgentBackend()
     request = adapter.HarnessRunRequest(
         "continue",
-        delivery_id="input",
         history="original",
         prepared=adapter.HarnessPreparedTurn("owner", "thread", Session()),
     )
@@ -550,20 +552,56 @@ async def test_compaction_checks_the_actual_terminal_reply(
     binding = SimpleNamespace(
         thread_id="thread", receipt="reply:last", namespace="me"
     )
-    monkeypatch.setattr(adapter, "_namespace", lambda _: "me")
-    monkeypatch.setattr(backend, "_info", AsyncMock(return_value={}))
     context = SimpleNamespace(cwd=tmp_path)
-    assert await backend._verify_thread(context, binding, "cli") == (
+    assert await backend._verify_transcript(context, binding) == (
         "reply:last",
         True,
     )
     rows[-1].message["stop_reason"] = "tool_use"
     with pytest.raises(adapter.SDKError):
-        await backend._verify_thread(context, binding, "cli")
+        await backend._verify_transcript(context, binding)
     rows[-1].message["stop_reason"] = "end_turn"
     rows.append(row("user", "next"))
     with pytest.raises(adapter.SDKError):
-        await backend._verify_thread(context, binding, "cli")
+        await backend._verify_transcript(context, binding)
     rows.append(row("assistant", "different", "end_turn"))
     with pytest.raises(adapter.SDKError):
-        await backend._verify_thread(context, binding, "cli")
+        await backend._verify_transcript(context, binding)
+
+
+async def test_resume_uses_the_submission_client_to_recheck_the_account(
+    tmp_path, monkeypatch
+):
+    backend = adapter.ClaudeAgentBackend("/custom/claude")
+    ctx = SimpleNamespace(cwd=tmp_path, settings={}, runtime_capabilities=None)
+    info = {"account": {"email": "user@example.org"}}
+    binding = SimpleNamespace(
+        thread_id="original", receipt="turn", history_files={},
+        namespace=adapter._namespace(info),
+    )
+    transcript = Mock(return_value=("turn", True))
+    monkeypatch.setattr(adapter, "_transcript", transcript)
+    manager = AsyncMock()
+    client = manager.__aenter__.return_value
+    client.get_server_info.return_value = info
+    factory = Mock(return_value=manager)
+    monkeypatch.setattr(adapter, "ClaudeSDKClient", factory)
+    await backend.verify_thread(ctx, binding=binding)
+    factory.assert_called_once()
+    factory.reset_mock()
+    async with backend.prepare_turn(ctx, binding) as prepared:
+        assert prepared.handle is client and prepared.namespace == binding.namespace
+    factory.assert_called_once()
+    assert factory.call_args.kwargs["options"].resume == "original"
+    client.get_server_info.return_value = {"account": {"email": "new@example.org"}}
+    with pytest.raises(adapter.SDKError, match="account changed"):
+        async with backend.prepare_turn(ctx, binding):
+            pytest.fail("account changed between admission and resume")
+    client.query.assert_not_awaited()
+
+    factory.reset_mock()
+    transcript.return_value = ("different", True)
+    with pytest.raises(adapter.SDKError, match="branch"):
+        async with backend.prepare_turn(ctx, binding):
+            pytest.fail("a different branch was opened")
+    factory.assert_not_called()

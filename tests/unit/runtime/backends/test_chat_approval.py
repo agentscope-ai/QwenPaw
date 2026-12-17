@@ -10,9 +10,12 @@ import pytest
 from fastapi import HTTPException
 
 from qwenpaw.app.chats.api import (
+    HarnessSwitchPreview,
     SessionBackendUpdate,
     check_harness_admission,
     get_chat_harness,
+    get_harness_admission,
+    preview_chat_harness,
     set_chat_harness,
 )
 from qwenpaw.app.chats.manager import ChatManager
@@ -161,6 +164,48 @@ async def test_switch_preserves_explicit_choice_and_allows_explicit_reset(
     assert view["effective_approval"] is None and not view["settings"]
 
 
+@pytest.mark.parametrize(
+    "source,preset,target,result,confirm,reset",
+    [
+        ("codex", "ask", "claude-agent", "ask", False, False),
+        ("claude-agent", "ask", "codex", "read-only", False, False),
+        ("codex", "read-only", "claude-agent", "read-only", False, False),
+        ("codex", "read-only", "qwenpaw", None, True, True),
+        ("codex", "full-access", "qwenpaw", None, False, False),
+        ("codex", None, "claude-agent", "ask", True, False),
+        ("qwenpaw", None, "codex", "read-only", True, False),
+    ],
+)
+async def test_preview_matches_draft_and_saved_switch_without_running_a_plugin(
+    chat, source, preset, target, result, confirm, reset,
+):
+    workspace, saved = chat
+    view = await choose(workspace, saved, source, **(
+        {"approval_preset": preset} if preset else {}
+    ))
+    workspace.backend_runtime.call = AsyncMock(side_effect=AssertionError)
+    draft = HarnessSwitchPreview(
+        source=source, target=target, chat_mode=view["approval_mode"],
+        draft_presets={source: preset} if preset else {},
+    )
+    plan = await preview_chat_harness(draft, workspace)
+    # Persisted choices, even on another tab, override all draft input.
+    known = HarnessSwitchPreview(
+        chat_id=saved.id, source="stale", target=target, chat_mode="full-access",
+    )
+    assert await preview_chat_harness(known, workspace) == plan
+    assert await get_chat_harness(saved.id, workspace) == view
+    assert plan["requires_confirmation"] is confirm
+    assert plan["reset"] is reset
+    assert plan["expected_switch"]["target_approval"] == result
+    switched = await set_chat_harness(saved.id, SessionBackendUpdate(
+        backend_id=target, expected_switch=plan["expected_switch"],
+        settings={"approval_preset": None} if reset else None,
+    ), workspace)
+    assert switched["effective_approval"] == result
+    workspace.backend_runtime.call.assert_not_awaited()
+
+
 async def test_switch_and_reset_require_the_confirmed_chat_permissions(chat):
     workspace, saved = chat
     await choose(workspace, saved, "codex", approval_preset="ask")
@@ -283,3 +328,37 @@ async def test_broader_permissions_block_post_before_dispatch(
     assert blocked.value.detail["code"] == "harness_approval_changed"
     assert blocked.value.detail["effective_approval"] == "ask"
     channel.stream_one.assert_not_called()
+
+
+async def test_console_preflights_once_and_rechecks_local_binding_at_send(
+    chat, monkeypatch,
+):
+    workspace, saved = chat
+    checks = []
+
+    async def resume(harness, identity, *, verify_live, **kwargs):
+        checks.append((harness, verify_live))
+
+    async def stream(payload):
+        yield "data: done\n\n"
+
+    channel = SimpleNamespace(resolve_session_id=lambda **kwargs: "s", stream_one=stream)
+    workspace._service_manager.services.update(
+        channel_manager=SimpleNamespace(get_channel=AsyncMock(return_value=channel)),
+    )
+    monkeypatch.setattr(console, "get_agent_for_request", AsyncMock(return_value=workspace))
+    monkeypatch.setattr(workspace.backend_runtime, "resume_binding", resume)
+    admission = await get_harness_admission(saved.id, "codex", "read-only", workspace)
+    assert not admission["issue"]
+    response = await console.post_console_chat(
+        {
+            "session_id": "s", "user_id": "u", "channel": "console",
+            "input": [{"role": "user", "content": [{"type": "text", "text": "go"}]}],
+            "request_context": {
+                "expected_session_backend": "codex", "expected_approval": "read-only",
+            },
+        },
+        SimpleNamespace(headers={}),
+    )
+    assert [item async for item in response.body_iterator] == ["data: done\n\n"]
+    assert checks == [("codex", True), ("codex", False)]

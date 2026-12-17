@@ -402,13 +402,14 @@ class ClaudeAgentBackend:
 
     async def verify_thread(self, context, *, binding):
         path, _ = await asyncio.to_thread(_resolve_cli, self.binary)
-        return await self._verify_thread(context, binding, path)
-
-    async def _verify_thread(self, context, binding, path):
         if _namespace(await self._info(context, path)) != binding.namespace:
             raise SDKError(
                 "The Claude Agent account does not match the saved thread"
             )
+        return await self._verify_transcript(context, binding)
+
+    @staticmethod
+    async def _verify_transcript(context, binding):
         transcript = await asyncio.to_thread(_transcript, binding, context.cwd)
         if (
             transcript is None
@@ -425,7 +426,9 @@ class ClaudeAgentBackend:
         path, _ = await asyncio.to_thread(_resolve_cli, self.binary)
         resume = binding is not None
         if resume:
-            await self._verify_thread(context, binding, path)
+            # Verify the local branch before opening it. The actual submission
+            # client below must attest its account before it can receive input.
+            await self._verify_transcript(context, binding)
         thread = binding.thread_id if resume else str(uuid4())
         policy = ClaudeToolPolicy(
             context, history_files=binding.history_files if binding else None
@@ -462,7 +465,7 @@ class ClaudeAgentBackend:
             )
         if request.history_path is not None:
             prepared.policy.bind_history(request.history_path)
-        receipt = request.delivery_id or str(uuid4())
+        receipt = str(uuid4())
         thread = prepared.thread_id
 
         async def user_input():

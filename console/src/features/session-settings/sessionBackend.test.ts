@@ -4,7 +4,7 @@ import {
   defaultBackendView,
   displayedApproval,
   loadBackend,
-  needsApprovalConfirmation,
+  previewBackend,
   migratePendingBackend,
   pendingBackend,
   saveBackend,
@@ -12,15 +12,6 @@ import {
 } from "./sessionBackend";
 
 vi.mock("@/api/request", () => ({ request: vi.fn() }));
-
-it("requires confirmation on expansion and on incomparable permissions", () => {
-  expect(needsApprovalConfirmation("ask", "ask")).toBe(false);
-  expect(needsApprovalConfirmation("workspace-ask", "ask")).toBe(false);
-  expect(needsApprovalConfirmation("ask", "read-only")).toBe(false);
-  expect(needsApprovalConfirmation("read-only", "ask")).toBe(true);
-  expect(needsApprovalConfirmation("read-only", undefined)).toBe(true);
-  expect(needsApprovalConfirmation("custom", "ask")).toBe(true);
-});
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -183,16 +174,31 @@ it("uses Agent permissions on first send and retains one explicit choice across 
     settings: { model: "m", approval_preset: "read" },
     approvalMode: "read-only",
   });
-  expect(displayedApproval(draft, "b", presets, "write")).toBe("read");
-  expect(displayedApproval(draft, "qwenpaw", [])).toBe("unavailable");
-  const changed = await saveBackend("agent", "new", null, draft, {
+  expect(displayedApproval(draft, "a", presets, "write")).toBe("read");
+  vi.mocked(request).mockResolvedValueOnce({
+    expected_switch: {
+      source: "a", target: "b", source_approval: "read",
+      target_approval: "read", chat_mode: "read-only",
+    },
+    requires_confirmation: false, reset: false,
+  });
+  const plan = await previewBackend("agent", null, draft, "a", "b");
+  expect(JSON.parse(String(vi.mocked(request).mock.calls[0][1]?.body))).toEqual({
+    source: "a", target: "b", chat_mode: "read-only", draft_presets: { a: "read" },
+  });
+  const selected = await saveBackend("agent", "new", null, draft, {
+    backend_id: "b",
+    expected_switch: plan.expected_switch,
+  });
+  expect(displayedApproval(selected, "b", presets, "write")).toBe("read");
+  const changed = await saveBackend("agent", "new", null, selected, {
     backend_id: "b",
     preferences_only: true,
     settings: { approval_preset: "ask" },
     approvalMode: "ask",
   });
   expect(changed.settings.a).toEqual({ model: "m" });
-  expect(displayedApproval(changed, "a", presets, "write")).toBe("ask");
+  expect(displayedApproval(changed, "b", presets, "write")).toBe("ask");
   expect(
     displayedApproval(
       { ...changed, effective_approval: "custom:abc" },

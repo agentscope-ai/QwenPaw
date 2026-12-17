@@ -71,7 +71,7 @@ def make_catalog(tmp_path):
 def gap(catalog, harness):
     """The handoff start the runtime derives for a Harness, or None."""
     state = catalog.harness_resume_state(**CHAT, harness=harness)
-    return state["covered"] if state.get("needs_handoff") else None
+    return state.handoff_after
 
 
 def test_gap_tracks_completed_turns_across_switches(catalog):
@@ -319,6 +319,7 @@ class Backend:
 
     async def run_turn(self, context, request):
         assert request.prepared is self.open_turn and self.open_turn is not None
+        self.request = request
         self.prompts.append(request.prompt)
         yield HarnessEvent(HarnessEventKind.COMPLETED)
 
@@ -343,7 +344,12 @@ async def deliver(catalog, prompt, backend=None, *, harness="codex", capabilitie
     execution._recall_mcp = None  # pylint: disable=protected-access
     capabilities = capabilities or HarnessCapabilities(
         session_handoff=True, verified_resume=True,
-        native_history_injection=isinstance(backend, InjectingBackend), attachments=True,
+        handoff_transport=(
+            "native" if isinstance(backend, InjectingBackend)
+            else "document" if isinstance(backend, DocumentBackend)
+            else "inline"
+        ),
+        attachments=True,
     )
     execution._entry = lambda harness: SimpleNamespace(  # pylint: disable=protected-access
         spec=SimpleNamespace(capabilities=capabilities)
@@ -383,17 +389,17 @@ async def test_fresh_acp_after_restart_gets_prior_same_harness_turn(tmp_path):
 def test_legacy_continuity_ends_at_first_foreign_dispatch(catalog):
     write(catalog, "old", "codex", "original question", "original answer", legacy=True)
     state = lambda: catalog.harness_resume_state(**CHAT, harness="codex")
-    assert state()["legacy_codex"]
+    assert state().legacy_codex
     write(catalog, "again", "codex", "continue", "next answer")
-    assert state()["legacy_codex"] and state()["covered"] == 2
+    assert state().legacy_codex and state().covered == 2
     catalog.start_turn(**CHAT, turn_id="foreign", harness="claude-agent")
-    assert state()["legacy_codex"]
+    assert state().legacy_codex
     catalog.record_delivery(
         **CHAT, turn_id="foreign", phase="dispatch", data={"harness": "claude-agent"}
     )
-    assert not state()["legacy_codex"]
+    assert not state().legacy_codex
     catalog.finish_turn(**CHAT, turn_id="foreign", status="failed")
-    assert not state()["legacy_codex"]
+    assert not state().legacy_codex
 
 
 async def test_plugin_receives_the_user_text_unchanged_without_a_gap(catalog):
@@ -520,6 +526,17 @@ async def test_native_budget_keeps_middle_of_large_record(catalog, accepts):
     assert not any("红杉-1358" in text for _, text in backend.injected[0])
 
 
+async def test_unconfirmed_native_write_never_resubmits_history_inline(catalog):
+    from qwenpaw.plugins.errors import SDKError
+
+    write(catalog, "t1", "claude-agent", "question", "answer")
+    backend = InjectingBackend(accepts=None)
+    with pytest.raises(SDKError, match="inject_history"):
+        await deliver(catalog, "继续", backend, after_turn=0)
+    assert len(backend.injected) == 1
+    assert not backend.prompts
+
+
 async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
     write(catalog, "t1", "codex", "Q1-own", "A1-own")
     write(catalog, "t2", "claude-agent", "Q2-missed", "A2-missed")
@@ -539,7 +556,7 @@ async def test_history_falls_back_to_text_when_it_cannot_be_stored(catalog):
 def test_an_interrupted_injection_is_remembered_until_the_thread_catches_up(catalog):
     write(catalog, "t1", "codex", "Q1", "A1")
     write(catalog, "t2", "claude-agent", "Q2", "A2")
-    assert not catalog.harness_resume_state(**CHAT, harness="codex")["injection_unconfirmed"]
+    assert not catalog.harness_resume_state(**CHAT, harness="codex").injection_unconfirmed
     catalog.start_turn(**CHAT, turn_id="t3", harness="codex")
     catalog.upsert_message(**CHAT, turn_id="t3", ordinal=0, message=said("t3-q", "继续"))
     catalog.record_delivery(
@@ -550,11 +567,11 @@ def test_an_interrupted_injection_is_remembered_until_the_thread_catches_up(cata
     )
     catalog.finish_turn(**CHAT, turn_id="t3", status="failed")
     state = catalog.harness_resume_state(**CHAT, harness="codex")
-    assert state["injection_unconfirmed"] and state["needs_handoff"] and state["covered"] == 1
+    assert state.injection_unconfirmed and state.needs_handoff and state.covered == 1
     # Text delivery leaves no such doubt, and a completed turn settles it.
-    assert not catalog.harness_resume_state(**CHAT, harness="claude-agent")["injection_unconfirmed"]
+    assert not catalog.harness_resume_state(**CHAT, harness="claude-agent").injection_unconfirmed
     write(catalog, "t4", "codex", "继续", "A4")
-    assert not catalog.harness_resume_state(**CHAT, harness="codex")["injection_unconfirmed"]
+    assert not catalog.harness_resume_state(**CHAT, harness="codex").injection_unconfirmed
 
 
 class DocumentBackend(Backend):
@@ -572,6 +589,52 @@ class DocumentBackend(Backend):
         self.request = request
         self.prompts.append(request.prompt)
         yield HarnessEvent(HarnessEventKind.COMPLETED)
+
+
+def test_transport_is_explicit_and_requires_handoff():
+    from qwenpaw.plugins.errors import SDKError
+
+    with pytest.raises(SDKError, match="transport"):
+        HarnessCapabilities(session_handoff=True, handoff_transport="invalid")
+    for mode in ("document", "native"):
+        with pytest.raises(SDKError, match="session_handoff"):
+            HarnessCapabilities(handoff_transport=mode)
+
+
+async def test_budget_alone_does_not_opt_in_to_document_transport(catalog):
+    write(catalog, "t1", "qwenpaw", "code?", "redwood-1358")
+    backend = DocumentBackend(65536)
+    prompt = await deliver(
+        catalog, "continue", backend, harness="text-only", after_turn=0,
+        capabilities=HarnessCapabilities(session_handoff=True, verified_resume=True),
+    )
+    assert prompt.count("redwood-1358") == 1 and prompt.endswith("continue")
+    assert not backend.request.history and backend.request.history_path is None
+
+
+@pytest.mark.parametrize("transport", ["inline", "native", "document"])
+async def test_same_gap_for_a_new_plugin_without_a_budget_callback(catalog, transport):
+    write(catalog, "one", "third-party", "seen-question", "seen-answer")
+    write(catalog, "two", "qwenpaw", "missed-question", "missed-answer")
+    backend = InjectingBackend()
+    capabilities = HarnessCapabilities(
+        session_handoff=True, verified_resume=True, handoff_transport=transport,
+    )
+    await deliver(
+        catalog, "continue", backend, harness="third-party",
+        after_turn=gap(catalog, "third-party"), capabilities=capabilities,
+    )
+    request = backend.request
+    content = {
+        "inline": request.prompt.removesuffix("continue"),
+        "native": "".join(text for items in backend.injected for _, text in items),
+        "document": request.history,
+    }
+    assert request.prompt.endswith("continue")
+    assert [k for k, value in content.items() if value] == [transport]
+    assert "seen-" not in content[transport]
+    assert content[transport].count("missed-question") == 1
+    assert content[transport].count("missed-answer") == 1
 
 
 async def test_document_delivers_the_whole_gap_or_a_private_file(
@@ -662,7 +725,7 @@ async def test_snapshot_grants_follow_only_the_verified_thread(catalog, tmp_path
     reopened = TranscriptCatalog(tmp_path)
     try:
         def grants(harness="claude-agent"):
-            return reopened.harness_resume_state(**CHAT, harness=harness)["history_files"]
+            return reopened.harness_resume_state(**CHAT, harness=harness).history_files
 
         assert grants() == expected
         assert not grants("codex")

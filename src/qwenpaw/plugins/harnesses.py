@@ -177,7 +177,8 @@ class HarnessCapabilities:
     approval_presets: tuple[HarnessApprovalPreset, ...] = ()
     session_handoff: bool = False
     verified_resume: bool = False
-    native_history_injection: bool = False
+    # The budget callback limits size only. Inline readers need only prompt.
+    handoff_transport: Literal["inline", "native", "document"] = "inline"
     attachment_paths: bool = False
 
     def __post_init__(self):
@@ -199,12 +200,15 @@ class HarnessCapabilities:
             elif attribute.name == "fork_mode":
                 if value not in {"none", "latest", "turn"}:
                     raise SDKError("Invalid native fork mode")
+            elif attribute.name == "handoff_transport":
+                if value not in ("inline", "native", "document"):
+                    raise SDKError("Invalid handoff transport")
             elif not isinstance(value, bool):
                 raise SDKError(f"{attribute.name} must be boolean")
         if not self.session_handoff and (
-            self.verified_resume or self.native_history_injection
+            self.verified_resume or self.handoff_transport != "inline"
         ):
-            raise SDKError("Native handoff capabilities require session_handoff")
+            raise SDKError("Handoff capabilities require session_handoff")
 
 
 @dataclass(frozen=True)
@@ -446,7 +450,6 @@ class HarnessCallContext:
 class HarnessRunRequest:
     prompt: str
     attachments: tuple[HarnessAttachment, ...] = ()
-    delivery_id: str = ""
     prepared: HarnessPreparedTurn | None = field(default=None, repr=False, compare=False)
     # Only populated for a prepared session offering document handoff.
     history: str = field(default="", repr=False)
@@ -476,8 +479,8 @@ class HarnessPreparedTurn:
     namespace: str | None
     thread_id: str
     handle: Any = field(repr=False, compare=False)
-    # Called only on a gap. Return bytes available for native injection
-    # (or its text fallback), otherwise for a document before spilling to disk.
+    # Optional available bytes for this turn, independent of transport.
+    # The host asks only when delivering missing history.
     handoff_budget: Callable[[str], Awaitable[int]] | None = field(
         default=None, repr=False, compare=False
     )
@@ -504,9 +507,13 @@ class HarnessBackend(Protocol):
     session_handoff adds prepare_turn(context, binding), an async context
     manager yielding a HarnessPreparedTurn without submitting input. The host
     passes that exact handle in request.prepared. verified_resume adds
-    verify_thread(context, *, binding), a read-only ownership check.
-    native_history_injection adds inject_history(context, prepared, messages)
-    before submission. These capability hooks are optional for ordinary plugins.
+    verify_thread(context, *, binding), a read-only preflight. prepare_turn
+    must independently verify the current owner and branch before yielding.
+    With handoff_transport="native", inject_history(context, prepared, messages)
+    receives role-tagged history before submission. Return True after writing
+    or False only if nothing was written and inline fallback is safe.
+    With "document", consume request.history separately from
+    prompt; history_path identifies a read-only snapshot when it did not fit.
     """
 
     async def status(self, context: HarnessCallContext) -> HarnessStatus:

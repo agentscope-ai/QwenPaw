@@ -1515,13 +1515,13 @@ def test_regeneration_promotes_the_new_native_thread_only_after_success(
                 current = catalog.harness_resume_state(
                     **identity, harness="codex"
                 )
-                assert current["binding"]["external_session_id"] == "original"
+                assert current.binding["external_session_id"] == "original"
             catalog.finish_turn(**identity, turn_id=turn, status=terminal)
             current = catalog.harness_resume_state(**identity, harness="codex")
             active = "original" if terminal == "cancelled" else turn
-            assert current["binding"]["external_session_id"] == active
-            assert current["receipt"] == active + "-receipt"
-            assert not current["diverged"]
+            assert current.binding["external_session_id"] == active
+            assert current.receipt == active + "-receipt"
+            assert not current.diverged
     finally:
         catalog.close()
 
@@ -1559,38 +1559,36 @@ def test_resuming_harness_uses_current_branch_and_generation(tmp_path):
             **identity, harness="claude-agent"
         )
         assert (
-            original["diverged"] and original["receipt"] == "original-native"
+            original.diverged and original.receipt == "original-native"
         )
         assert (
-            not revised["diverged"] and revised["receipt"] == "revision-native"
+            not revised.diverged and revised.receipt == "revision-native"
         )
         ticket = dict(
-            harness="codex", revision=original["revision"], cwd="/project"
+            harness="codex", revision=original.revision, cwd="/project"
         )
         for _ in range(2):
             catalog.authorize_harness_replacement(**identity, **ticket)
         authorized = catalog.harness_resume_state(**identity, harness="codex")
-        assert authorized["binding"] == original["binding"]
+        assert authorized.binding == original.binding
         assert (
-            authorized["replacement"]["previous_thread_id"] == "codex-thread"
+            authorized.replacement["previous_thread_id"] == "codex-thread"
         )
         other_user = {**identity, "user_id": "two"}
         assert (
-            catalog.harness_resume_state(**other_user, harness="codex")[
-                "binding"
-            ]
+            catalog.harness_resume_state(**other_user, harness="codex").binding
             is None
         )
         catalog.write_runtime_state(**identity, state={}, reset_context=True)
         for harness in ("codex", "claude-agent"):
             cleared = catalog.harness_resume_state(**identity, harness=harness)
             assert (
-                cleared["binding"]
-                is cleared["receipt"]
-                is cleared["replacement"]
+                cleared.binding
+                is cleared.receipt
+                is cleared.replacement
                 is None
             )
-            assert not cleared["diverged"] and not cleared["has_history"]
+            assert not cleared.diverged and not cleared.has_history
         with pytest.raises(ValueError, match="chat changed"):
             catalog.authorize_harness_replacement(**identity, **ticket)
         assert len(catalog.read_provider_state(**identity)["boundaries"]) == 2

@@ -35,7 +35,7 @@ class Plugin:
                     fork_mode="turn",
                     session_handoff=True,
                     verified_resume=True,
-                    native_history_injection=True,
+                    handoff_transport="native",
                     attachments=True,
                     qwenpaw_skills_projection=True,
                     qwenpaw_mcp_projection=True,

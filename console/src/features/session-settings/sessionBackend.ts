@@ -32,24 +32,47 @@ export interface SessionBackendView {
   settings: Record<string, HarnessPreferences>;
 }
 
-// Keep the declared narrowing order in sync with runtime/backends/approval.py.
-// Plugin-local preset IDs ("ask" in particular) do not identify a policy.
-const narrower: Record<string, string[]> = {
-  "full-access": ["workspace", "workspace-ask", "ask", "read-only"],
-  workspace: ["workspace-ask", "ask", "read-only"],
-  "workspace-ask": ["ask", "read-only"],
-  ask: ["read-only"],
-};
-
-export function needsApprovalConfirmation(
-  from?: string | null,
-  to?: string | null,
-) {
-  return !(from && to && (from === to || narrower[from]?.includes(to)));
+interface SwitchExpectation {
+  source: string;
+  source_approval: string | null;
+  chat_mode: string | null;
+  target: string;
+  target_approval: string | null;
 }
 
-// The service resolves persisted selections. Drafts and switch previews
-// use the Agent defaults and the same ordered fallbacks as the service.
+interface SwitchPreview {
+  expected_switch: SwitchExpectation;
+  reset: boolean;
+  requires_confirmation: boolean;
+}
+
+export function previewBackend(
+  agent: string,
+  chat: string | null | undefined,
+  view: SessionBackendView,
+  source: string,
+  target: string,
+) {
+  return request<SwitchPreview>("/chats/harness/preview", {
+    method: "POST",
+    headers: { "X-Agent-Id": agent },
+    body: JSON.stringify({
+      source,
+      target,
+      ...(chat
+        ? { chat_id: chat }
+        : {
+            chat_mode: view.approval_mode,
+            draft_presets: Object.fromEntries(
+              Object.entries(view.settings).flatMap(([name, prefs]) =>
+                prefs.approval_preset ? [[name, prefs.approval_preset]] : [],
+              ),
+            ),
+          }),
+    }),
+  });
+}
+
 export function displayedApproval(
   view: SessionBackendView,
   backend: string,
@@ -60,15 +83,8 @@ export function displayedApproval(
     return view.effective_approval ?? undefined;
   const explicit = view.settings[backend]?.approval_preset;
   if (explicit) return explicit;
-  const mode = view.approval_mode;
-  if (mode) {
-    if (backend === "qwenpaw" && mode === "full-access") return undefined;
-    for (const candidate of [mode, ...(narrower[mode] ?? [])]) {
-      const matching = presets.find((p) => p.mode === candidate);
-      if (matching) return matching.id;
-    }
-    return "unavailable";
-  }
+  // Never infer a different plugin's permissions from a local draft.
+  if (view.approval_mode) return "unavailable";
   return agentDefault ?? presets.find((p) => p.is_default)?.id;
 }
 
@@ -77,13 +93,7 @@ export type SessionBackendUpdate =
       backend_id: string | null;
       settings?: HarnessPreferences;
       preferences_only?: false;
-      expected_switch?: {
-        source: string;
-        source_approval: string | null;
-        chat_mode: string | null;
-        target: string;
-        target_approval: string | null;
-      };
+      expected_switch?: SwitchExpectation;
     }
   | {
       backend_id: string;
@@ -235,6 +245,11 @@ export async function saveBackend(
     settings,
   };
   if (!chat) {
+    if (!update.preferences_only && update.expected_switch) {
+      next.effective_approval = update.expected_switch.target_approval;
+    } else if (changes && "approval_preset" in changes) {
+      delete next.effective_approval;
+    }
     sessionStorage.setItem(key(agent, session), JSON.stringify(next));
     return next;
   }

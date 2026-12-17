@@ -4304,6 +4304,19 @@ describe("ChatPage coverage", () => {
       id, label: id, status: "available" as const, plugin_id: id, config_fields: [],
       capabilities: id === "qwenpaw" ? {} : caps,
     })));
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (!String(url).endsWith("/chats/harness/preview"))
+        return Response.json({});
+      const body = JSON.parse(String(init?.body));
+      const reset = body.target === "qwenpaw";
+      return Response.json({
+        expected_switch: {
+          source: body.source, target: body.target, chat_mode: "read-only",
+          source_approval: "read", target_approval: reset ? null : "read",
+        },
+        reset, requires_confirmation: reset,
+      });
+    });
     const selected = await saveBackend("default", "new", null, defaultBackendView, {
       backend_id: "codex",
     });
@@ -4321,7 +4334,7 @@ describe("ChatPage coverage", () => {
       await waitFor(() => expect(pendingBackend("default", "new")?.backend_id).toBe("claude-agent"));
       expect(confirm).not.toHaveBeenCalled();
       fireEvent.click(screen.getByTestId("select-native"));
-      expect(confirm).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
       expect(pendingBackend("default", "new")).toMatchObject({
         backend_id: "claude-agent", approval_mode: "read-only",
       });
@@ -4377,6 +4390,15 @@ describe("ChatPage coverage", () => {
     }]);
     const writes: unknown[] = [];
     vi.mocked(fetch).mockImplementation(async (_url, init) => {
+      if (String(_url).endsWith("/chats/harness/preview")) {
+        return Response.json({
+          expected_switch: {
+            source: "qwenpaw", target: "claude-agent", chat_mode: null,
+            source_approval: null, target_approval: null,
+          },
+          requires_confirmation: true, reset: false,
+        });
+      }
       if (init?.method === "PUT") {
         writes.push(JSON.parse(String(init.body)));
         return Response.json({

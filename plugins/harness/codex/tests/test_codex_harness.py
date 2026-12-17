@@ -640,16 +640,17 @@ async def test_account_change_blocks_chat_admission_before_dispatch(
     monkeypatch.setattr(
         adapter_module, "CodexAppServerClient", lambda **kwargs: client
     )
-    state = {
-        "binding": {
+    from qwenpaw.app.chats.harness_session import HarnessResumeState
+
+    state = HarnessResumeState(
+        binding={
             "external_session_id": native_id,
             "namespace": namespace,
             "cwd": str(context.cwd),
         },
-        "receipt": "last-turn",
-        "diverged": False,
-        "revision": "test-revision",
-    }
+        receipt="last-turn",
+        revision="test-revision",
+    )
     descriptor = SimpleNamespace(
         status="available",
         capabilities=SimpleNamespace(

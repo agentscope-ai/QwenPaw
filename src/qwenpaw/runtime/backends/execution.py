@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import inspect
 import json
 import logging
@@ -17,7 +16,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from agentscope.state import AgentState
 
@@ -46,8 +45,12 @@ from ...plugins.storage import PluginStorage
 from ...schemas import AgentResponse, ContentType, MessageType, RunStatus
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ..console_turn_state import REGENERATE_FROM
+from .handoff import Handoff, build_handoff
 from .session import HarnessSessionBridge
 from .streaming import TextStream, ToolStream
+
+if TYPE_CHECKING:
+    from ...app.chats.harness_session import HarnessResumeState
 
 logger = logging.getLogger(__name__)
 
@@ -154,8 +157,8 @@ class BackendExecution:
         return entry.spec.capabilities
 
     async def resume_binding(
-        self, harness, identity, *, cwd=None, state=None, verify_live=False,
-        allow_legacy=False,
+        self, harness, identity, *, cwd=None,
+        state: HarnessResumeState | None = None, verify_live=False, allow_legacy=False,
     ):
         """Check persisted ownership before launching a CLI or recording input."""
         if self._store is None:
@@ -178,10 +181,10 @@ class BackendExecution:
             state = await run_sync_io(
                 self._store.harness_resume_state, harness=harness, **identity
             )
-        replacement = state.get("replacement")
+        replacement = state.replacement
         consent = None
-        if managed and cwd is not None and state.get("revision"):
-            consent = {"revision": state["revision"], "project": str(cwd)}
+        if managed and cwd is not None and state.revision:
+            consent = {"revision": state.revision, "project": str(cwd)}
         if replacement and managed:
             if replacement["cwd"] != str(cwd):
                 raise HarnessResumeError(
@@ -191,7 +194,7 @@ class BackendExecution:
                 )
             return None
 
-        binding = state["binding"]
+        binding = state.binding
         if managed and not descriptor.capabilities.verified_resume:
             if binding and binding.get("cwd") != str(cwd):
                 raise HarnessResumeError(
@@ -202,7 +205,7 @@ class BackendExecution:
                 )
             return None
         if not managed and (
-            state["has_history"] or (binding or {}).get("external_session_id")
+            state.has_history or (binding or {}).get("external_session_id")
         ):
             raise HarnessResumeError(
                 harness,
@@ -210,8 +213,8 @@ class BackendExecution:
                 action="update_plugin",
             )
         if not binding or not binding.get("external_session_id"):
-            if state["has_history"] and not (
-                managed and state.get("first_visit")
+            if state.has_history and not (
+                managed and state.first_visit
             ):
                 raise HarnessResumeError(
                     harness,
@@ -224,7 +227,7 @@ class BackendExecution:
         if (
             allow_legacy and managed and harness == "codex"
             and not binding.get("namespace") and not binding.get("cwd")
-            and not state.get("receipt") and not state["diverged"]
+            and not state.receipt and not state.diverged
         ):
             from ...app.chats.provider_migration import recover_codex_boundaries
 
@@ -238,11 +241,11 @@ class BackendExecution:
             state = await run_sync_io(
                 self._store.harness_resume_state, harness=harness, **identity
             )
-            if state["binding"] != binding or state.get("replacement"):
+            if state.binding != binding or state.replacement:
                 raise HarnessResumeError(harness, "The chat changed. Try again.")
         namespace = binding.get("namespace")
         saved_cwd = binding.get("cwd")
-        legacy = bool(allow_legacy and managed and state.get("legacy_codex"))
+        legacy = bool(allow_legacy and managed and state.legacy_codex)
         if legacy:
             cwd = self._workspace_dir
         elif (
@@ -262,21 +265,21 @@ class BackendExecution:
                 replacement=consent,
                 previous_project=saved_cwd,
             )
-        if state["diverged"]:
+        if state.diverged:
             raise HarnessResumeError(
                 harness,
                 "The native thread contains turns outside the active chat history.",
                 replacement=consent,
                 action=(
                     "replace_diverged_thread"
-                    if state.get("superseded")
+                    if state.superseded
                     else "replace_incomplete_thread"
                 ),
             )
         thread = HarnessThreadBinding(
-            namespace, binding["external_session_id"], state["receipt"], legacy=legacy,
-            legacy_fork_parent=state.get("legacy_fork_parent") if legacy else None,
-            history_files=state.get("history_files", {}),
+            namespace, binding["external_session_id"], state.receipt, legacy=legacy,
+            legacy_fork_parent=state.legacy_fork_parent if legacy else None,
+            history_files=state.history_files,
         )
         if verify_live:
             try:
@@ -366,66 +369,34 @@ class BackendExecution:
                         harness, "The Harness returned the original thread."
                     )
                 origin = {"replacement_origin": replacement}
-            history = ""
-            document = None
-            items = None
-            # Budget and transport are independent: a native reader can also
-            # report how much space is left in its prepared thread.
+                after_turn = 0
+            transport = capabilities.handoff_transport
+            if transport == "native" and not allow_injection:
+                transport = "inline"
+            identity = dict(
+                session_id=context.session_id,
+                user_id=context.user_id,
+                channel=context.channel,
+            )
             budget = None
-            inject = backend.inject_history if capabilities.native_history_injection else None
-
-            async def quoted(**shape):
-                from ...app.chats import harness_history
-
-                # Leave room for the omission note and recall reference
-                # even when the native window is at its compact threshold.
-                limit = (
-                    harness_history.HANDOFF_BUDGET_BYTES
-                    if budget is None else max(2048, budget)
-                )
-                return await run_sync_io(
-                    self._store.public_handoff,
-                    budget=limit,
-                    after_turn=0 if replacement else after_turn,
-                    recall_tool="recall_history"
-                    if capabilities.qwenpaw_mcp_projection
-                    else None,
-                    session_id=context.session_id,
-                    user_id=context.user_id,
-                    channel=context.channel,
-                    **shape,
-                )
-
-            # A thread that already covers the latest turn gets the user's
-            # text as written. History is sent only to close a gap.
-            if self._store is not None and (
-                replacement or after_turn is not None
+            if (
+                self._store is not None
+                and after_turn is not None
+                and prepared.handoff_budget is not None
             ):
-                if prepared.handoff_budget is not None:
-                    budget = await prepared.handoff_budget(request.prompt)
-                if budget is not None and inject is None:
-                    document = await run_sync_io(
-                        self._store.handoff_document,
-                        session_id=context.session_id,
-                        user_id=context.user_id,
-                        channel=context.channel,
-                        after_turn=0 if replacement else after_turn,
-                        budget=budget,
-                    )
-                    if document:
-                        request = replace(
-                            request,
-                            history=document.text,
-                            history_path=document.path,
-                        )
-                else:
-                    if inject is not None and allow_injection:
-                        items = await quoted(
-                            native_messages=True, note_as_message=True
-                        )
-                    if not items:
-                        items = None
-                        history = await quoted()
+                budget = await prepared.handoff_budget(request.prompt)
+
+            async def render(mode):
+                if self._store is None or after_turn is None:
+                    return Handoff()
+                return await run_sync_io(
+                    build_handoff, self._store, identity,
+                    after_turn=after_turn, transport=mode, budget=budget,
+                    recall_tool="recall_history"
+                    if capabilities.qwenpaw_mcp_projection else None,
+                )
+
+            handoff = await render(transport)
             yield HarnessEvent(
                 HarnessEventKind.SESSION_BOUND,
                 data={
@@ -436,24 +407,9 @@ class BackendExecution:
                 },
             )
             if turn_id:
-                delivery = digest = None
-                snapshot = {}
-                if document:
-                    delivery = "file" if document.path else "document"
-                    digest = document.sha256
-                    if document.path is not None:
-                        snapshot["handoff_file"] = [
-                            document.path.name, *document.file_identity
-                        ]
-                elif history or items:
-                    delivery = "native" if items else "inline"
-                    content = history or "\n\n".join(text for _, text in items)
-                    digest = hashlib.sha256(content.encode()).hexdigest()
                 await run_sync_io(
                     self._store.record_delivery,
-                    session_id=context.session_id,
-                    user_id=context.user_id,
-                    channel=context.channel,
+                    **identity,
                     turn_id=turn_id,
                     phase="dispatch",
                     data={
@@ -462,19 +418,23 @@ class BackendExecution:
                         "namespace": prepared.namespace,
                         "cwd": str(context.cwd),
                         "after_turn": after_turn,
-                        "handoff_sha256": digest,
-                        "handoff_delivery": delivery,
-                        **snapshot,
+                        **handoff.dispatch_facts(),
                     },
                 )
-            if items:
-                # The dispatch record above precedes this write, so a turn
-                # that dies here is known to have an unconfirmed injection.
-                if not await inject(context, prepared, tuple(items)):
-                    history = await quoted()
-            if history:
-                request = replace(request, prompt=history + request.prompt)
-            request = replace(request, prepared=prepared)
+            if handoff.messages:
+                accepted = await backend.inject_history(
+                    context, prepared, handoff.messages
+                )
+                # A missing acknowledgement may mean the write already happened.
+                if accepted is False:
+                    handoff = await render("inline")
+                elif accepted is not True:
+                    raise SDKError("inject_history must return True or False")
+            doc = handoff.document
+            request = replace(
+                request, prepared=prepared, prompt=handoff.prefix + request.prompt,
+                history=doc.text if doc else "", history_path=doc.path if doc else None,
+            )
             async with aclosing(backend.run_turn(context, request)) as events:
                 async for event in events:
                     if event.kind == HarnessEventKind.SESSION_BOUND:
@@ -563,7 +523,7 @@ class BackendExecution:
                     hooks = ["prepare_turn", "run_turn"]
                     if caps.verified_resume:
                         hooks.append("verify_thread")
-                    if caps.native_history_injection:
+                    if caps.handoff_transport == "native":
                         hooks.append("inject_history")
                     for name in hooks:
                         if not callable(getattr(backend, name, None)):
@@ -1073,11 +1033,10 @@ class BackendExecution:
                             state=state,
                             allow_legacy=not command and not regenerating,
                         )
-                        if state.get("needs_handoff"):
-                            after_turn = state["covered"]
-                        replacement = state.get("replacement")
-                        if not replacement and not state["receipt"]:
-                            replacement = (state["binding"] or {}).get(
+                        after_turn = state.handoff_after
+                        replacement = state.replacement
+                        if not replacement and not state.receipt:
+                            replacement = (state.binding or {}).get(
                                 "replacement_origin"
                             )
                         if replacement and command:
@@ -1204,9 +1163,7 @@ class BackendExecution:
                             after_turn,
                             turn_id if guarded else None,
                             regenerating=regenerating,
-                            allow_injection=not (state or {}).get(
-                                "injection_unconfirmed"
-                            ),
+                            allow_injection=not (state and state.injection_unconfirmed),
                         )
                         if managed
                         else backend.run_turn(context, incoming)
