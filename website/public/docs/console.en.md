@@ -135,7 +135,8 @@ result. With `last_only`, only the final step is reported.
 Shell commands alone do not create cards. In a direct Console chat, ask the
 agent to show you the updated file in the chat. If it edited the file in the
 shell, the agent can use `send_file_to_user` to share it, subject to the
-usual permissions.
+usual permissions. Look for a file card marked **Sent** below the reply.
+A text confirmation alone does not mean the file was attached.
 
 **Create a new session:**
 Click the **New Chat** button at the top-right of the chat page to start a new
