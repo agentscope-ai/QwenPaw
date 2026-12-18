@@ -817,6 +817,15 @@ class AgentBuilder:
                 for key, value in _payload_ctx.items()
                 if key not in {"agent_id", "session_id", "user_id", "channel"}
             )
+        # Bind tool ownership after merging untrusted request options.
+        rc.pop("tool_chat_id", None)
+        rc.pop("tool_root_chat", None)
+        chat_id = getattr(request, "tool_chat_id", None)
+        if isinstance(chat_id, str) and chat_id:
+            rc["tool_chat_id"] = chat_id
+            root = getattr(request, "tool_root_chat", None)
+            if isinstance(root, (list, tuple)) and len(root) == 2:
+                rc["tool_root_chat"] = tuple(root)
         mode_state = getattr(ctx, "mode_state", {}) or {}
         mission_state = mode_state.get("mission", {})
         if isinstance(mission_state, dict) and mission_state.get("active"):

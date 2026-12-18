@@ -4683,6 +4683,7 @@
       "attach": "Attach files",
       "send": "Send message",
       "stop": "Stop generating",
+      "toolScopeIncomplete": "Some tools could not be linked to this chat and were left running.",
       "stopUnconfirmed": "Stop not confirmed. You can try stopping again.",
       "stopDetails": "View error details",
       "stopFailed": "Could not stop the current run. Try again."

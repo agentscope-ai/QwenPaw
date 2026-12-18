@@ -320,6 +320,8 @@ async def test_middleware_caller_observes_coordinator_response():
                 "agent_id": "agent-1",
                 "root_session_id": "root-1",
                 "root_agent_id": "parent-agent",
+                "tool_chat_id": "child",
+                "tool_root_chat": ("root-agent", "root"),
             },
         },
     )()
@@ -342,6 +344,8 @@ async def test_middleware_caller_observes_coordinator_response():
     entry = coordinator.get(tool_call.id)
     assert entry is not None
     assert entry.ctx.root_agent_id == "parent-agent"
+    assert entry.ctx.chat_id == "child"
+    assert entry.ctx.root_chat == ("root-agent", "root")
 
 
 @pytest.mark.asyncio
@@ -1252,7 +1256,8 @@ async def test_force_cancel_sets_cancel_event_before_task_cancel():
 
 
 @pytest.mark.asyncio
-async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
+@pytest.mark.parametrize("by_chat", [True, False])
+async def test_cancel_foreground_tools_in_scope(by_chat):
     """Chat Stop cancels only foreground tools in its session tree."""
     coordinator = ToolCoordinator(
         default_timeout_secs=30.0,
@@ -1316,11 +1321,37 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
     assert await coordinator.request_offload("call-offloaded") is True
     await asyncio.wait_for(offloaded, timeout=2)
 
-    count = await coordinator.cancel_running_for_session(
-        "session-a",
-        agent_id="agent-1",
-    )
-    assert count == 2
+    if by_chat:
+        owner = ("agent-1", "chat-a")
+        for key in ("call-direct", "call-child", "call-offloaded"):
+            ctx = coordinator.get(key).ctx
+            ctx.chat_id = "child" if key == "call-child" else "chat-a"
+            ctx.root_chat = owner
+        direct_ctx = coordinator.get("call-direct").ctx
+        token = direct_ctx.child_token
+        assert coordinator.resolve_parent_chat(token) == owner
+        assert coordinator.resolve_parent_chat("unknown") is None
+        sibling = await start("sibling", "session-a", "session-a")
+        sibling_ctx = coordinator.get("sibling").ctx
+        sibling_ctx.chat_id = "chat-b"
+        sibling_ctx.root_chat = ("agent-1", "chat-b")
+        unknown = await start("unknown", "session-a", "session-a")
+        result = await coordinator.cancel_running_for_chat(
+            "session-a",
+            agent_id="agent-1",
+            chat_id="chat-a",
+        )
+        assert result == (2, True)
+        assert not sibling_ctx.cancel_event.is_set()
+        assert not coordinator.get("unknown").ctx.cancel_event.is_set()
+    else:
+        assert (
+            await coordinator.cancel_running_for_session(
+                "session-a",
+                agent_id="agent-1",
+            )
+            == 2
+        )
     await asyncio.wait_for(asyncio.gather(direct, child), timeout=2)
 
     direct_entry = coordinator.get("call-direct")
@@ -1339,6 +1370,8 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
         assert entry is not None and entry.force_cancelled is False
 
     release.set()
+    if by_chat:
+        await asyncio.gather(sibling, unknown)
     await asyncio.wait_for(
         asyncio.gather(other, same_session, other_child),
         timeout=2,

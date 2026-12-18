@@ -32,6 +32,7 @@ from qwenpaw.schemas import (
 )
 from qwenpaw.tool_calls import CancelReason
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
+from ...exceptions import ChatIdentityConflictError
 from ...providers.thinking import ThinkingPreference
 from ...services.session_thinking import (
     decision_model_configured,
@@ -547,6 +548,18 @@ async def post_console_chat(
         # the router no longer pre-resolves or injects them.
 
         try:
+            parent = request.headers.get("X-QwenPaw-Parent-Tool")
+            root = (workspace.agent_id, chat.id)
+            if parent:
+                services = getattr(request.app.state, "app_services", None)
+                coordinator = getattr(services, "tool_coordinator", None)
+                root = (
+                    coordinator.resolve_parent_chat(parent)
+                    if coordinator
+                    else None
+                )
+            native_payload["tool_chat_id"] = chat.id
+            native_payload["tool_root_chat"] = root
             queue, is_new_run = await tracker.attach_or_start(
                 chat.id,
                 native_payload,
@@ -650,10 +663,14 @@ async def post_console_chat_stop(
     if chat_manager:
         chat = await chat_manager.get_chat(chat_id)
         if chat is None:
-            candidate = await chat_manager.get_chat_id_by_session(
-                session_id=chat_id,
-                channel="console",
-            )
+            try:
+                candidate = await chat_manager.get_chat_id_by_session(
+                    session_id=chat_id,
+                    channel="console",
+                    require_unique=True,
+                )
+            except ChatIdentityConflictError as exc:
+                raise HTTPException(409, "Ambiguous stop target") from exc
             if candidate:
                 resolved_chat_id = candidate
                 chat = await chat_manager.get_chat(candidate)
@@ -666,19 +683,21 @@ async def post_console_chat_stop(
             runtime_session_id = chat.session_id
 
     tool_cancelled = 0
+    incomplete = False
     app_services = getattr(request.app.state, "app_services", None)
     coordinator = getattr(app_services, "tool_coordinator", None)
-    cancel_session = getattr(
+    cancel_chat_tools = getattr(
         coordinator,
-        "cancel_running_for_session",
+        "cancel_running_for_chat",
         None,
     )
-    if runtime_session_id and callable(cancel_session):
+    if runtime_session_id and callable(cancel_chat_tools):
         # Tool calls have their own task owner. Cancel them before cancelling
         # the producer so subprocess bridges can observe cancel_event and tear
         # down the process tree deterministically.
-        tool_cancelled = await cancel_session(
+        tool_cancelled, incomplete = await cancel_chat_tools(
             runtime_session_id,
+            chat_id=resolved_chat_id,
             agent_id=workspace.agent_id,
             reason=cancel_reason,
         )
@@ -705,6 +724,12 @@ async def post_console_chat_stop(
         run_stopped,
         tool_cancelled,
     )
+    if incomplete:
+        logger.warning(
+            "Skipped unverified foreground tools for chat %s",
+            _safe_log_token(resolved_chat_id),
+        )
+        return {"stopped": stopped, "tool_scope_incomplete": True}
     return {"stopped": stopped}
 
 

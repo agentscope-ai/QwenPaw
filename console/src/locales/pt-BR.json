@@ -4086,6 +4086,7 @@
       "historyHint": "Mensagem · @ arquivos · / comandos · ↑↓ histórico",
       "recallFailed": "Não foi possível carregar a mensagem anterior. Pressione a tecla de seta novamente para tentar de novo.",
       "tools": "Ferramentas do chat",
+      "toolScopeIncomplete": "Algumas ferramentas não foram interrompidas porque não foi possível confirmar se pertencem a esta conversa.",
       "stopUnconfirmed": "A parada não foi confirmada. Tente parar novamente.",
       "stopDetails": "Ver detalhes do erro",
       "attach": "Anexar arquivos",

@@ -16,7 +16,10 @@ export interface ExecutionTransport {
     signal: AbortSignal,
   ): Promise<Response>;
   resume(session: ConversationSession, signal: AbortSignal): Promise<Response>;
-  stop(session: ConversationSession): Promise<{ stopped: boolean }>;
+  stop(session: ConversationSession): Promise<{
+    stopped: boolean;
+    tool_scope_incomplete?: boolean;
+  }>;
   status(
     session: ConversationSession,
     signal: AbortSignal,

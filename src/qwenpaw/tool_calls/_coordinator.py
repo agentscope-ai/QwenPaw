@@ -110,6 +110,8 @@ class ToolCoordinator:
         agent_id: str,
         root_session_id: str,
         root_agent_id: str = "",
+        chat_id: str = "",
+        root_chat: tuple[str, str] | None = None,
         deadline_override: float | None = None,
         background_result_processor: BackgroundResultProcessor | None = None,
         allow_offload: bool = True,
@@ -123,6 +125,8 @@ class ToolCoordinator:
             root_agent_id,
         )
         ctx = entry.ctx
+        ctx.chat_id = chat_id
+        ctx.root_chat = root_chat
         if not allow_offload and ctx.offload_deadline is not None:
             # A script awaits the real result, not a background placeholder.
             ctx.kill_deadline = (
@@ -465,6 +469,52 @@ class ToolCoordinator:
             return True
         entry.ctx.cancel_event.set()
         return True
+
+    def resolve_parent_chat(self, token: str) -> tuple[str, str] | None:
+        """Only an active foreground caller can delegate its root."""
+        for entry in self._entries.values():
+            if (
+                entry.status == ToolCallStatus.RUNNING
+                and entry.ctx.child_token == token
+            ):
+                return entry.ctx.root_chat
+        return None
+
+    async def cancel_running_for_chat(
+        self,
+        session_id: str,
+        *,
+        agent_id: str,
+        chat_id: str,
+        reason: CancelReason = CancelReason.USER,
+    ) -> tuple[int, bool]:
+        """Cancel verified foreground owners and flag uncertain matches."""
+        if not agent_id or not chat_id:
+            return 0, True
+        target = (agent_id, chat_id)
+        cancelled = 0
+        incomplete = False
+        for entry in list(self._entries.values()):
+            if entry.status != ToolCallStatus.RUNNING:
+                continue
+            ctx = entry.ctx
+            if target in ((ctx.agent_id, ctx.chat_id), ctx.root_chat):
+                if await self.cancel(
+                    ctx.tool_call_id,
+                    reason=reason,
+                    force=True,
+                ):
+                    cancelled += 1
+            elif (
+                not ctx.chat_id
+                and (ctx.agent_id, ctx.session_id) == (agent_id, session_id)
+            ) or (
+                not ctx.root_chat
+                and (ctx.root_agent_id, ctx.root_session_id)
+                == (agent_id, session_id)
+            ):
+                incomplete = True
+        return cancelled, incomplete
 
     async def cancel_running_for_session(
         self,

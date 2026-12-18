@@ -192,6 +192,23 @@ class TestBoundSkillLoaderDirs:
 
         assert builder_mod._bound_skill_loader_dirs([tool]) == [str(skill)]
 
+
+def test_tool_chat_identity_ignores_client_options():
+    request = types.SimpleNamespace(
+        request_context={
+            "tool_chat_id": "wrong",
+            "tool_root_chat": ["wrong", "wrong"],
+        },
+    )
+    ctx = types.SimpleNamespace(request=request)
+    build = builder_mod.AgentBuilder._build_request_context
+    assert "tool_chat_id" not in build(ctx)
+    assert "tool_root_chat" not in build(ctx)
+    request.tool_chat_id = "child"
+    request.tool_root_chat = ["agent", "root"]
+    assert build(ctx)["tool_chat_id"] == "child"
+    assert build(ctx)["tool_root_chat"] == ("agent", "root")
+
     def test_falls_back_to_en_when_preferred_language_missing(
         self,
         zh_language,

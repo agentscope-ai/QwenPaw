@@ -1684,6 +1684,7 @@
       "historyHint": "Nhập tin nhắn · @ tệp · / lệnh · ↑↓ lịch sử",
       "recallFailed": "Không thể tải lịch sử nhập. Nhấn lại phím mũi tên để thử lại.",
       "tools": "Công cụ trò chuyện",
+      "toolScopeIncomplete": "Một số công cụ chưa được dừng vì chưa xác định được chúng thuộc cuộc trò chuyện này.",
       "stopUnconfirmed": "Chưa xác nhận được việc dừng. Bạn có thể thử dừng lại.",
       "stopDetails": "Xem chi tiết lỗi",
       "attach": "Đính kèm tệp",

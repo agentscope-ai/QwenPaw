@@ -580,6 +580,12 @@ async def test_get_chat_id_by_session_returns_most_recent_match(
 
     assert chat_id == new.id
     assert chat_id != old.id
+    with pytest.raises(ChatIdentityConflictError):
+        await manager.get_chat_id_by_session(
+            "console:dup",
+            DEFAULT_CHANNEL,
+            require_unique=True,
+        )
 
 
 @pytest.mark.asyncio

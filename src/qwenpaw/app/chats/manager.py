@@ -28,6 +28,7 @@ from .repo.base import unique_session_chat
 from .transcript_catalog import resolve_session_database_path
 from ..channels.schema import DEFAULT_CHANNEL
 from ...constant import SECRET_DIR
+from ...exceptions import ChatIdentityConflictError
 from ...providers.thinking import ThinkingPreference
 from ...utils.io_utils import (
     read_json_async,
@@ -950,6 +951,8 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         session_id: str,
         channel: str,
         user_id: str | None = None,
+        *,
+        require_unique: bool = False,
     ) -> str | None:
         """Get chat_id by session_id and channel.
 
@@ -990,6 +993,8 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 )
                 return None
 
+            if require_unique and len(matching_chats) > 1:
+                raise ChatIdentityConflictError()
             most_recent = max(matching_chats, key=lambda c: c.updated_at)
             unique_session_chat(
                 matching_chats,

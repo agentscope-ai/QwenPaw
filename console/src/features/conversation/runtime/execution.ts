@@ -26,6 +26,7 @@ export interface ExecutionSnapshot {
   observation: "unknown" | "idle" | "running";
   stopping: boolean;
   stopFailure?: { error?: unknown };
+  toolScopeIncomplete?: boolean;
   error?: unknown;
 }
 
@@ -89,6 +90,7 @@ export function createExecutionRuntime(
     snapshot = { ...snapshot, ...patch };
     if (snapshot.tracking === "settled" || patch.connection === "connecting")
       delete snapshot.stopFailure;
+    if (patch.connection === "connecting") delete snapshot.toolScopeIncomplete;
     listeners.forEach((listener) => listener());
   };
 
@@ -379,7 +381,10 @@ export function createExecutionRuntime(
         const result = await transport.stop(target);
         // A stop acknowledgment is not evidence that a particular turn settled.
         const stopped = result?.stopped === true;
-        if (!stopped) publish({ stopFailure: {} });
+        publish({
+          toolScopeIncomplete: result?.tool_scope_incomplete === true,
+          stopFailure: stopped ? undefined : {},
+        });
         return stopped;
       } catch (error) {
         publish({ stopFailure: { error } });

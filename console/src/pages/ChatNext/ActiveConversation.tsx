@@ -1020,6 +1020,11 @@ export default function ActiveConversation({
               {t("chat.historyLoadFailed", "历史加载失败")}
             </div>
           )}
+          {run?.toolScopeIncomplete && (
+            <div role="alert" className={styles.stopFailure}>
+              {t("chat.composer.toolScopeIncomplete")}
+            </div>
+          )}
           {run?.stopFailure && (
             <div role="alert" className={styles.stopFailure}>
               {t("chat.composer.stopUnconfirmed")}

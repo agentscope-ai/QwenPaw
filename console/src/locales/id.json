@@ -1620,6 +1620,7 @@
       "historyHint": "Tulis pesan · @ berkas · / perintah · ↑↓ riwayat",
       "recallFailed": "Riwayat masukan tidak dapat dimuat. Tekan tombol panah lagi untuk mencoba kembali.",
       "tools": "Alat obrolan",
+      "toolScopeIncomplete": "Beberapa alat tidak dihentikan karena kaitannya dengan obrolan ini belum jelas.",
       "stopUnconfirmed": "Penghentian belum dikonfirmasi. Coba hentikan lagi.",
       "stopDetails": "Lihat detail kesalahan",
       "attach": "Lampirkan file",

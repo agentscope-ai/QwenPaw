@@ -2706,7 +2706,9 @@ describe("independent next chat page", () => {
 
   it("keeps stop details collapsed and retries the same turn without another send", async () => {
     const { factory, transport, source } = setup();
-    vi.mocked(transport.stop).mockRejectedValueOnce(new Error("network-probe"));
+    vi.mocked(transport.stop)
+      .mockRejectedValueOnce(new Error("network-probe"))
+      .mockResolvedValueOnce({ stopped: true, tool_scope_incomplete: true });
     const view = await renderWithComposer(
       <ChatNext
         target={{ kind: "chat", session }}
@@ -2732,6 +2734,9 @@ describe("independent next chat page", () => {
       fireEvent.click(stop);
       await waitFor(() => expect(transport.stop).toHaveBeenCalledTimes(2));
       expect(screen.queryByText("network-probe")).toBeNull();
+      expect(
+        await screen.findByText(i18n.t("chat.composer.toolScopeIncomplete")),
+      ).toBeVisible();
       expect(transport.send).toHaveBeenCalledOnce();
       expect(stop).toBeInTheDocument();
       await act(async () => {

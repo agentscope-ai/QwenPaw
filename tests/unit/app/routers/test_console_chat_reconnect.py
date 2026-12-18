@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from qwenpaw.app.base_path import BasePathMiddleware
+from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.chats import api as chat_api
 from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
@@ -418,3 +419,37 @@ async def test_new_message_rejects_active_run(
         "use a different session_id."
     )
     assert console_workspace.console_channel.stream_calls == []
+
+
+@pytest.mark.parametrize("parent", [None, "active", "expired"])
+def test_console_binds_tool_owner_before_streaming(
+    client,
+    app,
+    console_workspace,
+    parent,
+):
+    console_workspace.agent_id = "child-agent"
+    coordinator = MagicMock()
+    app.state.app_services = MagicMock(tool_coordinator=coordinator)
+    root = ("root-agent", "root") if parent == "active" else None
+    coordinator.resolve_parent_chat.return_value = root
+    headers = {"X-QwenPaw-Parent-Tool": parent} if parent else {}
+    response = client.post(
+        "/api/console/chat",
+        headers=headers,
+        json={
+            "session_id": "shared",
+            "user_id": "user",
+            "input": [
+                {"role": "user", "content": [{"type": "text", "text": "q"}]},
+            ],
+            "request_context": {"tool_chat_id": "wrong"},
+        },
+    )
+    assert response.status_code == 200
+    payload = console_workspace.console_channel.stream_calls[0]
+    channel = ConsoleChannel(AsyncMock(), True, "")
+    request = channel.build_agent_request_from_native(payload)
+    assert request.tool_chat_id == "chat-1"
+    expected = root if parent else ("child-agent", "chat-1")
+    assert request.tool_root_chat == expected

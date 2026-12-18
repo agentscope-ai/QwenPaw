@@ -351,7 +351,7 @@ export const chatApi = {
     ),
 
   stopChat: (chatId: string, agentId?: string) =>
-    request<{ stopped: boolean }>(
+    request<{ stopped: boolean; tool_scope_incomplete?: boolean }>(
       `/console/chat/stop?chat_id=${encodeURIComponent(chatId)}`,
       {
         method: "POST",
