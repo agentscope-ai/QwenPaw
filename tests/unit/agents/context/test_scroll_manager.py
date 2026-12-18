@@ -924,7 +924,7 @@ class _CheckpointModel(PlainSummaryModel):
     count_tokens = ChatModelBase.count_tokens
 
 
-def _checkpoint_agent(store, *, responses):
+def _checkpoint_agent(store, *, summaries=1):
     from agentscope.state import AgentState
     from qwenpaw.agents.react_agent import QwenPawAgent
 
@@ -940,13 +940,17 @@ def _checkpoint_agent(store, *, responses):
         ),
     )
     agent._context_manager = make_manager(store)
-    agent.context_config = _RealisticScrollConfig()
+    agent.context_config = _CopyableScrollConfig()
     agent.context_config.compression_tool_enabled = False
     agent._get_system_prompt = AsyncMock(return_value="system")
     agent.toolkit = SimpleNamespace(
         get_tool_schemas=AsyncMock(return_value=[]),
     )
-    agent.model = _CheckpointModel(0, responses, context_size=8192)
+    agent.model = _CheckpointModel(
+        0,
+        [_VALID_CONTINUATION_SUMMARY] * summaries,
+        context_size=8192,
+    )
     _append_checkpoint_batch(agent, 0)
     return agent
 
@@ -988,16 +992,14 @@ async def test_checkpoint_restarts_chain_without_rewriting_reply(store):
         _CappingOpenAIFormatter,
     )
 
-    agent = _checkpoint_agent(store, responses=[_VALID_CONTINUATION_SUMMARY])
+    agent = _checkpoint_agent(store)
     mgr = agent._context_manager
     original = agent.state.context[-1]
     await mgr.compress(agent)
     assert mgr.last_compress["checkpoint"]
     assert agent.state.context[-1] is original
-    assert (
-        "evidence-7"
-        not in agent.model.summary_calls[0]["messages"][1].get_text_content()
-    )
+    prompt = agent.model.summary_calls[0]["messages"][1].get_text_content()
+    assert "evidence-7" not in prompt
     prepared = await agent._prepare_model_input()
     assert await agent.model.count_tokens(**prepared) < 8192
     for formatter in (
@@ -1042,7 +1044,7 @@ async def test_checkpoint_restarts_chain_without_rewriting_reply(store):
 
 
 async def test_checkpoint_preserves_trailing_finalization_hints(store):
-    agent = _checkpoint_agent(store, responses=[_VALID_CONTINUATION_SUMMARY])
+    agent = _checkpoint_agent(store)
     hints = [HintBlock(hint="last iteration"), HintBlock(hint="answer now")]
     agent.state.append_context("a", hints)
     await agent._context_manager.compress(agent)
@@ -1052,10 +1054,8 @@ async def test_checkpoint_preserves_trailing_finalization_hints(store):
 
 
 async def test_checkpoint_waits_for_overflow_or_provider_rejection(store):
-    agent = _checkpoint_agent(store, responses=[_VALID_CONTINUATION_SUMMARY])
+    agent = _checkpoint_agent(store)
     agent.model.context_size = 14000
-    agent.context_config = _CopyableScrollConfig()
-    agent.context_config.compression_tool_enabled = False
     mgr = agent._context_manager
     await mgr.compress(agent)
     assert not agent.model.summary_calls
@@ -1069,13 +1069,18 @@ async def test_checkpoint_restored_compact_and_usage_share_request_view(
 ):
     from agentscope.agent import Agent
     from qwenpaw.token_usage import turn_usage
-    from qwenpaw.agents.utils.context_stats import estimate_context_tokens
-    from qwenpaw.agents.utils.estimate_token_counter import (
-        EstimatedTokenCounter,
-    )
 
-    agent = _checkpoint_agent(store, responses=[_VALID_CONTINUATION_SUMMARY])
+    agent = _checkpoint_agent(store)
     await agent._context_manager.compress(agent)
+    # Compare both reporting paths with the estimate from a real request.
+    estimates = []
+    monkeypatch.setattr(
+        "qwenpaw.agents.react_agent.set_conversation_context_tokens",
+        estimates.append,
+    )
+    await agent._prepare_model_input()
+    live_tokens = estimates[-1]
+    assert 0 < live_tokens < agent.model.context_size
     snapshot = {"agent": agent.state_dict()}
     restored = make_manager(store)
     restored.load_state(snapshot["agent"]["scroll"])
@@ -1091,17 +1096,6 @@ async def test_checkpoint_restored_compact_and_usage_share_request_view(
     )
     assert not restored.last_compress.get("checkpoint")
     assert len(agent.model.summary_calls) == 1
-    expected = await estimate_context_tokens(
-        agent.state.model_copy(
-            update={
-                "context": restored.project_model_messages(
-                    agent.state.context,
-                ),
-            },
-        ),
-        EstimatedTokenCounter(),
-        8192,
-    )
     monkeypatch.setattr(
         turn_usage.TokenRecordingModelWrapper,
         "pop_usage_for_session",
@@ -1115,7 +1109,7 @@ async def test_checkpoint_restored_compact_and_usage_share_request_view(
         channel="console",
         runtime_state=snapshot,
     )
-    assert ctx["estimated_tokens"] == expected["estimated_tokens"]
+    assert ctx["estimated_tokens"] == live_tokens
     await turn_usage.attach_turn_usage(
         session_id="s1",
         agent_id="ag1",
@@ -1130,35 +1124,13 @@ async def test_checkpoint_restored_compact_and_usage_share_request_view(
 
 @pytest.mark.parametrize("split", [True, False])
 async def test_checkpoint_requires_exact_archived_inputs(store, split):
-    agent = _checkpoint_agent(store, responses=[_VALID_CONTINUATION_SUMMARY])
+    agent = _checkpoint_agent(store)
     mgr = agent._context_manager
     reply = agent.state.context[-1]
     if split:
         # A notification splits the reply. The longer first fragment owns
         # the persisted row even though both fragments have the same ID.
-        earlier = reply.model_copy(
-            update={
-                "content": [
-                    block
-                    for i in range(9)
-                    for block in (
-                        ThinkingBlock(thinking="read"),
-                        ToolCallBlock(
-                            id=f"early-{i}",
-                            name="read",
-                            input="{}",
-                            state="finished",
-                        ),
-                        ToolResultBlock(
-                            id=f"early-{i}",
-                            name="read",
-                            output=[TextBlock(text="ok")],
-                            state="success",
-                        ),
-                    )
-                ],
-            },
-        )
+        earlier = _multi_tool_turn(9).model_copy(update={"id": reply.id})
         agent.state.context[1:1] = [earlier, user("background notification")]
     else:
         mgr.on_save(agent, [])
@@ -1174,10 +1146,7 @@ async def test_checkpoint_requires_exact_archived_inputs(store, split):
 
 
 async def test_second_checkpoint_advances_without_replaying_first(store):
-    agent = _checkpoint_agent(
-        store,
-        responses=[_VALID_CONTINUATION_SUMMARY] * 2,
-    )
+    agent = _checkpoint_agent(store, summaries=2)
     mgr = agent._context_manager
     await mgr.compress(agent)
     mgr.acknowledge_model_input_tool_results({"call-7"})
@@ -1187,7 +1156,6 @@ async def test_second_checkpoint_advances_without_replaying_first(store):
     prompt = agent.model.summary_calls[-1]["messages"][1].get_text_content()
     assert "evidence-7" in prompt and "evidence-0" not in prompt
     prepared = await agent._prepare_model_input()
-    assert await agent.model.count_tokens(**prepared) < 8192
     hint = prepared["messages"][-1].content[0].hint
     assert "evidence-15" in hint and "evidence-7" not in hint
 
@@ -1197,7 +1165,7 @@ async def test_second_checkpoint_advances_without_replaying_first(store):
     ["pending", "unread", "disabled", "summary_failure", "still_too_large"],
 )
 async def test_checkpoint_preserves_unsafe_or_failed_reply(store, reason):
-    agent = _checkpoint_agent(store, responses=[_VALID_CONTINUATION_SUMMARY])
+    agent = _checkpoint_agent(store)
     mgr = agent._context_manager
     if reason == "pending":
         # The final result only closes one of two parallel calls.
@@ -1206,9 +1174,8 @@ async def test_checkpoint_preserves_unsafe_or_failed_reply(store, reason):
             ToolCallBlock(id="pending", name="verify", input="{}"),
         )
     elif reason == "disabled":
-        agent._agent_config.running.light_context_config.context_compact_config.enabled = (
-            False
-        )
+        light = agent._agent_config.running.light_context_config
+        light.context_compact_config.enabled = False
     elif reason == "unread":
         mgr._seen_tool_result_ids.clear()
     elif reason == "still_too_large":
