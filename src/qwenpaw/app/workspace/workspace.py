@@ -136,21 +136,24 @@ def _memory_manager_reuse_compatible(
     workspace: "Workspace",
     instance: Any,
 ) -> bool:
-    """Keep a memory service only when its construction context is unchanged.
+    """Keep an unchanged memory service only when its backend can be reused.
 
     Reused services do not receive ``start()`` on workspace reload.  Remote
     backends therefore must be recreated when their endpoint, credentials,
     scope, timeout, or search settings change; otherwise the old HTTP client
     would continue serving the new workspace configuration. Language and
     token estimates are also frozen in the plugin's construction context.
+    A backend can also decline reuse after a terminal initialization failure.
     """
     old_context = getattr(instance, "context", None)
     if old_context is None:
         return False
-    return old_context == _memory_backend_context(
+    if old_context != _memory_backend_context(
         workspace,
         _effective_memory_backend_id(workspace),
-    )
+    ):
+        return False
+    return instance.can_reuse_on_reload()
 
 
 class Workspace:  # pylint: disable=too-many-public-methods

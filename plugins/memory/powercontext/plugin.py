@@ -2,11 +2,22 @@
 """PowerContext memory plugin entry point."""
 
 from backend import PowerContextMemoryConfig, PowerContextMemoryManager
+from qwenpaw.memory import BaseMemoryManager
 from qwenpaw.plugins.api import PluginApi
 
 
 class PowerContextMemoryPlugin:
     def register(self, api: PluginApi) -> None:
+        # QwenPaw compares beta builds by their target release. Some builds
+        # meet the version floor but would reuse a permanently failed manager.
+        if not callable(
+            getattr(BaseMemoryManager, "can_reuse_on_reload", None),
+        ):
+            raise RuntimeError(
+                "PowerContext requires a QwenPaw build with "
+                "BaseMemoryManager.can_reuse_on_reload support. "
+                "Upgrade QwenPaw together with the plugin.",
+            )
         api.register_memory_backend(
             backend_id="powercontext",
             factory=PowerContextMemoryManager,
@@ -16,17 +27,7 @@ class PowerContextMemoryPlugin:
                 "description": "PowerContext memory",
                 "network_access": True,
                 "secret_fields": ["token"],
-                "tools": {
-                    "memory_search": {
-                        "policy_name": "PowerContextMemorySearch",
-                        "tool_type": "network",
-                        "target_param": "query",
-                    },
-                    "memory_remember": {
-                        "policy_name": "PowerContextMemoryRemember",
-                        "tool_type": "network",
-                    },
-                },
+                "tools": PowerContextMemoryManager.TOOL_POLICIES,
             },
         )
 
