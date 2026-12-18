@@ -24,12 +24,17 @@ except ImportError:
 
 from qwenpaw.agents import model_factory
 from qwenpaw.config import config as config_module
-from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.config.config import (
+    AgentProfileConfig,
+    FallbackPolicyConfig,
+    ModelSlotConfig,
+)
 from qwenpaw.providers import fallback_chat_model
 from qwenpaw.providers import hub_managed
 from qwenpaw.providers import provider as provider_module
 from qwenpaw.providers.capping_formatter import _CappingOpenAIFormatter
 from qwenpaw.providers.dashscope_provider import DashScopeProvider
+from qwenpaw.providers.model_cooldown import CooldownPolicy
 from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.providers.retry_chat_model import RetryChatModel
 from qwenpaw.services.session_thinking import apply_chat_model_settings
@@ -625,7 +630,7 @@ def test_incomplete_override_preserves_persisted_fallback_chain(
     monkeypatch.setattr(
         fallback_chat_model,
         f"FallbackChatModel",
-        lambda models: fallback_calls.append(models) or models[0],
+        lambda models, **_kwargs: fallback_calls.append(models) or models[0],
     )
 
     with patch.object(model_factory, f"RetryConfig") as retry_cls:
@@ -763,7 +768,7 @@ def test_disabled_run_config_falls_back_to_hub_managed_via_hub_builder(
     monkeypatch.setattr(
         fallback_chat_model,
         f"FallbackChatModel",
-        lambda models: fallback_calls.append(models) or models[0],
+        lambda models, **_kwargs: fallback_calls.append(models) or models[0],
     )
 
     with caplog.at_level(logging.WARNING):
@@ -1125,7 +1130,7 @@ def test_preloaded_agent_config_preserves_model_settings(monkeypatch):
     monkeypatch.setattr(
         fallback_chat_model,
         "FallbackChatModel",
-        lambda models: SimpleNamespace(models=models),
+        lambda models, **_kwargs: SimpleNamespace(models=models),
     )
     monkeypatch.setattr(
         model_factory,
@@ -1146,6 +1151,62 @@ def test_preloaded_agent_config_preserves_model_settings(monkeypatch):
     assert [item.max_concurrent for item in rate_limit_configs] == [2, 2]
     assert compact_thresholds == [0.75, 0.75]
     assert thinking_levels == ["high", "high"]
+
+
+def test_cooldown_policy_reaches_the_fallback_chain(monkeypatch):
+    """Configured cooldown policy flows from agent config to the chain."""
+    monkeypatch.setattr(
+        model_factory,
+        f"_install_model_formatter",
+        lambda model, provider_id=None, *, model_info=None: None,
+    )
+    config = _patched_load_agent_config(f"agent-1")
+    config.fallback_models = [
+        ModelSlotConfig(provider_id=f"fallback-provider", model=f"fallback"),
+    ]
+    config.fallback_policy = SimpleNamespace(
+        enabled=True,
+        target_scope=f"any",
+        cooldown_enabled=False,
+        cooldown_base_seconds=5.0,
+        cooldown_max_seconds=30.0,
+    )
+    expected = CooldownPolicy(
+        enabled=False,
+        base_seconds=5.0,
+        max_seconds=30.0,
+    )
+
+    settings = model_factory._load_agent_model_settings(
+        f"agent-1",
+        agent_config=config,
+    )
+    assert settings.fallback_cooldown == expected
+
+    model, _formatter = model_factory.create_model_and_formatter(
+        agent_id=f"agent-1",
+        agent_config=config,
+    )
+    assert isinstance(model, fallback_chat_model.FallbackChatModel)
+    assert model._cooldown == expected
+
+
+def test_legacy_fallback_policy_and_schema_defaults():
+    """Legacy policies without cooldown fields match schema defaults."""
+    config = _patched_load_agent_config(f"agent-1")
+    config.fallback_policy = SimpleNamespace(enabled=True, target_scope=f"any")
+
+    settings = model_factory._load_agent_model_settings(
+        f"agent-1",
+        agent_config=config,
+    )
+    policy = FallbackPolicyConfig()
+
+    assert settings.fallback_cooldown == CooldownPolicy(
+        enabled=policy.cooldown_enabled,
+        base_seconds=policy.cooldown_base_seconds,
+        max_seconds=policy.cooldown_max_seconds,
+    )
 
 
 def test_each_fallback_model_gets_its_own_formatter(monkeypatch):
@@ -1205,7 +1266,7 @@ def test_each_fallback_model_gets_its_own_formatter(monkeypatch):
     monkeypatch.setattr(
         fallback_chat_model,
         "FallbackChatModel",
-        lambda models: SimpleNamespace(models=models),
+        lambda models, **_kwargs: SimpleNamespace(models=models),
     )
 
     model, formatter = model_factory.create_model_and_formatter(
@@ -1404,7 +1465,7 @@ async def test_image_memory_filters_fallbacks_and_fits_every_formatter(
     monkeypatch.setattr(
         fallback_chat_model,
         "FallbackChatModel",
-        lambda models: SimpleNamespace(models=models),
+        lambda models, **_kwargs: SimpleNamespace(models=models),
     )
     model, formatter = model_factory.create_model_and_formatter(
         agent_id="agent-1",

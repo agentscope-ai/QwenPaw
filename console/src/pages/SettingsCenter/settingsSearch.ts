@@ -89,6 +89,8 @@ export const SETTINGS_SEARCH_KEYS: Record<string, string[]> = {
     "models.defaultDecisionModel",
     "modelSelector.enableFallback",
     "modelSelector.chooseFallback",
+    "modelSelector.cooldownEnabled",
+    "modelSelector.cooldownDuration",
     "agentConfig.agentLoopTitle",
     "agentConfig.llmRetryTitle",
     "agentConfig.llmRateLimiterTitle",
@@ -303,6 +305,8 @@ export const SETTINGS_SEARCH_TABS: Record<string, string> = {
   "models.defaultDecisionModel": "runtimeDesign.workspace",
   "modelSelector.enableFallback": "runtimeDesign.workspace",
   "modelSelector.chooseFallback": "runtimeDesign.workspace",
+  "modelSelector.cooldownEnabled": "runtimeDesign.workspace",
+  "modelSelector.cooldownDuration": "runtimeDesign.workspace",
   "security.sandboxEnabled": "security.toolGuardTitle",
   "security.guardedTools": "security.toolGuardTitle",
   "security.deniedTools": "security.toolGuardTitle",
@@ -327,6 +331,8 @@ const MODEL_ROUTING_KEYS = new Set([
   "models.defaultDecisionModel",
   "modelSelector.enableFallback",
   "modelSelector.chooseFallback",
+  "modelSelector.cooldownEnabled",
+  "modelSelector.cooldownDuration",
 ]);
 
 const SETTINGS_SEARCH_ALIASES: Record<string, string> = {

@@ -35,6 +35,8 @@ from qwenpaw.providers.provider import (
     ModelInfo,
     ProviderInfo,
 )
+from qwenpaw.providers import model_cooldown
+from qwenpaw.providers.model_cooldown import CooldownPolicy
 from qwenpaw.providers.provider_manager import ProviderManager
 
 
@@ -4613,3 +4615,53 @@ async def test_custom_provider_prompt_cache_declaration_kept_on_other_updates(
         {"prompt_cache_key": "my-stable-key"},
     )
     assert prepared["prompt_cache_key"] == "my-stable-key"
+
+
+@pytest.mark.parametrize(f"update_path", [f"sync", f"async"])
+async def test_provider_connection_update_clears_only_that_providers_cooldown(
+    isolated_secret_dir,
+    update_path: str,
+) -> None:
+    """Editing credentials or endpoint clears cooldown for that provider."""
+    manager = ProviderManager()
+    await manager.add_custom_provider(
+        OpenAIProvider(
+            id=f"MixedGateway",
+            name=f"Mixed Gateway",
+            base_url=f"https://old.example/v1",
+            api_key=f"sk-old",
+            models=[ModelInfo(id=f"m1", name=f"M1")],
+        ),
+    )
+    policy = CooldownPolicy()
+    err = ConnectionError(f"gateway down")
+    model_cooldown.record_model_failure(f"MixedGateway:m1", err, policy)
+    model_cooldown.record_model_failure(f"openai:gpt-4o", err, policy)
+
+    # Non-connection edits (such as renaming) keep the cooldown active.
+    if update_path == f"sync":
+        assert manager.update_provider(
+            f"MIXEDGATEWAY",
+            {f"name": f"Renamed"},
+        )
+    else:
+        assert await manager.update_provider_async(
+            f"MIXEDGATEWAY",
+            {f"name": f"Renamed"},
+        )
+    assert model_cooldown.is_on_cooldown(f"MixedGateway:m1") is True
+
+    # Fixing the API key clears MixedGateway's cooldowns without touching
+    # unrelated providers.
+    if update_path == f"sync":
+        assert manager.update_provider(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        )
+    else:
+        assert await manager.update_provider_async(
+            f"MIXEDGATEWAY",
+            {f"api_key": f"sk-new"},
+        )
+    assert model_cooldown.is_on_cooldown(f"MixedGateway:m1") is False
+    assert model_cooldown.is_on_cooldown(f"openai:gpt-4o") is True
