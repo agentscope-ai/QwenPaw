@@ -9,7 +9,11 @@ from typing import Any
 
 from agentscope.message import HintBlock, Msg
 
-from ....constant import QWENPAW_MESSAGE_TAG_KEY, STEERING_HISTORY
+from ....constant import (
+    QWENPAW_MESSAGE_TAG_KEY,
+    SESSION_NOTICE_SOURCE,
+    STEERING_HISTORY,
+)
 from ....runtime.steering_history import (
     authored_corrections,
     authored_user_message,
@@ -254,6 +258,19 @@ def msg_to_entries(msg: Msg) -> list[LogEntry]:
                 tool_input = getattr(b, "input", None)
         dumped = [_dump(b) for b in non_result]
         text = msg.get_text_content() or ""
+        # Only references explicitly admitted to saved session context are
+        # recallable. Other SDK hints may contain private runtime instructions.
+        if msg.role == "assistant" and msg.name == "external":
+            text = (
+                "\n".join(
+                    block.hint
+                    for block in non_result
+                    if isinstance(block, HintBlock)
+                    and block.source == SESSION_NOTICE_SOURCE
+                    and isinstance(block.hint, str)
+                )
+                or text
+            )
         # Headline only on the model's own turns; user/placeholder rows
         # need none. Computed from the model's own text, before media refs
         # are appended, so a placeholder line can't be mistaken for a fence.

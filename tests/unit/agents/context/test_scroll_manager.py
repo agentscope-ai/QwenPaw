@@ -40,6 +40,7 @@ from qwenpaw.agents.context.scroll.recall_tool import (
     make_recall_history,
 )
 from qwenpaw.agents.context.types import ContextWindowUnfitError, LogEntry
+from qwenpaw.constant import SESSION_NOTICE_SOURCE
 from qwenpaw.agents.memory.base_memory_manager import BaseMemoryManager
 from qwenpaw.agents.tools.utils import truncate_text_output
 from qwenpaw.constant import (
@@ -1020,7 +1021,15 @@ async def test_eviction_generates_plain_text_pointer_backed_summary(
 async def test_summary_prompt_uses_agent_config_language(
     store: HistoryStore,
 ):
-    old = [user("修复模型发现"), assistant("DashScope 已通过")]
+    notice = Msg(
+        role="assistant",
+        name="external",
+        content=[
+            HintBlock(source=SESSION_NOTICE_SOURCE, hint="CI passed"),
+            HintBlock(source="other", hint="private hint"),
+        ],
+    )
+    old = [user("修复模型发现"), notice, assistant("DashScope 已通过")]
     current = user("继续")
     chinese_summary = _VALID_CONTINUATION_SUMMARY.replace(
         "Fix provider discovery.",
@@ -1040,6 +1049,8 @@ async def test_summary_prompt_uses_agent_config_language(
     prompt = call["messages"][1].get_text_content()
     assert "生成第一份 continuation summary" in prompt
     assert "所有自然语言内容均使用中文" in prompt
+    assert "CI passed" in prompt
+    assert "private hint" not in prompt
 
 
 def test_summary_input_prioritizes_all_user_facts_over_tool_noise(

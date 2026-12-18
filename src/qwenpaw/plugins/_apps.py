@@ -185,15 +185,16 @@ def _summary(value):
 # Keep related adapter declarations and lifecycle ordering together.
 # pylint: disable-next=too-many-public-methods
 class Services:  # pylint: disable=protected-access
-    def __init__(self, plugin, legacy, admitted, *, selected_chat=""):
-        self.plugin, self.legacy, self.admitted = plugin, legacy, admitted
+    def __init__(self, dispatcher, legacy, *, selected_chat=""):
+        self.dispatcher = dispatcher
+        self.plugin, self.legacy = dispatcher.plugin, legacy
         self.selected_chat = selected_chat
         self._scope = None
         self._cancelled = lambda: False
 
     def guard(self, *, delegation=False):
         self.plugin._guard()
-        if not self.admitted():
+        if not self.dispatcher.admitted():
             raise StaleContextError("App has been released")
         if (
             not delegation
@@ -246,9 +247,8 @@ class Services:  # pylint: disable=protected-access
         ):
             raise SDKAccessError("Workspace is not configured and enabled")
         services = Services(
-            self.plugin,
+            self.dispatcher,
             replace(self.legacy, agent_id=workspace_id),
-            self.admitted,
         )
         await services.workspace()
         async with self.plugin._invocation(
@@ -326,6 +326,12 @@ class Services:  # pylint: disable=protected-access
             raise SDKError("Workspace is unavailable")
         return workspace
 
+    def _owns_session(self, chat, namespace):
+        return self.legacy._owns_chat_spec(chat) and (
+            chat.session_id == namespace
+            or chat.session_id.startswith(namespace + ":")
+        )
+
     async def sessions(self):
         self.guard()
         await self.legacy.ensure_chat_session(self.session_id(None))
@@ -343,11 +349,7 @@ class Services:  # pylint: disable=protected-access
                 key=lambda item: (item.pinned, item.updated_at),
                 reverse=True,
             )
-            if self.legacy._owns_chat_spec(chat)
-            and (
-                chat.session_id == namespace
-                or chat.session_id.startswith(namespace + ":")
-            )
+            if self._owns_session(chat, namespace)
         )
 
     async def create_session(self, name):
@@ -359,6 +361,74 @@ class Services:  # pylint: disable=protected-access
                 self.session_id(f"dialogue:{uuid4()}"),
                 name=name,
             ),
+        )
+
+    async def inject(self, chat_id, content, event_id):
+        from ..runtime.session_input import (
+            MAX_NOTICE_BYTES,
+            ExternalNotice,
+            InputSource,
+            SessionInput,
+        )
+
+        self.guard()
+        if (
+            not isinstance(event_id, str)
+            or len(event_id) > 128
+            or not event_id.strip()
+        ):
+            raise SDKError("An event ID of 1–128 characters is required")
+        if isinstance(content, str) and len(content) > MAX_NOTICE_BYTES:
+            raise SDKError("input_too_large")
+        if not isinstance(content, str) or not content.strip():
+            raise SDKError("Expected non-empty reference text")
+        workspace = await self.workspace()
+        chat = await workspace.chat_manager.get_chat(chat_id)
+        self.guard()
+        if chat is None or not self._owns_session(chat, self.session_id(None)):
+            raise SDKAccessError("Session belongs to another app identity")
+        dispatcher = self.dispatcher
+        owns = self.legacy._owns_chat_spec
+
+        def authorized(current):
+            # The app registration outlives the HTTP call that delivered data.
+            dispatcher.plugin._guard()
+            return (
+                dispatcher.admitted()
+                and current.session_id == source.conversation
+                and owns(current)
+                and not current.archived
+            )
+
+        source = InputSource(
+            channel="plugin",
+            account=self.plugin.plugin_id,
+            generation=str(self.plugin.generation),
+            actor=self.legacy.app_id,
+            sender=self.plugin.plugin_id,
+            session_user=chat.user_id,
+            conversation=chat.session_id,
+            event_ids=(event_id,),
+        )
+        envelope = SessionInput.for_notice(
+            chat.id,
+            source,
+            ExternalNotice(topic="context", data=content),
+        )
+        dispatcher.notice_registries[
+            workspace.sessions
+        ] = source.channel_principal
+        receipt = await workspace.deliver(envelope, context_grant=authorized)
+        return receipt.model_dump(
+            include={
+                "session_id",
+                "input_id",
+                "run_id",
+                "status",
+                "reason",
+                "disposition",
+                "guarantee",
+            },
         )
 
     async def rename_session(self, chat_id, name):
@@ -527,7 +597,7 @@ class Services:  # pylint: disable=protected-access
         )
         # The accepted run is owned by SessionRegistry and the plugin generation,
         # independently of the HTTP call that requested it.
-        worker = Services(self.plugin, self.legacy, self.admitted)
+        worker = Services(self.dispatcher, self.legacy)
         ready = asyncio.Event()
         from ..runtime.turn_context import current_run_streams
         from .sdk import _RunStreams
@@ -659,6 +729,7 @@ class Services:  # pylint: disable=protected-access
             produce,
             owner=workspace,
             envelope=envelope,
+            notices_only=workspace.config.backend == "qwenpaw",
             discard=discard,
             replayable=False,
             cancel_tools=foreground_tool_cancellation(
@@ -941,11 +1012,17 @@ class AppDispatcher:  # pylint: disable=protected-access
         self.generation = plugin.generation
         self.app_id = app.app_id
         self.admitted = admitted
+        self.notice_registries = weakref.WeakKeyDictionary()
         self.routes = {
             (method, path): handler
             for path, methods, handler, _body_mode, _limit in app._routes
             for method in methods
         }
+
+    async def revoke_notices(self):
+        for sessions, principal in self.notice_registries.items():
+            sessions.discard_owned_notices(None, principal)
+        self.notice_registries.clear()
 
     @asynccontextmanager
     async def scope(self, legacy, *, selected_chat=""):
@@ -959,9 +1036,8 @@ class AppDispatcher:  # pylint: disable=protected-access
             session_id="",
         ) as base:
             services = Services(
-                self.plugin,
+                self,
                 legacy,
-                self.admitted,
                 selected_chat=selected_chat,
             )
             yield services.context(base)
@@ -1010,6 +1086,11 @@ def register(plugin, app):
     admitted = True
     current = ContextVar(f"sdk_app:{plugin.plugin_id}:{app.app_id}")
     dispatcher = AppDispatcher(plugin, app, lambda: admitted)
+    plugin._instance.record_runtime(
+        f"app:{app.app_id}:notices",
+        dispatcher.revoke_notices,
+        kind="custody",
+    )
 
     @asynccontextmanager
     async def scope(connection):
@@ -1273,6 +1354,7 @@ def register(plugin, app):
     async def release():
         nonlocal admitted
         admitted = False
+        await dispatcher.revoke_notices()
         if registry._app_dispatchers.get(app.app_id) is dispatcher:
             registry._app_dispatchers.pop(app.app_id, None)
         await handle.close()

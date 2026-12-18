@@ -12,7 +12,11 @@ from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.delivery import StartWork
-from qwenpaw.app.sessions.runtime import RunRequest, SessionRuntime
+from qwenpaw.app.sessions.runtime import (
+    InputBudget,
+    RunRequest,
+    SessionRuntime,
+)
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.runtime.session_input import (
     ExternalNotice,
@@ -75,6 +79,66 @@ def build_notice(chat_id, *event_ids, generation=None):
         payload=ExternalNotice(topic="build", data={"passed": True}),
         causation_id="build-42",
     )
+
+
+async def test_context_admission_limits_and_authority(
+    notice_workspace,
+    monkeypatch,
+):
+    workspace, calls = notice_workspace
+    chat, other = [
+        await workspace.chat_manager.get_or_create_chat(
+            name,
+            "user",
+            "console",
+        )
+        for name in ("target", "other")
+    ]
+    workspace.sessions.notice_policy = lambda event, view: (
+        "inject_context" if event.source.actor == "ci" else None
+    )
+    first = build_notice(chat.id, "1")
+    assert (await workspace.deliver(first)).reason == "unsupported_backend"
+    workspace.config.backend = "qwenpaw"
+    stranger = build_notice(chat.id, "other-agent")
+    stranger.source = stranger.source.model_copy(update={"actor": "other"})
+    assert (await workspace.deliver(stranger)).reason == "unauthorized_source"
+    stale = build_notice(chat.id, "late")
+    stale.expected_run_id = "finished"
+    assert (await workspace.deliver(stale)).reason == "stale_run"
+    control = build_notice(chat.id, "control")
+    control.intent = "steer"
+    assert (await workspace.deliver(control)).reason == "run_control_denied"
+    scoped = build_notice(chat.id, "thread")
+    scoped.route.fields["thread_id"] = "private"
+    assert (await workspace.deliver(scoped)).reason == "scoped_context"
+    large = build_notice(chat.id, "large")
+    large.payload.data = "测" * 1400
+    assert (await workspace.deliver(large)).reason == "input_too_large"
+
+    budget = InputBudget(65, 128 * 1024)
+    monkeypatch.setattr("qwenpaw.app.sessions.delivery.notice_budget", budget)
+    accepted = [
+        await workspace.deliver(build_notice(chat.id, str(i)))
+        for i in range(64)
+    ]
+    assert all(item.status == "pending" for item in accepted)
+    assert await workspace.deliver(first) is accepted[1]
+    assert (
+        await workspace.deliver(build_notice(chat.id, "full"))
+    ).reason == "inbox_full"
+    other_receipt = await workspace.deliver(build_notice(other.id, "1"))
+    assert other_receipt.status == "pending"
+    assert (
+        await workspace.deliver(build_notice(other.id, "2"))
+    ).reason == "capacity"
+    async with workspace.sessions.close_chats([chat.id]):
+        assert all(item.status == "cancelled" for item in accepted)
+        assert budget.count == 1
+    workspace.sessions.discard_owned_notices(workspace)
+    assert other_receipt.status == "cancelled"
+    assert budget.count == budget.used == 0
+    assert not calls
 
 
 async def test_notice_starts_only_work_authorized_by_policy(notice_workspace):
@@ -866,12 +930,21 @@ async def test_other_principal_or_reply_target_cannot_interrupt(change):
         envelope.intent = intent
         envelope.expected_run_id = target
         receipt, _ = await sessions.admit(
-            RunRequest(request, stream, envelope=envelope),
+            RunRequest(request, stream, envelope=envelope, steering=True),
         )
         return receipt
 
     first = await submit("stocks", "interrupt")
     try:
+        stale = await submit("old", "steer", target="previous-run")
+        assert stale.reason == "stale_run"
+        unauthorized = await submit(
+            "other",
+            "steer",
+            different=True,
+            target=first.run_id,
+        )
+        assert unauthorized.reason == "run_not_accepting_steering"
         denied = await submit(
             "stop",
             "stop",

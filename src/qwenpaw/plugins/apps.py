@@ -233,6 +233,22 @@ class AppContext(ToolContext):
     async def sessions(self) -> tuple[SessionSummary, ...]:
         return await self._services.sessions()
 
+    async def inject(
+        self,
+        chat_id: str,
+        content: str,
+        event_id: str,
+    ) -> dict[str, str | None]:
+        """Supply reference text to an existing app chat without starting work.
+
+        Use SessionSummary.id. The next eligible model step can append the
+        data to saved context. Repeat the same event and content to refresh
+        the receipt within the host's process-local deduplication window.
+        Check disposition for rejection and status for pending, applied,
+        failed or cancelled. Applied means appended, not provider delivery.
+        """
+        return await self._services.inject(chat_id, content, event_id)
+
     async def create_session(self, *, name="New analysis") -> SessionSummary:
         return await self._services.create_session(name)
 

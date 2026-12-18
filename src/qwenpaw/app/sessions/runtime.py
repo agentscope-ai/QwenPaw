@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections import deque
 from contextlib import aclosing
 from contextvars import ContextVar
@@ -86,6 +87,29 @@ class InputCharge:
         self.refund(self.size)
 
 
+class InputBudget:
+    """Charge before scheduling, including callbacks arriving from SDK threads."""
+
+    def __init__(self, limit, max_bytes):
+        self.limit = limit
+        self.max_bytes = max_bytes
+        self.count = self.used = 0
+        self._lock = threading.Lock()
+
+    def reserve(self, size):
+        with self._lock:
+            if self.count >= self.limit or self.used + size > self.max_bytes:
+                return None
+            self.count += 1
+            self.used += size
+        return InputCharge(size, self.release)
+
+    def release(self, size):
+        with self._lock:
+            self.count -= 1
+            self.used -= size
+
+
 @dataclass
 class RunRequest:
     """Host-owned execution resources captured at admission."""
@@ -114,6 +138,10 @@ class RunRequest:
     replayable: bool = True
     # A host-bound session owner for work that has no authored input.
     stop_user: str | None = None
+    # App tasks can receive data without opening an authored control surface.
+    notices_only: bool = False
+    # Saving a notice requires a stronger grant than request-only access.
+    save_notice: bool = False
 
     @property
     def passive(self) -> bool:
@@ -185,8 +213,15 @@ class RunRequest:
         """Reserve synchronously after deduplication, before publishing ownership."""
         if self.reserve_input is None:
             return None
-        charges = [item.input_charge for item in waiting if item.input_charge]
-        self.input_charge, reason = self.reserve_input(self.payload, charges)
+        charges = [
+            item.input_charge
+            for item in waiting
+            if item.input_charge and item.passive == self.passive
+        ]
+        self.input_charge, reason = self.reserve_input(
+            self.envelope if self.passive else self.payload,
+            charges,
+        )
         return reason
 
     def release_input(self):
@@ -236,7 +271,7 @@ class AgentRun:
     )
 
     def __post_init__(self):
-        if self.request.steering:
+        if self.request.steering or self.request.notices_only:
             from ...runtime.steer import RunInbox
 
             self.inbox = RunInbox()
@@ -303,7 +338,11 @@ class AgentRun:
 
     def offer_input(self, work):
         """Offer a distinct authored input without transferring its reply route."""
-        if self.inbox is None or self.inbox.closed:
+        if (
+            not self.request.steering
+            or self.inbox is None
+            or self.inbox.closed
+        ):
             return "run_not_accepting_steering"
         try:
             self.inbox.offer(
@@ -338,6 +377,7 @@ class AgentRun:
             work.receipt,
             self.run_id,
             work.reauthorize,
+            work.save_notice,
         )
         return True
 
@@ -714,11 +754,28 @@ class SessionRuntime:
                 return True
         return False
 
-    def discard_notices(self, owner=None):
+    def discard_notices(self, owner=None, producer=None):
         waiting = deque()
         for work in self.pending:
-            if work.passive and (owner is None or work.owner is owner):
-                work.receipt.status = "cancelled"
+            if (
+                work.passive
+                and (owner is None or work.owner is owner)
+                and (
+                    producer is None
+                    or work.envelope.source.channel_principal == producer
+                )
+            ):
+                if self.active and self.active.inbox:
+                    self.active.inbox.withdraw_offer(work.receipt)
+                if work.receipt.awaiting_execution:
+                    work.receipt.status = "cancelled"
+                    work.receipt.reason = (
+                        "producer_released"
+                        if producer
+                        else "workspace_released"
+                        if owner
+                        else "session_deleted"
+                    )
                 self._release_pending(work)
             else:
                 waiting.append(work)

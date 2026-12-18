@@ -278,7 +278,21 @@ def test_existing_prompt_text_remains_compatible(tmp_path):
         "1.0",
     )
     assert report.ok, report.findings
-    assert report.rules_version == "1.2.0"
+    assert report.rules_version == report.sdk_version == "1.3.0"
+
+
+def test_app_inject_requires_sdk_13(tmp_path):
+    source = (
+        "from qwenpaw.plugins.apps import AppContext\n"
+        "async def update(call: AppContext):\n"
+        "    return await call.inject('chat', 'CI passed', 'build-42')\n"
+    )
+    assert {
+        item.code for item in package(tmp_path, source, "1.2").findings
+    } == {
+        "sdk-version",
+    }
+    assert package(tmp_path, source, "1.3").ok
 
 
 def test_private_context_remains_forbidden(tmp_path):

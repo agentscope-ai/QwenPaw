@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr
 
 from ..schemas import AgentRequest, Message
 
+MAX_NOTICE_BYTES = 4096
+
 
 def authored_messages(messages: Sequence[Message]) -> list[dict]:
     """Stable submission content for retries and policy reauthorization."""
@@ -208,6 +210,20 @@ class SessionInput(BaseModel):
                 self.payload.kind,
             ),
         )
+
+    @classmethod
+    def for_notice(
+        cls,
+        chat_id: str,
+        source: InputSource,
+        notice: ExternalNotice,
+    ):
+        """Bind an event retry to its original content within the source scope."""
+        envelope = cls(session_id=chat_id, source=source, payload=notice)
+        envelope._submission_digest = hashlib.sha256(
+            notice.model_dump_json().encode(),
+        ).hexdigest()
+        return envelope
 
     @classmethod
     def from_request(
