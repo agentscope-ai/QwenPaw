@@ -124,6 +124,7 @@ export interface RerankerConfig {
 export interface AutoTitleConfig {
   enabled: boolean;
   timeout_seconds: number;
+  model?: ModelSlotConfig | null;
 }
 
 export interface DoomLoopStageConfig {
