@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { routeRegistry } from "./registry/store";
 import { harnessRegistry } from "./harnesses";
+import { ensureHostPluginApi } from "./hostPluginApi";
 import { loadHostUiDependencies } from "./hostUiDependencies";
 import {
   loadAllPlugins,
@@ -14,6 +15,9 @@ import {
 
 vi.mock("./hostUiDependencies", () => ({
   loadHostUiDependencies: vi.fn(async () => undefined),
+}));
+vi.mock("./hostPluginApi", () => ({
+  ensureHostPluginApi: vi.fn(async () => undefined),
 }));
 
 const originalCreateObjectUrl = URL.createObjectURL;
@@ -43,6 +47,7 @@ describe("frontend plugin loader", () => {
     localStorage.removeItem("qwenpaw_auth_token");
     vi.restoreAllMocks();
     vi.mocked(loadHostUiDependencies).mockReset().mockResolvedValue(undefined);
+    vi.mocked(ensureHostPluginApi).mockReset().mockResolvedValue(undefined);
     URL.createObjectURL = vi.fn(
       () => `data:text/javascript,${encodeURIComponent("export default true")}`,
     );
@@ -287,5 +292,86 @@ describe("frontend plugin loader", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(routeRegistry.snapshot()[0].Component).toBe(newComponent);
     expect(routeRegistry.snapshot()[0].Component).not.toBe(oldComponent);
+  });
+
+  it("waits for window.QwenPaw host API before evaluating a PawApp on cold load", async () => {
+    (window as unknown as { QwenPaw?: unknown }).QwenPaw = undefined;
+    let hostReady!: () => void;
+    vi.mocked(ensureHostPluginApi).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          hostReady = () => {
+            (window as unknown as { QwenPaw: unknown }).QwenPaw = {
+              host: { React: {}, getApiUrl: (p: string) => p },
+              registerRoutes: (
+                pluginId: string,
+                routes: Array<{ path: string; component: () => null }>,
+              ) => {
+                for (const r of routes) {
+                  routeRegistry.add(pluginId, {
+                    id: `legacy:${pluginId}:${r.path.replace(/^\//, "")}`,
+                    path: r.path,
+                    component: r.component,
+                  });
+                }
+              },
+            };
+            resolve();
+          };
+        }),
+    );
+    const evalSource = `
+      (() => {
+        const ns = window.QwenPaw;
+        const host = ns && ns.host;
+        if (!ns || !host || !host.React || !host.getApiUrl || !ns.registerRoutes) {
+          return;
+        }
+        ns.registerRoutes("creator", [
+          {
+            path: "/apps/creator",
+            component: () => null,
+          },
+        ]);
+      })();
+      export default true;
+    `;
+    URL.createObjectURL = vi.fn(
+      () => `data:text/javascript,${encodeURIComponent(evalSource)}`,
+    );
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse([plugin("creator", "app")]))
+      .mockResolvedValueOnce(jsonResponse({ backends: [] }))
+      .mockResolvedValueOnce(new Response(evalSource));
+
+    const loading = loadPawApp("creator", "/apps/creator");
+    await vi.waitFor(() => expect(ensureHostPluginApi).toHaveBeenCalled());
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+
+    hostReady();
+    await expect(loading).resolves.toBeUndefined();
+    expect(routeRegistry.snapshot()).toMatchObject([
+      {
+        id: "legacy:creator:apps/creator",
+        path: "/apps/creator",
+        source: "creator",
+      },
+    ]);
+  });
+
+  it("reports host API preparation failures without evaluating the PawApp", async () => {
+    vi.mocked(ensureHostPluginApi).mockRejectedValueOnce(
+      new Error("host bootstrap failed"),
+    );
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse([plugin("creator", "app")]))
+      .mockResolvedValueOnce(jsonResponse({ backends: [] }))
+      .mockResolvedValueOnce(new Response("export default true"));
+
+    await expect(loadPawApp("creator", "/apps/creator")).rejects.toThrow(
+      "host bootstrap failed",
+    );
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 });
