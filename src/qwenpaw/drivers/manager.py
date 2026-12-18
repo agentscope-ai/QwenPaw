@@ -321,7 +321,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             await self._card_store.save(card)
         await self._replace_persistent(card, revision)
 
-    async def _replace_persistent(self, card, revision):
+    async def _replace_persistent(self, card, revision, *, admitted=None):
         handler = None
         if card.enabled:
             handler = await self._build_and_init_handler(
@@ -330,12 +330,14 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             )
         try:
             async with self._lock:
-                if not self.candidate_is_current(card.name, revision):
-                    raise RuntimeError("Driver source revision is stale")
                 latest = await self._card_store.load(
                     card.name,
                     protocol=card.protocol,
                 )
+                if not self.candidate_is_current(card.name, revision) or (
+                    admitted is not None and not admitted()
+                ):
+                    raise RuntimeError("Driver source revision is stale")
                 if latest != card:
                     raise RuntimeError("Driver source changed while opening")
                 old = self._handlers.pop(card.name, None)
@@ -351,7 +353,12 @@ class DriverManager:  # pylint: disable=too-many-public-methods
         if old is not None:
             await self._shutdown_handler(old)
 
-    async def reload_driver(self, name: str) -> DriverRuntimeInfo | None:
+    async def reload_driver(
+        self,
+        name: str,
+        *,
+        on_open_timeout=None,
+    ) -> DriverRuntimeInfo | None:
         """Build-before-swap without overwriting a newer persisted card."""
         async with self._lock:
             path = await self._card_store.stored_path(name)
@@ -360,10 +367,24 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             card = await self._card_store.load_path(path)
             card = self._validate_card_for_registered_protocol(card)
             revision = self._reserve(name, card)
-        await self._replace_persistent(card, revision)
+        try:
+            await self._replace_persistent(card, revision)
+        except TimeoutError:
+            if (
+                on_open_timeout is not None
+                and name not in self._handlers
+                and self.candidate_is_current(name, revision)
+            ):
+                on_open_timeout(self, card, revision)
+            raise
         return self._runtime_info_from_card(card)
 
-    async def refresh_driver(self, name: str) -> DriverRuntimeInfo | None:
+    async def refresh_driver(
+        self,
+        name: str,
+        *,
+        on_open_timeout=None,
+    ) -> DriverRuntimeInfo | None:
         """Apply an on-disk card change with the lightest safe action."""
         path = await self._card_store.stored_path(name)
         if path is None:
@@ -382,7 +403,35 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 self._accepted_sources[name] = deepcopy(card)
                 return self._runtime_info_from_card(card)
 
-        return await self.reload_driver(name)
+        if on_open_timeout is None:
+            return await self.reload_driver(name)
+        return await self.reload_driver(name, on_open_timeout=on_open_timeout)
+
+    async def retry_open(
+        self,
+        card: DriverCard,
+        revision: int,
+        admitted,
+    ) -> bool:
+        """Retry an unpublished open, without reserving a newer generation."""
+        async with self._lock:
+            latest = await self._card_store.load(
+                card.name,
+                protocol=card.protocol,
+            )
+            if (
+                latest != card
+                or not admitted()
+                or not self.candidate_is_current(card.name, revision)
+                or card.name in self._handlers
+            ):
+                return False
+            if any(handler.name == card.name for handler in self._owned):
+                raise RuntimeError(
+                    f"Driver '{card.name}' cleanup has not stopped",
+                )
+        await self._replace_persistent(card, revision, admitted=admitted)
+        return True
 
     async def sync_driver_policy(
         self,
